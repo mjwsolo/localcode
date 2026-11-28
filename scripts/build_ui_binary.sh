@@ -16,6 +16,11 @@ case "$(bun --version)" in 0.*|1.[0-3].*|1.4.[01]) echo "bun 1.4.2 or later is r
 mkdir -p "$WORK"
 if [ ! -d "$WORK/opencode/.git" ]; then git clone -q "$REPO" "$WORK/opencode"; fi
 git -C "$WORK/opencode" fetch -q origin
+# Build only from a commit the fork's remote has: rc2 was once built from commits that were never
+# pushed and lived only in this scratch clone, so a reboot deleted the only copy of its source.
+if [ -z "$(git -C "$WORK/opencode" branch -r --contains "$COMMIT" 2>/dev/null)" ]; then
+  echo "fork commit $COMMIT is not on $REPO; push it first (git push origin <branch>)"; exit 1
+fi
 # Undo complete patch stacks first, including later edits to patch-created files.
 PATCHES=("$ROOT"/patches/ui/*.patch)
 for ((i=${#PATCHES[@]}-1; i>=0; i--)); do

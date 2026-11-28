@@ -231,6 +231,11 @@ def write_config(path: Path, *, port: int, ctx: int, alias: str | None) -> None:
             {"action": "shell.unsandboxed", "resource": "*", "effect": "ask"},
             *_external_directory_rules(),
             *_install_rules(),
+            # Protected and secret paths (shell startup files, LocalCode's settings, .git,
+            # .mcp.json, localcode.json, credentials) always ask a person. Without this rule
+            # the agent's default allow answered the runtime's edit.protected request, so a
+            # write to .git/hooks inside the project went through. Last, so it wins.
+            {"action": "edit.protected", "resource": "*", "effect": "ask"},
         ],
         "agents": {"plan": {"disabled": True}},
         "skills": {"paths": [str(bundled_skills_dir())]},

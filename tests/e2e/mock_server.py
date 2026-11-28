@@ -14,6 +14,7 @@ Usage: mock_server.py <port> [--no-model]
 """
 import http.server
 import json
+import os
 import sys
 import time
 import uuid
@@ -151,6 +152,14 @@ def plan(done):
              "priority": "medium"} for i, c in enumerate(PLAN_STEPS)]
 
 
+MARKET = [
+    {"id": "git", "name": "Git", "description": "Read history, diffs and branches of a repository.", "kind": "mcp",
+     "size_mb": 1.0, "runtime": "python", "runtime_ok": True, "needs": [], "installed": False},
+    {"id": "playwright", "name": "Browser", "description": "Open pages, click and fill forms in a real browser.", "kind": "mcp",
+     "size_mb": 150.1, "runtime": "node", "runtime_ok": False, "needs": [], "installed": False},
+]
+
+
 def script(body):
     msgs = body.get("messages", [])
     if not body.get("tools"):
@@ -165,6 +174,16 @@ def script(body):
         return {"text": "Plan finished.", "delay": 2}
     if last.get("role") == "tool":
         return {"text": "The command finished."}
+    # `e2e-tool: {"tool": ..., "args": {...}}` makes the model call exactly that tool.
+    # HOME in the arguments is replaced with the session's throwaway home.
+    said = json.dumps(last.get("content"))
+    if "e2e-tool:" in said:
+        text = last.get("content") if isinstance(last.get("content"), str) else " ".join(
+            p.get("text", "") for p in last.get("content") or [] if isinstance(p, dict))
+        spec = json.loads(text.split("e2e-tool:", 1)[1].strip())
+        home = os.environ.get("E2E_HOME", "")
+        spec["args"] = json.loads(json.dumps(spec["args"]).replace("HOME", home).replace("WS", os.environ.get("E2E_WS", "")))
+        return spec
     if "read outside" in json.dumps(last.get("content")).lower():
         return {"tool": "read", "args": {"path": "/tmp/lce-outside/notes.txt"}}
     if "run ls" in json.dumps(last.get("content")).lower():
@@ -228,6 +247,8 @@ class H(http.server.BaseHTTPRequestHandler):
             return self._json(bench_status())
         if p == "/bench/history":
             return self._json({"runs": HISTORY if BENCH_HISTORY else []})
+        if p == "/marketplace":
+            return self._json({"entries": MARKET})
         if p == "/import/detect":
             return self._json({"items": IMPORT_ITEMS, "notes": []})
         if p == "/progress":
@@ -255,6 +276,12 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self._json({"error": "no benchmark is running"}, 409)
             BENCH["cancelled"] = True
             return self._json({"ok": True})
+        if self.path == "/marketplace/install":
+            body = json.loads(raw or b"{}")
+            for e in MARKET:
+                if e["id"] == body.get("id"):
+                    e["installed"] = True
+            return self._json({"ok": True, "name": body.get("id")})
         if self.path == "/import/apply":
             ids = json.loads(raw or b"{}").get("items", [])
             picked = [i for i in IMPORT_ITEMS if i["id"] in ids]

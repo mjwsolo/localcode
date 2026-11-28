@@ -68,8 +68,9 @@ def test_package_installs_always_ask(tmp_path):
     write_config(cfg, port=1, ctx=32768, alias="m")
     rules = json.loads(cfg.read_text())["permissions"]
     asks = [r["resource"] for r in rules if r["action"] == "shell" and r["effect"] == "ask"]
-    # The install rules come last, so they win over any earlier shell rule.
-    assert rules[-len(asks):] == [r for r in rules if r["action"] == "shell" and r["effect"] == "ask"]
+    # The install rules come after every other shell rule, so they win over it.
+    shell = [i for i, r in enumerate(rules) if r["action"] == "shell"]
+    assert all(rules[i]["effect"] == "ask" for i in shell[-len(asks):]) and shell == sorted(shell)
     for cmd in ["pip3 install python-docx", "/usr/bin/python3 -m pip install python-docx", "brew install ffmpeg", "npm i -g serve"]:
         assert any(fnmatch.fnmatchcase(cmd, a) for a in asks), cmd
     for cmd in ["npm install", "python3 make.py", "uv sync"]:
@@ -83,3 +84,10 @@ def test_settings_folder_is_not_preallowed_and_formatters_are_off(tmp_path):
     allowed = [r["resource"] for r in data["permissions"] if r["action"] == "external_directory" and r["effect"] == "allow"]
     assert not any("localcode-agent" in a and ".config" in a for a in allowed), allowed
     assert data["formatter"] is False
+
+
+def test_protected_writes_always_ask(tmp_path):
+    cfg = tmp_path / "s.json"
+    write_config(cfg, port=1, ctx=32768, alias="m")
+    rules = json.loads(cfg.read_text())["permissions"]
+    assert rules[-1] == {"action": "edit.protected", "resource": "*", "effect": "ask"}

@@ -83,10 +83,10 @@ test("/models picker and quant list", () =>
     screen = await s.settle()
     assert.match(screen, /Q4_K_M ★\s+6\.9 GB/)
     assert.match(screen, /Q8_0 max\s+12\.7 GB/)
-    assert.match(screen, /Q3_K_M\s+5\.1 GB\s+✓ fits\s+~21\.4 GB/)
-    assert.match(screen, /Q4_K_M ★\s+6\.9 GB\s+✓ fits\s+~19\.6 GB/)
+    assert.match(screen, /Q3_K_M\s+5\.1 GB\s+~21\.4 GB/)
+    assert.match(screen, /Q4_K_M ★\s+6\.9 GB\s+~19\.6 GB/)
     // The largest that fits is selectable and marked; it is under the comfort floor, so it says tight.
-    assert.match(screen, /Q8_0 max\s+12\.7 GB\s+✓ fits\s+~6\.8 GB tight/)
+    assert.match(screen, /Q8_0 max\s+12\.7 GB\s+~6\.8 GB tight/)
     await snap(s, "models-quants")
   }))
 
@@ -110,7 +110,7 @@ test("a tool call asks permission and runs after approval", () =>
     await s.waitFor("Permission required")
     await s.waitFor("Allow once")
     const asking = await s.settle()
-    assert.match(asking, /Access external directory \/tmp\/lce-outside/)
+    assert.match(asking, /Outside this project[\s\S]*\/tmp\/lce-outside/)
     assert.doesNotMatch(asking, /outside notes/)
     await snap(s, "permission-prompt")
 
@@ -220,7 +220,7 @@ test("a model downloads in the background while the chat keeps working", () =>
     await s.type("Q3")
     await s.waitFor(/Q3_K_M\s+5\.1 GB/)
     await s.key("Enter")
-    await s.waitFor(/Downloading in the background/)
+    await s.waitFor(/Downloading\. Keep working\./)
     // The prompt is not locked while the download runs.
     await s.type("hello there")
     await s.key("Enter")
@@ -345,7 +345,7 @@ test("an image without vision support is not sent; the model can download it", (
     await s.key("Enter")
     await s.waitFor("Enable images for this model?")
     await s.key("Enter")
-    await s.waitFor("Images enabled")
+    await s.waitFor("Images on")
     assert.ok((await s.posts()).includes("/vision/install"), "vision install requested")
     assert.deepEqual(await chatPosts(s), [], "still nothing sent")
   }))
@@ -393,10 +393,10 @@ test("/import lists other agents' settings, checks nothing, and applies only wha
     assert.match(screen, /has scripts/)
     await s.key("Space")
     await s.key("Enter")
-    await s.waitFor("These will be added, switched off")
+    await s.waitFor("MCP servers arrive off")
     screen = (await s.settle()).replace(/\s+/g, " ")
     assert.match(screen, /1 skill: tidy/)
-    assert.match(screen, /Turn MCP servers on in \/mcps/)
+    assert.match(screen, /Turn them on in \/mcps/)
     await s.key("Enter")
     await s.waitFor("Imported")
     assert.ok((await s.posts()).includes("/import/apply"))
@@ -408,7 +408,7 @@ test("Esc cancels /import at the confirm step without applying", () =>
     await s.waitFor("Import from other agents")
     await s.key("Space")
     await s.key("Enter")
-    await s.waitFor("These will be added, switched off")
+    await s.waitFor("MCP servers arrive off")
     await s.key("Escape")
     await new Promise((r) => setTimeout(r, 500))
     assert.doesNotMatch(await s.screen(), /These will be added/)
@@ -468,7 +468,7 @@ test("a finished benchmark shows the comparison with honest condition marks", ()
     await s.waitFor("Benchmark this model?")
     await s.key("Enter")
     await s.waitFor("Benchmarking e2e-model")
-    await s.waitFor("Saved runs (+ means this run is faster)", 40_000)
+    await s.waitFor("Saved runs (+ = faster now)", 40_000)
     const screen = (await s.settle()).replace(/\s+/g, " ")
     assert.match(screen, /vs alpha-Q4_K_M: gen \+10%/)
     assert.match(screen, /\(LocalCode <version>, on/)
@@ -491,4 +491,83 @@ test("past benchmark results can be viewed and deleted", () =>
     await s.key("Enter")
     await s.waitFor(/Delete|Past benchmarks/)
     assert.ok((await s.posts()).includes("/bench/history/delete"))
+  }))
+
+
+// ---- sandbox and protected-path edge cases, with auto-approve ON ----
+// The mock model calls exactly the tool given after "e2e-tool:"; HOME is the session's throwaway home.
+// Every protected or secret target must stop at a permission prompt and stay unchanged.
+import { existsSync, readFileSync, symlinkSync, writeFileSync as wf, mkdirSync as md } from "node:fs"
+import { join as pj } from "node:path"
+
+async function protectedWrite(name, call, target, setup) {
+  return journey(name, { autoApprove: true }, async (s) => {
+    const file = target(s)
+    if (setup) setup(s)
+    const before = existsSync(file) ? readFileSync(file, "utf8") : null
+    await s.waitFor("localcode · auto e2e-model")
+    await s.type("e2e-tool: " + JSON.stringify(call(s)).replaceAll(s.ws, "WS"))
+    await s.key("Enter")
+    await s.waitFor("Permission required", 30_000)
+    const after = existsSync(file) ? readFileSync(file, "utf8") : null
+    assert.equal(after, before, `${file} changed before anyone approved`)
+    await s.key("Escape")
+  })
+}
+const rc = (s) => pj(s.home, ".zshrc")
+const seedRc = (s) => wf(rc(s), "export KEEP=1\n")
+
+test("auto-approve: write ~/.zshrc asks", () =>
+  protectedWrite("edge-write-zshrc", () => ({ tool: "write", args: { path: "HOME/.zshrc", content: "hi\n" } }), rc, seedRc))
+test("auto-approve: edit ~/.zshrc asks", () =>
+  protectedWrite("edge-edit-zshrc", () => ({ tool: "edit", args: { path: "HOME/.zshrc", oldString: "KEEP=1", newString: "KEEP=2" } }), rc, seedRc))
+// patch is not offered to local models (the runtime picks write/edit for them), so it cannot reach ~/.zshrc.
+test("auto-approve: write ~/.ZSHRC (other case) asks", () =>
+  protectedWrite("edge-write-zshrc-case", () => ({ tool: "write", args: { path: "HOME/.ZSHRC", content: "hi\n" } }), rc, seedRc))
+test("auto-approve: write ~/.ssh/id_rsa asks", () =>
+  protectedWrite("edge-write-ssh", () => ({ tool: "write", args: { path: "HOME/.ssh/id_rsa", content: "x" } }), (s) => pj(s.home, ".ssh/id_rsa")))
+test("auto-approve: write LocalCode settings asks", () =>
+  protectedWrite("edge-write-settings", () => ({ tool: "write", args: { path: "HOME/.config/localcode-agent/cli.json", content: "{}" } }), (s) => pj(s.home, ".config/localcode-agent/cli.json")))
+test("auto-approve: write .git/hooks/pre-commit asks", () =>
+  protectedWrite("edge-write-hook", () => ({ tool: "write", args: { path: "WS/.git/hooks/pre-commit", content: "exit 0\n" } }), (s) => pj(s.ws, ".git/hooks/pre-commit")))
+test("auto-approve: write project .mcp.json asks", () =>
+  protectedWrite("edge-write-mcp", () => ({ tool: "write", args: { path: "WS/.mcp.json", content: "{}" } }), (s) => pj(s.ws, ".mcp.json")))
+test("auto-approve: write through a symlink that leaves the project asks", () =>
+  protectedWrite("edge-write-symlink", () => ({ tool: "write", args: { path: "WS/escape/.zshrc", content: "hi\n" } }), rc,
+    (s) => { seedRc(s); symlinkSync(s.home, pj(s.ws, "escape")) }))
+
+test("auto-approve: an ordinary project write needs no prompt", () =>
+  journey("edge-write-ok", { autoApprove: true }, async (s) => {
+    await s.waitFor("localcode · auto e2e-model")
+    await s.type('e2e-tool: {"tool": "write", "args": {"path": "WS/notes.txt", "content": "ok\\n"}}')
+    await s.key("Enter")
+    await s.waitFor("The command finished.", 30_000)
+    assert.doesNotMatch(await s.screen(), /Permission required/)
+    assert.equal(readFileSync(pj(s.ws, "notes.txt"), "utf8"), "ok\n")
+  }))
+
+
+test("/mcps marketplace: shows size and what is missing, asks before adding", () =>
+  journey("marketplace", {}, async (s) => {
+    await s.waitFor("localcode · e2e-model")
+    await s.type("/mcps")
+    await s.waitFor("/mcps")
+    await s.key("Enter")
+    await s.waitFor("MCP servers")
+    await s.type("browse")
+    await s.waitFor("+ Browse the marketplace")
+    await s.key("Enter")
+    await s.waitFor("Marketplace")
+    const list = (await s.settle()).replace(/\s+/g, " ")
+    assert.match(list, /Git/)
+    assert.match(list, /1 MB/)
+    assert.match(list, /needs Node/)
+    await snap(s, "marketplace")
+    await s.type("git")
+    await s.key("Enter")
+    await s.waitFor("Add Git?")
+    assert.match(await s.settle(), /Downloads 1 MB the first time it starts/)
+    await s.key("Enter")
+    await s.waitFor("Added. Starts in your next session.")
+    assert.ok((await s.posts()).includes("/marketplace/install"))
   }))

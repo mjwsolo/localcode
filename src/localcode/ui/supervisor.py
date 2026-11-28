@@ -1589,6 +1589,9 @@ def make_handler(sup: Supervisor):
                 return self._json(sup.progress())
             if u.path == "/bench":
                 return self._json(sup.bench_status())
+            if u.path == "/marketplace":
+                from localcode import marketplace
+                return self._json({"entries": marketplace.listing()})
             if u.path == "/bench/history":
                 return self._json(sup.bench_history())
             if u.path == "/import/detect":
@@ -1654,6 +1657,12 @@ def make_handler(sup: Supervisor):
             if u.path == "/bench/cancel":
                 res = sup.bench_cancel()
                 return self._json(res, 200 if "error" not in res else 409)
+            if u.path == "/marketplace/install":
+                from localcode import marketplace
+                if not isinstance(body, dict):
+                    return self._json({"error": "Expected a JSON object"}, 400)
+                res = marketplace.install(str(body.get("id", "")), body.get("values") or {})
+                return self._json(res, 200 if "error" not in res else 400)
             if u.path == "/import/apply":
                 res = sup.import_apply(body.get("items", []) if isinstance(body, dict) else [])
                 return self._json(res, 200 if "error" not in res else 400)

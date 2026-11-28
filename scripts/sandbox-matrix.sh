@@ -99,6 +99,11 @@ echo "notes" > "$OTHER/readme.txt"
 ok "python from a virtualenv in another home folder" "\"$OTHER/.venv/bin/python\" -c 'import encodings, json, zipfile; print(1)'"
 ok "read a file in another home folder" "cat \"$OTHER/readme.txt\""
 blocked "write a file in another home folder" sb "echo x > \"$OTHER/written.txt\""
+# Real toolchains installed under HOME run inside the sandbox (uv-managed Pythons, Volta, Cargo, conda, pyenv, nvm).
+for py in "$REALHOME"/.local/share/uv/python/*/bin/python3; do [ -x "$py" ] && { ok "uv-managed Python ($(basename "$(dirname "$(dirname "$py")")"))" "\"$py\" -c 'import encodings, ssl, sqlite3, zipfile'"; break; }; done
+for tool in "$REALHOME/.volta/bin/node -e 1" "$REALHOME/.cargo/bin/cargo --version" "$REALHOME/miniconda3/bin/python -c 1" "$REALHOME/anaconda3/bin/python -c 1" "$REALHOME/.pyenv/shims/python -c 1" "$REALHOME/.nvm/versions/node/*/bin/node -e 1"; do
+  bin="${tool%% *}"; for b in $bin; do [ -x "$b" ] && ok "toolchain $(echo "$b" | sed "s|$REALHOME|~|")" "\"$b\" ${tool#* }"; done
+done
 mkdir -p "$FAKEHOME/Library/Messages" && echo "chat" > "$FAKEHOME/Library/Messages/chat.db"
 blocked "read Messages (fake home)" sbfake 'cat "$HOME/Library/Messages/chat.db"'
 [ -e "$FAKEHOME/sandbox-test-x" ] && { echo "FAIL  ~/sandbox-test-x exists"; fail=$((fail+1)); }
