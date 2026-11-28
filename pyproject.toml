@@ -89,6 +89,7 @@ where = ["src"]
     "ui/templates/*.jinja",
     "skills/*.md",
     "agent_skills/*/*",
+    "catalog/*.json",
 ]
 
 [tool.pytest.ini_options]

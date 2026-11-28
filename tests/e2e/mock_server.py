@@ -152,6 +152,14 @@ def plan(done):
              "priority": "medium"} for i, c in enumerate(PLAN_STEPS)]
 
 
+MARKET = [
+    {"id": "git", "name": "Git", "description": "Read history, diffs and branches of a repository.", "kind": "mcp",
+     "size_mb": 1.0, "runtime": "python", "runtime_ok": True, "needs": [], "installed": False},
+    {"id": "playwright", "name": "Browser", "description": "Open pages, click and fill forms in a real browser.", "kind": "mcp",
+     "size_mb": 150.1, "runtime": "node", "runtime_ok": False, "needs": [], "installed": False},
+]
+
+
 def script(body):
     msgs = body.get("messages", [])
     if not body.get("tools"):
@@ -239,6 +247,8 @@ class H(http.server.BaseHTTPRequestHandler):
             return self._json(bench_status())
         if p == "/bench/history":
             return self._json({"runs": HISTORY if BENCH_HISTORY else []})
+        if p == "/marketplace":
+            return self._json({"entries": MARKET})
         if p == "/import/detect":
             return self._json({"items": IMPORT_ITEMS, "notes": []})
         if p == "/progress":
@@ -266,6 +276,12 @@ class H(http.server.BaseHTTPRequestHandler):
                 return self._json({"error": "no benchmark is running"}, 409)
             BENCH["cancelled"] = True
             return self._json({"ok": True})
+        if self.path == "/marketplace/install":
+            body = json.loads(raw or b"{}")
+            for e in MARKET:
+                if e["id"] == body.get("id"):
+                    e["installed"] = True
+            return self._json({"ok": True, "name": body.get("id")})
         if self.path == "/import/apply":
             ids = json.loads(raw or b"{}").get("items", [])
             picked = [i for i in IMPORT_ITEMS if i["id"] in ids]

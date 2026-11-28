@@ -5,6 +5,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+- Marketplace: /mcps → "Browse the marketplace" lists a short set of MCP servers (files, git, web pages, time, memory, browser) with their download size, or what is missing (Node or uv). Adding one asks first, shows the size, backs up your config and switches it on; its package downloads the first time it starts.
 - Less text across the interface: the version list shows size and free memory only (the "fits" and state columns repeated what every row and heading already said), permission prompts name the folder once, the sidebar context is one line, and setup, vision, voice, import and benchmark messages are shorter, with no internal terms and no em dashes.
 - Writes to protected files inside the project (.git/hooks, .mcp.json, localcode.json and similar) now always ask, also with auto-approve on. In 0.5.44rc2 the agent's default allow answered that request, so only paths outside the project were protected.
 - Terminal UI tests cover the protected-path cases with auto-approve on: write, edit, other-case names, ~/.ssh, LocalCode's settings, .git/hooks, .mcp.json and a symlink out of the project. The sandbox matrix runs the uv-managed Python, Volta and Cargo found in HOME.
