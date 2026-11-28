@@ -97,7 +97,7 @@ export function expectSnapshot(name, text) {
  * Open a session. opts.model false starts with no model loaded.
  * Returns { term, screen(), type(), key(), waitFor(), settle(), snap(), ws, close() }.
  */
-export async function open(name, { model = true, files, mockArgs = [] } = {}) {
+export async function open(name, { model = true, files, mockArgs = [], autoApprove = false } = {}) {
   const root = join("/tmp", `lce-${process.pid}-${name.replace(/\W+/g, "_")}`)
   rmSync(root, { recursive: true, force: true })
   const home = join(root, "home")
@@ -117,7 +117,12 @@ export async function open(name, { model = true, files, mockArgs = [] } = {}) {
   spawnSync("git", ["init", "-q", "-b", "main"], { cwd: ws })
 
   const mockPort = await freePort()
-  const mock = spawn(PYTHON, [join(HERE, "mock_server.py"), String(mockPort), ...(model ? [] : ["--no-model"]), ...mockArgs], { stdio: "ignore" })
+  const mock = spawn(PYTHON, [join(HERE, "mock_server.py"), String(mockPort), ...(model ? [] : ["--no-model"]), ...mockArgs], { stdio: "ignore", env: { ...process.env, E2E_HOME: home, E2E_WS: ws } })
+  if (autoApprove) {
+    // The UI's own setting for auto-approve, as /permissions writes it.
+    mkdirSync(join(home, ".config/localcode-agent"), { recursive: true })
+    writeFileSync(join(home, ".config/localcode-agent/cli.json"), JSON.stringify({ session: { permissions: "autoaccept" } }))
+  }
   await waitHttp(`http://127.0.0.1:${mockPort}/health`)
 
   // The same runtime config a real session gets, written by the product code.
@@ -160,6 +165,7 @@ export async function open(name, { model = true, files, mockArgs = [] } = {}) {
   const api = {
     term,
     ws,
+    home,
     /** Paths of every POST the mock saw (control and chat endpoints). */
     posts: async () => (await (await fetch(`http://127.0.0.1:${mockPort}/_log`)).json()),
     /** POST to the mock's control API, as another client (the CLI) would. */

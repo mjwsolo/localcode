@@ -14,6 +14,7 @@ Usage: mock_server.py <port> [--no-model]
 """
 import http.server
 import json
+import os
 import sys
 import time
 import uuid
@@ -165,6 +166,16 @@ def script(body):
         return {"text": "Plan finished.", "delay": 2}
     if last.get("role") == "tool":
         return {"text": "The command finished."}
+    # `e2e-tool: {"tool": ..., "args": {...}}` makes the model call exactly that tool.
+    # HOME in the arguments is replaced with the session's throwaway home.
+    said = json.dumps(last.get("content"))
+    if "e2e-tool:" in said:
+        text = last.get("content") if isinstance(last.get("content"), str) else " ".join(
+            p.get("text", "") for p in last.get("content") or [] if isinstance(p, dict))
+        spec = json.loads(text.split("e2e-tool:", 1)[1].strip())
+        home = os.environ.get("E2E_HOME", "")
+        spec["args"] = json.loads(json.dumps(spec["args"]).replace("HOME", home).replace("WS", os.environ.get("E2E_WS", "")))
+        return spec
     if "read outside" in json.dumps(last.get("content")).lower():
         return {"tool": "read", "args": {"path": "/tmp/lce-outside/notes.txt"}}
     if "run ls" in json.dumps(last.get("content")).lower():

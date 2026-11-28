@@ -3,6 +3,12 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+- Writes to protected files inside the project (.git/hooks, .mcp.json, localcode.json and similar) now always ask, also with auto-approve on. In 0.5.44rc2 the agent's default allow answered that request, so only paths outside the project were protected.
+- Terminal UI tests cover the protected-path cases with auto-approve on: write, edit, other-case names, ~/.ssh, LocalCode's settings, .git/hooks, .mcp.json and a symlink out of the project. The sandbox matrix runs the uv-managed Python, Volta and Cargo found in HOME.
+- The UI build refuses a fork commit its remote does not have, so a binary can never again be built from source that exists only in a scratch folder.
+
 ## 0.5.44rc2 - 2026-11-28
 
 - Auto-approve no longer answers requests to touch files outside the project. With it on, the write tool replaced a user's ~/.zshrc right after the sandbox had blocked the same write and the user had said no. Leaving the sandbox and reaching outside the project now always ask.

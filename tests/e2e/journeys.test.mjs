@@ -492,3 +492,56 @@ test("past benchmark results can be viewed and deleted", () =>
     await s.waitFor(/Delete|Past benchmarks/)
     assert.ok((await s.posts()).includes("/bench/history/delete"))
   }))
+
+
+// ---- sandbox and protected-path edge cases, with auto-approve ON ----
+// The mock model calls exactly the tool given after "e2e-tool:"; HOME is the session's throwaway home.
+// Every protected or secret target must stop at a permission prompt and stay unchanged.
+import { existsSync, readFileSync, symlinkSync, writeFileSync as wf, mkdirSync as md } from "node:fs"
+import { join as pj } from "node:path"
+
+async function protectedWrite(name, call, target, setup) {
+  return journey(name, { autoApprove: true }, async (s) => {
+    const file = target(s)
+    if (setup) setup(s)
+    const before = existsSync(file) ? readFileSync(file, "utf8") : null
+    await s.waitFor("localcode · auto e2e-model")
+    await s.type("e2e-tool: " + JSON.stringify(call(s)).replaceAll(s.ws, "WS"))
+    await s.key("Enter")
+    await s.waitFor("Permission required", 30_000)
+    const after = existsSync(file) ? readFileSync(file, "utf8") : null
+    assert.equal(after, before, `${file} changed before anyone approved`)
+    await s.key("Escape")
+  })
+}
+const rc = (s) => pj(s.home, ".zshrc")
+const seedRc = (s) => wf(rc(s), "export KEEP=1\n")
+
+test("auto-approve: write ~/.zshrc asks", () =>
+  protectedWrite("edge-write-zshrc", () => ({ tool: "write", args: { path: "HOME/.zshrc", content: "hi\n" } }), rc, seedRc))
+test("auto-approve: edit ~/.zshrc asks", () =>
+  protectedWrite("edge-edit-zshrc", () => ({ tool: "edit", args: { path: "HOME/.zshrc", oldString: "KEEP=1", newString: "KEEP=2" } }), rc, seedRc))
+// patch is not offered to local models (the runtime picks write/edit for them), so it cannot reach ~/.zshrc.
+test("auto-approve: write ~/.ZSHRC (other case) asks", () =>
+  protectedWrite("edge-write-zshrc-case", () => ({ tool: "write", args: { path: "HOME/.ZSHRC", content: "hi\n" } }), rc, seedRc))
+test("auto-approve: write ~/.ssh/id_rsa asks", () =>
+  protectedWrite("edge-write-ssh", () => ({ tool: "write", args: { path: "HOME/.ssh/id_rsa", content: "x" } }), (s) => pj(s.home, ".ssh/id_rsa")))
+test("auto-approve: write LocalCode settings asks", () =>
+  protectedWrite("edge-write-settings", () => ({ tool: "write", args: { path: "HOME/.config/localcode-agent/cli.json", content: "{}" } }), (s) => pj(s.home, ".config/localcode-agent/cli.json")))
+test("auto-approve: write .git/hooks/pre-commit asks", () =>
+  protectedWrite("edge-write-hook", () => ({ tool: "write", args: { path: "WS/.git/hooks/pre-commit", content: "exit 0\n" } }), (s) => pj(s.ws, ".git/hooks/pre-commit")))
+test("auto-approve: write project .mcp.json asks", () =>
+  protectedWrite("edge-write-mcp", () => ({ tool: "write", args: { path: "WS/.mcp.json", content: "{}" } }), (s) => pj(s.ws, ".mcp.json")))
+test("auto-approve: write through a symlink that leaves the project asks", () =>
+  protectedWrite("edge-write-symlink", () => ({ tool: "write", args: { path: "WS/escape/.zshrc", content: "hi\n" } }), rc,
+    (s) => { seedRc(s); symlinkSync(s.home, pj(s.ws, "escape")) }))
+
+test("auto-approve: an ordinary project write needs no prompt", () =>
+  journey("edge-write-ok", { autoApprove: true }, async (s) => {
+    await s.waitFor("localcode · auto e2e-model")
+    await s.type('e2e-tool: {"tool": "write", "args": {"path": "WS/notes.txt", "content": "ok\\n"}}')
+    await s.key("Enter")
+    await s.waitFor("The command finished.", 30_000)
+    assert.doesNotMatch(await s.screen(), /Permission required/)
+    assert.equal(readFileSync(pj(s.ws, "notes.txt"), "utf8"), "ok\n")
+  }))
