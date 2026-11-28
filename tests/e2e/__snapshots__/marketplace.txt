@@ -12,7 +12,7 @@
 
                                   Search
 
-                                  Git Read history, diffs and branches of a repos 1 MB
+                                  Git Read history, diffs and branches 1 MB · 14 tools
                                   Browser Open pages, click and fill forms  needs Node
 
 

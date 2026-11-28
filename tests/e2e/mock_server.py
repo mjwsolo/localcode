@@ -154,9 +154,9 @@ def plan(done):
 
 MARKET = [
     {"id": "git", "name": "Git", "description": "Read history, diffs and branches of a repository.", "kind": "mcp",
-     "size_mb": 1.0, "runtime": "python", "runtime_ok": True, "needs": [], "installed": False},
+     "size_mb": 1.0, "runtime": "python", "runtime_ok": True, "needs": [], "installed": False, "tools": 14},
     {"id": "playwright", "name": "Browser", "description": "Open pages, click and fill forms in a real browser.", "kind": "mcp",
-     "size_mb": 150.1, "runtime": "node", "runtime_ok": False, "needs": [], "installed": False},
+     "size_mb": 150.1, "runtime": "node", "runtime_ok": False, "needs": [], "installed": False, "tools": 25},
 ]
 
 

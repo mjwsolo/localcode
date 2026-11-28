@@ -11,10 +11,14 @@ def _home(tmp_path, monkeypatch):
 
 def test_catalog_entries_are_complete_and_small():
     rows = marketplace.entries()
-    assert len(rows) >= 5 and len({r["id"] for r in rows}) == len(rows)
+    assert len(rows) >= 4 and len({r["id"] for r in rows}) == len(rows)
     for r in rows:
         assert r["kind"] == "mcp" and r["command"] and r["runtime"] in ("node", "python")
         assert len(r["description"]) <= 80 and r["source"].startswith("https://")
+        # Measured cost to the model: tool count and schema size of the server's tool list.
+        assert isinstance(r["tools"], int) and r["tools"] > 0 and r["schema_kb"] > 0
+    # Servers that only duplicate built-in tools are not listed.
+    assert not {"fetch", "filesystem"} & {r["id"] for r in rows}
 
 
 def test_install_writes_the_server_switched_on_and_backs_up(tmp_path, monkeypatch):
@@ -35,9 +39,5 @@ def test_install_writes_the_server_switched_on_and_backs_up(tmp_path, monkeypatc
 def test_install_fills_required_values_and_reports_missing_runtime(tmp_path, monkeypatch):
     home = _home(tmp_path, monkeypatch)
     monkeypatch.setattr(marketplace.shutil, "which", lambda b: "/usr/bin/" + b)
-    assert "needs: folder" in marketplace.install("filesystem", home=home)["error"]
-    assert marketplace.install("filesystem", {"folder": "/data"}, home=home)["ok"]
-    cfg = json.loads((tmp_path / ".config/localcode-agent/localcode.json").read_text())
-    assert cfg["mcp"]["filesystem"]["command"][-1] == "/data"
     monkeypatch.setattr(marketplace.shutil, "which", lambda b: None)
     assert "needs uvx" in marketplace.install("time", home=home)["error"]
