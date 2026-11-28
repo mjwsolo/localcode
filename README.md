@@ -35,6 +35,20 @@ localcode
 To use the running model from another local app, open `/server` or run `localcode api` for its
 OpenAI compatible endpoint. See the [Local API guide](https://mjwsolo.github.io/localcode/guides/local-api/).
 
+## Control it from your iPhone
+
+Type `/remote`, point the iPhone camera at the QR code and tap the link. The session opens in Safari
+and stays live on both screens: send prompts, watch tool calls, answer permission asks. In Safari,
+Share, then Add to Home Screen, keeps it one tap away.
+
+- With [Tailscale](https://tailscale.com) on the Mac and the iPhone, it works from anywhere, encrypted,
+  and only your own devices can reach it. Without it, press `w` to share on your Wi-Fi (plain HTTP, so
+  only on a network you trust).
+- Each QR code works once, for 5 minutes. Your Mac shows a notification for every new device, `/remote`
+  lists paired devices, and `r` signs them all out. Nothing is reachable until you run `/remote`, and
+  sharing stops when you press `s` or quit.
+- No relay or account: the phone talks straight to your Mac.
+
 ## What it does
 
 - Reads and edits files in your project
@@ -100,7 +114,7 @@ Quality
 
 ## Network
 
-Inference is local. Three features use the network: model downloads, the `web_search` and `web_fetch` tools, and any MCP servers you add. See [Network Boundary](https://mjwsolo.github.io/localcode/concepts/network-boundary/) for the full list.
+Inference is local. Three features use the network: model downloads, the `web_search` and `web_fetch` tools, and any MCP servers you add. `/remote` listens on your Tailscale or Wi-Fi address only while you have it on. See [Network Boundary](https://mjwsolo.github.io/localcode/concepts/network-boundary/) for the full list.
 
 ## Why local?
 
