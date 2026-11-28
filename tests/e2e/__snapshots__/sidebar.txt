@@ -2,9 +2,9 @@
 
                                                                                 hello there
      hello there
-                                                                                Context
-                                                                                108 tokens
-     Hello from the mock model.                                                 0% used
+                                                                                Context 108 tokens · 0%
+
+     Hello from the mock model.
      This reply is fixed so screenshots stay stable.
 
 
