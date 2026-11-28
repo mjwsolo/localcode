@@ -45,6 +45,7 @@ def listing(home: Path | None = None) -> list[dict]:
             "size_mb": round(float(e.get("size_mb", 0)) + float(e.get("extra_download_mb", 0)), 1),
             "runtime": e.get("runtime"), "runtime_ok": runtime_ok, "needs": e.get("needs", []),
             "installed": e["id"] in have, "source": e.get("source", ""),
+            "tools": e.get("tools"), "schema_kb": e.get("schema_kb"),
         })
     return rows
 

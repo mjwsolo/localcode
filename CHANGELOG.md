@@ -3,6 +3,11 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.44rc4 - 2026-11-28
+
+- Marketplace rows show each server's measured tool count (what the model re-reads on every request), and adding one says so. The fetch and filesystem servers are no longer listed: they only duplicated LocalCode's built-in web fetch and file tools while adding 15 tools.
+- The first-download UI test waits for the command menu before pressing Enter; on slow CI runners the early keypress was lost.
+
 ## 0.5.44rc3 - 2026-11-28
 
 - Marketplace: /mcps → "Browse the marketplace" lists a short set of MCP servers (files, git, web pages, time, memory, browser) with their download size, or what is missing (Node or uv). Adding one asks first, shows the size, backs up your config and switches it on; its package downloads the first time it starts.
