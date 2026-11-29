@@ -3,6 +3,12 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.44rc14 - 2026-11-29
+
+- Experimental features say so. Remote control is "Remote control from your phone (experimental)" in the menu and "Remote control · Experimental" in its dialog, the iPhone's pairing pages carry an "experimental" tag, and the dialog says where to report what works and what breaks. A new docs page, Experimental Features, lists them, how to switch them on, how to try release candidates and what it takes for one to stop being experimental.
+- /vision is gone: image support downloads with a vision model, and for a model you have without it, pasting or attaching an image offers to add it (with its size) before anything downloads. On the phone, Models still offers it.
+- Settings has no "change ←/→" hint row: enter or a click changes a setting, and ←/→ still step through its values.
+
 ## 0.5.44rc13 - 2026-11-29
 
 - Image support downloads with the model. Choosing a vision model now fetches its image projector in the same download, and the size you see and agree to includes it ("sizes include image support"); nothing downloads that was not in that figure. A model you already have without it keeps working text-only, and /vision still adds it. The memory-fit badge already counted the projector, so what fits is unchanged.

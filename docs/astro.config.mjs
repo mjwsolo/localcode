@@ -92,6 +92,7 @@ export default defineConfig({
           items: [
             { label: 'CLI', slug: 'reference/cli' },
             { label: 'Slash Commands', slug: 'reference/slash-commands' },
+            { label: 'Experimental Features', slug: 'reference/experimental' },
             { label: 'Configuration', slug: 'reference/configuration' },
             { label: 'Error Codes', slug: 'reference/error-codes' },
           ],
