@@ -426,10 +426,6 @@ CHOICES: list[ModelChoice] = [
             "on first use (one-time, ~5-12 min) and serves it with stock flags. "
             "Apache 2.0. ~17.9 GiB; recommend 32 GB+ unified memory."
         ),
-        # Its template forces a thought block whatever enable_thinking says, and a
-        # zero budget only moved the thought into the answer text. Let it think in
-        # its own block so answers stream and tool calls parse.
-        reasoning_control="always",
         reasoning_budget_tokens=0,
     ),
     ModelChoice(
