@@ -4456,6 +4456,65 @@ index bd7be39e0b..4540283b70 100644
 +    expect(state.addresses).toEqual([])
 +  })
 +})
+diff --git a/packages/core/src/tool/plugin/grep.ts b/packages/core/src/tool/plugin/grep.ts
+index 10d5f90404..60e2e4c4e9 100644
+--- a/packages/core/src/tool/plugin/grep.ts
++++ b/packages/core/src/tool/plugin/grep.ts
+@@ -42,8 +42,13 @@ export const Output = Schema.Array(FileSystem.Match)
+ type EncodedOutput = typeof Output.Encoded
+ 
+ /** Format raw search matches into concise model content. */
+-export const toModelContent = (matches: EncodedOutput, truncated = false) => {
+-  const lines = matches.length === 0 ? ["No matches found"] : [`Found ${matches.length} matches`]
++export const toModelContent = (matches: EncodedOutput, truncated = false, include?: string) => {
++  // LocalCode: a filtered search that finds nothing says what it left out, so a model does not read
++  // "no matches in *.py" as "not in the project" and give up (seen on small models in the release gate).
++  const none = include
++    ? `No matches found in files matching ${include}. Other file types were not searched.`
++    : "No matches found"
++  const lines = matches.length === 0 ? [none] : [`Found ${matches.length} matches`]
+   let current = ""
+   for (const match of matches) {
+     if (current !== match.entry.path) {
+@@ -142,6 +147,7 @@ export const Plugin = {
+                     entry: { ...match.entry, path: path.resolve(location.directory, match.entry.path) },
+                   })),
+                   result.truncated,
++                  input.include,
+                 ),
+                 metadata: { matches: result.matches.length, truncated: result.truncated },
+               })),
+diff --git a/packages/core/test/tool-search.test.ts b/packages/core/test/tool-search.test.ts
+index fb4fa5a94a..f0558eae15 100644
+--- a/packages/core/test/tool-search.test.ts
++++ b/packages/core/test/tool-search.test.ts
+@@ -237,6 +237,26 @@ describe("search tools", () => {
+     ),
+   )
+ 
++  it.live("a filtered grep with no matches says other file types were not searched", () =>
++    withTempDir((tmp) =>
++      Effect.promise(() => fs.writeFile(path.join(tmp.path, "limits.toml"), "needle = 1\n")).pipe(
++        Effect.andThen(
++          withTools(tmp.path, (registry) => executeTool(registry, call("grep", { pattern: "needle", include: "*.py" }))),
++        ),
++        Effect.tap((result) =>
++          Effect.sync(() => {
++            expect(result).toMatchObject({
++              status: "completed",
++              content: [
++                { type: "text", text: "No matches found in files matching *.py. Other file types were not searched." },
++              ],
++            })
++          }),
++        ),
++      ),
++    ),
++  )
++
+   it.live("reports invalid grep regex details", () =>
+     withTempDir((tmp) =>
+       withTools(tmp.path, (registry) =>
 diff --git a/packages/gui-plugins/src/main.ts b/packages/gui-plugins/src/main.ts
 index 76cfe0cb24..bd6ee49ccd 100644
 --- a/packages/gui-plugins/src/main.ts
