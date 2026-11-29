@@ -662,6 +662,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   let verificationRequested = false;
   let outputLimited = false;
   let lengthContinuations = 0;
+  // A turn that ran tools and then ended without a word of answer (seen on Gemma 4 12B bf16: it found the file, then
+  // stopped with an empty message). Asked once per user turn to answer from what the tools returned.
+  let answerSinceTool = true;
+  let emptyAnswerNudged = false;
   // When the agent's first tool call of the turn started: files born before it were already
   // there (an eval harness or git can create the whole project a moment before the turn).
   let firstToolAt = 0;
@@ -856,6 +860,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         continueCount = 0; stuckCount = 0; lastRemaining = Number.MAX_SAFE_INTEGER;
         buildVerifyNudges = 0; stubNudgeDone = false; verificationRequested = false;
         outputLimited = false; lengthContinuations = 0;
+        answerSinceTool = true; emptyAnswerNudged = false;
         firstToolAt = 0;
         agentStubs = new Map();
         plateau = new PlateauTracker(directory); plateauStopped = false; stopDenials = 0; stopReason = ""; seenSteps.clear();
@@ -998,6 +1003,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       if (event.type === "message.part.updated") {
         // Round boundary: the runtime publishes one step-finish part per LLM step.
         const part = (event.properties as any).part;
+        if (part?.sessionID === activeSession) {
+          if (part.type === "tool") answerSinceTool = false;
+          else if (part.type === "text" && !part.synthetic && String(part.text ?? "").trim()) answerSinceTool = true;
+        }
         if (part?.type === "step-finish" && part.sessionID && !seenSteps.has(part.id)) {
           seenSteps.add(part.id);
           await onRoundEnd(part.sessionID);
@@ -1014,6 +1023,12 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         outputLimited = false;
         lengthContinuations += 1;
         await nudge(sessionID, `${NUDGE_PREFIX} The runtime reported an output-token limit. Continue the unfinished answer exactly where it stopped, without repeating it. Finish the requested deliverable. Do not claim to have counted tokens.`);
+        return;
+      }
+      if (!answerSinceTool && !emptyAnswerNudged && !planMode() && !plateauStopped) {
+        emptyAnswerNudged = true;
+        answerSinceTool = true;
+        await nudge(sessionID, `${NUDGE_PREFIX} You ran tools but ended without answering. Reply to the user now with your answer, based on what the tools returned.`);
         return;
       }
       if (outputLimited && lengthContinuations >= 1) {

@@ -101,39 +101,3 @@ To use it from VS Code extensions such as Continue or Cline, see [VS Code and ot
 
 This is the model inference API. LocalCode currently consumes MCP servers as a client; it does not expose its coding actions as an MCP server.
 
-## Typed decisions (System One)
-
-A decision model answers typed questions about a state instead of writing text: a choice between your own labels, a yes/no probability, or a score. The model list has one, **OpenJev 27B (decision model)**. It is not a coding model, and its weights are CC BY-NC 4.0, so research and non-commercial use only.
-
-Load it from `/models`, then post to `/v1/systemone` on the same local endpoint:
-
-```python
-import json
-import subprocess
-import urllib.request
-
-info = json.loads(subprocess.check_output(
-    ["localcode", "api", "--json", "--show-key"], text=True
-))
-body = {
-    "state": "Customer message: I was charged twice and nobody has replied.",
-    "questions": {
-        "route": {"type": "choice", "instructions": "Which team should handle this?",
-                  "criteria": {"billing": None, "shipping": None, "technical": None}},
-        "angry": {"type": "noul", "instructions": "Is the customer angry?"},
-        "urgency": {"type": "score", "instructions": "How urgent is this?",
-                    "criteria": ["can wait", "this week", "today", "right now"]},
-    },
-}
-request = urllib.request.Request(
-    info["base_url"] + "/systemone",
-    data=json.dumps(body).encode(),
-    headers={"Content-Type": "application/json",
-             "Authorization": "Bearer " + info["api_key"]},
-)
-print(json.load(urllib.request.urlopen(request))["answers"])
-```
-
-Each answer carries a probability for every option. With the vision projector downloaded, an `images` list of data URLs lets the questions refer to a screenshot. A model that is not a decision model answers this endpoint with a 501 error.
-
-LocalCode's [Decisions screen and CLI](/localcode/guides/decisions) call this endpoint through the authenticated supervisor. Normal Chat uses chat completions.

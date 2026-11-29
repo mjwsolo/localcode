@@ -24,7 +24,7 @@ index c124e661a4..fe0c9bc967 100644
    "icons": [
      {
 diff --git a/packages/app/src/composer/commands.tsx b/packages/app/src/composer/commands.tsx
-index 769cbc4f16..5fd467ef9c 100644
+index 769cbc4f16..d458d04f71 100644
 --- a/packages/app/src/composer/commands.tsx
 +++ b/packages/app/src/composer/commands.tsx
 @@ -11,6 +11,7 @@ import { formatServerError } from "@/runtime/server/errors"
@@ -59,7 +59,7 @@ index 769cbc4f16..5fd467ef9c 100644
  
 +  // LocalCode's own model, image support and benchmark screens, on the phone (behind /remote) only.
 +  const [localcode] = createResource(() => import("@/localcode/sheet").then((m) => m.localcodeAvailable()))
-+  const openLocalCode = (start: "models" | "vision" | "bench" | "server" | "permissions") =>
++  const openLocalCode = (start: "models" | "vision" | "bench" | "server") =>
 +    void import("@/localcode/sheet").then(({ DialogLocalCode }) =>
 +      dialog.show(() => <DialogLocalCode model={model} start={start} />),
 +    )
@@ -80,7 +80,7 @@ index 769cbc4f16..5fd467ef9c 100644
        onSelect: chooseModel,
      }),
      modelCommand({
-@@ -128,12 +131,104 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+@@ -128,12 +131,89 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
        description: language.t("command.usage.view.description"),
        onSelect: () => void viewUsage(),
      }),
@@ -144,21 +144,6 @@ index 769cbc4f16..5fd467ef9c 100644
 +        ),
 +    }),
 +    modelCommand({
-+      id: "localcode.status",
-+      title: "Status",
-+      description: "The loaded model and MCP servers",
-+      slash: "status",
-+      onSelect: () => void import("@/localcode/status").then(({ DialogStatus }) => dialog.show(() => <DialogStatus />)),
-+    }),
-+    modelCommand({
-+      id: "localcode.permissions",
-+      title: "Permissions",
-+      description: "Ask or accept, and the shell sandbox",
-+      slash: "permissions",
-+      disabled: !localcode(),
-+      onSelect: () => openLocalCode("permissions"),
-+    }),
-+    modelCommand({
 +      id: "localcode.server",
 +      title: "Model server",
 +      description: "Status, speed, start or stop, API port",
@@ -169,7 +154,7 @@ index 769cbc4f16..5fd467ef9c 100644
 +    modelCommand({
 +      id: "localcode.skills",
 +      title: "Skills",
-+      description: "Add a skill to your message",
++      description: "Switch skills on or off, import from other agents",
 +      slash: "skills",
 +      onSelect: () => void import("@/localcode/skills").then(({ DialogSkills }) => dialog.show(() => <DialogSkills />)),
 +    }),
@@ -245,6 +230,36 @@ index f469517a9d..cfd2bd9bf1 100644
          </Show>
        </Tooltip>
      </Show>
+diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
+index c4c4a931c7..2bc47a0093 100644
+--- a/packages/app/src/composer/model.ts
++++ b/packages/app/src/composer/model.ts
+@@ -1,4 +1,5 @@
+ import { ImagePreview } from "@opencode/ui/image-preview"
++import { HIDDEN_SERVER_COMMANDS, PHONE_MENU } from "@/localcode/menu"
+ import { useDialog } from "@opencode/ui/context/dialog"
+ import type { ReferenceInfo } from "@opencode/client/promise"
+ import type { Links, MountedSession } from "@opencode/plugin/gui"
+@@ -260,7 +261,9 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+   ])
+ 
+   const slashCommands = createMemo(() => [
+-    ...(data.location.command.list({ directory: sdk().directory }) ?? []).map((item) => ({
++    ...(data.location.command.list({ directory: sdk().directory }) ?? [])
++      .filter((item) => !HIDDEN_SERVER_COMMANDS.has(item.name))
++      .map((item) => ({
+       id: `custom.${item.name}`,
+       trigger: item.name,
+       title: item.name,
+@@ -268,7 +271,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+       type: "custom" as const,
+     })),
+     ...command.options
+-      .filter((item) => !item.disabled && !item.id.startsWith("suggested.") && item.slash)
++      .filter((item) => !item.disabled && !item.id.startsWith("suggested.") && item.slash && PHONE_MENU.has(item.slash))
+       .map((item) => ({
+         id: item.id,
+         trigger: item.slash!,
 diff --git a/packages/app/src/home/projects/view.tsx b/packages/app/src/home/projects/view.tsx
 index 6c6c42f7ad..3ab3b5ec1d 100644
 --- a/packages/app/src/home/projects/view.tsx
@@ -419,12 +434,196 @@ index 0000000000..4184f105e4
 +  Object.defineProperty(read, "error", { get: () => error() })
 +  return [read, actions]
 +}
+diff --git a/packages/app/src/localcode/menu.ts b/packages/app/src/localcode/menu.ts
+new file mode 100644
+index 0000000000..8bcfac0e99
+--- /dev/null
++++ b/packages/app/src/localcode/menu.ts
+@@ -0,0 +1,21 @@
++/**
++ * The phone's / menu matches LocalCode's on the Mac (packages/tui/src/util/localcode-menu.ts): the same short list,
++ * minus what only makes sense at the Mac's keyboard (/exit, /remote, /help). Commands that only open a setting or
++ * repeat another command are left to Settings or that command, as on the Mac.
++ */
++export const PHONE_MENU: ReadonlySet<string> = new Set([
++  "bench",
++  "cd",
++  "compact",
++  "export",
++  "mcps",
++  "models",
++  "new",
++  "server",
++  "skills",
++  "thinking",
++  "vision",
++])
++
++/** Server commands hidden as on the Mac: /init is Settings > Project context there. */
++export const HIDDEN_SERVER_COMMANDS: ReadonlySet<string> = new Set(["init"])
+diff --git a/packages/app/src/localcode/project-context.tsx b/packages/app/src/localcode/project-context.tsx
+new file mode 100644
+index 0000000000..12fc357a24
+--- /dev/null
++++ b/packages/app/src/localcode/project-context.tsx
+@@ -0,0 +1,96 @@
++// /project-context on the phone, as on the Mac: edit LOCALCODE.md, the instructions the agent reads in this project.
++// Saving refuses when the file changed on the Mac since it was opened, so nothing written there is overwritten.
++import { Button } from "@opencode/ui/button"
++import { useDialog } from "@opencode/ui/context/dialog"
++import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
++import { createSignal, Show } from "solid-js"
++import { load } from "./load"
++
++type Api = {
++  readonly read: (directory: string) => Promise<string | undefined>
++  readonly write: (directory: string, content: string) => Promise<unknown>
++}
++
++export function DialogProjectContext(props: { directory: string; api: Api }) {
++  const dialog = useDialog()
++  const [text, setText] = createSignal<string>()
++  const [error, setError] = createSignal("")
++  const [busy, setBusy] = createSignal(false)
++  const [original] = load(() =>
++    props.api.read(props.directory).then((content) => {
++      setText(content ?? "")
++      return { content }
++    }),
++  )
++  const save = async () => {
++    const opened = original()
++    if (!opened) return
++    setBusy(true)
++    setError("")
++    try {
++      const current = await props.api.read(props.directory)
++      if (current !== opened.content)
++        throw new Error("LOCALCODE.md changed on the Mac since you opened it. Close and reopen /project-context to see it.")
++      await props.api.write(props.directory, text() ?? "")
++      dialog.close()
++    } catch (e) {
++      setError(e instanceof Error ? e.message : String(e))
++    } finally {
++      setBusy(false)
++    }
++  }
++  return (
++    <Dialog size="large" fit>
++      <DialogHeader>
++        <DialogTitleGroup title="Project context" description="LOCALCODE.md: instructions the agent reads in this project" />
++      </DialogHeader>
++      <DialogBody>
++        <div data-component="localcode-project-context" class="flex flex-col gap-3 px-4 pb-4 text-[14px] leading-5">
++          <Show when={!original.loading} fallback={<span class="text-v2-text-text-muted">Loading…</span>}>
++            <Show when={!original.error} fallback={<span class="text-v2-text-feedback-danger-base">{original.error}</span>}>
++              <textarea
++                data-slot="localcode-project-context-text"
++                class="min-h-[45dvh] w-full rounded-[6px] border border-v2-border-border-muted bg-v2-background-bg-base p-2 font-mono text-[16px] text-v2-text-text-base"
++                placeholder="How to build and test, conventions, things the agent should know"
++                value={text() ?? ""}
++                onInput={(event) => setText(event.currentTarget.value)}
++              />
++              <Show when={error()}>
++                <span class="text-v2-text-feedback-danger-base">{error()}</span>
++              </Show>
++              <div class="flex justify-end gap-2">
++                <Button variant="ghost" size="large" onClick={() => dialog.close()}>
++                  Cancel
++                </Button>
++                <Button variant="contrast" size="large" disabled={busy()} onClick={() => void save()}>
++                  Save
++                </Button>
++              </div>
++            </Show>
++          </Show>
++        </div>
++      </DialogBody>
++    </Dialog>
++  )
++}
++
++/** LOCALCODE.md through the server's file API: undefined when the project has none yet. */
++export function projectContextApi(api: {
++  file: { read: (input: { path: string; location: { directory: string } }) => Promise<unknown> }
++  experimental: {
++    file: { write: (input: { path: string; location: { directory: string }; payload: Uint8Array }) => Promise<unknown> }
++  }
++}): Api {
++  return {
++    read: (directory) =>
++      api.file.read({ path: "LOCALCODE.md", location: { directory } }).then(
++        (bytes) => new TextDecoder().decode(bytes as Uint8Array),
++        (error) => {
++          if (/404|not.?found|ENOENT/i.test(String((error as { status?: number })?.status ?? error))) return undefined
++          throw error
++        },
++      ),
++    write: (directory, content) =>
++      api.experimental.file.write({ path: "LOCALCODE.md", location: { directory }, payload: new TextEncoder().encode(content) }),
++  }
++}
+diff --git a/packages/app/src/localcode/settings-rows.tsx b/packages/app/src/localcode/settings-rows.tsx
+new file mode 100644
+index 0000000000..f1ad8a0646
+--- /dev/null
++++ b/packages/app/src/localcode/settings-rows.tsx
+@@ -0,0 +1,49 @@
++// The Mac's Permissions switches in the phone's Settings, as on the Mac (/settings: Permissions, Sandbox shell commands,
++// Allow network in sandbox). They read and write the same settings file, so both screens always agree. Without
++// LocalCode's model manager (not behind /remote) the page keeps its own row.
++import { Switch } from "@opencode/ui/switch"
++import { createResource, createSignal, Show, type JSX } from "solid-js"
++import { SettingsRow } from "@/settings/row"
++import { getSettings, localcodeAvailable, setSettings, type PhoneSettings } from "./sheet"
++
++export function LocalCodePermissions(props: { fallback: JSX.Element }) {
++  const [available] = createResource(localcodeAvailable)
++  const [settings, setLocal] = createSignal<PhoneSettings>()
++  const [error, setError] = createSignal("")
++  void localcodeAvailable().then((ok) => {
++    if (ok) void getSettings().then(setLocal, () => undefined)
++  })
++  const change = (next: Partial<PhoneSettings>) =>
++    void setSettings(next).then(setLocal, (e) => setError(e instanceof Error ? e.message : String(e)))
++  return (
++    <Show when={available()} fallback={props.fallback}>
++      <Show when={settings()}>
++        {(s) => (
++          <>
++            <SettingsRow
++              title="Accept permission requests automatically"
++              description="Off: LocalCode asks before edits and commands. Leaving the sandbox and files outside the project always ask."
++            >
++              <div data-action="localcode-autoaccept">
++                <Switch checked={s().permissions === "autoaccept"} onChange={(on) => change({ permissions: on ? "autoaccept" : "prompt" })} />
++              </div>
++            </SettingsRow>
++            <SettingsRow title="Sandbox shell commands" description="Commands run in the macOS sandbox: the project and caches only, no secrets.">
++              <div data-action="localcode-sandbox">
++                <Switch checked={s().sandbox} onChange={(on) => change({ sandbox: on })} />
++              </div>
++            </SettingsRow>
++            <SettingsRow title="Allow network in sandbox" description="Off: sandboxed commands reach only this Mac.">
++              <div data-action="localcode-sandbox-network">
++                <Switch checked={s().sandbox_network} onChange={(on) => change({ sandbox_network: on })} />
++              </div>
++            </SettingsRow>
++            <Show when={error()}>
++              <span class="px-1 text-[13px] text-v2-text-feedback-danger-base">{error()}</span>
++            </Show>
++          </>
++        )}
++      </Show>
++    </Show>
++  )
++}
 diff --git a/packages/app/src/localcode/sheet.tsx b/packages/app/src/localcode/sheet.tsx
 new file mode 100644
-index 0000000000..88f7f8cb2d
+index 0000000000..3db3429de9
 --- /dev/null
 +++ b/packages/app/src/localcode/sheet.tsx
-@@ -0,0 +1,998 @@
+@@ -0,0 +1,931 @@
 +// LocalCode on the phone: the model this Mac runs, other versions to switch to or download, image support and
 +// benchmarks. It talks to LocalCode's model manager through the /remote proxy's /localcode/ routes, which forward a
 +// fixed list of actions and add the Mac-side credential; nothing here can change the Mac's settings, MCP servers or
@@ -556,12 +755,12 @@ index 0000000000..88f7f8cb2d
 +  return "No model loaded"
 +}
 +
-+type View = { type: "models" } | { type: "versions"; group: Group } | { type: "bench" } | { type: "market" } | { type: "import" } | { type: "server" } | { type: "permissions" }
++type View = { type: "models" } | { type: "versions"; group: Group } | { type: "bench" } | { type: "market" } | { type: "import" } | { type: "server" }
 +
-+export function DialogLocalCode(props: { model?: ModelSelection; start?: "models" | "vision" | "bench" | "market" | "import" | "server" | "permissions" }) {
++export function DialogLocalCode(props: { model?: ModelSelection; start?: "models" | "vision" | "bench" | "market" | "import" | "server" }) {
 +  const dialog = useDialog()
 +  const [view, setView] = createSignal<View>(
-+    props.start === "bench" || props.start === "market" || props.start === "import" || props.start === "server" || props.start === "permissions"
++    props.start === "bench" || props.start === "market" || props.start === "import" || props.start === "server"
 +      ? { type: props.start } : { type: "models" },
 +  )
 +  const [error, setError] = createSignal("")
@@ -659,9 +858,8 @@ index 0000000000..88f7f8cb2d
 +          title={
 +            {
 +              bench: "Benchmark",
-+              market: "MCP marketplace",
++              market: "LocalCode marketplace",
 +              server: "Model server",
-+              permissions: "Permissions",
 +              import: "Import from other agents",
 +              models: "Models",
 +              versions: view().type === "versions" ? (view() as { group: Group }).group.display_name : "",
@@ -788,10 +986,6 @@ index 0000000000..88f7f8cb2d
 +
 +            <Match when={view().type === "import"}>
 +              <Import onConfirm={setConfirm} onError={setError} onBack={() => dialog.close()} />
-+            </Match>
-+
-+            <Match when={view().type === "permissions"}>
-+              <Permissions onError={setError} onBack={() => dialog.close()} />
 +            </Match>
 +
 +            <Match when={view().type === "server"}>
@@ -1022,7 +1216,7 @@ index 0000000000..88f7f8cb2d
 +  return e.tools ? `${size} · ${e.tools} tools` : size
 +}
 +
-+// LocalCode's MCP catalog, as on the Mac (/mcps, Browse the marketplace): each entry shows its download size and tool
++// LocalCode's MCP catalog, as on the Mac (/mcps, Browse the LocalCode marketplace): each entry shows its download size and tool
 +// count, and adding one asks first. Entries come from LocalCode's own catalog; the phone cannot add an arbitrary command.
 +function Market(props: { onConfirm: (ask: Ask | undefined) => void; onError: (text: string) => void; onBack: () => void }) {
 +  const [data, { refetch }] = load(() => get<{ entries: MarketEntry[] }>("/marketplace"))
@@ -1361,87 +1555,26 @@ index 0000000000..88f7f8cb2d
 +export const getSettings = () => get<PhoneSettings>("/settings")
 +export const setSettings = (change: Partial<PhoneSettings>) => post<PhoneSettings>("/settings", change)
 +
-+// /permissions, as on the Mac: whether the agent asks or accepts, and the macOS sandbox for its shell commands. Running a
-+// command outside the sandbox always asks, whatever is set here.
-+function Permissions(props: { onError: (text: string) => void; onBack: () => void }) {
-+  const [settings, { mutate }] = load(getSettings)
-+  const change = (next: Partial<PhoneSettings>) =>
-+    void setSettings(next).then(mutate, (e) => props.onError(e instanceof Error ? e.message : String(e)))
-+  const Toggle = (p: { title: string; detail: string; on: boolean; onChange: (on: boolean) => void; action: string }) => (
-+    <button
-+      type="button"
-+      role="switch"
-+      aria-checked={p.on}
-+      data-action={p.action}
-+      class="flex items-center gap-3 border-b border-v2-border-border-muted px-1 py-3 text-start last:border-b-0"
-+      onClick={() => p.onChange(!p.on)}
-+    >
-+      <span class="flex min-w-0 flex-1 flex-col">
-+        <span class="text-v2-text-text-base">{p.title}</span>
-+        <span class="text-[13px] text-v2-text-text-muted">{p.detail}</span>
-+      </span>
-+      <span
-+        class="relative h-6 w-10 shrink-0 rounded-full transition-colors"
-+        classList={{ "bg-[#5f87ff]": p.on, "bg-v2-background-bg-layer-03": !p.on }}
-+      >
-+        <span class="absolute top-0.5 size-5 rounded-full bg-white transition-all" classList={{ "left-[18px]": p.on, "left-0.5": !p.on }} />
-+      </span>
-+    </button>
-+  )
-+  return (
-+    <div data-slot="localcode-permissions" class="flex flex-col gap-1">
-+      <Show when={settings()} fallback={<span class="text-v2-text-text-muted">{settings.error ? String(settings.error) : "Loading…"}</span>}>
-+        {(s) => (
-+          <>
-+            <Toggle
-+              action="localcode-autoaccept"
-+              title="Accept permission requests automatically"
-+              detail="Off: LocalCode asks before edits and commands. Leaving the sandbox and touching files outside the project always ask."
-+              on={s().permissions === "autoaccept"}
-+              onChange={(on) => change({ permissions: on ? "autoaccept" : "prompt" })}
-+            />
-+            <Toggle
-+              action="localcode-sandbox"
-+              title="Sandbox shell commands"
-+              detail="Commands run in the macOS sandbox: the project and caches only, no secrets."
-+              on={s().sandbox}
-+              onChange={(on) => change({ sandbox: on })}
-+            />
-+            <Toggle
-+              action="localcode-sandbox-network"
-+              title="Allow network in the sandbox"
-+              detail="Off: sandboxed commands reach only this Mac."
-+              on={s().sandbox_network}
-+              onChange={(on) => change({ sandbox_network: on })}
-+            />
-+          </>
-+        )}
-+      </Show>
-+      <Button variant="ghost" size="large" onClick={props.onBack}>
-+        Done
-+      </Button>
-+    </div>
-+  )
-+}
 diff --git a/packages/app/src/localcode/skills.tsx b/packages/app/src/localcode/skills.tsx
 new file mode 100644
-index 0000000000..0f2a20d390
+index 0000000000..cdff642339
 --- /dev/null
 +++ b/packages/app/src/localcode/skills.tsx
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,105 @@
 +// /skills on the phone, as on the Mac: the skills this project can use, where each comes from and what it costs the
-+// model every turn; tapping one adds it to the message as a skill mention, exactly like picking it after typing @.
++// model every turn. Tapping one switches it on or off (the same settings file as the Mac), and the import row brings in
++// skills from Claude Code, Codex and Cursor. A skill is used by typing @ and its name in a message.
++import { Button } from "@opencode/ui/button"
 +import { useDialog } from "@opencode/ui/context/dialog"
-+import { load } from "./load"
 +import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
-+import { Skill } from "@opencode/schema/skill"
 +import { createSignal, For, Show } from "solid-js"
-+import { useComposerState } from "@/composer/persistence"
 +import { useData } from "@/runtime/server/current"
 +import { useWorkspaceLocation } from "@/workspaces/location"
++import { load } from "./load"
 +
 +export function skillSource(file: string) {
 +  const dir = file.replace(/\/SKILL\.md$/i, "")
++  if (dir.startsWith("skill://") || dir.includes("/localcode/agent_skills/")) return "built in"
 +  if (dir.includes("/.localcode-agent/skills/")) return "project"
 +  if (dir.includes("/localcode-agent/skills/")) return "user"
 +  if (dir.includes("/.agents/skills/")) return "shared (~/.agents)"
@@ -1455,79 +1588,66 @@ index 0000000000..0f2a20d390
 +  const dialog = useDialog()
 +  const data = useData()
 +  const workspace = useWorkspaceLocation()
-+  const prompt = useComposerState()
 +  const location = () => ({ directory: workspace().directory })
 +  const [skills] = load(async () => {
 +    await data.location.skill.sync(location()).catch(() => undefined)
 +    return [...(data.location.skill.list(location()) ?? [])].sort((a, b) => a.id.localeCompare(b.id))
 +  })
-+
-+  // Skills switched off on the Mac (/skills there) are neither offered to the model nor loadable; the phone shows and
-+  // changes the same list when it runs behind /remote.
 +  const [off, setOff] = createSignal<string[]>()
-+  void import("./sheet").then(({ getSettings }) => getSettings().then((s) => setOff(s.disabled_skills), () => undefined))
++  const [error, setError] = createSignal("")
++  void import("./sheet").then(({ getSettings, localcodeAvailable }) =>
++    localcodeAvailable().then((ok) => {
++      if (ok) void getSettings().then((s) => setOff(s.disabled_skills), () => undefined)
++    }),
++  )
 +  const toggle = (id: string) => {
-+    const list = off() ?? []
++    const list = off()
++    if (!list) return
 +    const next = list.includes(id) ? list.filter((item) => item !== id) : [...list, id]
-+    void import("./sheet").then(({ setSettings }) => setSettings({ disabled_skills: next }).then((s) => setOff(s.disabled_skills)))
-+  }
-+
-+  const add = (skill: { id: string; name: string }) => {
-+    const parts = [...prompt.current()]
-+    const end = parts.reduce((max, part) => ("end" in part && typeof part.end === "number" ? Math.max(max, part.end) : max), 0)
-+    const content = `@${skill.id}`
-+    const lead = end > 0 ? [{ type: "text" as const, content: " ", start: end, end: end + 1 }] : []
-+    const at = end + lead.length
-+    prompt.set(
-+      [
-+        ...parts,
-+        ...lead,
-+        { type: "skill" as const, id: Skill.ID.make(skill.id), name: Skill.Name.make(skill.name), content, start: at, end: at + content.length },
-+        { type: "text" as const, content: " ", start: at + content.length, end: at + content.length + 1 },
-+      ] as Parameters<typeof prompt.set>[0],
-+      at + content.length + 1,
++    void import("./sheet").then(({ setSettings }) =>
++      setSettings({ disabled_skills: next }).then(
++        (s) => setOff(s.disabled_skills),
++        (e) => setError(e instanceof Error ? e.message : String(e)),
++      ),
 +    )
-+    dialog.close()
 +  }
++  const openImport = () =>
++    void import("./sheet").then(({ DialogLocalCode }) => dialog.show(() => <DialogLocalCode start="import" />))
 +
 +  return (
 +    <Dialog size="large" fit>
 +      <DialogHeader>
-+        <DialogTitleGroup title="Skills" description="Tap one to add it to your message" />
++        <DialogTitleGroup title="Skills" description="Tap to switch on or off. Use one by typing @ and its name." />
 +      </DialogHeader>
 +      <DialogBody>
 +        <div data-component="localcode-skills" class="flex flex-col px-4 pb-4 text-[14px] leading-5">
++          <Show when={error()}>
++            <span class="pb-2 text-v2-text-feedback-danger-base">{error()}</span>
++          </Show>
 +          <Show when={!skills.loading} fallback={<span class="text-v2-text-text-muted">Loading…</span>}>
 +            <For each={skills() ?? []} fallback={<span class="text-v2-text-text-muted">No skills in this project.</span>}>
 +              {(skill) => (
 +                <button
 +                  type="button"
++                  role="switch"
++                  aria-checked={!off()?.includes(skill.id)}
 +                  data-action="localcode-skill"
-+                  class="flex flex-col gap-0.5 border-b border-v2-border-border-muted px-1 py-2 text-start last:border-b-0"
-+                  onClick={() => !off()?.includes(skill.id) && add(skill)}
++                  disabled={off() === undefined}
++                  class="flex flex-col gap-0.5 border-b border-v2-border-border-muted px-1 py-2 text-start"
++                  onClick={() => toggle(skill.id)}
 +                >
 +                  <span class="flex items-center gap-2">
 +                    <span class="min-w-0 flex-1 truncate text-v2-text-text-base" classList={{ "opacity-50": off()?.includes(skill.id) }}>
 +                      {skill.id}
 +                    </span>
++                    <span class="shrink-0 text-[13px] text-v2-text-text-muted">
++                      {skillSource(skill.path)} · ~{tokens(skill.description)} tok
++                    </span>
 +                    <Show when={off() !== undefined}>
-+                      <span
-+                        role="switch"
-+                        aria-checked={!off()!.includes(skill.id)}
-+                        aria-label={`${skill.id} on`}
-+                        data-action="localcode-skill-toggle"
-+                        class="shrink-0 rounded-[6px] border border-v2-border-border-muted px-2 py-0.5 text-[12px] text-v2-text-text-muted"
-+                        onClick={(event) => {
-+                          event.stopPropagation()
-+                          toggle(skill.id)
-+                        }}
-+                      >
++                      <span data-slot="localcode-skill-state" class="w-8 shrink-0 text-end text-[13px] text-v2-text-text-muted">
 +                        {off()!.includes(skill.id) ? "Off" : "On"}
 +                      </span>
 +                    </Show>
-+                    <span class="shrink-0 text-[13px] text-v2-text-text-muted">
-+                      {skillSource(skill.path)} · ~{tokens(skill.description)} tokens
-+                    </span>
 +                  </span>
 +                  <Show when={skill.description}>
 +                    <span class="line-clamp-2 text-[13px] text-v2-text-text-muted">{skill.description}</span>
@@ -1535,92 +1655,19 @@ index 0000000000..0f2a20d390
 +                </button>
 +              )}
 +            </For>
++            <Show when={off() !== undefined}>
++              <Button variant="ghost" class="mt-2 w-full !h-10 !justify-start" icon="download" onClick={openImport}>
++                Import skills from Claude Code, Codex or Cursor
++              </Button>
++            </Show>
 +          </Show>
-+        </div>
-+      </DialogBody>
-+    </Dialog>
-+  )
-+}
-diff --git a/packages/app/src/localcode/status.tsx b/packages/app/src/localcode/status.tsx
-new file mode 100644
-index 0000000000..67192d570c
---- /dev/null
-+++ b/packages/app/src/localcode/status.tsx
-@@ -0,0 +1,72 @@
-+import { load } from "./load"
-+// /status on the phone, as on the Mac: the loaded model and its context, and every MCP server with its state.
-+import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
-+import { createEffect, For, Show } from "solid-js"
-+import { useData } from "@/runtime/server/current"
-+import { useWorkspaceLocation } from "@/workspaces/location"
-+import "@/shell/search-list.css"
-+
-+type Status = { state: string; current?: string | null; ctx?: number; detail?: string }
-+
-+const stateText = (status: { status: string; error?: string }) =>
-+  status.status === "connected"
-+    ? "Connected"
-+    : status.status === "failed"
-+      ? status.error || "Failed"
-+      : status.status === "disabled"
-+        ? "Off"
-+        : status.status === "needs_auth"
-+          ? `Needs sign-in${status.error ? `: ${status.error}` : ""}`
-+          : status.status
-+
-+export function DialogStatus() {
-+  const data = useData()
-+  const workspace = useWorkspaceLocation()
-+  const location = () => ({ directory: workspace().directory })
-+  createEffect(() => void data.location.mcp.server.sync(location()).catch(() => undefined))
-+  const mcp = () => data.location.mcp.server.list(location()) ?? []
-+  const [model] = load(() =>
-+    fetch("/localcode/status", { credentials: "same-origin", cache: "no-store" }).then((res) =>
-+      res.ok ? (res.json() as Promise<Status>) : undefined,
-+    ),
-+  )
-+  return (
-+    <Dialog size="large" fit>
-+      <DialogHeader>
-+        <DialogTitleGroup title="Status" />
-+      </DialogHeader>
-+      <DialogBody>
-+        <div data-component="localcode-status-view" class="flex flex-col gap-3 px-4 pb-4 text-[14px] leading-5">
-+          <Show when={model()}>
-+            {(m) => (
-+              <div class="flex gap-3">
-+                <span class="w-16 shrink-0 text-v2-text-text-muted">Model</span>
-+                <span class="text-v2-text-text-base">
-+                  {m().current ?? "None loaded"}
-+                  {m().ctx ? ` · ${m().ctx!.toLocaleString()} token context` : ""}
-+                  {m().state !== "ready" ? ` · ${m().detail || m().state}` : ""}
-+                </span>
-+              </div>
-+            )}
-+          </Show>
-+          <div class="flex flex-col gap-1">
-+            <span class="text-v2-text-text-muted">
-+              {mcp().length ? `${mcp().length} MCP server${mcp().length === 1 ? "" : "s"}` : "No MCP servers"}
-+            </span>
-+            <For each={mcp()}>
-+              {(item) => (
-+                <div class="flex items-start gap-2">
-+                  <span class="mcp-status-dot mt-1.5" data-status={item.status.status} aria-hidden="true" />
-+                  <span class="text-v2-text-text-base">
-+                    <b class="font-semibold">{item.name}</b>{" "}
-+                    <span class="text-v2-text-text-muted">{stateText(item.status as { status: string; error?: string })}</span>
-+                  </span>
-+                </div>
-+              )}
-+            </For>
-+          </div>
 +        </div>
 +      </DialogBody>
 +    </Dialog>
 +  )
 +}
 diff --git a/packages/app/src/providers/connect/mcp-dialog.tsx b/packages/app/src/providers/connect/mcp-dialog.tsx
-index 608dc17963..8fabb78ed2 100644
+index 608dc17963..680bbdaffc 100644
 --- a/packages/app/src/providers/connect/mcp-dialog.tsx
 +++ b/packages/app/src/providers/connect/mcp-dialog.tsx
 @@ -1,4 +1,5 @@
@@ -1649,7 +1696,7 @@ index 608dc17963..8fabb78ed2 100644
 +          <Show when={localcode()}>
 +            <div data-slot="mcp-localcode-actions" class="flex flex-col gap-1 border-t border-v2-border-border-muted px-2 pt-2">
 +              <Button variant="ghost" class="w-full !h-10 !justify-start" icon="plus" onClick={() => openLocalCode("market")}>
-+                Browse the marketplace
++                Browse the LocalCode marketplace
 +              </Button>
 +              <Button variant="ghost" class="w-full !h-10 !justify-start" icon="download" onClick={() => openLocalCode("import")}>
 +                Import from other agents
@@ -2592,6 +2639,69 @@ index ab9241d7ca..349f0e7422 100644
            <bdi dir="ltr">{language.t("settings.about.website")}</bdi>
          </ExternalLink>
        </p>
+diff --git a/packages/app/src/settings/general/general.tsx b/packages/app/src/settings/general/general.tsx
+index d0631eeca2..afca87dd54 100644
+--- a/packages/app/src/settings/general/general.tsx
++++ b/packages/app/src/settings/general/general.tsx
+@@ -15,6 +15,7 @@ import {
+ } from "@/settings/model"
+ import { formatKeybind } from "@/shell/commands/command"
+ import { SettingsList } from "@/settings/list"
++import { LocalCodePermissions } from "@/localcode/settings-rows"
+ import { SettingsRow } from "@/settings/row"
+ import { createShellOptions } from "./behavior"
+ import { createOptimisticSetting, type ShellSettingsController } from "./controllers"
+@@ -255,7 +256,7 @@ export const SettingsGeneral: Component = () => {
+         <LanguageSetting />
+ 
+         <WorkspaceDestinationSetting />
+-        <AutoApprovePermissionsSetting />
++        <LocalCodePermissions fallback={<AutoApprovePermissionsSetting />} />
+ 
+         <SettingsRow
+           title={language.t("settings.general.row.showCustomAgents.title")}
+diff --git a/packages/app/src/settings/workspaces/project-options.tsx b/packages/app/src/settings/workspaces/project-options.tsx
+index 3f988f0798..f644be4d4e 100644
+--- a/packages/app/src/settings/workspaces/project-options.tsx
++++ b/packages/app/src/settings/workspaces/project-options.tsx
+@@ -5,6 +5,7 @@ import { Menu } from "@opencode/ui/menu"
+ import { useLanguage } from "@/runtime/i18n/language"
+ import { usePlatform } from "@/runtime/platform/platform"
+ import { useServer } from "@/runtime/server/current"
++import { useDialog } from "@opencode/ui/context/dialog"
+ import { ServerConnection } from "@/runtime/server/registry"
+ import type { LocalProject } from "@/shell/state/layout"
+ import { fileManagerApp } from "@/home/projects/file-manager"
+@@ -22,6 +23,7 @@ export const ProjectOptions: Component<{
+   class?: string
+   size?: "small" | "normal" | "large"
+ }> = (props) => {
++  const dialog = useDialog()
+   const language = useLanguage()
+   const platform = usePlatform()
+   const revealProject = useRevealProject()
+@@ -64,6 +66,21 @@ export const ProjectOptions: Component<{
+           <Show when={props.onRename} keyed>
+             {(rename) => <Menu.Item onSelect={rename}>{language.t("common.rename")}</Menu.Item>}
+           </Show>
++          {/* LocalCode: the project's instructions file, as Settings > Project context on the Mac. */}
++          <Menu.Item
++            onSelect={() =>
++              void import("@/localcode/project-context").then(({ DialogProjectContext, projectContextApi }) =>
++                dialog.show(() => (
++                  <DialogProjectContext
++                    directory={props.project.worktree}
++                    api={projectContextApi(context.sdk.api as Parameters<typeof projectContextApi>[0])}
++                  />
++                )),
++              )
++            }
++          >
++            Project context (LOCALCODE.md)
++          </Menu.Item>
+           <Show when={revealProject.available(props.server)}>
+             <Menu.Item onSelect={() => revealProject.reveal(props.server, props.project)}>
+               {language.t(fileManagerApp(platform.os ?? "unknown").actionLabel)}
 diff --git a/packages/app/src/shell/commands/desktop-menu.ts b/packages/app/src/shell/commands/desktop-menu.ts
 index b85a79aa2a..7aa6c0718c 100644
 --- a/packages/app/src/shell/commands/desktop-menu.ts
@@ -4394,14 +4504,14 @@ index 7bbccc0273..2bb05c6de1 100644
    "devDependencies": {
      "@tsconfig/bun": "catalog:",
 diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
-index c545d42596..d423932c56 100644
+index c545d42596..76e63c448d 100644
 --- a/packages/tui/src/app.tsx
 +++ b/packages/tui/src/app.tsx
 @@ -510,6 +510,7 @@ function App() {
    const startup = useTuiStartup()
    const config = useConfig()
    const devtools = createMemo(() => config.data.debug?.devtools ?? app.channel === "local")
-+  const remoteEnabled = () => config.data.experimental?.remote === true
++  const remoteEnabled = () => config.data.experimental?.enabled === true
    const route = useRoute()
    const dimensions = useTerminalDimensions()
    const renderer = useRenderer()
@@ -4431,32 +4541,109 @@ index c545d42596..d423932c56 100644
          title: "Remote control from your phone",
 -        slash: { name: "remote", aliases: ["phone"] },
 +        slash: { name: "remote" },
-+        // Experimental: off until switched on in /settings (Experimental).
++        // Experimental: off until Experimental features is switched on in /settings.
 +        enabled: remoteEnabled,
          run: () => {
            dialog.replace(() => <DialogRemote />)
          },
 diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
-index f32a40f97d..3985019131 100644
+index f32a40f97d..126c22e397 100644
 --- a/packages/tui/src/component/dialog-config.tsx
 +++ b/packages/tui/src/component/dialog-config.tsx
-@@ -389,6 +389,16 @@ export const settings: Setting[] = [
+@@ -5,6 +5,9 @@ import { useDialog, type DialogContext } from "../ui/dialog"
+ import { DialogSelect, DialogSelectChoice } from "../ui/dialog-select"
+ import { useToast } from "../ui/toast"
+ import { DialogThemeList } from "./dialog-theme-list"
++import { DialogProjectContext } from "./dialog-project-context"
++import { loadProjectContext } from "../util/project-context"
++import { useData } from "../context/data"
+ 
+ type Setting = {
+   title: string
+@@ -22,6 +25,8 @@ type Setting = {
+   keywords?: readonly string[]
+   /** Under the "new-designs" experiment, enter opens this picker instead of cycling. ←/→ still cycle. */
+   open?: (dialog: DialogContext) => void
++  /** A row that opens a screen rather than holding a value (e.g. Project context): enter or a click runs it. */
++  action?: (context: { dialog: DialogContext; directory: string; fail: (message: string) => void }) => void
+ }
+ 
+ export const settings: Setting[] = [
+@@ -389,6 +394,29 @@ export const settings: Setting[] = [
      values: ["manual", "select"],
      keywords: ["selection", "clipboard"],
    },
 +  {
-+    title: "Remote control from your phone",
++    title: "Project context",
++    category: "Session",
++    path: ["localcode", "project_context"],
++    description: "LOCALCODE.md: instructions the agent reads in this project",
++    default: "",
++    keywords: ["localcode.md", "agents.md", "claude.md", "instructions", "rules", "project", "context", "memory"],
++    action: ({ dialog, directory, fail }) =>
++      void loadProjectContext(directory).then(
++        (document) => dialog.replace(() => <DialogProjectContext document={document} />),
++        (error) => fail(`Could not open LOCALCODE.md: ${String(error)}`),
++      ),
++  },
++  {
++    title: "Experimental features",
 +    category: "Experimental",
-+    path: ["experimental", "remote"],
-+    description: "Adds /remote: pair an iPhone over Tailscale and use LocalCode from it. Experimental.",
++    path: ["experimental", "enabled"],
++    description: "Features still being tested, such as remote control from your phone (/remote). They may change.",
 +    default: false,
 +    values: [false, true],
 +    labels: ["off", "on"],
-+    keywords: ["remote", "phone", "iphone", "tailscale", "mobile", "experimental", "labs"],
++    keywords: ["experimental", "labs", "beta", "remote", "phone", "iphone", "preview"],
 +  },
    {
      title: "Developer tools",
      category: "Debug",
+@@ -411,6 +439,14 @@ export function DialogConfig(props: { current?: string }) {
+   const dialog = useDialog()
+   const toast = useToast()
+   const themes = useThemes()
++  // The project folder for action rows; outside a data provider (isolated tests) the launch folder is used.
++  const data = (() => {
++    try {
++      return useData()
++    } catch {
++      return undefined
++    }
++  })()
+   const current = Math.max(
+     0,
+     settings.findIndex((setting) => settingID(setting) === props.current),
+@@ -431,6 +467,7 @@ export function DialogConfig(props: { current?: string }) {
+       ? Object.keys(themes.all()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
+       : setting.values
+   const display = (setting: Setting) => {
++    if (setting.action) return "edit"
+     const current = value(setting)
+     if (setting.format) return setting.format(current)
+     const index = setting.values?.indexOf(current)
+@@ -455,6 +492,7 @@ export function DialogConfig(props: { current?: string }) {
+   async function change(direction: number, index = selected()) {
+     if (saving()) return
+     const setting = settings[index]
++    if (setting.action) return
+     const current = value(setting)
+     const choices = values(setting)
+     const next = choices
+@@ -488,6 +526,13 @@ export function DialogConfig(props: { current?: string }) {
+       filterThreshold={0.7}
+       onMove={(option) => setSelected(option.value)}
+       onSelect={(option) => {
++        const action = settings[option.value].action
++        if (action)
++          return action({
++            dialog,
++            directory: data?.location.info()?.project.directory || data?.location.default().directory || process.cwd(),
++            fail: (message) => toast.show({ variant: "error", message }),
++          })
+         const open = settings[option.value].open
+         if (newDesigns() && open) return open(dialog)
+         void change(1, option.value)
 diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
 index d61c8fbab7..e2b4e188b4 100644
 --- a/packages/tui/src/component/dialog-localcode-model.tsx
@@ -4481,6 +4668,43 @@ index d61c8fbab7..e2b4e188b4 100644
            </box>
          }
          options={options()}
+diff --git a/packages/tui/src/component/dialog-mcp.tsx b/packages/tui/src/component/dialog-mcp.tsx
+index affdf4bc8a..126772e50c 100644
+--- a/packages/tui/src/component/dialog-mcp.tsx
++++ b/packages/tui/src/component/dialog-mcp.tsx
+@@ -14,6 +14,7 @@ import { useLocation } from "../context/location"
+ import { setEnabled, userConfigFile } from "../util/mcp-config"
+ import { DialogImport } from "./localcode-import"
+ import { DialogMarketplace } from "./localcode-marketplace"
++import { armStepBack, stepBack } from "../util/step-back"
+ 
+ export const MCP_HINT = "Add your own: localcode mcp add <name> -- <command>"
+ 
+@@ -21,7 +22,7 @@ export const MCP_HINT = "Add your own: localcode mcp add <name> -- <command>"
+ export const IMPORT_ROW = "__import__"
+ export const IMPORT_TITLE = "+ Import from Claude Code, Codex or Cursor"
+ export const BROWSE_ROW = "__browse__"
+-export const BROWSE_TITLE = "+ Browse the marketplace"
++export const BROWSE_TITLE = "+ Browse the LocalCode marketplace"
+ 
+ function statusError(status: McpServer["status"]) {
+   if (status.status === "failed" || status.status === "needs_auth") return status.error
+@@ -112,11 +113,13 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+ 
+   const select = (name: string | undefined) => {
+     if (name === BROWSE_ROW) {
+-      dialog.replace(() => <DialogMarketplace />)
++      armStepBack()
++      dialog.replace(() => <DialogMarketplace />, stepBack(() => dialog.replace(() => <DialogMcp />), () => dialog.stack.length > 0))
+       return
+     }
+     if (name === IMPORT_ROW) {
+-      dialog.replace(() => <DialogImport />)
++      armStepBack()
++      dialog.replace(() => <DialogImport />, stepBack(() => dialog.replace(() => <DialogMcp />), () => dialog.stack.length > 0))
+       return
+     }
+     const server = servers().find((entry) => entry.name === name)
 diff --git a/packages/tui/src/component/dialog-remote.tsx b/packages/tui/src/component/dialog-remote.tsx
 index d0be2aab1c..9c88c0cfc2 100644
 --- a/packages/tui/src/component/dialog-remote.tsx
@@ -5086,6 +5310,85 @@ index d0be2aab1c..9c88c0cfc2 100644
          </Show>
        </Show>
      </DialogLayout>
+diff --git a/packages/tui/src/component/dialog-skill.tsx b/packages/tui/src/component/dialog-skill.tsx
+index 6b4bdd2d07..30539ead60 100644
+--- a/packages/tui/src/component/dialog-skill.tsx
++++ b/packages/tui/src/component/dialog-skill.tsx
+@@ -8,6 +8,10 @@ import { useData } from "../context/data"
+ import type { LocationRef } from "@opencode/client"
+ import { useConfig } from "../config"
+ import { useToast } from "../ui/toast"
++import { DialogImport } from "./localcode-import"
++import { armStepBack, stepBack } from "../util/step-back"
++
++const IMPORT_SKILLS_ROW = "__import_skills__"
+ 
+ export type DialogSkillProps = {
+   location?: LocationRef
+@@ -17,6 +21,7 @@ export type DialogSkillProps = {
+ /** Where a skill folder lives, from its path: project, user config, shared agents folder or other. */
+ export function skillSource(file: string) {
+   const dir = file.replace(/\/SKILL\.md$/i, "")
++  if (dir.startsWith("skill://") || dir.includes("/localcode/agent_skills/")) return "built in"
+   if (dir.includes("/.localcode-agent/skills/")) return "project"
+   if (dir.includes("/localcode-agent/skills/")) return "user"
+   if (dir.includes("/.agents/skills/")) return "shared (~/.agents)"
+@@ -76,26 +81,34 @@ export function DialogSkill(props: DialogSkillProps) {
+   const showError = createMemo(() => Boolean(loadError()))
+ 
+   const options = createMemo<DialogSelectOption<string>[]>(() => {
+-    if (showError()) return []
++    // Nothing until the skills arrive: a list holding only the import row would keep its highlight afterwards.
++    if (showError() || skills.loading) return []
+     const list = skills() ?? []
+-    const maxWidth = Math.max(0, ...list.map((s) => s.name.length))
++    // The id, lowercase like every other skill, is what @ completes.
++    const maxWidth = Math.max(0, ...list.map((s) => s.id.length))
+     const off = disabled()
+-    return list.map((skill) => ({
+-      title: `${off.includes(skill.id) ? "[ ]" : "[x]"} ${skill.name.padEnd(maxWidth)}`,
++    const rows: DialogSelectOption<string>[] = list.map((skill) => ({
++      title: `${off.includes(skill.id) ? "[ ]" : "[x]"} ${skill.id.padEnd(maxWidth)}`,
+       description: skill.description?.replace(/\s+/g, " ").trim(),
+       footer: `${skillSource(skill.path)} · ~${skillTokens(skill.description)} tok${
+         skill.autoinvoke === false ? " · manual only" : ""
+       }${off.includes(skill.id) ? " · off" : ""}`,
+       value: skill.id,
+-      onSelect: () => {
+-        if (off.includes(skill.id)) {
+-          toast.show({ variant: "warning", title: "Skills", message: `${skill.name} is off (press space to turn it on)`, duration: 3000 })
+-          return
+-        }
+-        props.onSelect(skill.id)
+-        dialog.clear()
+-      },
++      // Enter or a click switches it on or off, as in /mcps; a skill is used by typing @ and its name.
++      onSelect: () => void toggle(skill.id),
+     }))
++    return [
++      ...rows,
++      {
++        title: "+ Import skills from Claude Code, Codex or Cursor",
++        value: IMPORT_SKILLS_ROW,
++        description: "",
++        onSelect: () => {
++          armStepBack()
++          dialog.replace(() => <DialogImport />, stepBack(() => dialog.replace(() => <DialogSkill {...props} />), () => dialog.stack.length > 0))
++        },
++      },
++    ]
+   })
+ 
+   return (
+@@ -109,7 +122,7 @@ export function DialogSkill(props: DialogSkillProps) {
+         {
+           title: "on/off",
+           command: "dialog.skill.toggle",
+-          onTrigger: (option) => void toggle(option.value as string),
++          onTrigger: (option) => option.value !== IMPORT_SKILLS_ROW && void toggle(option.value as string),
+         },
+       ]}
+       renderFilter={!showError() && !skills.loading}
 diff --git a/packages/tui/src/component/localcode-bench.tsx b/packages/tui/src/component/localcode-bench.tsx
 index 741fc4b9eb..06e28b2559 100644
 --- a/packages/tui/src/component/localcode-bench.tsx
@@ -5194,6 +5497,235 @@ index 741fc4b9eb..06e28b2559 100644
      />
    ))
  }
+diff --git a/packages/tui/src/component/localcode-import.tsx b/packages/tui/src/component/localcode-import.tsx
+index b98ae7629a..8670f8adf8 100644
+--- a/packages/tui/src/component/localcode-import.tsx
++++ b/packages/tui/src/component/localcode-import.tsx
+@@ -5,6 +5,11 @@
+  */
+ import { createSignal, For, Show } from "solid-js"
+ import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
++import type { BoxRenderable, ScrollBoxRenderable } from "@opentui/core"
++import { useTerminalDimensions } from "@opentui/solid"
++import { useConfig } from "../config"
++import { getScrollAcceleration } from "../util/scroll"
++import { finishStepBack } from "../util/step-back"
+ import { useTheme } from "../context/theme"
+ import { Keymap } from "../context/keymap"
+ import { useToast } from "../ui/toast"
+@@ -35,9 +40,25 @@ export function DialogImport() {
+ 
+   const flat = () => groupImportItems(items() ?? []).flatMap((g) => g.items)
+   const chosen = () => flat().filter((i) => checked().has(i.id))
++  // The list scrolls inside the dialog (wheel included) and follows the highlighted row, so a long list never runs
++  // off the screen.
++  const dimensions = useTerminalDimensions()
++  const config = useConfig().data
++  // Dialogs sit a third of the way down the screen: the list gets about half the height, like other lists.
++  const listHeight = () => Math.max(6, Math.floor(dimensions().height / 2) - 4)
++  let scroll: ScrollBoxRenderable | undefined
++  const rowRefs: BoxRenderable[] = []
++  const reveal = () => {
++    const target = rowRefs[cursor()]
++    if (!scroll || !target) return
++    const y = target.y - scroll.y
++    if (y + target.height > scroll.height) scroll.scrollBy(y + target.height - scroll.height)
++    else if (y < 0) scroll.scrollBy(y)
++  }
+   const move = (d: number) => {
+     const n = flat().length
+     if (n) setCursor((c) => (c + d + n) % n)
++    queueMicrotask(reveal)
+   }
+   const toggle = () => {
+     const it = flat()[cursor()]
+@@ -53,6 +74,7 @@ export function DialogImport() {
+     setBusy(true)
+     try {
+       const res = await postJSON<Applied>("/import/apply", { items: chosen().map((i) => i.id) })
++      finishStepBack()
+       dialog.clear()
+       toast.show({
+         variant: "success",
+@@ -79,22 +101,25 @@ export function DialogImport() {
+     commands: [
+       { bind: "up", title: "Previous", group: "Dialog", run: () => move(-1) },
+       { bind: "down", title: "Next", group: "Dialog", run: () => move(1) },
+-      { bind: "space", title: "Toggle", group: "Dialog", run: () => !confirming() && toggle() },
++      { bind: "space", title: "Select", group: "Dialog", run: () => !confirming() && toggle() },
++      // Enter selects the highlighted row, like a click; the import itself is a separate, explicit step.
+       {
+         bind: "return",
+-        title: "Continue",
++        title: "Select",
+         group: "Dialog",
+-        run: () => {
+-          if (confirming()) return void apply()
+-          if (chosen().length) setConfirming(true)
+-          else toast.show({ variant: "info", message: "Press space to pick what to import first", duration: 3000 })
+-        },
++        run: () => (confirming() ? void apply() : toggle()),
+       },
++      { bind: "i", title: "Import", group: "Dialog", run: () => (confirming() ? void apply() : next()) },
+       // Esc cancels at every step (the dialog's own escape closes it); going back is left/backspace.
+       { bind: "left", title: "Back", group: "Dialog", run: () => setConfirming(false) },
+     ],
+   }))
+ 
++  const next = () => {
++    if (chosen().length) setConfirming(true)
++    else toast.show({ variant: "info", message: "Pick what to import first: click it, or press enter", duration: 3000 })
++  }
++
+   const row = (it: ImportItem) => {
+     const idx = flat().findIndex((x) => x.id === it.id)
+     const focused = () => idx === cursor()
+@@ -107,7 +132,14 @@ export function DialogImport() {
+       return `${it.size} · about ${it.tokens} tokens in every request${it.has_scripts ? " · has scripts" : ""}`
+     }
+     return (
+-      <box>
++      <box
++        ref={(r: BoxRenderable) => (rowRefs[idx] = r)}
++        onMouseUp={() => {
++          if (confirming()) return
++          setCursor(idx)
++          toggle()
++        }}
++      >
+         <text fg={focused() ? theme.text.base : theme.text.muted} wrapMode={focused() ? "word" : "none"}>
+           {focused() ? "> " : "  "}
+           {box()} {it.name}
+@@ -132,13 +164,17 @@ export function DialogImport() {
+       header={<DialogHeader title={confirming() ? "Import these?" : "Import from other agents"} closeLabel="esc: cancel" />}
+       footer={{
+         actions: {
+-          primary: [
+-            { title: confirming() ? "import" : "continue", key: "enter", onTrigger: () => {} },
+-          ],
+-          secondary: confirming() ? [] : [{ title: "toggle", key: "space", onTrigger: toggle }],
++          primary: confirming()
++            ? [{ title: "import", key: "enter", onTrigger: () => void apply() }]
++            : [{ title: `import ${chosen().length || ""}`.trim(), key: "i", onTrigger: next }],
++          secondary: confirming() ? [{ title: "back", key: "←", onTrigger: () => setConfirming(false) }] : [{ title: "select", key: "enter", onTrigger: toggle }],
+         },
+       }}
+-      legacyFooter={<box />}
++      legacyFooter={
++        <text fg={theme.text.muted}>
++          {confirming() ? "import enter · back ←" : `select enter or click · import${chosen().length ? ` ${chosen().length}` : ""} i`}
++        </text>
++      }
+     >
+       <Show when={!error()} fallback={<text fg={theme.text.muted}>Could not read the import list: {error()}</text>}>
+         <Show when={items()} fallback={<text fg={theme.text.muted}>Searching…</text>}>
+@@ -154,14 +190,23 @@ export function DialogImport() {
+             }
+           >
+             <Show when={flat().length} fallback={<text fg={theme.text.muted}>No user-level settings found in Claude Code, Codex or Cursor.</text>}>
+-              <For each={groupImportItems(items()!)}>
+-                {(g) => (
+-                  <box>
+-                    <text fg={theme.text.base}>{g.label}</text>
+-                    <For each={g.items}>{(it) => row(it)}</For>
+-                  </box>
+-                )}
+-              </For>
++              <scrollbox
++                ref={(r: ScrollBoxRenderable) => (scroll = r)}
++                // An explicit height: the smaller of what fits on screen and what the rows need (a heading per agent,
++                // two lines per item, one more for the highlighted item's environment line).
++                height={Math.min(listHeight(), groupImportItems(items()!).length + flat().length * 2 + 1)}
++                scrollAcceleration={getScrollAcceleration(config)}
++                scrollbarOptions={{ visible: false }}
++              >
++                <For each={groupImportItems(items()!)}>
++                  {(g) => (
++                    <box>
++                      <text fg={theme.text.base}>{g.label}</text>
++                      <For each={g.items}>{(it) => row(it)}</For>
++                    </box>
++                  )}
++                </For>
++              </scrollbox>
+               <For each={notes()}>{(n) => <text fg={theme.text.muted} wrapMode="word">Note: {n}</text>}</For>
+             </Show>
+           </Show>
+diff --git a/packages/tui/src/component/localcode-marketplace.tsx b/packages/tui/src/component/localcode-marketplace.tsx
+index 0616899864..ff7957b215 100644
+--- a/packages/tui/src/component/localcode-marketplace.tsx
++++ b/packages/tui/src/component/localcode-marketplace.tsx
+@@ -9,6 +9,7 @@ import { DialogConfirm } from "../ui/dialog-confirm"
+ import { DialogPrompt } from "../ui/dialog-prompt"
+ import { DialogAlert } from "../ui/dialog-alert"
+ import { useDialog } from "../ui/dialog"
++import { finishStepBack } from "../util/step-back"
+ import { useToast } from "../ui/toast"
+ import { getJSON, postJSON } from "../util/localcode"
+ 
+@@ -44,6 +45,7 @@ export function DialogMarketplace() {
+     try {
+       const res = await postJSON<{ ok?: boolean; error?: string }>("/marketplace/install", { id: e.id, values })
+       if (res.error) throw new Error(res.error)
++      finishStepBack()
+       dialog.clear()
+       toast.show({ variant: "success", title: e.name, message: "Added. Starts in your next session.", duration: 6000 })
+     } catch (err) {
+@@ -83,9 +85,10 @@ export function DialogMarketplace() {
+   }
+ 
+   return (
+-    <Show when={!data.error} fallback={<DialogAlert title="Marketplace" message={String(data.error)} />}>
++    <Show when={!data.error} fallback={<DialogAlert title="LocalCode marketplace" message={String(data.error)} />}>
+       <DialogSelect
+-        title="Marketplace"
++        title="LocalCode marketplace"
++        description="MCP servers LocalCode picked for local models, with their download size and tool count"
+         searchInTitle
+         titlePlaceholder="Search connectors"
+         options={(data()?.entries ?? []).map((e) => ({
+diff --git a/packages/tui/src/component/prompt/autocomplete.tsx b/packages/tui/src/component/prompt/autocomplete.tsx
+index 8c63547b69..cb26a100c8 100644
+--- a/packages/tui/src/component/prompt/autocomplete.tsx
++++ b/packages/tui/src/component/prompt/autocomplete.tsx
+@@ -495,7 +495,7 @@ export function Autocomplete(props: {
+       // and only the names on its allowlist (util/localcode-menu.ts).
+       const slash = menuSlash(command)
+       if (!slash?.name) return []
+-      return offeredNames(command).map((name) => ({
++      return offeredNames(command, config.experimental).map((name) => ({
+         display: `/${name}`,
+         description: command.description ?? command.title,
+         onSelect: slash.arguments ? () => insertSlash(name) : command.run,
+diff --git a/packages/tui/src/context/keymap.tsx b/packages/tui/src/context/keymap.tsx
+index 42da8dbf8a..9921f2b787 100644
+--- a/packages/tui/src/context/keymap.tsx
++++ b/packages/tui/src/context/keymap.tsx
+@@ -362,6 +362,15 @@ function useLeaderActive() {
+ 
+ function useCommands(): Accessor<readonly KeymapCommand[]> {
+   const value = useValue()
++  // Experimental commands follow their /settings switches; outside a config provider (tests) they stay hidden.
++  const config = (() => {
++    try {
++      return useConfig()
++    } catch {
++      return undefined
++    }
++  })()
++  const experimental = () => config?.data.experimental
+   return useKeymapSelector((keymap) =>
+     keymap
+       .getCommandEntries({
+@@ -393,7 +402,7 @@ function useCommands(): Accessor<readonly KeymapCommand[]> {
+       })
+       // Menu commands (slash or palette) only when on LocalCode's allowlist; plain
+       // key bindings are unaffected.
+-      .filter((command) => !(command.slash || command.palette) || offeredNames(command).length > 0),
++      .filter((command) => !(command.slash || command.palette) || offeredNames(command, experimental()).length > 0),
+   )
+ }
+ 
 diff --git a/packages/tui/src/remote.ts b/packages/tui/src/remote.ts
 index 893ac11470..818fbc6fb0 100644
 --- a/packages/tui/src/remote.ts
@@ -5242,6 +5774,27 @@ index 893ac11470..818fbc6fb0 100644
  }
  
  let host: RemoteHost | undefined
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+index 404711fd47..09a0549fb7 100644
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -931,6 +931,7 @@ export function Session(props: {
+   const baseCommands = createMemo(() => [
+     {
+       title: "Rename session",
++      description: "Type the new name after /rename, or leave it empty to name it from the chat",
+       id: "session.rename",
+       group: "Session",
+       slash: { name: "rename", arguments: true as const },
+@@ -1040,7 +1041,7 @@ export function Session(props: {
+           setDisplay(on ? "hide" : "show")
+           toast.show({
+             variant: "info",
+-            message: on ? "Thinking off" : "Thinking on — slower, shows reasoning",
++            message: on ? "Thinking off" : "Thinking on: slower, shows reasoning",
+             duration: 2500,
+           })
+           dialog.clear()
 diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
 index f19b7ea0a9..1bf1bc5a45 100644
 --- a/packages/tui/src/ui/dialog-select.tsx
@@ -5265,17 +5818,100 @@ index f19b7ea0a9..1bf1bc5a45 100644
                    <For each={options}>
                      {(option) => {
 diff --git a/packages/tui/src/util/localcode-menu.ts b/packages/tui/src/util/localcode-menu.ts
-index 51dcb6482d..dd930e1f19 100644
+index 51dcb6482d..53a1efa568 100644
 --- a/packages/tui/src/util/localcode-menu.ts
 +++ b/packages/tui/src/util/localcode-menu.ts
-@@ -21,6 +21,7 @@ export const LOCALCODE_MENU: ReadonlySet<string> = new Set([
+@@ -5,33 +5,26 @@
+  * below are offered; a new upstream command stays hidden until it is added here,
+  * and tests/e2e checks the menu against this list.
+  */
++// Minimal on purpose: a command that only opens a setting is left to /settings, and one that repeats another command
++// is left to that one. Not offered: /permissions, /themes, /project-context (all in /settings), /speak (ask LocalCode to read something aloud), /help (the footer and Settings say what each key does), /undo (ctrl+x u and the message menu still undo), /status (the footer shows the model and context, /mcps the servers), /show-sidebar (the sidebar shows itself
++// when the window is wide enough; ctrl+x b still toggles it), /import (the import row
++// in /mcps and /skills), /clear (/new); hidden for now: decisions mode (/decide, /mode) and /diff.
+ export const LOCALCODE_MENU: ReadonlySet<string> = new Set([
+   "bench",
+   "cd",
+-  "clear",
+   "compact",
+-  "decide",
+-  "diff",
+   "exit",
+   "export",
+-  "help",
+-  "import",
+   "mcps",
+   "models",
    "new",
-   "permissions",
-   "project-context",
+-  "permissions",
+-  "project-context",
 +  "remote",
    "rename",
    "resume",
-   "speak",
+-  "speak",
+   "server",
+   "settings",
+-  "show-sidebar",
+   "skills",
+-  "status",
+-  "themes",
+   "thinking",
+-  "undo",
+   "vision",
+ ])
+ 
+@@ -55,9 +48,18 @@ export function menuSlash(command: MenuCommand) {
+   }
+ }
+ 
++/**
++ * Experimental commands: out of the menu until the one "Experimental features" switch is on in /settings
++ * (`experimental.enabled` in cli.json). New experimental commands join this list rather than adding switches.
++ */
++export const EXPERIMENTAL_COMMANDS: ReadonlySet<string> = new Set(["remote"])
++
+ /** The names of this command LocalCode offers (empty: not in the menu). */
+-export function offeredNames(command: MenuCommand): string[] {
++export function offeredNames(command: MenuCommand, experimental?: Readonly<Record<string, boolean>>): string[] {
+   const slash = menuSlash(command)
+   if (!slash?.name) return []
+-  return [slash.name, ...(slash.aliases ?? [])].filter((name) => LOCALCODE_MENU.has(name))
++  return [slash.name, ...(slash.aliases ?? [])].filter(
++    (name) =>
++      LOCALCODE_MENU.has(name) && (!EXPERIMENTAL_COMMANDS.has(name) || experimental?.enabled === true),
++  )
+ }
+diff --git a/packages/tui/src/util/step-back.ts b/packages/tui/src/util/step-back.ts
+new file mode 100644
+index 0000000000..c1169d2ba7
+--- /dev/null
++++ b/packages/tui/src/util/step-back.ts
+@@ -0,0 +1,25 @@
++/**
++ * Esc on a sub-screen (the MCP marketplace, import) returns to the screen that opened it, while finishing the sub-screen
++ * (an install, an import) closes everything. Opening a sub-screen arms the step back; finishing disarms it.
++ */
++let armed = false
++
++export const armStepBack = () => void (armed = true)
++export const finishStepBack = () => void (armed = false)
++
++/**
++ * The onClose for dialog.replace: reopens `back` on the next tick when the sub-screen was left with Esc. A sub-screen
++ * replaced by its own next step (a confirm, a prompt) also runs this; then a dialog is still open and nothing reopens.
++ */
++export function stepBack(reopen: () => void, open: () => boolean) {
++  return () => {
++    if (!armed) return
++    // The dialog stack pops right after this callback: reopen in the same turn of the event loop (a microtask), so no
++    // keystroke typed after Esc can reach the prompt behind in between.
++    queueMicrotask(() => {
++      if (!armed || open()) return
++      armed = false
++      reopen()
++    })
++  }
++}
 diff --git a/packages/tui/test/component/image-guard.test.ts b/packages/tui/test/component/image-guard.test.ts
 index c1cd1a73f0..b4bfdbce37 100644
 --- a/packages/tui/test/component/image-guard.test.ts

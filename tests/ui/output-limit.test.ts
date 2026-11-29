@@ -31,3 +31,28 @@ test("actual length finish continues once; guessed limits and interruption do no
     expect(prompts).toHaveLength(1);
   } finally {rmSync(directory,{recursive:true,force:true})}
 });
+
+test("a turn that ran tools and ended without an answer is asked once to answer", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "empty-answer-"));
+  const prompts: any[] = [];
+  try {
+    const hooks = await (Plugin as any)({directory, client:{session:{prompt: async (p:any) => {prompts.push(p)}},tui:{showToast:async () => {}}}});
+    const part = (p: any) => hooks.event({event:{type:"message.part.updated",properties:{part:{sessionID:"s",...p}}}});
+    const idle = () => hooks.event({event:{type:"session.idle",properties:{sessionID:"s"}}});
+    // Answered after its tools: nothing to do.
+    await hooks["chat.message"]({sessionID:"s",agent:"build"}, {parts:[{type:"text",text:"Where is the port set?"}]});
+    await part({type:"tool"}); await part({type:"text",text:"src/ports.py"}); await idle();
+    expect(prompts).toHaveLength(0);
+    // Tools, then an empty ending: asked once; still empty afterwards: not asked again this turn.
+    await hooks["chat.message"]({sessionID:"s",agent:"build"}, {parts:[{type:"text",text:"Where is the port set?"}]});
+    await part({type:"tool"}); await part({type:"text",text:"   "}); await idle();
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].body.parts[0].text).toContain("ended without answering");
+    await part({type:"tool"}); await idle();
+    expect(prompts).toHaveLength(1);
+    // A plain chat turn without tools is never pushed.
+    await hooks["chat.message"]({sessionID:"s",agent:"build"}, {parts:[{type:"text",text:"hi"}]});
+    await idle();
+    expect(prompts).toHaveLength(1);
+  } finally {rmSync(directory,{recursive:true,force:true})}
+});

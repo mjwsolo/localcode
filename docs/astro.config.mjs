@@ -76,7 +76,6 @@ export default defineConfig({
             { label: 'MCP', slug: 'guides/mcp' },
             { label: 'Local API', slug: 'guides/local-api' },
             { label: 'VS Code and other editors', slug: 'guides/vs-code' },
-            { label: 'Chat & Decisions', slug: 'guides/decisions' },
             { label: 'Skills & Hooks', slug: 'guides/skills-and-hooks' },
           ],
         },

@@ -290,7 +290,7 @@ def test_import_hint_checks_existence_only_and_shows_once(sup, home, monkeypatch
     finally:
         os.chmod(home / ".claude.json", 0o600)
         os.chmod(home / ".codex" / "config.toml", 0o600)
-    assert msg == "Found settings from Claude Code (and Codex). Type /import to bring over your MCP servers and skills."
+    assert msg == "Found settings from Claude Code (and Codex). Bring over their MCP servers and skills with Import in /mcps or /skills."
     assert not [o for o in opened if "claude.json" in str(o) or "config.toml" in str(o)]
     assert sup.import_hint() is None                    # shown once
 

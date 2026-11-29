@@ -322,30 +322,36 @@ export function setupModes(context: ModesContext): () => void {
     if (settling(s.state)) void watchUntilSettled();
     serverDialogOpen = true;
     const seq = ++serverDialogSeq;
+    // Status rows are facts (each its own value, so only the focused one is highlighted); the other sections act.
+    const rate = (value: number | undefined) => (value == null ? "not measured yet" : `${Math.round(value)} tok/s`);
+    const facts: Array<[string, string]> = [
+      ["State", s.detail || s.state],
+      ["Generation", rate(s.performance?.decode_tps)],
+      ["Prompt processing", rate(s.performance?.prefill_tps)],
+      ["Prompt reuse", s.performance?.prompt_reuse_estimate_pct != null ? `${Math.round(s.performance.prompt_reuse_estimate_pct)}% (estimate)` : "unknown"],
+      ["Context", `${(s.budget ?? 0) ? s.budget!.toLocaleString() : "automatic"} of ${s.ctx ? s.ctx.toLocaleString() : "unknown"} tokens`],
+      ["Swap", s.machine?.swap_used_bytes != null ? `${(s.machine.swap_used_bytes / 1024 ** 3).toFixed(1)} GB in use` : "unknown"],
+      ["Power", s.machine?.on_battery == null ? "unknown" : s.machine.on_battery ? "battery" : "plugged in"],
+      ["Prompt cache", s.warmup === "warming" ? "warming up" : s.warmup === "warm" ? "warm" : s.warmup === "cold" ? "cold (first use)" : s.warmup ?? "unknown"],
+      ...(s.machine?.warnings ?? []).map((message): [string, string] => ["Warning", message]),
+    ];
     const value = await context.ui.dialog.select<string>({ title: "Model server · " + s.state, options: [
-      { title: "Status", value: "status", description: s.detail || s.state },
-      { title: "Generation", value: "status", description: s.performance?.decode_tps != null ? `${s.performance.decode_tps} tokens/s · recent requests` : "Not enough generation measured yet" },
-      { title: "Prompt processing", value: "status", description: s.performance?.prefill_tps != null ? `${s.performance.prefill_tps} tokens/s · recent requests` : "Not enough prompt processing measured yet" },
-      { title: "Prompt reuse (estimate)", value: "status", description: s.performance?.prompt_reuse_estimate_pct != null ? `${s.performance.prompt_reuse_estimate_pct}% · recent requests` : "Unknown" },
-      { title: "Context budget", value: "status", description: `${s.budget ?? "automatic"} / ${s.ctx ?? "unknown"} tokens` },
-      { title: "System swap", value: "status", description: s.machine?.swap_used_bytes != null ? `${(s.machine.swap_used_bytes / 1024 ** 3).toFixed(2)} GiB · system-wide` : "Unknown" },
-      { title: "Power", value: "status", description: s.machine?.on_battery == null ? "Unknown" : s.machine.on_battery ? "Battery" : "External power" },
-      ...(s.machine?.warnings ?? []).map((message) => ({ title: "Performance warning", value: "status", description: message })),
-      { title: "Prompt cache", value: "status", description: s.warmup === "warming" ? "Warming up in background · sending a message interrupts warm-up" : s.warmup === "warm" ? "Warm prefix available · changed context still needs processing" : s.warmup === "cold" ? "First use: no saved prefix yet" : s.warmup ?? "Unknown" },
-      { title: "Base URL", value: "url", description: s.base_url },
-      { title: "Model", value: "model", description: s.model ?? "No model loaded" },
-      { title: "Copy API key", value: "key", description: "Private · only for clients you trust" },
-      { title: "Copy curl example", value: "curl", description: "Includes your API key; lists available models" },
-      { title: "Change API port now", value: "port", description: `Current: ${s.port} · saved: ${s.preferred_port ?? "automatic"}` },
+      ...facts.map(([title, description], index) => ({ title, value: `fact:${index}`, description, category: "Status" })),
+      { title: "Base URL", value: "url", description: s.base_url, category: "Connection" },
+      { title: "Model", value: "model", description: s.model ?? "No model loaded", category: "Connection" },
+      { title: "Copy API key", value: "key", description: "Private: only for clients you trust", category: "Connection" },
+      { title: "Copy curl example", value: "curl", description: "Includes your API key", category: "Connection" },
+      { title: "Change API port", value: "port", description: `Now ${s.port} · saved: ${s.preferred_port ?? "automatic"}`, category: "Connection" },
       ...(!["loading", "downloading", "stopping"].includes(s.state) ? [{
         title: s.server_running ? "Stop model server" : "Start model server",
         value: s.server_running ? "stop" : "start",
-        description: s.server_running ? "Frees model memory · affects all windows and API clients · chat stays open" : "Reloads the previous model · loading and context processing take time",
+        description: s.server_running ? "Frees model memory for every window and app" : "Reloads the previous model",
+        category: "Server",
       }] : []),
-      { title: "Refresh", value: "refresh", description: "Loopback only · available to tools on this Mac" },
+      { title: "Refresh", value: "refresh", description: "", category: "Server" },
     ] }).finally(() => { if (seq === serverDialogSeq) serverDialogOpen = false; });
     if (value === undefined) return;
-    if (value === "refresh" || value === "status") return server();
+    if (value === "refresh" || value.startsWith("fact:")) return server();
     if (value === "start" || value === "stop") return changeServer(value);
     if (value === "port") return changePort(s.preferred_port);
     const key = process.env.LOCALCODE_SERVER_KEY;

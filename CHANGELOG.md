@@ -3,6 +3,19 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.44rc12 - 2026-11-29
+
+- A shorter menu. Commands that only opened a setting or repeated another command are gone, on the Mac and the phone alike: /permissions, /themes and /project-context are rows in /settings (Project context opens LOCALCODE.md; on the phone it is in each project's menu, and the permission switches are in Settings), /import is the import row in /mcps and /skills, /clear is /new, /status repeated the footer and /mcps, and /help, /undo (ctrl+x u and the message menu still undo), /speak (ask LocalCode to read something aloud) and /show-sidebar (the sidebar shows itself when the window is wide enough; ctrl+x b toggles it) are gone too. The phone's / menu now matches the Mac's.
+- One switch for experimental features: /settings, Experimental features, off by default; it turns on everything experimental at once (today remote control from your phone, /remote). In rc11 the switch was named after /remote; turn the new one on if you used it.
+- Hidden for now: decisions mode (/decide, /mode, `localcode decide`), the OpenJev decision model in /models (it still shows while loaded) and /diff.
+- /skills works like /mcps: enter, space or a click switches a skill on or off, and an import row brings in skills from Claude Code, Codex and Cursor. A skill is used by typing @ and its name. Built-in skills say "built in" and show their lowercase id.
+- Import from other agents: the list scrolls inside the dialog (mouse wheel included) and follows the highlighted row instead of running off the screen; enter or a click selects, i imports, and its keys are shown.
+- /mcps: Esc in the marketplace or import goes back to the MCP list, and the marketplace is named the LocalCode marketplace.
+- /server: grouped into Status, Connection and Server, one row highlighted at a time, shorter numbers.
+- The first-launch hint about other agents' settings points to Import in /mcps or /skills.
+- The release gate now runs real agent work on every model: three small tasks through the actual LocalCode client (find where a function is defined, read a value from a config file, create a file), where nothing in the prompt names a tool and each answer is only right if a tool really ran. The old check (one forced call to a single tool) passed for North-Mini-Code while it never called tools in real use. Gemma 4 12B, Qwen 3.6 and North pass.
+- Fixed: a turn could run its tools and then end with no answer at all (Gemma 4 12B bf16 found the right file, then stopped with an empty message, about one turn in two in the new gate check). LocalCode now asks the model once to answer from what its tools returned; plain chat turns are never pushed.
+
 ## 0.5.44rc11 - 2026-11-29
 
 - Fixed: in Apple's Terminal, LocalCode no longer leaves stray characters such as `Gi=31337` on screen after it exits, and the cursor no longer jumps to the top of the window (terminal library updated to OpenTUI 0.9.9).
