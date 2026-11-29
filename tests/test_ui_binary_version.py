@@ -28,3 +28,12 @@ def test_bundled_ui_footer_matches_package_version():
         f"src/localcode/bin/localcode-ui was built for another version, so its footer "
         f"would not show {base}. Rebuild it with scripts/build_ui_binary.sh."
     )
+
+
+def test_launcher_passes_installed_version_for_the_footer(tmp_path):
+    """The binary carries only the base version; the launcher hands the UI the
+    installed one, so a release candidate's footer says rc (0.5.44rc6)."""
+    from localcode import __version__
+    from localcode.ui.launch import runtime_env
+
+    assert runtime_env(tmp_path / "session.json", 0)["LOCALCODE_VERSION"] == __version__
