@@ -3,6 +3,14 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.44rc10 - 2026-11-29
+
+- /server on the phone: the model server's status, generation and prompt speeds, prompt reuse, context budget, swap, power and prompt cache; start or stop it (asking first, and again when it is busy), change its API port, and tap the address or model to copy it. The API key stays on the Mac: it only works on the Mac's own loopback address.
+- /permissions on the phone: ask or accept automatically, the shell sandbox and its network, saved to the same settings file the Mac uses, so both screens always agree. Leaving the sandbox and files outside the project still always ask.
+- /skills on the phone switches skills on and off, as on the Mac.
+- /status, /thinking and /cd on the phone, as on the Mac.
+- The phone's LocalCode screens show a failed load as a message instead of the app's error page.
+
 ## 0.5.44rc9 - 2026-11-29
 
 - Models, image support and benchmarks from the iPhone. /models (or the model button under the message box) lists your models with what is loaded, then each one's versions with Size and Free. Tap a downloaded version to switch, or one you have not downloaded to see its size and confirm; it downloads on the Mac with progress and time left, and can be stopped. "Let this model read images" adds vision after showing its size. /bench runs the benchmark with progress and a stop button, shows the results, and lists past runs, each opening in full.
