@@ -8,6 +8,7 @@ All notable changes to LocalCode will be documented here. The format follows
 - /remote sets everything up without leaving LocalCode: it finds Tailscale on the Mac, or shows the download size and installs it through Homebrew when you agree (one Mac password prompt), then shows the Tailscale sign-in as a QR code, a second code to get Tailscale on the iPhone, and notices when the iPhone joins. The steps are shown at the top of the dialog.
 - Fixed: the iPhone could be signed out right after pairing (Unable to preload CSS, then Not paired). The device list now reads the login Keychain by its path, a Keychain read that fails no longer counts as no devices, and the approval page no longer clears the browser's site data.
 - The phone shows the LocalCode mark in the top bar on every screen, with a one-tap light/dark switch beside it.
+- The phone is LocalCode throughout: the model menu shows the LocalCode mark for local models, /connect and "Connect an integration" (cloud sign-in) are gone, About links to the LocalCode docs, and notifications use LocalCode's own icon instead of loading one from the internet.
 - The phone no longer asks the Mac for goal status every few seconds (LocalCode has no goal feature), and the Discord, help and feedback links are gone.
 - A new pairing request opens the approval dialog only when no other dialog is open; otherwise it shows a notice.
 

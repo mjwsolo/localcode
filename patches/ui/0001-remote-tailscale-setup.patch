@@ -10,6 +10,43 @@ index 4ef427ee6d..2c9bce3d13 100644
        },
        "devDependencies": {
          "@tsconfig/bun": "catalog:",
+diff --git a/packages/app/src/composer/commands.tsx b/packages/app/src/composer/commands.tsx
+index 769cbc4f16..d1d67add41 100644
+--- a/packages/app/src/composer/commands.tsx
++++ b/packages/app/src/composer/commands.tsx
+@@ -31,17 +31,9 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+   const model = input.model ?? local.model
+   const modelCommand = withCategory(language.t("command.category.model"))
+   const agentCommand = withCategory(language.t("command.category.agent"))
+-  const providerCommand = withCategory(language.t("command.category.provider"))
+   const viewCommand = withCategory(language.t("command.category.view"))
+   const serverCommand = withCategory(language.t("command.category.server"))
+ 
+-  // Mirrors the TUI's `/connect`, which the Console's setup steps tell people to run.
+-  const connectProvider = async () => {
+-    const { DialogConnectProvider } = await import("@/providers/connect/dialog")
+-    // Like the TUI, the model chosen after connecting applies to this composer.
+-    void dialog.show(() => <DialogConnectProvider directory={workspace().directory} selection={model} />)
+-  }
+-
+   // Mirrors the TUI's `/reload`. The server rebuilds every loaded location and announces the changed agents,
+   // commands, models and skills, so the data layer refreshes them without restarting the app.
+   // The result still reports after this composer unmounts: toasts are app-wide.
+@@ -128,13 +120,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+       description: language.t("command.usage.view.description"),
+       onSelect: () => void viewUsage(),
+     }),
+-    providerCommand({
+-      id: "provider.connect",
+-      title: language.t("command.provider.connect"),
+-      description: language.t("command.provider.connect.description"),
+-      slash: "connect",
+-      onSelect: connectProvider,
+-    }),
++    // LocalCode: no /connect; models run on this Mac, there are no cloud providers to sign in to.
+     serverCommand({
+       id: "config.reload",
+       title: language.t("command.config.reload"),
 diff --git a/packages/app/src/home/projects/view.tsx b/packages/app/src/home/projects/view.tsx
 index 6c6c42f7ad..3ab3b5ec1d 100644
 --- a/packages/app/src/home/projects/view.tsx
@@ -30,6 +67,925 @@ index 6c6c42f7ad..3ab3b5ec1d 100644
      </div>
    )
  }
+diff --git a/packages/app/src/providers/models/manage.tsx b/packages/app/src/providers/models/manage.tsx
+index 90d3c4833d..2775c1075e 100644
+--- a/packages/app/src/providers/models/manage.tsx
++++ b/packages/app/src/providers/models/manage.tsx
+@@ -1,4 +1,3 @@
+-import { Button } from "@opencode/ui/button"
+ import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
+ import { Icon } from "@opencode/ui/icon"
+ import { Switch } from "@opencode/ui/switch"
+@@ -9,9 +8,6 @@ import { createStore } from "solid-js/store"
+ import { useLocal } from "@/providers/models/selection"
+ import { popularProviders } from "@/providers/catalog/providers"
+ import { useLanguage } from "@/runtime/i18n/language"
+-import { useDialog } from "@opencode/ui/context/dialog"
+-import { DialogConnectProvider } from "@/providers/connect/dialog"
+-import { decode64 } from "@/runtime/persistence/base64"
+ import { consoleModelGroup, ProviderModelSections } from "@/providers/models/provider-group"
+ import "@/settings/settings.css"
+ import "@/shell/search-list.css"
+@@ -22,13 +18,7 @@ type ModelItem = ReturnType<ReturnType<typeof useLocal>["model"]["list"]>[number
+ export const DialogManageModels: Component = () => {
+   const local = useLocal()
+   const language = useLanguage()
+-  const dialog = useDialog()
+   const [store, setStore] = createStore<{ collapsed: Record<string, boolean> }>({ collapsed: {} })
+-  const directory = () => decode64(local.slug())
+-
+-  const handleConnectProvider = () => {
+-    void dialog.show(() => <DialogConnectProvider directory={directory()} />)
+-  }
+ 
+   const providerList = (providerID: string) => local.model.list().filter((x) => x.provider.id === providerID)
+ 
+@@ -105,9 +95,6 @@ export const DialogManageModels: Component = () => {
+           title={language.t("dialog.model.manage")}
+           description={language.t("dialog.model.manage.description")}
+         />
+-        <Button variant="neutral" size="small" icon="plus" onClick={handleConnectProvider}>
+-          {language.t("command.provider.connect")}
+-        </Button>
+       </DialogHeader>
+       <DialogBody class="flex min-h-0 flex-1 flex-col">
+         <div class="manage-models-search search-dialog-search">
+diff --git a/packages/app/src/providers/models/provider-group.tsx b/packages/app/src/providers/models/provider-group.tsx
+index 3429e0bf7d..a2ed38b0d7 100644
+--- a/packages/app/src/providers/models/provider-group.tsx
++++ b/packages/app/src/providers/models/provider-group.tsx
+@@ -4,6 +4,7 @@ import { IconButton } from "@opencode/ui/icon-button"
+ import { iconNames, type IconName } from "@opencode/ui/icons/provider"
+ import { Menu } from "@opencode/ui/menu"
+ import { ProviderIcon } from "@opencode/ui/provider-icon"
++import { Mark } from "@opencode/ui/logo"
+ import type { JSX } from "solid-js"
+ import { createMemo, For, Match, Show, Switch } from "solid-js"
+ import { consoleProviderGroup, consoleProviderName } from "@/providers/catalog/console"
+@@ -34,6 +35,9 @@ export function ProviderModelIcon(props: { provider: ModelProvider; class?: stri
+ 
+   return (
+     <Switch>
++      <Match when={props.provider.id === "localcode"}>
++        <Mark class={`size-4 ${props.class ?? ""}`} />
++      </Match>
+       <Match when={props.provider.id === "opencode"}>
+         <OpenCodeLogo class={`size-4 ${props.class ?? ""}`} />
+       </Match>
+diff --git a/packages/app/src/providers/models/select-dialog.tsx b/packages/app/src/providers/models/select-dialog.tsx
+index a07ba432a4..bb7d924cc4 100644
+--- a/packages/app/src/providers/models/select-dialog.tsx
++++ b/packages/app/src/providers/models/select-dialog.tsx
+@@ -438,16 +438,6 @@ function ModelDrawer(props: {
+                 >
+                   {language.t("dialog.model.manage")}
+                 </Button>
+-                <Show when={props.onConnect}>
+-                  <Button
+-                    variant="ghost"
+-                    class="w-full !h-10 !justify-start"
+-                    icon="plus"
+-                    onClick={() => dispatch({ type: "action.selected", action: "connect" })}
+-                  >
+-                    {language.t("command.provider.connect")}
+-                  </Button>
+-                </Show>
+                 <Show when={props.chatgptPlan}>
+                   <div class="flex min-h-10 items-center gap-2 border-t border-v2-border-border-muted px-3 py-2 text-[13px] leading-5 text-v2-text-text-base">
+                     <ProviderModelIcon provider={{ id: "openai", name: "OpenAI" }} class="shrink-0" />
+@@ -696,13 +686,6 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
+     void dialog.show(() => <DialogManageModels />)
+   }
+ 
+-  const location = useWorkspaceLocation()
+-
+-  const connect = async () => {
+-    const { DialogConnectProvider } = await import("@/providers/connect/dialog")
+-    // The model chosen after connecting applies to this composer.
+-    void dialog.show(() => <DialogConnectProvider directory={location().directory} selection={props.model} />)
+-  }
+ 
+   const flyoutRect = () => (flyoutRef?.isConnected ? flyoutRef.getBoundingClientRect() : undefined)
+ 
+@@ -1009,19 +992,6 @@ export function DialogSelectModel(props: { provider?: string; model?: ModelState
+             placeholder={language.t("dialog.model.search.placeholder")}
+             trailing={
+               <>
+-                <Tooltip
+-                  placement="top"
+-                  gutter={4}
+-                  value={language.t("command.provider.connect")}
+-                  ignoreSafeArea={false}
+-                >
+-                  <IconButton
+-                    variant="ghost-muted"
+-                    icon={<Icon name="plus" size="small" />}
+-                    aria-label={language.t("command.provider.connect")}
+-                    onClick={connect}
+-                  />
+-                </Tooltip>
+                 <Tooltip placement="top" gutter={4} value={language.t("dialog.model.manage")} ignoreSafeArea={false}>
+                   <IconButton
+                     variant="ghost-muted"
+diff --git a/packages/app/src/runtime/i18n/am.ts b/packages/app/src/runtime/i18n/am.ts
+index 3ca0b96c8b..c3b887755b 100644
+--- a/packages/app/src/runtime/i18n/am.ts
++++ b/packages/app/src/runtime/i18n/am.ts
+@@ -659,7 +659,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} ሌሎች",
+   "settings.about.firstPublished": "መጀመሪያ የታተመው በሚዙሪ፣ አሜሪካ",
+   "settings.about.firstIllustrated": "መጀመሪያ ምስል የተሰራለት በለንደን፣ እንግሊዝ",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode፣ ክፍት ምንጭ የኮድ ወኪል",
+   "settings.about.trademark": "OpenCode የAnomaly Innovations, Inc. የተመዘገበ የንግድ ምልክት ነው።",
+   "settings.about.typeset": "በInter እና IBM Plex Mono ተሰድሯል",
+diff --git a/packages/app/src/runtime/i18n/az.ts b/packages/app/src/runtime/i18n/az.ts
+index 9e2fb113ad..766a1e3f09 100644
+--- a/packages/app/src/runtime/i18n/az.ts
++++ b/packages/app/src/runtime/i18n/az.ts
+@@ -678,7 +678,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} digər",
+   "settings.about.firstPublished": "İlk dəfə Missuri, ABŞ-da nəşr olunub",
+   "settings.about.firstIllustrated": "İlk dəfə London, İngiltərədə illüstrasiya olunub",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, açıq mənbəli kodlaşdırma agenti",
+   "settings.about.trademark": "OpenCode, Anomaly Innovations, Inc. şirkətinin qeydiyyatdan keçmiş ticarət nişanıdır.",
+   "settings.about.typeset": "Inter və IBM Plex Mono şriftləri ilə tərtib olunub",
+diff --git a/packages/app/src/runtime/i18n/bg.ts b/packages/app/src/runtime/i18n/bg.ts
+index 90b8e9f9f5..f2548e020f 100644
+--- a/packages/app/src/runtime/i18n/bg.ts
++++ b/packages/app/src/runtime/i18n/bg.ts
+@@ -677,7 +677,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} други",
+   "settings.about.firstPublished": "Първо публикувано в Мисури, САЩ",
+   "settings.about.firstIllustrated": "Първо илюстрирано в Лондон, Англия",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, агентът за кодиране с отворен код",
+   "settings.about.trademark": "OpenCode е регистрирана търговска марка на Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Набор в Inter и IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/bn.ts b/packages/app/src/runtime/i18n/bn.ts
+index 5d64e0d4b6..a6a4268074 100644
+--- a/packages/app/src/runtime/i18n/bn.ts
++++ b/packages/app/src/runtime/i18n/bn.ts
+@@ -676,7 +676,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "অন্য {{count}} জন",
+   "settings.about.firstPublished": "প্রথম প্রকাশিত মিসৌরি, যুক্তরাষ্ট্রে",
+   "settings.about.firstIllustrated": "প্রথম অলংকৃত লন্ডন, ইংল্যান্ডে",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, ওপেন সোর্স কোডিং এজেন্ট",
+   "settings.about.trademark": "OpenCode, Anomaly Innovations, Inc.-এর নিবন্ধিত ট্রেডমার্ক।",
+   "settings.about.typeset": "Inter এবং IBM Plex Mono-তে টাইপসেট",
+diff --git a/packages/app/src/runtime/i18n/br.ts b/packages/app/src/runtime/i18n/br.ts
+index 4d463e8e46..0016256c05 100644
+--- a/packages/app/src/runtime/i18n/br.ts
++++ b/packages/app/src/runtime/i18n/br.ts
+@@ -153,7 +153,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} outros",
+   "settings.about.firstPublished": "Publicado pela primeira vez no Missouri, EUA",
+   "settings.about.firstIllustrated": "Ilustrado pela primeira vez em Londres, Inglaterra",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, o agente de programação de código aberto",
+   "settings.about.trademark": "OpenCode é uma marca registrada da Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Composto em Inter e IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/bs.ts b/packages/app/src/runtime/i18n/bs.ts
+index b701b0101d..772cf2d01b 100644
+--- a/packages/app/src/runtime/i18n/bs.ts
++++ b/packages/app/src/runtime/i18n/bs.ts
+@@ -740,7 +740,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} drugih",
+   "settings.about.firstPublished": "Prvi put objavljeno u Missouriju, SAD",
+   "settings.about.firstIllustrated": "Prvi put ilustrovan u Londonu, Engleska",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, agent za kodiranje otvorenog koda",
+   "settings.about.trademark": "OpenCode je registrovani zaštitni znak Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Postavljen u Inter i IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/ca.ts b/packages/app/src/runtime/i18n/ca.ts
+index f6478ff92d..d2054ac7be 100644
+--- a/packages/app/src/runtime/i18n/ca.ts
++++ b/packages/app/src/runtime/i18n/ca.ts
+@@ -680,7 +680,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} altres",
+   "settings.about.firstPublished": "Publicat per primera vegada a Missouri, EUA",
+   "settings.about.firstIllustrated": "Il·lustrat per primera vegada a Londres, Anglaterra",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, l'agent de codificació de codi obert",
+   "settings.about.trademark": "OpenCode és una marca registrada de Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Tipografia en Inter i IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/cs.ts b/packages/app/src/runtime/i18n/cs.ts
+index 82651421c2..53c182b205 100644
+--- a/packages/app/src/runtime/i18n/cs.ts
++++ b/packages/app/src/runtime/i18n/cs.ts
+@@ -682,7 +682,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} dalších",
+   "settings.about.firstPublished": "Poprvé publikováno v Missouri, USA",
+   "settings.about.firstIllustrated": "Poprvé ilustrováno v Londýně, Anglie",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, open source kódovací agent",
+   "settings.about.trademark": "OpenCode je registrovaná ochranná známka společnosti Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Typová sada v Inter a IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/da.ts b/packages/app/src/runtime/i18n/da.ts
+index 7e009209bc..24163e2426 100644
+--- a/packages/app/src/runtime/i18n/da.ts
++++ b/packages/app/src/runtime/i18n/da.ts
+@@ -142,7 +142,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} andre",
+   "settings.about.firstPublished": "Først udgivet i Missouri, USA",
+   "settings.about.firstIllustrated": "Først illustreret i London, England",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, open source-kodningsagenten",
+   "settings.about.trademark": "OpenCode er et registreret varemærke tilhørende Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Sat med Inter og IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/de.ts b/packages/app/src/runtime/i18n/de.ts
+index e685c415cf..bed9fa4d16 100644
+--- a/packages/app/src/runtime/i18n/de.ts
++++ b/packages/app/src/runtime/i18n/de.ts
+@@ -155,7 +155,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} weitere",
+   "settings.about.firstPublished": "Erstmals veröffentlicht in Missouri, USA",
+   "settings.about.firstIllustrated": "Erstmals illustriert in London, England",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, der Open-Source-Coding-Agent",
+   "settings.about.trademark": "OpenCode ist eine eingetragene Marke von Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Gesetzt in Inter und IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/dv.ts b/packages/app/src/runtime/i18n/dv.ts
+index 45a43e05d3..62e1ee3385 100644
+--- a/packages/app/src/runtime/i18n/dv.ts
++++ b/packages/app/src/runtime/i18n/dv.ts
+@@ -688,7 +688,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "އެހެން \u2068{{count}}\u2069",
+   "settings.about.firstPublished": "ފުރަތަމަ ޗާޕުކުރީ އެމެރިކާގެ މިޒޫރީގައެވެ",
+   "settings.about.firstIllustrated": "ފުރަތަމަ ކުރެހީ އިނގިރޭސިވިލާތުގެ ލަންޑަންގައެވެ",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode، އޯޕަން ސޯސް ކޯޑިންގ އޭޖެންޓް",
+   "settings.about.trademark": "OpenCode އަކީ Anomaly Innovations, Inc. ގެ ރަޖިސްޓަރޑް ޓްރޭޑްމާކެވެ.",
+   "settings.about.typeset": "Inter އަދި IBM Plex Mono އިން ޓައިޕްސެޓްކޮށްފައި",
+diff --git a/packages/app/src/runtime/i18n/dz.ts b/packages/app/src/runtime/i18n/dz.ts
+index 5416945552..4aea66dbb2 100644
+--- a/packages/app/src/runtime/i18n/dz.ts
++++ b/packages/app/src/runtime/i18n/dz.ts
+@@ -683,7 +683,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} གཞན།",
+   "settings.about.firstPublished": "འགོ་དང་པ་ ཡུ་ཨེས་ཨེ་གི་ མི་སོ་རི་ལུ་ དཔར་བསྐྲུན་འབད་ཡོདཔ།",
+   "settings.about.firstIllustrated": "འགོ་དང་པ་ ཨིང་ལེནཌ་གི་ ལོན་ཌོན་ལུ་ པར་རིས་བཀོད་ཡོདཔ།",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, ཁ་ཕྱེ་ཡོད་པའི་ཐོན་ཁུངས་གསང་ཡིག་ལས་ཚབ་པ།",
+   "settings.about.trademark": "OpenCode འདི་ Anomaly Innovations, Inc གི་ཐོ་བཀོད་ཚོང་རྟགས་ཅིག་ཨིན།",
+   "settings.about.typeset": "ཨིན་ཊར་དང་ཨའི་བི་ཨེམ་པེལེགསི་མོ་ནོ་ནང་ཡིག་དཔར་གཞི་སྒྲིག།",
+diff --git a/packages/app/src/runtime/i18n/el.ts b/packages/app/src/runtime/i18n/el.ts
+index 1a92241df7..64be03c915 100644
+--- a/packages/app/src/runtime/i18n/el.ts
++++ b/packages/app/src/runtime/i18n/el.ts
+@@ -681,7 +681,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} άλλοι",
+   "settings.about.firstPublished": "Πρωτοδημοσιεύτηκε στο Μιζούρι των Η.Π.Α",
+   "settings.about.firstIllustrated": "Εικονογραφήθηκε για πρώτη φορά στο Λονδίνο της Αγγλίας",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, ο παράγοντας κωδικοποίησης ανοιχτού κώδικα",
+   "settings.about.trademark": "Το OpenCode είναι σήμα κατατεθέν της Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Δακτυλογράφηση σε Inter και IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/en.ts b/packages/app/src/runtime/i18n/en.ts
+index 01064fe225..594ca73cfa 100644
+--- a/packages/app/src/runtime/i18n/en.ts
++++ b/packages/app/src/runtime/i18n/en.ts
+@@ -952,12 +952,12 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} others",
+   "settings.about.firstPublished": "First published in Missouri, USA",
+   "settings.about.firstIllustrated": "First illustrated in London, England",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "LocalCode, the local coding agent, built on OpenCode",
+   "settings.about.trademark": "OpenCode is a registered trademark of Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Typeset in Inter and IBM Plex Mono",
+   "settings.about.notices.title": "Third-party notices",
+-  "settings.about.notices.description": "OpenCode includes the following open source software.",
++  "settings.about.notices.description": "LocalCode includes the following open source software.",
+   "settings.about.notices.license": "License text",
+   "settings.about.notices.fonts.title": "Fonts in the Office previews",
+   "settings.about.notices.fonts.description":
+diff --git a/packages/app/src/runtime/i18n/es.ts b/packages/app/src/runtime/i18n/es.ts
+index 4dc5a0b6df..960b063f2d 100644
+--- a/packages/app/src/runtime/i18n/es.ts
++++ b/packages/app/src/runtime/i18n/es.ts
+@@ -155,7 +155,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} más",
+   "settings.about.firstPublished": "Publicado por primera vez en Misuri, EE. UU.",
+   "settings.about.firstIllustrated": "Ilustrado por primera vez en Londres, Inglaterra",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, el agente de programación de código abierto",
+   "settings.about.trademark": "OpenCode es una marca registrada de Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Compuesto con Inter e IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/et.ts b/packages/app/src/runtime/i18n/et.ts
+index 2f9a707261..8981091f4e 100644
+--- a/packages/app/src/runtime/i18n/et.ts
++++ b/packages/app/src/runtime/i18n/et.ts
+@@ -667,7 +667,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} teised",
+   "settings.about.firstPublished": "Esmakordselt avaldati USA-s Missouris",
+   "settings.about.firstIllustrated": "Esmakordselt illustreeritud Londonis, Inglismaal",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, avatud lähtekoodiga kodeerimisagent",
+   "settings.about.trademark": "OpenCode on ettevõtte Anomaly Innovations, Inc. registreeritud kaubamärk.",
+   "settings.about.typeset": "Sisestatud Inter ja IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/fi.ts b/packages/app/src/runtime/i18n/fi.ts
+index 0011773713..334471cf16 100644
+--- a/packages/app/src/runtime/i18n/fi.ts
++++ b/packages/app/src/runtime/i18n/fi.ts
+@@ -140,7 +140,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} muuta",
+   "settings.about.firstPublished": "Julkaistu ensimmäisen kerran Missourissa, Yhdysvalloissa",
+   "settings.about.firstIllustrated": "Kuvitettu ensimmäisen kerran Lontoossa, Englannissa",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, avoimen lähdekoodin koodausagentti",
+   "settings.about.trademark": "OpenCode on Anomaly Innovations, Inc:n rekisteröity tavaramerkki.",
+   "settings.about.typeset": "Kirjasinlajit Inter ja IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/fr.ts b/packages/app/src/runtime/i18n/fr.ts
+index f28f348eff..be0eb1db44 100644
+--- a/packages/app/src/runtime/i18n/fr.ts
++++ b/packages/app/src/runtime/i18n/fr.ts
+@@ -156,7 +156,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} autres",
+   "settings.about.firstPublished": "Publié pour la première fois dans le Missouri, aux États-Unis",
+   "settings.about.firstIllustrated": "Illustré pour la première fois à Londres, en Angleterre",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, l’agent de programmation open source",
+   "settings.about.trademark": "OpenCode est une marque déposée d’Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Composé en Inter et IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/hi.ts b/packages/app/src/runtime/i18n/hi.ts
+index eca6d50281..56272296fa 100644
+--- a/packages/app/src/runtime/i18n/hi.ts
++++ b/packages/app/src/runtime/i18n/hi.ts
+@@ -676,7 +676,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} अन्य",
+   "settings.about.firstPublished": "पहली बार मिसौरी, अमेरिका में प्रकाशित",
+   "settings.about.firstIllustrated": "पहली बार लंदन, इंग्लैंड में चित्रित",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, ओपन-सोर्स कोडिंग एजेंट",
+   "settings.about.trademark": "OpenCode, Anomaly Innovations, Inc. का पंजीकृत ट्रेडमार्क है।",
+   "settings.about.typeset": "Inter और IBM Plex Mono में अक्षर-संयोजन",
+diff --git a/packages/app/src/runtime/i18n/hr.ts b/packages/app/src/runtime/i18n/hr.ts
+index bcfdd5a314..5c6feba583 100644
+--- a/packages/app/src/runtime/i18n/hr.ts
++++ b/packages/app/src/runtime/i18n/hr.ts
+@@ -684,7 +684,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} drugih",
+   "settings.about.firstPublished": "Prvi put objavljeno u Missouriju, SAD",
+   "settings.about.firstIllustrated": "Prvi put ilustrirano u Londonu, Engleska",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, agent za kodiranje otvorenog koda",
+   "settings.about.trademark": "OpenCode je registrirani zaštitni znak Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Označeno u Inter i IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/hu.ts b/packages/app/src/runtime/i18n/hu.ts
+index 8a432e81f2..9ec6aa2f3c 100644
+--- a/packages/app/src/runtime/i18n/hu.ts
++++ b/packages/app/src/runtime/i18n/hu.ts
+@@ -681,7 +681,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} egyebek",
+   "settings.about.firstPublished": "Először az Egyesült Államokban, Missouriban jelent meg",
+   "settings.about.firstIllustrated": "Először Londonban, Angliában illusztrálták",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, a nyílt forráskódú kódoló ügynök",
+   "settings.about.trademark": "A OpenCode a Anomaly Innovations, Inc. bejegyzett védjegye.",
+   "settings.about.typeset": "Betűkészlet Inter és IBM Plex Mono nyelven",
+diff --git a/packages/app/src/runtime/i18n/hy.ts b/packages/app/src/runtime/i18n/hy.ts
+index 4c4670f4b9..3411316a48 100644
+--- a/packages/app/src/runtime/i18n/hy.ts
++++ b/packages/app/src/runtime/i18n/hy.ts
+@@ -672,7 +672,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} այլ",
+   "settings.about.firstPublished": "Առաջին անգամ հրատարակվել է Միսուրիում, ԱՄՆ",
+   "settings.about.firstIllustrated": "Առաջին անգամ նկարազարդվել է Լոնդոնում, Անգլիա",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode՝ բաց կոդով կոդավորման գործակալ",
+   "settings.about.trademark": "OpenCode-ը Anomaly Innovations, Inc.-ի գրանցված ապրանքային նշանն է։",
+   "settings.about.typeset": "Շարված է Inter և IBM Plex Mono տառատեսակներով",
+diff --git a/packages/app/src/runtime/i18n/id.ts b/packages/app/src/runtime/i18n/id.ts
+index ef6bc4a9f4..90c6fa0f20 100644
+--- a/packages/app/src/runtime/i18n/id.ts
++++ b/packages/app/src/runtime/i18n/id.ts
+@@ -743,7 +743,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} lainnya",
+   "settings.about.firstPublished": "Pertama kali diterbitkan di Missouri, AS",
+   "settings.about.firstIllustrated": "Pertama kali diilustrasikan di London, Inggris",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, agen pengkodean sumber terbuka",
+   "settings.about.trademark": "OpenCode adalah merek dagang terdaftar dari Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Pengesetan di Inter dan IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/is.ts b/packages/app/src/runtime/i18n/is.ts
+index 2577b6a5d6..6e4be02a0d 100644
+--- a/packages/app/src/runtime/i18n/is.ts
++++ b/packages/app/src/runtime/i18n/is.ts
+@@ -674,7 +674,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} aðrir",
+   "settings.about.firstPublished": "Fyrst gefin út í Missouri í Bandaríkjunum",
+   "settings.about.firstIllustrated": "Fyrst myndskreytt í London á Englandi",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, opinn kóðunaraðili",
+   "settings.about.trademark": "OpenCode er skráð vörumerki Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Tegund í Inter og IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/it.ts b/packages/app/src/runtime/i18n/it.ts
+index 11f6deb27e..c8a65dc08d 100644
+--- a/packages/app/src/runtime/i18n/it.ts
++++ b/packages/app/src/runtime/i18n/it.ts
+@@ -154,7 +154,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} altri",
+   "settings.about.firstPublished": "Pubblicato per la prima volta nel Missouri, USA",
+   "settings.about.firstIllustrated": "Illustrato per la prima volta a Londra, Inghilterra",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, l’agente di programmazione open source",
+   "settings.about.trademark": "OpenCode è un marchio registrato di Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Composto in Inter e IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/ja.ts b/packages/app/src/runtime/i18n/ja.ts
+index dd7d914355..1f586bc6ee 100644
+--- a/packages/app/src/runtime/i18n/ja.ts
++++ b/packages/app/src/runtime/i18n/ja.ts
+@@ -686,7 +686,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "他{{count}}人",
+   "settings.about.firstPublished": "米国ミズーリ州で初公開",
+   "settings.about.firstIllustrated": "イングランド、ロンドンで最初のイラスト",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "オープンソースのコーディングエージェントであるOpenCode",
+   "settings.about.trademark": "OpenCodeはAnomaly Innovations, Inc.の登録商標です。",
+   "settings.about.typeset": "InterおよびIBM Plex Monoのタイプセット",
+diff --git a/packages/app/src/runtime/i18n/ka.ts b/packages/app/src/runtime/i18n/ka.ts
+index 8a92911390..95ac08149d 100644
+--- a/packages/app/src/runtime/i18n/ka.ts
++++ b/packages/app/src/runtime/i18n/ka.ts
+@@ -671,7 +671,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} სხვა",
+   "settings.about.firstPublished": "პირველად გამოქვეყნდა მისურიში, აშშ",
+   "settings.about.firstIllustrated": "პირველად ილუსტრირდა ლონდონში, ინგლისი",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, ღია კოდის მქონე კოდირების აგენტი",
+   "settings.about.trademark": "OpenCode არის Anomaly Innovations, Inc.-ის რეგისტრირებული სავაჭრო ნიშანი.",
+   "settings.about.typeset": "აწყობილია Inter და IBM Plex Mono შრიფტებით",
+diff --git a/packages/app/src/runtime/i18n/km.ts b/packages/app/src/runtime/i18n/km.ts
+index 1ddbfe42c3..e51aab6724 100644
+--- a/packages/app/src/runtime/i18n/km.ts
++++ b/packages/app/src/runtime/i18n/km.ts
+@@ -671,7 +671,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} ផ្សេងទៀត។",
+   "settings.about.firstPublished": "បោះពុម្ព​លើក​ដំបូង​នៅ​រដ្ឋ Missouri សហរដ្ឋ​អាមេរិក",
+   "settings.about.firstIllustrated": "គូរដំបូងនៅទីក្រុងឡុង ប្រទេសអង់គ្លេស",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode ដែលជាភ្នាក់ងារសរសេរកូដប្រភពបើកចំហ",
+   "settings.about.trademark": "OpenCode គឺជាពាណិជ្ជសញ្ញាដែលបានចុះបញ្ជីរបស់ Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Typeset នៅក្នុង Inter និង IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/ko.ts b/packages/app/src/runtime/i18n/ko.ts
+index d1f4d45c49..ce800b1463 100644
+--- a/packages/app/src/runtime/i18n/ko.ts
++++ b/packages/app/src/runtime/i18n/ko.ts
+@@ -685,7 +685,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "기타 {{count}}명",
+   "settings.about.firstPublished": "미국 미주리 주에서 처음 출판됨",
+   "settings.about.firstIllustrated": "영국 런던에서 처음으로 그림이 그려졌습니다.",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "오픈소스 코딩 에이전트 OpenCode",
+   "settings.about.trademark": "OpenCode는 Anomaly Innovations, Inc.의 등록 상표입니다.",
+   "settings.about.typeset": "Inter 및 IBM Plex Mono의 조판",
+diff --git a/packages/app/src/runtime/i18n/lo.ts b/packages/app/src/runtime/i18n/lo.ts
+index e78da8195b..57acc039d8 100644
+--- a/packages/app/src/runtime/i18n/lo.ts
++++ b/packages/app/src/runtime/i18n/lo.ts
+@@ -671,7 +671,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "ອີກ {{count}} ຄົນ",
+   "settings.about.firstPublished": "ພິມ​ເຜີຍ​ແຜ່​ຄັ້ງ​ທຳ​ອິດ​ຢູ່​ລັດ Missouri, ສະ​ຫະ​ລັດ",
+   "settings.about.firstIllustrated": "ຮູບ​ພາບ​ຄັ້ງ​ທໍາ​ອິດ​ໃນ​ລອນ​ດອນ​, ປະ​ເທດ​ອັງ​ກິດ​",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, ຕົວແທນລະຫັດແຫຼ່ງເປີດ",
+   "settings.about.trademark": "OpenCode ເປັນເຄື່ອງໝາຍການຄ້າທີ່ຈົດທະບຽນຂອງ Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Typeset ໃນ Inter ແລະ IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/lt.ts b/packages/app/src/runtime/i18n/lt.ts
+index fd4f55e7e5..20d3f9307f 100644
+--- a/packages/app/src/runtime/i18n/lt.ts
++++ b/packages/app/src/runtime/i18n/lt.ts
+@@ -688,7 +688,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} kitų",
+   "settings.about.firstPublished": "Pirmą kartą išleista Misūrio valstijoje, JAV",
+   "settings.about.firstIllustrated": "Pirmą kartą iliustruotas Londone, Anglijoje",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, atvirojo kodo kodavimo agentas",
+   "settings.about.trademark": "OpenCode yra registruotasis Anomaly Innovations, Inc. prekės ženklas.",
+   "settings.about.typeset": "Rinkinys „Inter“ ir „IBM Plex Mono“.",
+diff --git a/packages/app/src/runtime/i18n/lv.ts b/packages/app/src/runtime/i18n/lv.ts
+index 5c1a7211a3..a184be7649 100644
+--- a/packages/app/src/runtime/i18n/lv.ts
++++ b/packages/app/src/runtime/i18n/lv.ts
+@@ -678,7 +678,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} citi",
+   "settings.about.firstPublished": "Pirmo reizi publicēts Misūri štatā, ASV",
+   "settings.about.firstIllustrated": "Pirmo reizi ilustrēts Londonā, Anglijā",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, atvērtā koda kodēšanas aģents",
+   "settings.about.trademark": "OpenCode ir Anomaly Innovations, Inc. reģistrēta preču zīme.",
+   "settings.about.typeset": "Salikums Inter un IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/mk.ts b/packages/app/src/runtime/i18n/mk.ts
+index a776bfd176..96b562952a 100644
+--- a/packages/app/src/runtime/i18n/mk.ts
++++ b/packages/app/src/runtime/i18n/mk.ts
+@@ -674,7 +674,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} други",
+   "settings.about.firstPublished": "Прво објавено во Мисури, САД",
+   "settings.about.firstIllustrated": "Прво илустрирано во Лондон, Англија",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, агент за кодирање со отворен код",
+   "settings.about.trademark": "OpenCode е регистрирана трговска марка на Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Типови во Inter и IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/mn.ts b/packages/app/src/runtime/i18n/mn.ts
+index 022d511886..c76ba55544 100644
+--- a/packages/app/src/runtime/i18n/mn.ts
++++ b/packages/app/src/runtime/i18n/mn.ts
+@@ -676,7 +676,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "өөр {{count}}",
+   "settings.about.firstPublished": "Анх АНУ-ын Миссури мужид хэвлэгдсэн",
+   "settings.about.firstIllustrated": "Анх Английн Лондон хотод зурагласан",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, нээлттэй эхийн кодчиллын агент",
+   "settings.about.trademark": "OpenCode нь Anomaly Innovations, Inc.-ийн бүртгэлтэй барааны тэмдэг юм.",
+   "settings.about.typeset": "Inter болон IBM Plex Mono үсгийн хэвээр өрсөн",
+diff --git a/packages/app/src/runtime/i18n/ms.ts b/packages/app/src/runtime/i18n/ms.ts
+index 5021723328..f78c5794e0 100644
+--- a/packages/app/src/runtime/i18n/ms.ts
++++ b/packages/app/src/runtime/i18n/ms.ts
+@@ -675,7 +675,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} yang lain",
+   "settings.about.firstPublished": "Pertama kali diterbitkan di Missouri, Amerika Syarikat",
+   "settings.about.firstIllustrated": "Pertama digambarkan di London, England",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, ejen pengekodan sumber terbuka",
+   "settings.about.trademark": "OpenCode ialah tanda dagangan berdaftar Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Set taip dalam Inter dan IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/my.ts b/packages/app/src/runtime/i18n/my.ts
+index 91133e008b..af378320dd 100644
+--- a/packages/app/src/runtime/i18n/my.ts
++++ b/packages/app/src/runtime/i18n/my.ts
+@@ -682,7 +682,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "အခြား {{count}} ခု",
+   "settings.about.firstPublished": "အမေရိကန်နိုင်ငံ၊ Missouri တွင် ပထမဆုံးထုတ်ဝေသည်။",
+   "settings.about.firstIllustrated": "အင်္ဂလန်နိုင်ငံ လန်ဒန်မြို့မှာ ပထမဆုံး သရုပ်ဖော်ခဲ့ပါတယ်။",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode၊ ပွင့်လင်းရင်းမြစ် ကုဒ်နံပါတ် အေးဂျင့်",
+   "settings.about.trademark": "OpenCode သည် Anomaly Innovations, Inc ၏ မှတ်ပုံတင်ထားသော ကုန်အမှတ်တံဆိပ်တစ်ခုဖြစ်သည်။",
+   "settings.about.typeset": "Inter နှင့် IBM Plex Mono တွင် အမျိုးအစားအစုံ",
+diff --git a/packages/app/src/runtime/i18n/ne.ts b/packages/app/src/runtime/i18n/ne.ts
+index 99d47739e1..5b39d795d9 100644
+--- a/packages/app/src/runtime/i18n/ne.ts
++++ b/packages/app/src/runtime/i18n/ne.ts
+@@ -675,7 +675,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "अन्य {{count}}",
+   "settings.about.firstPublished": "पहिलो पटक मिसौरी, संयुक्त राज्य अमेरिकामा प्रकाशित",
+   "settings.about.firstIllustrated": "पहिलो पटक लन्डन, इङ्ग्ल्यान्डमा चित्रित",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, खुला स्रोत कोडिङ एजेन्ट",
+   "settings.about.trademark": "OpenCode, Anomaly Innovations, Inc. को दर्ता गरिएको ट्रेडमार्क हो।",
+   "settings.about.typeset": "Inter र IBM Plex Mono मा अक्षर संयोजन",
+diff --git a/packages/app/src/runtime/i18n/nl.ts b/packages/app/src/runtime/i18n/nl.ts
+index e23cb997de..197a4a6352 100644
+--- a/packages/app/src/runtime/i18n/nl.ts
++++ b/packages/app/src/runtime/i18n/nl.ts
+@@ -149,7 +149,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} andere",
+   "settings.about.firstPublished": "Voor het eerst gepubliceerd in Missouri, VS",
+   "settings.about.firstIllustrated": "Voor het eerst geïllustreerd in Londen, Engeland",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, de open-source programmeeragent",
+   "settings.about.trademark": "OpenCode is een geregistreerd handelsmerk van Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Opgemaakt in Inter en IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/no.ts b/packages/app/src/runtime/i18n/no.ts
+index d02fce57b7..e40be01edf 100644
+--- a/packages/app/src/runtime/i18n/no.ts
++++ b/packages/app/src/runtime/i18n/no.ts
+@@ -144,7 +144,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} andre",
+   "settings.about.firstPublished": "Først utgitt i Missouri, USA",
+   "settings.about.firstIllustrated": "Først illustrert i London, England",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, kodeagenten med åpen kildekode",
+   "settings.about.trademark": "OpenCode er et registrert varemerke for Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Satt med Inter og IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/pa.ts b/packages/app/src/runtime/i18n/pa.ts
+index 046f2f3804..b0c97e0f92 100644
+--- a/packages/app/src/runtime/i18n/pa.ts
++++ b/packages/app/src/runtime/i18n/pa.ts
+@@ -683,7 +683,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "\u2068{{count}}\u2069 ہور",
+   "settings.about.firstPublished": "پہلی واری میزوری، امریکہ وچ شائع ہویا",
+   "settings.about.firstIllustrated": "پہلی واری لندن، انگلینڈ وچ تصویراں بݨیاں",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode، اوپن سورس کوڈنگ ایجنٹ",
+   "settings.about.trademark": "OpenCode، Anomaly Innovations, Inc. دا رجسٹرڈ ٹریڈ مارک اے۔",
+   "settings.about.typeset": "Inter تے IBM Plex Mono وچ ٹائپ سیٹ",
+diff --git a/packages/app/src/runtime/i18n/pl.ts b/packages/app/src/runtime/i18n/pl.ts
+index c8693d872e..d2136aa792 100644
+--- a/packages/app/src/runtime/i18n/pl.ts
++++ b/packages/app/src/runtime/i18n/pl.ts
+@@ -695,7 +695,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} innego",
+   "settings.about.firstPublished": "Opublikowano po raz pierwszy w Missouri, USA",
+   "settings.about.firstIllustrated": "Pierwsza ilustracja w Londynie, w Anglii",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, agent kodujący typu open source",
+   "settings.about.trademark": "OpenCode jest zastrzeżonym znakiem towarowym firmy Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Zestaw w Inter i IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/ro.ts b/packages/app/src/runtime/i18n/ro.ts
+index 9f46d77add..b95ced6827 100644
+--- a/packages/app/src/runtime/i18n/ro.ts
++++ b/packages/app/src/runtime/i18n/ro.ts
+@@ -678,7 +678,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} de alți colaboratori",
+   "settings.about.firstPublished": "Prima dată publicată în Missouri, SUA",
+   "settings.about.firstIllustrated": "Ilustrat pentru prima dată la Londra, Anglia",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, agentul de codare open source",
+   "settings.about.trademark": "OpenCode este o marcă înregistrată a Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Compoziție în Inter și IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/ru.ts b/packages/app/src/runtime/i18n/ru.ts
+index b85c86cc98..8c68f1a255 100644
+--- a/packages/app/src/runtime/i18n/ru.ts
++++ b/packages/app/src/runtime/i18n/ru.ts
+@@ -749,7 +749,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} другого",
+   "settings.about.firstPublished": "Впервые опубликовано в Миссури, США.",
+   "settings.about.firstIllustrated": "Впервые показано в Лондоне, Англия.",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, агент кодирования с открытым исходным кодом.",
+   "settings.about.trademark": "OpenCode является зарегистрированной торговой маркой Anomaly Innovations, Inc..",
+   "settings.about.typeset": "Набор в Inter и IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/si.ts b/packages/app/src/runtime/i18n/si.ts
+index 0a111f296b..c6d5b1117c 100644
+--- a/packages/app/src/runtime/i18n/si.ts
++++ b/packages/app/src/runtime/i18n/si.ts
+@@ -671,7 +671,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "තවත් {{count}}",
+   "settings.about.firstPublished": "මුලින්ම ඇමරිකා එක්සත් ජනපදයේ මිසූරිහි ප්‍රකාශයට පත් කරන ලදී",
+   "settings.about.firstIllustrated": "මුලින්ම එංගලන්තයේ ලන්ඩන්හි රූප සටහන් කරන ලදී",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, විවෘත මූලාශ්‍ර කේතකරණ නියෝජිතයා",
+   "settings.about.trademark": "OpenCode යනු Anomaly Innovations, Inc. හි ලියාපදිංචි වෙළඳ ලකුණකි.",
+   "settings.about.typeset": "Inter සහ IBM Plex Mono අකුරුවලින් සකසා ඇත",
+diff --git a/packages/app/src/runtime/i18n/sk.ts b/packages/app/src/runtime/i18n/sk.ts
+index 3c562c3966..d1b66346a8 100644
+--- a/packages/app/src/runtime/i18n/sk.ts
++++ b/packages/app/src/runtime/i18n/sk.ts
+@@ -698,7 +698,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} ďalších",
+   "settings.about.firstPublished": "Prvýkrát publikované v Missouri, USA",
+   "settings.about.firstIllustrated": "Prvýkrát ilustrovaný v Londýne, Anglicko",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, kódovací agent s otvoreným zdrojovým kódom",
+   "settings.about.trademark": "OpenCode je registrovaná ochranná známka spoločnosti Anomaly Innovations, Inc.",
+   "settings.about.typeset": "typová súprava v Inter a IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/sl.ts b/packages/app/src/runtime/i18n/sl.ts
+index ab4f393f03..e188888a36 100644
+--- a/packages/app/src/runtime/i18n/sl.ts
++++ b/packages/app/src/runtime/i18n/sl.ts
+@@ -697,7 +697,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} drugih",
+   "settings.about.firstPublished": "Prvič objavljeno v Missouriju, ZDA",
+   "settings.about.firstIllustrated": "Prvič ilustrirano v Londonu v Angliji",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, odprtokodni agent za kodiranje",
+   "settings.about.trademark": "OpenCode je registrirana blagovna znamka Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Vrsta v Inter in IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/sq.ts b/packages/app/src/runtime/i18n/sq.ts
+index 12c3ef5fac..ac037eaab3 100644
+--- a/packages/app/src/runtime/i18n/sq.ts
++++ b/packages/app/src/runtime/i18n/sq.ts
+@@ -672,7 +672,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} të tjerët",
+   "settings.about.firstPublished": "Botuar për herë të parë në Misuri, SHBA",
+   "settings.about.firstIllustrated": "Ilustruar për herë të parë në Londër, Angli",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, agjenti kodues me burim të hapur",
+   "settings.about.trademark": "OpenCode është një markë e regjistruar e Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Llojet në Inter dhe IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/sr.ts b/packages/app/src/runtime/i18n/sr.ts
+index f6a89845b0..60d576d2cb 100644
+--- a/packages/app/src/runtime/i18n/sr.ts
++++ b/packages/app/src/runtime/i18n/sr.ts
+@@ -685,7 +685,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} других",
+   "settings.about.firstPublished": "Први пут објављено у Мисурију, САД",
+   "settings.about.firstIllustrated": "Први пут илустрован у Лондону, Енглеска",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, агент за кодирање отвореног кода",
+   "settings.about.trademark": "OpenCode је регистровани заштитни знак Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Откуцано у Inter и IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/sv.ts b/packages/app/src/runtime/i18n/sv.ts
+index 5543e4b19e..e67ef0c63d 100644
+--- a/packages/app/src/runtime/i18n/sv.ts
++++ b/packages/app/src/runtime/i18n/sv.ts
+@@ -144,7 +144,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} andra",
+   "settings.about.firstPublished": "Först publicerad i Missouri, USA",
+   "settings.about.firstIllustrated": "Först illustrerad i London, England",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, kodningsagenten med öppen källkod",
+   "settings.about.trademark": "OpenCode är ett registrerat varumärke som tillhör Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Satt med Inter och IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/tg.ts b/packages/app/src/runtime/i18n/tg.ts
+index ea6bef95fd..c27aeac892 100644
+--- a/packages/app/src/runtime/i18n/tg.ts
++++ b/packages/app/src/runtime/i18n/tg.ts
+@@ -675,7 +675,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} нафари дигар",
+   "settings.about.firstPublished": "Бори аввал дар Миссури, ИМА нашр шудааст",
+   "settings.about.firstIllustrated": "Бори аввал дар Лондон, Англия мусаввар шудааст",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, агенти рамзнависии манбаи кушода",
+   "settings.about.trademark": "OpenCode тамғаи тиҷории бақайдгирифтаи Anomaly Innovations, Inc. мебошад.",
+   "settings.about.typeset": "Бо Inter ва IBM Plex Mono ҳуруфчинӣ шудааст",
+diff --git a/packages/app/src/runtime/i18n/th.ts b/packages/app/src/runtime/i18n/th.ts
+index f65d16e584..ee2ec5012a 100644
+--- a/packages/app/src/runtime/i18n/th.ts
++++ b/packages/app/src/runtime/i18n/th.ts
+@@ -734,7 +734,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "อีก {{count}} คน",
+   "settings.about.firstPublished": "ตีพิมพ์ครั้งแรกในรัฐมิสซูรี สหรัฐอเมริกา",
+   "settings.about.firstIllustrated": "ภาพประกอบครั้งแรกในลอนดอน ประเทศอังกฤษ",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode เอเจนต์การเข้ารหัสโอเพ่นซอร์ส",
+   "settings.about.trademark": "OpenCode เป็นเครื่องหมายการค้าจดทะเบียนของ Anomaly Innovations, Inc.",
+   "settings.about.typeset": "เรียงพิมพ์ใน Inter และ IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/tk.ts b/packages/app/src/runtime/i18n/tk.ts
+index 9be6a10a59..3ec811091d 100644
+--- a/packages/app/src/runtime/i18n/tk.ts
++++ b/packages/app/src/runtime/i18n/tk.ts
+@@ -670,7 +670,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} başga",
+   "settings.about.firstPublished": "Ilkinji gezek Missuri, ABŞ-da neşir edildi",
+   "settings.about.firstIllustrated": "Ilkinji gezek London, Angliýada suratlandyryldy",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, açyk çeşmeli kodlaşdyrma agenti",
+   "settings.about.trademark": "OpenCode Anomaly Innovations, Inc. kompaniýasynyň bellige alnan söwda nyşanydyr.",
+   "settings.about.typeset": "Inter we IBM Plex Mono bilen düzüldi",
+diff --git a/packages/app/src/runtime/i18n/tr.ts b/packages/app/src/runtime/i18n/tr.ts
+index a52ff35207..968c2eb27c 100644
+--- a/packages/app/src/runtime/i18n/tr.ts
++++ b/packages/app/src/runtime/i18n/tr.ts
+@@ -749,7 +749,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} diğerleri",
+   "settings.about.firstPublished": "İlk olarak Missouri, ABD'de yayınlandı",
+   "settings.about.firstIllustrated": "İlk kez Londra, İngiltere'de resmedildi",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, açık kaynak kodlama aracısı",
+   "settings.about.trademark": "OpenCode, Anomaly Innovations, Inc.'in tescilli ticari markasıdır.",
+   "settings.about.typeset": "Inter ve IBM Plex Mono'da dizgi",
+diff --git a/packages/app/src/runtime/i18n/uk.ts b/packages/app/src/runtime/i18n/uk.ts
+index 419a478fc9..143bd0c56b 100644
+--- a/packages/app/src/runtime/i18n/uk.ts
++++ b/packages/app/src/runtime/i18n/uk.ts
+@@ -765,7 +765,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} іншого",
+   "settings.about.firstPublished": "Вперше опубліковано в Міссурі, США",
+   "settings.about.firstIllustrated": "Вперше проілюстровано в Лондоні, Англія",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, агент кодування з відкритим кодом",
+   "settings.about.trademark": "OpenCode є зареєстрованою торговою маркою Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Набір на Inter та IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/ur.ts b/packages/app/src/runtime/i18n/ur.ts
+index f1cac074fc..d6b0513641 100644
+--- a/packages/app/src/runtime/i18n/ur.ts
++++ b/packages/app/src/runtime/i18n/ur.ts
+@@ -683,7 +683,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "\u2068{{count}}\u2069 دیگر",
+   "settings.about.firstPublished": "پہلی بار میزوری، امریکہ میں شائع ہوا",
+   "settings.about.firstIllustrated": "پہلی بار لندن، انگلینڈ میں مصور کیا گیا",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode، اوپن سورس کوڈنگ ایجنٹ",
+   "settings.about.trademark": "OpenCode، Anomaly Innovations, Inc. کا رجسٹرڈ ٹریڈ مارک ہے۔",
+   "settings.about.typeset": "Inter اور IBM Plex Mono میں ٹائپ سیٹ",
+diff --git a/packages/app/src/runtime/i18n/uz.ts b/packages/app/src/runtime/i18n/uz.ts
+index d548c31757..4f8383a66c 100644
+--- a/packages/app/src/runtime/i18n/uz.ts
++++ b/packages/app/src/runtime/i18n/uz.ts
+@@ -676,7 +676,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "yana {{count}} ta",
+   "settings.about.firstPublished": "Ilk bor Missuri, AQSHda nashr etilgan",
+   "settings.about.firstIllustrated": "Ilk bor London, Angliyada bezatilgan",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, ochiq manbali kodlash agenti",
+   "settings.about.trademark": "OpenCode — Anomaly Innovations, Inc. kompaniyasining ro‘yxatdan o‘tgan savdo belgisi.",
+   "settings.about.typeset": "Inter va IBM Plex Mono shriftlarida terilgan",
+diff --git a/packages/app/src/runtime/i18n/vi.ts b/packages/app/src/runtime/i18n/vi.ts
+index 2e68e1a7d3..e43348f7f5 100644
+--- a/packages/app/src/runtime/i18n/vi.ts
++++ b/packages/app/src/runtime/i18n/vi.ts
+@@ -681,7 +681,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "{{count}} người khác",
+   "settings.about.firstPublished": "Xuất bản lần đầu ở Missouri, Mỹ",
+   "settings.about.firstIllustrated": "Minh họa đầu tiên ở London, Anh",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode, tác nhân mã hóa nguồn mở",
+   "settings.about.trademark": "OpenCode là nhãn hiệu đã đăng ký của Anomaly Innovations, Inc.",
+   "settings.about.typeset": "Bộ sắp chữ trong Inter và IBM Plex Mono",
+diff --git a/packages/app/src/runtime/i18n/zh.ts b/packages/app/src/runtime/i18n/zh.ts
+index 7c4edd33bf..5c7bb7b92a 100644
+--- a/packages/app/src/runtime/i18n/zh.ts
++++ b/packages/app/src/runtime/i18n/zh.ts
+@@ -732,7 +732,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "其他{{count}}人",
+   "settings.about.firstPublished": "首次在美国密苏里州发布",
+   "settings.about.firstIllustrated": "首次在英国伦敦展出",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode ，开源编码代理",
+   "settings.about.trademark": "OpenCode是Anomaly Innovations, Inc.的注册商标。",
+   "settings.about.typeset": "Inter和IBM Plex Mono中的排版",
+diff --git a/packages/app/src/runtime/i18n/zht.ts b/packages/app/src/runtime/i18n/zht.ts
+index 1821d5754a..4b5977bc63 100644
+--- a/packages/app/src/runtime/i18n/zht.ts
++++ b/packages/app/src/runtime/i18n/zht.ts
+@@ -724,7 +724,7 @@ export const dict = {
+   "settings.about.otherContributor.other": "其他{{count}}人",
+   "settings.about.firstPublished": "首次在美國密蘇裏州發佈",
+   "settings.about.firstIllustrated": "首次在英國倫敦展出",
+-  "settings.about.website": "www.opencode.ai",
++  "settings.about.website": "mjwsolo.github.io/localcode",
+   "settings.about.description": "OpenCode ，開源編碼代理",
+   "settings.about.trademark": "OpenCode是Anomaly Innovations, Inc.的註冊商標。",
+   "settings.about.typeset": "Inter和IBM Plex Mono中的排版",
+diff --git a/packages/app/src/runtime/platform/web.ts b/packages/app/src/runtime/platform/web.ts
+index 28944b0657..9a2500e034 100644
+--- a/packages/app/src/runtime/platform/web.ts
++++ b/packages/app/src/runtime/platform/web.ts
+@@ -28,7 +28,7 @@ export function createWebPlatform(version: string) {
+ 
+       const notification = new Notification(title, {
+         body: description ?? "",
+-        icon: "https://opencode.ai/favicon-96x96-v3.png",
++        icon: "/favicon-96x96-v3.png",
+       })
+ 
+       notification.onclick = () => {
+diff --git a/packages/app/src/settings/about/about.tsx b/packages/app/src/settings/about/about.tsx
+index ab9241d7ca..349f0e7422 100644
+--- a/packages/app/src/settings/about/about.tsx
++++ b/packages/app/src/settings/about/about.tsx
+@@ -164,7 +164,7 @@ export function SettingsAbout(props: { active: boolean }) {
+       </div>
+ 
+       <p class="settings-about-faint">
+-        <ExternalLink href="https://opencode.ai">
++        <ExternalLink href="https://mjwsolo.github.io/localcode/">
+           <bdi dir="ltr">{language.t("settings.about.website")}</bdi>
+         </ExternalLink>
+       </p>
 diff --git a/packages/app/src/shell/commands/desktop-menu.ts b/packages/app/src/shell/commands/desktop-menu.ts
 index b85a79aa2a..7aa6c0718c 100644
 --- a/packages/app/src/shell/commands/desktop-menu.ts
@@ -1636,3 +2592,34 @@ index 51dcb6482d..dd930e1f19 100644
    "rename",
    "resume",
    "speak",
+diff --git a/packages/ui/src/components/provider-icon.tsx b/packages/ui/src/components/provider-icon.tsx
+index bc21bd7613..66aa9ae333 100644
+--- a/packages/ui/src/components/provider-icon.tsx
++++ b/packages/ui/src/components/provider-icon.tsx
+@@ -2,6 +2,7 @@ import type { Component, JSX } from "solid-js"
+ import { createMemo, splitProps } from "solid-js"
+ import sprite from "./provider-icons/sprite.svg"
+ import { iconNames } from "./provider-icons/types"
++import { Mark } from "./logo"
+ 
+ export type ProviderIconProps = JSX.SVGElementTags["svg"] & {
+   id: string
+@@ -16,6 +17,18 @@ export const ProviderIcon: Component<ProviderIconProps> = (props) => {
+   const [local, rest] = splitProps(props, ["id", "class", "classList"])
+   const resolved = createMemo(() => (hasProviderIcon(local.id) ? local.id : "synthetic"))
+ 
++  // LocalCode: the local provider wears the house mark, not the generic provider glyph.
++  if (local.id === "localcode")
++    return (
++      <span
++        data-component="provider-icon"
++        class={local.class}
++        style={{ display: "inline-flex", width: `${rest.width ?? 16}px`, height: `${rest.height ?? 16}px` }}
++      >
++        <Mark class="size-full" />
++      </span>
++    )
++
+   return (
+     <svg
+       data-component="provider-icon"
