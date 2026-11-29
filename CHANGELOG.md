@@ -3,6 +3,14 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.44rc17 - 2026-11-29
+
+- Model lists say what each model reads: "Text & Images" or "Text" (was "Images" or "Text only"), on the Mac and the phone; a model whose image support is not downloaded yet shows its size, for example "Text & Images +1.2 GB". The phone no longer points to the removed /vision command.
+- The quant list's memory column is "Free RAM" (was "Free"): roughly how much memory is left with that version loaded.
+- Import is one kind per screen: /mcps imports MCP servers and /skills imports skills (Mac and phone), grouped "From Claude Code", "From Codex", with a plain "enter or click select · i import" footer. Imported servers are switched on and connect straight away; servers switched off in the agent they come from are not offered, and a server whose program is a path inside that agent's own folder is resolved, or left out with a note (Codex's computer-use failed this way).
+- Quieter dialogs: no "esc" in every corner, no key-hint rows in /mcps and /skills (the keys still work), no "Add your own" line (it is in the docs), a gap before the + rows, and a scrollbar on lists that are longer than the dialog.
+- /server: status rows do nothing when clicked (they used to close and reopen the dialog). The "Prompt cache: disabled" row was the warm start, not the prompt cache; it is now "Warm start" and only shown when on. Prompt reuse is the live cache.
+
 ## 0.5.44rc16 - 2026-11-29
 
 - An answer that cites files that are not in the project (a path that does not exist, a line past the end of the file, or a folder given line numbers) is sent back once to search and answer again from code it has read. North-Mini-Code sometimes answered "where is ..." at once with made-up paths such as /proc/pid/status; shortened paths like `runtime.py:12` still count as real.

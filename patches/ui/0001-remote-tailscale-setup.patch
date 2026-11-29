@@ -646,10 +646,10 @@ index 0000000000..c50d825865
 +}
 diff --git a/packages/app/src/localcode/sheet.tsx b/packages/app/src/localcode/sheet.tsx
 new file mode 100644
-index 0000000000..28f0723cf2
+index 0000000000..776af9baa3
 --- /dev/null
 +++ b/packages/app/src/localcode/sheet.tsx
-@@ -0,0 +1,931 @@
+@@ -0,0 +1,952 @@
 +// LocalCode on the phone: the model this Mac runs, other versions to switch to or download, image support and
 +// benchmarks. It talks to LocalCode's model manager through the /remote proxy's /localcode/ routes, which forward a
 +// fixed list of actions and add the Mac-side credential; nothing here can change the Mac's settings, MCP servers or
@@ -783,7 +783,12 @@ index 0000000000..28f0723cf2
 +
 +type View = { type: "models" } | { type: "versions"; group: Group } | { type: "bench" } | { type: "market" } | { type: "import" } | { type: "server" }
 +
-+export function DialogLocalCode(props: { model?: ModelSelection; start?: "models" | "vision" | "bench" | "market" | "import" | "server" }) {
++export function DialogLocalCode(props: {
++  model?: ModelSelection
++  start?: "models" | "vision" | "bench" | "market" | "import" | "server"
++  // Import is one kind at a time: MCP servers from MCP settings, skills from Skills.
++  importKind?: "mcp" | "skill"
++}) {
 +  const dialog = useDialog()
 +  const [view, setView] = createSignal<View>(
 +    props.start === "bench" || props.start === "market" || props.start === "import" || props.start === "server"
@@ -886,7 +891,7 @@ index 0000000000..28f0723cf2
 +              bench: "Benchmark",
 +              market: "LocalCode marketplace",
 +              server: "Model server",
-+              import: "Import from other agents",
++              import: props.importKind === "skill" ? "Import skills" : "Import MCP servers",
 +              models: "Models",
 +              versions: view().type === "versions" ? (view() as { group: Group }).group.display_name : "",
 +            }[view().type]
@@ -980,7 +985,11 @@ index 0000000000..28f0723cf2
 +                        <span class="truncate text-[13px] text-v2-text-text-muted">
 +                          {[
 +                            group.maker,
-+                            group.vision === "ready" || group.vision === "included" ? "Images" : group.vision === "download" ? "Images (add with /vision)" : "Text only",
++                            group.vision === "ready" || group.vision === "included"
++                              ? "Text & Images"
++                              : group.vision === "download"
++                                ? `Text & Images +${(group.vision_size_gb ?? 0).toFixed(1)} GB`
++                                : "Text",
 +                          ].join(" · ")}
 +                        </span>
 +                      </span>
@@ -1011,7 +1020,7 @@ index 0000000000..28f0723cf2
 +            </Match>
 +
 +            <Match when={view().type === "import"}>
-+              <Import onConfirm={setConfirm} onError={setError} onBack={() => dialog.close()} />
++              <Import kind={props.importKind ?? "mcp"} onConfirm={setConfirm} onError={setError} onBack={() => dialog.close()} />
 +            </Match>
 +
 +            <Match when={view().type === "server"}>
@@ -1068,7 +1077,7 @@ index 0000000000..28f0723cf2
 +              ? "too big"
 +              : q.free_gb == null
 +                ? ""
-+                : `~${q.free_gb} GB free`}
++                : `~${q.free_gb} GB`}
 +      </span>
 +    </button>
 +  )
@@ -1076,7 +1085,7 @@ index 0000000000..28f0723cf2
 +    <div class="flex items-center gap-3 px-1 pt-2 text-[13px] font-semibold text-v2-text-text-base">
 +      <span class="flex-1">{title}</span>
 +      <span class="w-16 text-end">Size</span>
-+      <span class="w-24 text-end">Free</span>
++      <span class="w-24 text-end">Free RAM</span>
 +    </div>
 +  )
 +  return (
@@ -1352,19 +1361,27 @@ index 0000000000..28f0723cf2
 +}
 +
 +// MCP servers and skills other agents on this Mac use (Claude Code, Codex, Cursor), as on the Mac (/import). Commands
-+// are shown with secrets masked; imported servers arrive switched off.
-+function Import(props: { onConfirm: (ask: Ask | undefined) => void; onError: (text: string) => void; onBack: () => void }) {
++// are shown with secrets masked; imported servers are switched on and connect straight away.
++function Import(props: {
++  kind: "mcp" | "skill"
++  onConfirm: (ask: Ask | undefined) => void
++  onError: (text: string) => void
++  onBack: () => void
++}) {
++  const servers = props.kind === "mcp"
 +  const [data, { refetch }] = load(() => get<{ items: ImportItem[]; notes: string[] }>("/import/detect"))
 +  const [picked, setPicked] = createSignal<string[]>([])
 +  const [done, setDone] = createSignal("")
 +  const toggle = (id: string) => setPicked((list) => (list.includes(id) ? list.filter((item) => item !== id) : [...list, id]))
-+  const available = () => (data()?.items ?? []).filter((item) => item.status !== "exists")
++  const available = () => (data()?.items ?? []).filter((item) => item.kind === props.kind && item.status !== "exists")
 +
 +  const apply = () => {
 +    const items = available().filter((item) => picked().includes(item.id))
 +    if (!items.length) return
 +    props.onConfirm({
-+      text: `Import ${items.length} item${items.length === 1 ? "" : "s"}? MCP servers arrive switched off; turn them on in /mcps. Your LocalCode settings are backed up first.`,
++      text: servers
++        ? `Import ${items.length} MCP server${items.length === 1 ? "" : "s"}? ${items.length === 1 ? "It connects" : "They connect"} straight away; switch one off in MCP settings. Your LocalCode settings are backed up first.`
++        : `Import ${items.length} skill${items.length === 1 ? "" : "s"}? Your LocalCode settings are backed up first.`,
 +      action: "Import",
 +      run: async () => {
 +        const res = await post<{ servers: string[]; skills: string[] }>("/import/apply", { items: items.map((item) => item.id) })
@@ -1387,7 +1404,11 @@ index 0000000000..28f0723cf2
 +      <Show when={!data.loading} fallback={<span class="text-v2-text-text-muted">Looking for other agents' settings…</span>}>
 +        <Show
 +          when={available().length}
-+          fallback={<span class="text-v2-text-text-muted">{data.error ? String(data.error) : "Nothing new to import."}</span>}
++          fallback={
++            <span class="text-v2-text-text-muted">
++              {data.error ? String(data.error) : `No new ${servers ? "MCP servers" : "skills"} in Claude Code, Codex or Cursor.`}
++            </span>
++          }
 +        >
 +          <For each={available()}>
 +            {(item) => (
@@ -1401,7 +1422,7 @@ index 0000000000..28f0723cf2
 +                <span class="pt-0.5 text-v2-text-text-base">{picked().includes(item.id) ? "☑" : "☐"}</span>
 +                <span class="flex min-w-0 flex-1 flex-col gap-0.5">
 +                  <span class="text-v2-text-text-base">
-+                    {item.final_name} <span class="text-[13px] text-v2-text-text-muted">· {item.kind === "mcp" ? "MCP server" : "skill"} from {item.label}</span>
++                    {item.final_name} <span class="text-[13px] text-v2-text-text-muted">· from {item.label}</span>
 +                  </span>
 +                  <Show when={item.command || item.url}>
 +                    <span class="break-all font-mono text-[12px] text-v2-text-text-muted">{item.command || item.url}</span>
@@ -1583,7 +1604,7 @@ index 0000000000..28f0723cf2
 +
 diff --git a/packages/app/src/localcode/skills.tsx b/packages/app/src/localcode/skills.tsx
 new file mode 100644
-index 0000000000..cdff642339
+index 0000000000..3c994cc390
 --- /dev/null
 +++ b/packages/app/src/localcode/skills.tsx
 @@ -0,0 +1,105 @@
@@ -1638,7 +1659,7 @@ index 0000000000..cdff642339
 +    )
 +  }
 +  const openImport = () =>
-+    void import("./sheet").then(({ DialogLocalCode }) => dialog.show(() => <DialogLocalCode start="import" />))
++    void import("./sheet").then(({ DialogLocalCode }) => dialog.show(() => <DialogLocalCode start="import" importKind="skill" />))
 +
 +  return (
 +    <Dialog size="large" fit>
@@ -1693,7 +1714,7 @@ index 0000000000..cdff642339
 +  )
 +}
 diff --git a/packages/app/src/providers/connect/mcp-dialog.tsx b/packages/app/src/providers/connect/mcp-dialog.tsx
-index 608dc17963..680bbdaffc 100644
+index 608dc17963..e97aaf9a29 100644
 --- a/packages/app/src/providers/connect/mcp-dialog.tsx
 +++ b/packages/app/src/providers/connect/mcp-dialog.tsx
 @@ -1,4 +1,5 @@
@@ -1710,7 +1731,7 @@ index 608dc17963..680bbdaffc 100644
 +  const dialog = useDialog()
 +  const [localcode] = createResource(() => import("@/localcode/sheet").then((m) => m.localcodeAvailable()))
 +  const openLocalCode = (start: "market" | "import") =>
-+    void import("@/localcode/sheet").then(({ DialogLocalCode }) => dialog.show(() => <DialogLocalCode start={start} />))
++    void import("@/localcode/sheet").then(({ DialogLocalCode }) => dialog.show(() => <DialogLocalCode start={start} importKind="mcp" />))
  
    const servers = createMemo(() => props.servers ?? [])
    const statusOf = (name: string) => servers().find((server) => server.name === name)?.status
@@ -4589,6 +4610,20 @@ index 5c131e235d..cc2e73f170 100644
    sources: { ...sources, windowEntry: eager(sourcesRenderer) },
 -  goal: { ...goal, windowEntry: eager(goalRenderer) },
  })
+diff --git a/packages/plugin/src/tui/context.ts b/packages/plugin/src/tui/context.ts
+index fe641b39d5..f7748e144b 100644
+--- a/packages/plugin/src/tui/context.ts
++++ b/packages/plugin/src/tui/context.ts
+@@ -359,6 +359,9 @@ export interface DialogSelectOption<Value> {
+   readonly footer?: string
+   readonly category?: string
+   readonly disabled?: boolean
++  /** LocalCode: an information row. It is shown and can be scrolled past, but Enter or a click does nothing (the
++   *  dialog stays open instead of closing on it). */
++  readonly info?: boolean
+ }
+ 
+ export type DialogSelectAction<Value> = {
 diff --git a/packages/tui/package.json b/packages/tui/package.json
 index 7bbccc0273..2bb05c6de1 100644
 --- a/packages/tui/package.json
@@ -4782,10 +4817,10 @@ index f32a40f97d..99b11a46ca 100644
          {
            bind: "left",
 diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
-index d61c8fbab7..319fef4515 100644
+index d61c8fbab7..ef1e2f1fff 100644
 --- a/packages/tui/src/component/dialog-localcode-model.tsx
 +++ b/packages/tui/src/component/dialog-localcode-model.tsx
-@@ -47,13 +47,13 @@ type Group = {
+@@ -47,15 +47,15 @@ type Group = {
    installed_count?: number
    downloading?: boolean
    pct?: number | null
@@ -4794,18 +4829,23 @@ index d61c8fbab7..319fef4515 100644
    vision_size_gb?: number
  }
  
- /** Picker column: whether the model reads images, and whether its vision file still needs downloading. */
+-/** Picker column: whether the model reads images, and whether its vision file still needs downloading. */
++/** Picker column: what the model reads (text, or text and images), and what image support still costs to download. */
  export function visionLabel(g: { vision?: string; vision_size_gb?: number }) {
 -  if (g.vision === "ready") return "Images"
-+  if (g.vision === "ready" || g.vision === "included") return "Images"
-   if (g.vision === "download") return `Images +${(g.vision_size_gb ?? 0).toFixed(1)} GB`
-   return "Text only"
+-  if (g.vision === "download") return `Images +${(g.vision_size_gb ?? 0).toFixed(1)} GB`
+-  return "Text only"
++  if (g.vision === "ready" || g.vision === "included") return "Text & Images"
++  if (g.vision === "download") return `Text & Images +${(g.vision_size_gb ?? 0).toFixed(1)} GB`
++  return "Text"
  }
+ type Quant = {
+   filename: string
 @@ -541,18 +541,16 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
          title={quants.loading ? `${props.group.display_name} · loading…` : props.group.display_name}
          placeholder="Search versions…"
          onMove={(option) => setSelected(option.value)}
-+        categoryLabel={(category) => `${category.padEnd(nameWidth())}${"Size".padEnd(10)}${showHeadroom() ? "Free" : ""}`}
++        categoryLabel={(category) => `${category.padEnd(nameWidth())}${"Size".padEnd(10)}${showHeadroom() ? "Free RAM" : ""}`}
          onFilter={() => setSelected(undefined)}
          footer={
            <box gap={1}>
@@ -4825,7 +4865,7 @@ index d61c8fbab7..319fef4515 100644
          }
          options={options()}
 diff --git a/packages/tui/src/component/dialog-mcp.tsx b/packages/tui/src/component/dialog-mcp.tsx
-index affdf4bc8a..126772e50c 100644
+index affdf4bc8a..a9c1d06a3a 100644
 --- a/packages/tui/src/component/dialog-mcp.tsx
 +++ b/packages/tui/src/component/dialog-mcp.tsx
 @@ -14,6 +14,7 @@ import { useLocation } from "../context/location"
@@ -4845,8 +4885,36 @@ index affdf4bc8a..126772e50c 100644
  
  function statusError(status: McpServer["status"]) {
    if (status.status === "failed" || status.status === "needs_auth") return status.error
-@@ -112,11 +113,13 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+@@ -80,7 +81,8 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
  
+   const options = createMemo(() => {
+     const loadingMcp = loading()
+-    const importRow = { value: IMPORT_ROW, title: IMPORT_TITLE, description: "", footer: <></>, footerColor: theme.text.muted }
++    // The marketplace and import rows sit one line below the servers (a blank category heading).
++    const importRow = { value: IMPORT_ROW, title: IMPORT_TITLE, description: "", category: " ", footer: <></>, footerColor: theme.text.muted }
+     return [...servers().map((server) => {
+       const pending = loadingMcp.has(server.name) || server.status.status === "pending"
+       return {
+@@ -90,7 +92,7 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+         footer: <Status status={server.status} loading={pending} />,
+         footerColor: pending ? theme.text.muted : statusColor(server.status),
+       }
+-    }), { value: BROWSE_ROW, title: BROWSE_TITLE, description: "", footer: <></>, footerColor: theme.text.muted }, importRow]
++    }), { value: BROWSE_ROW, title: BROWSE_TITLE, description: "", category: " ", footer: <></>, footerColor: theme.text.muted }, importRow]
+   })
+ 
+   const focusedServer = createMemo(() => servers().find((server) => server.name === focused()))
+@@ -103,20 +105,15 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+     return "connect"
+   })
+ 
+-  const focusedError = createMemo(() => {
+-    const server = focusedServer()
+-    // Enter starts sign-in for auth-gated integrations instead of showing the auth reason
+-    if (server?.status.status === "needs_auth" && server.integrationID) return undefined
+-    return server ? statusError(server.status) : undefined
+-  })
+-
    const select = (name: string | undefined) => {
      if (name === BROWSE_ROW) {
 -      dialog.replace(() => <DialogMarketplace />)
@@ -4857,10 +4925,38 @@ index affdf4bc8a..126772e50c 100644
      if (name === IMPORT_ROW) {
 -      dialog.replace(() => <DialogImport />)
 +      armStepBack()
-+      dialog.replace(() => <DialogImport />, stepBack(() => dialog.replace(() => <DialogMcp />), () => dialog.stack.length > 0))
++      dialog.replace(() => <DialogImport kind="mcp" />, stepBack(() => dialog.replace(() => <DialogMcp />), () => dialog.stack.length > 0))
        return
      }
      const server = servers().find((entry) => entry.name === name)
+@@ -183,8 +180,10 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+               focusTarget={props.initialServer}
+               onMove={(option) => setFocused(option.value as string)}
+               onSelect={(option) => select(option.value as string)}
+-              actions={[
++              // Space connects or disconnects the highlighted server; no key-hint row (a plain list needs no legend).
++              actions={!focusedServer() ? [] : [
+                 {
++                  silent: true,
+                   title: toggleTitle(),
+                   command: "dialog.mcp.toggle",
+                   onTrigger: (option) => {
+@@ -193,13 +192,9 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+                   },
+                 },
+               ]}
+-              footerHints={focusedError() ? [{ title: "view error", label: "enter", group: "primary" }] : []}
++              footerHints={[]}
+             />
+-            <box paddingLeft={4} paddingRight={4} paddingBottom={1}>
+-              <text fg={theme.text.muted} wrapMode="word">
+-                {MCP_HINT}
+-              </text>
+-            </box>
++
+           </>
+         }
+       >
 diff --git a/packages/tui/src/component/dialog-remote.tsx b/packages/tui/src/component/dialog-remote.tsx
 index d0be2aab1c..9bc0310bcd 100644
 --- a/packages/tui/src/component/dialog-remote.tsx
@@ -5470,7 +5566,7 @@ index d0be2aab1c..9bc0310bcd 100644
        </Show>
      </DialogLayout>
 diff --git a/packages/tui/src/component/dialog-skill.tsx b/packages/tui/src/component/dialog-skill.tsx
-index 6b4bdd2d07..30539ead60 100644
+index 6b4bdd2d07..a336ecdfdc 100644
 --- a/packages/tui/src/component/dialog-skill.tsx
 +++ b/packages/tui/src/component/dialog-skill.tsx
 @@ -8,6 +8,10 @@ import { useData } from "../context/data"
@@ -5492,7 +5588,7 @@ index 6b4bdd2d07..30539ead60 100644
    if (dir.includes("/.localcode-agent/skills/")) return "project"
    if (dir.includes("/localcode-agent/skills/")) return "user"
    if (dir.includes("/.agents/skills/")) return "shared (~/.agents)"
-@@ -76,26 +81,34 @@ export function DialogSkill(props: DialogSkillProps) {
+@@ -76,28 +81,38 @@ export function DialogSkill(props: DialogSkillProps) {
    const showError = createMemo(() => Boolean(loadError()))
  
    const options = createMemo<DialogSelectOption<string>[]>(() => {
@@ -5530,17 +5626,29 @@ index 6b4bdd2d07..30539ead60 100644
 +        title: "+ Import skills from Claude Code, Codex or Cursor",
 +        value: IMPORT_SKILLS_ROW,
 +        description: "",
++        category: " ",
 +        onSelect: () => {
 +          armStepBack()
-+          dialog.replace(() => <DialogImport />, stepBack(() => dialog.replace(() => <DialogSkill {...props} />), () => dialog.stack.length > 0))
++          dialog.replace(() => <DialogImport kind="skill" />, stepBack(() => dialog.replace(() => <DialogSkill {...props} />), () => dialog.stack.length > 0))
 +        },
 +      },
 +    ]
    })
  
++  const [focusedRow, setFocusedRow] = createSignal<string>()
    return (
-@@ -109,7 +122,7 @@ export function DialogSkill(props: DialogSkillProps) {
+     <DialogSelect
+       title="Skills"
+@@ -105,11 +120,14 @@ export function DialogSkill(props: DialogSkillProps) {
+       titlePlaceholder="Search skills"
+       options={options()}
+       preserveSelection
+-      actions={[
++      onMove={(option) => setFocusedRow(option.value as string)}
++      // Space switches the highlighted skill on or off; no key-hint row.
++      actions={focusedRow() === IMPORT_SKILLS_ROW ? [] : [
          {
++          silent: true,
            title: "on/off",
            command: "dialog.skill.toggle",
 -          onTrigger: (option) => void toggle(option.value as string),
@@ -5657,10 +5765,18 @@ index 741fc4b9eb..06e28b2559 100644
    ))
  }
 diff --git a/packages/tui/src/component/localcode-import.tsx b/packages/tui/src/component/localcode-import.tsx
-index b98ae7629a..8670f8adf8 100644
+index b98ae7629a..c9fe878acb 100644
 --- a/packages/tui/src/component/localcode-import.tsx
 +++ b/packages/tui/src/component/localcode-import.tsx
-@@ -5,6 +5,11 @@
+@@ -1,10 +1,17 @@
+ /**
+- * /import: bring MCP servers and skills over from Claude Code, Codex and Cursor. The supervisor reads
++ * Import in /mcps or /skills: bring MCP servers (from /mcps) or skills (from /skills) over from Claude Code, Codex
++ * and Cursor, one kind per screen. The supervisor reads
+  * those user-level files only now, because the user asked (GET /import/detect). Nothing is checked by
+- * default; servers arrive switched off. Secret values never reach this process, only names.
++ * default; imported servers are switched on and connect straight away. Secret values never reach this process, only
++ * names.
   */
  import { createSignal, For, Show } from "solid-js"
  import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
@@ -5672,7 +5788,25 @@ index b98ae7629a..8670f8adf8 100644
  import { useTheme } from "../context/theme"
  import { Keymap } from "../context/keymap"
  import { useToast } from "../ui/toast"
-@@ -35,9 +40,25 @@ export function DialogImport() {
+@@ -14,7 +21,8 @@ import { groupImportItems, importSummary, truncateEnd, type ImportItem } from ".
+ type Detect = { items: ImportItem[]; notes: string[] }
+ type Applied = { servers: string[]; skills: string[]; backup: string | null }
+ 
+-export function DialogImport() {
++export function DialogImport(props: { kind: "mcp" | "skill" }) {
++  const servers = props.kind === "mcp"
+   const dialog = useDialog()
+   const toast = useToast()
+   const theme = useTheme().surface("dialog")
+@@ -28,16 +36,32 @@ export function DialogImport() {
+ 
+   getJSON<Detect>("/import/detect")
+     .then((d) => {
+-      setItems(d.items)
++      setItems(d.items.filter((i) => i.kind === props.kind))
+       setNotes(d.notes)
+     })
+     .catch((e) => setError(e instanceof Error ? e.message : String(e)))
  
    const flat = () => groupImportItems(items() ?? []).flatMap((g) => g.items)
    const chosen = () => flat().filter((i) => checked().has(i.id))
@@ -5698,14 +5832,35 @@ index b98ae7629a..8670f8adf8 100644
    }
    const toggle = () => {
      const it = flat()[cursor()]
-@@ -53,6 +74,7 @@ export function DialogImport() {
+@@ -53,20 +77,18 @@ export function DialogImport() {
      setBusy(true)
      try {
        const res = await postJSON<Applied>("/import/apply", { items: chosen().map((i) => i.id) })
 +      finishStepBack()
        dialog.clear()
++      // One message: what was added and what happens next (the settings backup is made, but needs no announcement).
        toast.show({
          variant: "success",
+-        title: "Imported",
+-        message:
+-          [
+-            res.servers.length ? `${res.servers.length} MCP server${res.servers.length === 1 ? "" : "s"}` : "",
+-            res.skills.length ? `${res.skills.length} skill${res.skills.length === 1 ? "" : "s"}` : "",
+-          ]
+-            .filter(Boolean)
+-            .join(" and ") || "Nothing new to add",
+-        duration: 8000,
++        message: res.servers.length
++          ? `Imported ${res.servers.join(", ")}. Connecting now; see /mcps.`
++          : res.skills.length
++            ? `Imported ${res.skills.join(", ")}. Ready to use.`
++            : "Nothing new to add",
++        duration: 6000,
+       })
+-      if (res.backup) toast.show({ variant: "info", message: `Backup: ${res.backup}`, duration: 8000 })
+     } catch (e) {
+       setBusy(false)
+       setConfirming(false)
 @@ -79,22 +101,25 @@ export function DialogImport() {
      commands: [
        { bind: "up", title: "Previous", group: "Dialog", run: () => move(-1) },
@@ -5739,7 +5894,13 @@ index b98ae7629a..8670f8adf8 100644
    const row = (it: ImportItem) => {
      const idx = flat().findIndex((x) => x.id === it.id)
      const focused = () => idx === cursor()
-@@ -107,7 +132,14 @@ export function DialogImport() {
+@@ -102,26 +127,38 @@ export function DialogImport() {
+     const detail = () => {
+       if (it.kind === "mcp") {
+         const what = it.command ?? it.url ?? ""
+-        return `${focused() ? what : truncateEnd(what, 44)} · starts off`
++        return focused() ? what : truncateEnd(what, 52)
+       }
        return `${it.size} · about ${it.tokens} tokens in every request${it.has_scripts ? " · has scripts" : ""}`
      }
      return (
@@ -5755,8 +5916,39 @@ index b98ae7629a..8670f8adf8 100644
          <text fg={focused() ? theme.text.base : theme.text.muted} wrapMode={focused() ? "word" : "none"}>
            {focused() ? "> " : "  "}
            {box()} {it.name}
-@@ -132,13 +164,17 @@ export function DialogImport() {
-       header={<DialogHeader title={confirming() ? "Import these?" : "Import from other agents"} closeLabel="esc: cancel" />}
+           {it.status === "clash" ? ` (name taken, will be ${it.suggestion})` : it.status === "exists" ? " (already there)" : ""}
+         </text>
+-        <text fg={theme.text.muted} wrapMode={focused() ? "word" : "none"}>
+-          {"      "}
+-          {detail()}
+-        </text>
+-        <Show when={focused() && (it.env_names?.length || it.header_names?.length)}>
+-          <text fg={theme.text.muted} wrapMode="word">
+-            {"      "}
+-            {it.env_names?.length ? `environment: ${it.env_names.join(", ")} (values stay hidden)` : `headers: ${it.header_names!.join(", ")} (values stay hidden)`}
++        {/* Indented as a block, so a long command wraps under itself instead of at the dialog's edge. */}
++        <box paddingLeft={6}>
++          <text fg={theme.text.muted} wrapMode={focused() ? "word" : "none"}>
++            {detail()}
+           </text>
++        </box>
++        <Show when={focused() && (it.env_names?.length || it.header_names?.length)}>
++          <box paddingLeft={6}>
++            <text fg={theme.text.muted} wrapMode="word">
++              {it.env_names?.length
++                ? `environment: ${it.env_names.join(", ")} (values stay hidden)`
++                : `headers: ${it.header_names!.join(", ")} (values stay hidden)`}
++            </text>
++          </box>
+         </Show>
+       </box>
+     )
+@@ -129,16 +166,22 @@ export function DialogImport() {
+ 
+   return (
+     <DialogLayout
+-      header={<DialogHeader title={confirming() ? "Import these?" : "Import from other agents"} closeLabel="esc: cancel" />}
++      header={<DialogHeader title={confirming() ? "Import these?" : servers ? "Import MCP servers" : "Import skills"} />}
        footer={{
          actions: {
 -          primary: [
@@ -5772,16 +5964,30 @@ index b98ae7629a..8670f8adf8 100644
 -      legacyFooter={<box />}
 +      legacyFooter={
 +        <text fg={theme.text.muted}>
-+          {confirming() ? "import enter · back ←" : `select enter or click · import${chosen().length ? ` ${chosen().length}` : ""} i`}
++          {confirming()
++            ? "enter import · ← back"
++            : `enter or click select · i import${chosen().length ? ` ${chosen().length}` : ""}`}
 +        </text>
 +      }
      >
        <Show when={!error()} fallback={<text fg={theme.text.muted}>Could not read the import list: {error()}</text>}>
          <Show when={items()} fallback={<text fg={theme.text.muted}>Searching…</text>}>
-@@ -154,14 +190,23 @@ export function DialogImport() {
+@@ -147,21 +190,41 @@ export function DialogImport() {
+             fallback={
+               <box>
+                 <For each={importSummary(chosen())}>{(l) => <text fg={theme.text.base}>{l}</text>}</For>
+-                <text fg={theme.text.muted} wrapMode="word">
+-                  MCP servers arrive off. Turn them on in /mcps.
+-                </text>
++                <Show when={servers}>
++                  <text fg={theme.text.muted} wrapMode="word">
++                    They connect as soon as they are imported. Switch one off in /mcps.
++                  </text>
++                </Show>
+               </box>
              }
            >
-             <Show when={flat().length} fallback={<text fg={theme.text.muted}>No user-level settings found in Claude Code, Codex or Cursor.</text>}>
+-            <Show when={flat().length} fallback={<text fg={theme.text.muted}>No user-level settings found in Claude Code, Codex or Cursor.</text>}>
 -              <For each={groupImportItems(items()!)}>
 -                {(g) => (
 -                  <box>
@@ -5790,6 +5996,11 @@ index b98ae7629a..8670f8adf8 100644
 -                  </box>
 -                )}
 -              </For>
++            <Show when={flat().length} fallback={
++                <text fg={theme.text.muted}>
++                  No {servers ? "MCP servers" : "skills"} found in Claude Code, Codex or Cursor.
++                </text>
++              }>
 +              <scrollbox
 +                ref={(r: ScrollBoxRenderable) => (scroll = r)}
 +                // An explicit height: the smaller of what fits on screen and what the rows need (a heading per agent,
@@ -5801,12 +6012,17 @@ index b98ae7629a..8670f8adf8 100644
 +                <For each={groupImportItems(items()!)}>
 +                  {(g) => (
 +                    <box>
-+                      <text fg={theme.text.base}>{g.label}</text>
++                      <text fg={theme.text.base}>From {g.label}</text>
 +                      <For each={g.items}>{(it) => row(it)}</For>
 +                    </box>
 +                  )}
 +                </For>
 +              </scrollbox>
++              <Show when={servers}>
++                <text fg={theme.text.muted} wrapMode="word">
++                  Imported servers connect straight away. Switch one off in /mcps.
++                </text>
++              </Show>
                <For each={notes()}>{(n) => <text fg={theme.text.muted} wrapMode="word">Note: {n}</text>}</For>
              </Show>
            </Show>
@@ -5885,6 +6101,19 @@ index 42da8dbf8a..9921f2b787 100644
    )
  }
  
+diff --git a/packages/tui/src/plugin/api.tsx b/packages/tui/src/plugin/api.tsx
+index c79b86a37a..fd80348904 100644
+--- a/packages/tui/src/plugin/api.tsx
++++ b/packages/tui/src/plugin/api.tsx
+@@ -434,6 +434,8 @@ export function createDialogApi(
+                 return { ...base, onTrigger: (option) => action.onTrigger(option.value) }
+               })}
+               onSelect={(option) => {
++                // An information row does nothing: no close-and-reopen flash.
++                if (options.options.find((o) => o.value === option.value)?.info) return
+                 done(option.value)
+                 api.clear()
+               }}
 diff --git a/packages/tui/src/remote.ts b/packages/tui/src/remote.ts
 index 893ac11470..818fbc6fb0 100644
 --- a/packages/tui/src/remote.ts
@@ -5955,7 +6184,7 @@ index 404711fd47..09a0549fb7 100644
            })
            dialog.clear()
 diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
-index f19b7ea0a9..1bf1bc5a45 100644
+index f19b7ea0a9..5cde69f499 100644
 --- a/packages/tui/src/ui/dialog-select.tsx
 +++ b/packages/tui/src/ui/dialog-select.tsx
 @@ -24,6 +24,8 @@ import { useConfig, useCursorStyle, useNewDesigns } from "../config"
@@ -5967,7 +6196,35 @@ index f19b7ea0a9..1bf1bc5a45 100644
    title: string
    titleView?: JSX.Element
    /** Muted line below the title, under the "new-designs" experiment. Not shown with `searchInTitle`. */
-@@ -775,7 +777,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+@@ -80,6 +82,8 @@ type DialogSelectActionBase<T> = {
+    */
+   group?: "primary" | "secondary"
+   hidden?: boolean
++  /** LocalCode: the key works but is not listed in the footer (a plain list needs no legend). */
++  silent?: boolean
+   disabled?: boolean | ((option: DialogSelectOption<T> | undefined) => boolean)
+ }
+ 
+@@ -203,6 +207,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+   })
+   const visibleActions = createMemo(() => [
+     ...shownActions()
++      .filter((item) => !item.silent)
+       .map((item) => ({ ...item, label: actionLabels().get(item.command) ?? "" }))
+       .filter((item) => item.label),
+     ...(props.footerHints ?? []),
+@@ -761,7 +766,9 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+             // Under new designs rows run edge to edge: a 1-cell gutter holds the selection bar on the left.
+             paddingLeft={newDesigns() ? 0 : 1}
+             paddingRight={newDesigns() ? 0 : 1}
+-            scrollbarOptions={{ visible: false }}
++            // LocalCode: a list longer than the dialog shows a vertical scrollbar (left on automatic, it appears only
++            // when the rows overflow); never a horizontal one.
++            horizontalScrollbarOptions={{ visible: false }}
+             scrollAcceleration={scrollAcceleration()}
+             ref={(r: ScrollBoxRenderable) => {
+               scroll = r
+@@ -775,7 +782,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                {([category, options], index) => (
                  <>
                    <Show when={category}>
@@ -5976,6 +6233,36 @@ index f19b7ea0a9..1bf1bc5a45 100644
                    </Show>
                    <For each={options}>
                      {(option) => {
+@@ -874,6 +881,8 @@ export function DialogSelectChoice(props: { value: string; active: boolean; open
+ function DialogSelectCategory(props: { title: string; first: boolean }) {
+   const theme = useTheme().surface("dialog")
+   const newDesigns = useNewDesigns()
++  // LocalCode: a blank category heading is just a one-line gap (e.g. between a list and its "+ Import" rows).
++  if (!props.title.trim()) return <box height={props.first ? 0 : 1} />
+   return (
+     <box paddingTop={props.first ? 0 : 1} paddingLeft={DIALOG_LIST_INSET - (newDesigns() ? 0 : 1)}>
+       <text fg={newDesigns() ? theme.text.muted : theme.hue.accent[200]} attributes={TextAttributes.BOLD}>
+diff --git a/packages/tui/src/ui/dialog.tsx b/packages/tui/src/ui/dialog.tsx
+index 30752572bb..87ccb4afe9 100644
+--- a/packages/tui/src/ui/dialog.tsx
++++ b/packages/tui/src/ui/dialog.tsx
+@@ -117,9 +117,13 @@ export function DialogHeader(
+         </text>
+       )}
+       {props.children}
+-      <text fg={theme.text.muted} flexShrink={0} onMouseUp={() => (props.onClose ?? dialog.clear)()}>
+-        {props.closeLabel ?? "esc"}
+-      </text>
++      {/* LocalCode: no "esc" in every corner (Esc closing a dialog goes without saying); a dialog that needs to say
++          what Esc does passes closeLabel. */}
++      <Show when={props.closeLabel}>
++        <text fg={theme.text.muted} flexShrink={0} onMouseUp={() => (props.onClose ?? dialog.clear)()}>
++          {props.closeLabel}
++        </text>
++      </Show>
+     </box>
+   )
+   return (
 diff --git a/packages/tui/src/util/localcode-menu.ts b/packages/tui/src/util/localcode-menu.ts
 index 51dcb6482d..76931e0747 100644
 --- a/packages/tui/src/util/localcode-menu.ts
@@ -6087,6 +6374,23 @@ index c1cd1a73f0..b4bfdbce37 100644
      expect(headroomLabel({ fit: "too_big", comfortable: false, free_gb: 0 })).toBe("")
      expect(quantMarker({ recommended: true }, true)).toBe(" ★")
      expect(quantMarker({ recommended: false }, true)).toBe(" max")
+diff --git a/packages/tui/test/localcode-vision-label.test.ts b/packages/tui/test/localcode-vision-label.test.ts
+index 1a6ca458e4..619eca8da4 100644
+--- a/packages/tui/test/localcode-vision-label.test.ts
++++ b/packages/tui/test/localcode-vision-label.test.ts
+@@ -1,8 +1,8 @@
+ import { expect, test } from "bun:test"
+ import { visionLabel } from "../src/component/dialog-localcode-model"
+ 
+-test("the picker says which models read images and what vision still costs to download", () => {
+-  expect(visionLabel({ vision: "ready", vision_size_gb: 0.64 })).toBe("Images")
+-  expect(visionLabel({ vision: "download", vision_size_gb: 1.2 })).toBe("Images +1.2 GB")
+-  expect(visionLabel({ vision: "none", vision_size_gb: 0 })).toBe("Text only")
++test("the picker says what each model reads and what image support still costs to download", () => {
++  expect(visionLabel({ vision: "ready", vision_size_gb: 0.64 })).toBe("Text & Images")
++  expect(visionLabel({ vision: "download", vision_size_gb: 1.2 })).toBe("Text & Images +1.2 GB")
++  expect(visionLabel({ vision: "none", vision_size_gb: 0 })).toBe("Text")
+ })
 diff --git a/packages/ui/src/assets/favicon/site.webmanifest b/packages/ui/src/assets/favicon/site.webmanifest
 index 427c3adf42..d66f921d69 100644
 --- a/packages/ui/src/assets/favicon/site.webmanifest

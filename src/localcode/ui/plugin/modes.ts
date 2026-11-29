@@ -332,11 +332,16 @@ export function setupModes(context: ModesContext): () => void {
       ["Context", `${(s.budget ?? 0) ? s.budget!.toLocaleString() : "automatic"} of ${s.ctx ? s.ctx.toLocaleString() : "unknown"} tokens`],
       ["Swap", s.machine?.swap_used_bytes != null ? `${(s.machine.swap_used_bytes / 1024 ** 3).toFixed(1)} GB in use` : "unknown"],
       ["Power", s.machine?.on_battery == null ? "unknown" : s.machine.on_battery ? "battery" : "plugged in"],
-      ["Prompt cache", s.warmup === "warming" ? "warming up" : s.warmup === "warm" ? "warm" : s.warmup === "cold" ? "cold (first use)" : s.warmup ?? "unknown"],
+      // Warm start re-reads the last session's prompt when a model loads. It is off unless chosen (it can hold earlier
+      // chats); the live prompt cache is "Prompt reuse" above, so an off warm start is not shown at all.
+      ...(s.warmup && s.warmup !== "disabled"
+        ? [["Warm start", s.warmup === "warming" ? "warming up" : s.warmup === "warm" ? "ready" : s.warmup === "cold" ? "cold (first use)" : s.warmup] as [string, string]]
+        : []),
       ...(s.machine?.warnings ?? []).map((message): [string, string] => ["Warning", message]),
     ];
     const value = await context.ui.dialog.select<string>({ title: "Model server · " + s.state, options: [
-      ...facts.map(([title, description], index) => ({ title, value: `fact:${index}`, description, category: "Status" })),
+      // Status rows are information: clicking one does nothing (no close-and-reopen flash).
+      ...facts.map(([title, description], index) => ({ title, value: `fact:${index}`, description, category: "Status", info: true })),
       { title: "Base URL", value: "url", description: s.base_url, category: "Connection" },
       { title: "Model", value: "model", description: s.model ?? "No model loaded", category: "Connection" },
       { title: "Copy API key", value: "key", description: "Private: only for clients you trust", category: "Connection" },

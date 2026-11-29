@@ -2,8 +2,8 @@
 
 Pure logic, no network and no subprocess. Other apps' config files are read
 only when the user runs `localcode mcp import`, and only their user-level
-files (never a project's .mcp.json). Imported servers are always written
-disabled; skills are copied.
+files (never a project's .mcp.json). Only what the user picks is written:
+servers switched on (they connect once imported), skills copied.
 """
 from __future__ import annotations
 
@@ -81,14 +81,20 @@ def _str_map(value: object) -> dict[str, str]:
     return {str(k): str(v) for k, v in value.items() if isinstance(v, (str, int, float, bool))}
 
 
-def map_server(raw: object) -> tuple[dict | None, str]:
-    """One other-agent server entry -> opencode shape (disabled), or (None, reason)."""
+def map_server(raw: object, base: Path | None = None) -> tuple[dict | None, str]:
+    """One other-agent server entry -> opencode shape (enabled: it connects once imported), or (None, reason).
+
+    `base` is the folder the agent resolves relative paths against (its config folder); a relative program that is
+    not there is left out instead of imported as an entry that can only fail."""
     if not isinstance(raw, dict):
         return None, "not an object"
+    # Switched off in the agent it comes from: not offered (Codex `enabled = false`, Claude/Cursor `disabled`).
+    if raw.get("enabled") is False or raw.get("disabled") is True:
+        return None, "switched off there"
     url = raw.get("url") or raw.get("httpUrl") or raw.get("serverUrl")
     kind = str(raw.get("type") or "").lower()
     if isinstance(url, str) and url and kind in ("", "http", "sse", "streamable-http", "streamable_http", "remote"):
-        spec: dict = {"type": "remote", "url": url, "enabled": False}
+        spec: dict = {"type": "remote", "url": url, "enabled": True}
         headers = _str_map(raw.get("headers") or raw.get("http_headers"))
         if headers:
             spec["headers"] = headers
@@ -104,7 +110,18 @@ def map_server(raw: object) -> tuple[dict | None, str]:
         args = raw.get("args")
         if isinstance(args, list):
             argv += [str(a) for a in args]
-        spec = {"type": "local", "command": argv, "enabled": False}
+        program = argv[0]
+        if program.startswith("~/"):
+            argv[0] = str(Path(program).expanduser())
+        elif "/" in program and not program.startswith("/"):
+            # A path relative to the agent's own folder (and its `cwd`): made absolute, or left out when missing.
+            cwd = str(raw.get("cwd") or "")
+            folder = Path(cwd).expanduser() if cwd.startswith(("/", "~")) else (base or Path.cwd()) / cwd
+            found = (folder / program).resolve()
+            if not found.is_file():
+                return None, "its program is a path inside that agent's own folder, not found from LocalCode"
+            argv[0] = str(found)
+        spec = {"type": "local", "command": argv, "enabled": True}
         env = _str_map(raw.get("env") or raw.get("environment"))
         if env:
             spec["environment"] = env
@@ -123,12 +140,13 @@ def _read_json(path: Path, notes: list[str]) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def _servers_to_items(source: str, servers: object, notes: list[str], label: str) -> list[Item]:
+def _servers_to_items(source: str, servers: object, notes: list[str], label: str,
+                      base: Path | None = None) -> list[Item]:
     out: list[Item] = []
     if not isinstance(servers, dict):
         return out
     for name, raw in servers.items():
-        spec, why = map_server(raw)
+        spec, why = map_server(raw, base)
         if spec is None:
             notes.append(f"{label}: server '{name}' skipped ({why})")
             continue
@@ -194,7 +212,7 @@ def detect(home: Path | None = None, sources: tuple[str, ...] = SOURCES) -> Dete
         # (history, projects, credentials) is parsed but never read.
         data = _read_json(home / ".claude.json", det.notes)
         if data is not None:
-            det.items += _servers_to_items("claude", data.get("mcpServers"), det.notes, ".claude.json")
+            det.items += _servers_to_items("claude", data.get("mcpServers"), det.notes, ".claude.json", home)
             del data
         sk = home / ".claude" / "skills"
         if sk.is_dir():
@@ -211,11 +229,13 @@ def detect(home: Path | None = None, sources: tuple[str, ...] = SOURCES) -> Dete
             except (OSError, ValueError, UnicodeDecodeError):
                 det.notes.append("config.toml: could not be read as TOML, skipped")
             else:
-                det.items += _servers_to_items("codex", data.get("mcp_servers"), det.notes, "codex config.toml")
+                det.items += _servers_to_items("codex", data.get("mcp_servers"), det.notes, "codex config.toml",
+                                              home / ".codex")
     if "cursor" in sources:
         data = _read_json(home / ".cursor" / "mcp.json", det.notes)
         if data is not None:
-            det.items += _servers_to_items("cursor", data.get("mcpServers"), det.notes, "cursor mcp.json")
+            det.items += _servers_to_items("cursor", data.get("mcpServers"), det.notes, "cursor mcp.json",
+                                              home / ".cursor")
     return det
 
 
@@ -334,7 +354,8 @@ def apply(steps: list[Step], home: Path | None = None) -> dict:
             mcp = {}
         for s in servers:
             spec = copy.deepcopy(s.item.spec)
-            spec["enabled"] = False
+            # Imported because the user picked it: it connects straight away (the app watches this file).
+            spec["enabled"] = True
             mcp[s.final_name] = spec
             result["servers"].append(s.final_name)
         cfg["mcp"] = mcp
@@ -504,7 +525,7 @@ def cli_main(argv: list[str], home: Path | None = None,
     for s in picked:
         it = s.item
         if it.kind == "mcp":
-            out(f"  MCP server {s.final_name} from {it.source}, imported disabled")
+            out(f"  MCP server {s.final_name} from {it.source}")
             for line in describe_server(it.spec):
                 out(f"    {line}")
             for w in it.warnings:
@@ -515,7 +536,8 @@ def cli_main(argv: list[str], home: Path | None = None,
     if any(s.item.spec.get("environment") or s.item.spec.get("headers") for s in picked if s.item.kind == "mcp"):
         out("  Note: the values for the names above are copied into your localcode config, "
             "so those secrets will then exist in two places.")
-    out("  Nothing runs at import. Enable a server in /mcps once you have checked its command.")
+    out("  Imported servers are switched on: LocalCode starts them (the commands above) once imported. "
+        "Check each command; switch one off in /mcps.")
     if dry:
         return 0
     if not yes and input_fn("Import these? [y/N]: ").strip().lower() not in ("y", "yes"):
