@@ -5,6 +5,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## 0.5.44rc11 - 2026-11-29
 
+- Fixed: in Apple's Terminal, LocalCode no longer leaves stray characters such as `Gi=31337` on screen after it exits, and the cursor no longer jumps to the top of the window (terminal library updated to OpenTUI 0.9.9).
 - Experimental features are off until you switch them on in /settings, Experimental. Remote control from your phone (/remote) is the first: it is not in the menu until turned on, and turning it off ends sharing at once.
 - Security review fixes for /remote:
   - Tailscale is installed from its official app package instead of Homebrew. Inside the one password-protected step the package is copied to a folder only the system can write and installed only when Apple confirms it is notarized and signed by Tailscale Inc., so nothing running as you can swap it while the password dialog is open. LocalCode no longer gives your account control of Tailscale, and does not trust a Tailscale service whose program your account could replace.
