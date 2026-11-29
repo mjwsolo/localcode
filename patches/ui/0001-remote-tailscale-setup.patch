@@ -2829,7 +2829,7 @@ index 6e3f364c78..69133dfd3f 100644
 +  }
 +}
 diff --git a/packages/cli/src/services/remote-access.ts b/packages/cli/src/services/remote-access.ts
-index 03056c495b..dee7b37924 100644
+index 03056c495b..4a2307f7c4 100644
 --- a/packages/cli/src/services/remote-access.ts
 +++ b/packages/cli/src/services/remote-access.ts
 @@ -2,11 +2,12 @@ export * as RemoteAccess from "./remote-access"
@@ -2837,7 +2837,7 @@ index 03056c495b..dee7b37924 100644
  import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process"
  import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 -import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
-+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
++import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs"
  import http from "node:http"
  import type { AddressInfo, Socket } from "node:net"
  import os from "node:os"
@@ -2846,7 +2846,31 @@ index 03056c495b..dee7b37924 100644
  
  // LocalCode's phone access ("/remote"). Security model, layer by layer:
  //
-@@ -73,7 +74,8 @@ export type StoredDevice = Device & {
+@@ -28,8 +29,12 @@ import path from "node:path"
+ // 5. The private server keeps its own password, which never leaves this process: the proxy adds it upstream.
+ // 6. Requests: Host allow-list (DNS rebinding), origin-form paths only, checks on the decoded case-folded path,
+ //    Fetch Metadata and Origin on top of SameSite (CSRF), hop-by-hop and forwarding headers dropped, websocket
+-//    upgrades, CONNECT and absolute-form targets refused. Endpoints that would outlive a sign-out or reach past the
+-//    session are closed to phones: minting server pairing codes, debug, credential/plugin/MCP/integration/config writes.
++//    upgrades, CONNECT and absolute-form targets refused. Pairing (minting codes), debug dumps, credentials, plugin
++//    installs and free-form MCP/config/integration writes are closed to phones.
++// What a paired phone can do: everything the owner can do in LocalCode, by design, including running commands and
++// writing files through the agent and the terminal. A paired phone is the owner. Signing it out ends its access; it
++// does not undo what was done while it was paired. That is why /remote is an experimental feature, off until the
++// owner switches it on, and why every pairing needs the six digits typed on this Mac.
+ // 7. Responses: the server's Content-Security-Policy is only ever tightened, never loosened: fetches, images, fonts and
+ //    workers are limited to this Mac (blocking the web app's background requests to third parties), and stricter
+ //    upstream directives such as the `sandbox` on agent-written pages are kept. No upstream cookies or auth
+@@ -61,7 +66,7 @@ export type State = {
+   readonly devices: ReadonlyArray<Device>
+   readonly requests: ReadonlyArray<PairingRequest>
+   /** Why sharing cannot start, when it cannot. */
+-  readonly problem?: "no-tailscale" | "no-tailscale-cli"
++  readonly problem?: "no-tailscale" | "no-tailscale-cli" | "network-overlap"
+ }
+ 
+ export type StoredDevice = Device & {
+@@ -73,7 +78,8 @@ export type StoredDevice = Device & {
  export type DeviceStore = {
    /** undefined when the store could not be read (locked keychain, timeout): never treated as "no devices". */
    readonly load: () => StoredDevice[] | undefined
@@ -2856,7 +2880,18 @@ index 03056c495b..dee7b37924 100644
  }
  
  const PREFERRED_PORT = 4097
-@@ -160,7 +162,6 @@ const BLOCKED_ANY_METHOD = [
+@@ -153,14 +159,14 @@ const LOCKED_DIRECTIVES: Record<string, string> = {
+   "form-action": "'self'",
+ }
+ 
+-// Endpoints a phone never reaches, on the canonical path. Each either outlives a sign-out (minting server pairing codes
+-// or credentials), reaches past the session into the host (debug dumps, plugin installs, MCP servers that run commands,
+-// integration connect commands), or loosens LocalCode itself (config). Reads stay open so the app can show them.
++// Endpoints a phone never reaches, on the canonical path: minting pairing codes, debug dumps, credentials, plugin
++// installs, adding MCP servers or integrations with free-form commands, and config writes. They keep the phone to what
++// LocalCode's own screens offer; they are not a sandbox (a paired phone can run commands through the agent, as the
++// owner can). Reads stay open so the app can show them.
+ const BLOCKED_ANY_METHOD = [
    /^\/auth(\/|$)/,
    /^\/api\/pair(\/|$)/,
    /^\/api\/debug(\/|$)/,
@@ -2864,7 +2899,16 @@ index 03056c495b..dee7b37924 100644
    /^\/api\/experimental\/persistent-pty\/handoff$/,
  ]
  const BLOCKED_WRITES = [
-@@ -180,6 +181,54 @@ const BLOCKED_WRITES = [
+@@ -171,7 +177,7 @@ const BLOCKED_WRITES = [
+   /^\/api\/experimental\/integration(\/|$)/,
+   /^\/api\/experimental\/config(\/|$)/,
+   /^\/api\/config(\/|$)/,
+-  // Scheduled runs and saved permission rules outlive a sign-out; environment changes and imports reach past it.
++  // Scheduled runs, saved permission rules, environment changes and session imports: not part of the phone's screens.
+   /^\/api\/experimental\/schedule(\/|$)/,
+   /^\/api\/permission\/saved(\/|$)/,
+   /^\/api\/session\/[^/]+\/environment$/,
+@@ -180,6 +186,54 @@ const BLOCKED_WRITES = [
  // Connecting or disconnecting an MCP server that is already configured is a normal action from the phone.
  const ALLOWED_WRITES = [/^\/api\/experimental\/mcp\/[^/]+\/(connect|disconnect)$/]
  
@@ -2919,7 +2963,18 @@ index 03056c495b..dee7b37924 100644
  export function blockedRoute(canonical: string, method: string) {
    if (BLOCKED_ANY_METHOD.some((rule) => rule.test(canonical))) return true
    if (method === "GET" || method === "HEAD") return false
-@@ -226,15 +275,25 @@ export function make(input: {
+@@ -219,6 +273,10 @@ export function make(input: {
+   readonly authorization?: string
+   /** Tests only. */
+   readonly store?: DeviceStore
++  /** Tests only: whether another network on this Mac uses Tailscale's address range. */
++  readonly overlap?: () => boolean
++  /** Tests only: where the last "sign out every device" time is kept, apart from the device list. */
++  readonly signOuts?: { readonly load: () => number; readonly save: (at: number) => boolean }
+   readonly discover?: () => ReadonlyArray<Address>
+   readonly verifyPeer?: (address: string) => Promise<boolean>
+   readonly tailscaleAvailable?: () => boolean
+@@ -226,17 +284,32 @@ export function make(input: {
    readonly now?: () => number
    readonly isLocal?: (address: string) => boolean
    readonly lock?: <T>(fn: () => T) => T
@@ -2944,9 +2999,17 @@ index 03056c495b..dee7b37924 100644
 -  const tailscaleAvailable = input.tailscaleAvailable ?? (() => tailscaleCLI() !== undefined)
 +  const tailscaleAvailable = input.tailscaleAvailable ?? Tailscale.available
    const alert = input.notify ?? notify
-   let devices: StoredDevice[] = (store.load() ?? []).filter((device) => now() - device.lastSeen < DEVICE_IDLE_MS)
+-  let devices: StoredDevice[] = (store.load() ?? []).filter((device) => now() - device.lastSeen < DEVICE_IDLE_MS)
++  // "Sign out every device" is also kept as a time in its own file, so a device list that could not be rewritten (a
++  // locked Keychain, a slow `security`) can never bring a signed-out phone back: anything paired before it is refused.
++  const signOuts = input.signOuts ?? signOutFile()
++  let signedOutAt = signOuts.load()
++  const valid = (device: StoredDevice) => now() - device.lastSeen < DEVICE_IDLE_MS && device.created > signedOutAt
++  let devices: StoredDevice[] = (store.load() ?? []).filter(valid)
    
-@@ -252,6 +311,9 @@ export function make(input: {
+   let lastWrite = now()
+   let listeners: http.Server[] = []
+@@ -252,6 +325,9 @@ export function make(input: {
    const failures = new Map<string, { count: number; since: number }>()
    const connections = new Map<string, number>()
    let lastRefresh = now()
@@ -2956,7 +3019,19 @@ index 03056c495b..dee7b37924 100644
    // Identity verdicts per peer address: a pass is trusted for 10 minutes, a refusal re-checked after 30 seconds (so a
    // transient tailscale error does not lock a device out, and a refused peer cannot make us spawn whois per packet).
    const peers = new Map<string, { verdict: Promise<boolean>; until: number }>()
-@@ -274,14 +336,17 @@ export function make(input: {
+@@ -263,7 +339,10 @@ export function make(input: {
+     for (const listener of changeListeners) listener()
+   }
+   // Every write starts from what is stored now, so two LocalCode windows never undo each other's changes.
+-  const live = (list: StoredDevice[]) => list.filter((device) => now() - device.lastSeen < DEVICE_IDLE_MS)
++  const live = (list: StoredDevice[]) => {
++    signedOutAt = Math.max(signedOutAt, signOuts.load())
++    return list.filter(valid)
++  }
+   // Under a lock shared by every LocalCode window, so a sign-out cannot be undone by another window's write landing after
+   // it. When the store cannot be read, the change applies to this window only and nothing is written.
+   const write = (change: (stored: StoredDevice[]) => StoredDevice[]) => {
+@@ -274,14 +353,17 @@ export function make(input: {
          return
        }
        devices = live(change(stored))
@@ -2976,7 +3051,7 @@ index 03056c495b..dee7b37924 100644
      lastRefresh = now()
      const raw = store.load()
      if (raw === undefined) return
-@@ -305,6 +370,7 @@ export function make(input: {
+@@ -305,18 +387,25 @@ export function make(input: {
    // Of the cookie values presented, exactly one may belong to a device paired from this peer, so a value tossed in from
    // another port on this host cannot sign anyone in. (A page on another port can still overwrite or flood the cookie
    // and sign the phone out until it pairs again; cookies are not isolated by port. That is a nuisance, not a way in.)
@@ -2984,8 +3059,11 @@ index 03056c495b..dee7b37924 100644
    const findDevice = (tokens: ReadonlyArray<string>, peer: string) => {
      refresh()
      const matches = tokens
-@@ -314,9 +380,15 @@ export function make(input: {
-         return devices.find((item) => safeEqual(Buffer.from(item.hash, "hex"), hash))
+       .filter((token) => token.length > 0 && token.length <= 128)
+       .map((token) => {
+         const hash = sha256(token)
+-        return devices.find((item) => safeEqual(Buffer.from(item.hash, "hex"), hash))
++        return devices.find((item) => valid(item) && safeEqual(Buffer.from(item.hash, "hex"), hash))
        })
        .filter((device): device is StoredDevice => device !== undefined)
 -    if (matches.length !== 1) return undefined
@@ -3002,7 +3080,7 @@ index 03056c495b..dee7b37924 100644
      if (now() - device.lastSeen >= DEVICE_IDLE_MS) {
        write((stored) => stored.filter((item) => item.hash !== device.hash))
        return undefined
-@@ -329,6 +401,12 @@ export function make(input: {
+@@ -329,6 +418,12 @@ export function make(input: {
    }
  
    const respond = (res: http.ServerResponse, status: number, body: string, headers: Record<string, string> = {}) => {
@@ -3015,7 +3093,17 @@ index 03056c495b..dee7b37924 100644
      if (res.headersSent) return void res.destroy()
      res.writeHead(status, {
        ...SECURITY_HEADERS,
-@@ -404,11 +482,10 @@ export function make(input: {
+@@ -396,7 +491,8 @@ export function make(input: {
+     const device: StoredDevice = {
+       id: randomBytes(6).toString("hex"),
+       name: request.name,
+-      created: now(),
++      // Always after the last sign-out, even within the same millisecond.
++      created: Math.max(now(), signedOutAt + 1),
+       lastSeen: now(),
+       hash: sha256(token).toString("hex"),
+       peer: request.address,
+@@ -404,11 +500,10 @@ export function make(input: {
      write((stored) => [...stored, device])
      changed()
      respond(res, 303, "", {
@@ -3030,7 +3118,7 @@ index 03056c495b..dee7b37924 100644
      })
    }
  
-@@ -418,6 +495,7 @@ export function make(input: {
+@@ -418,6 +513,7 @@ export function make(input: {
      req.pause()
      void verdict(address).then((ok) => {
        if (!ok) {
@@ -3038,7 +3126,7 @@ index 03056c495b..dee7b37924 100644
          req.socket.destroy()
          return
        }
-@@ -461,8 +539,14 @@ export function make(input: {
+@@ -461,8 +557,14 @@ export function make(input: {
        )
      }
  
@@ -3054,7 +3142,7 @@ index 03056c495b..dee7b37924 100644
        return respond(
          res,
          401,
-@@ -477,6 +561,29 @@ export function make(input: {
+@@ -477,6 +579,29 @@ export function make(input: {
        return respond(res, 403, page("Blocked", "Cross-site request."))
      if (blockedRoute(canonical, method))
        return respond(res, 403, page("Not available from a phone", "Do this in LocalCode on your Mac."))
@@ -3084,7 +3172,7 @@ index 03056c495b..dee7b37924 100644
  
      const headers: http.OutgoingHttpHeaders = { ...req.headers }
      for (const name of String(req.headers.connection ?? "").split(",")) delete headers[name.trim().toLowerCase()]
-@@ -490,16 +597,141 @@ export function make(input: {
+@@ -490,16 +615,141 @@ export function make(input: {
          const out: http.OutgoingHttpHeaders = { ...reply.headers, ...SECURITY_HEADERS }
          for (const name of DROPPED_RESPONSE_HEADERS) delete out[name]
          out["content-security-policy"] = lockPolicy(reply.headers["content-security-policy"] as string | undefined)
@@ -3227,7 +3315,7 @@ index 03056c495b..dee7b37924 100644
    const track = (id: string, socket: Socket) => {
      const set = sockets.get(id) ?? new Set()
      if (set.has(socket)) return
-@@ -529,7 +761,10 @@ export function make(input: {
+@@ -529,7 +779,10 @@ export function make(input: {
    const admit = (socket: Socket) => {
      const address = peerAddress(socket)
      const open = (connections.get(address) ?? 0) + 1
@@ -3239,7 +3327,7 @@ index 03056c495b..dee7b37924 100644
      connections.set(address, open)
      socket.once("close", () => {
        const left = (connections.get(address) ?? 1) - 1
-@@ -624,6 +859,10 @@ export function make(input: {
+@@ -624,6 +877,10 @@ export function make(input: {
  
    return {
      state: () => (bound ? state() : undefined),
@@ -3250,7 +3338,53 @@ index 03056c495b..dee7b37924 100644
      /** Called whenever a device asks to pair or the device list changes. */
      onChange: (listener: () => void) => {
        changeListeners.add(listener)
-@@ -718,66 +957,10 @@ export function isTailscale(address: string) {
+@@ -639,6 +896,13 @@ export function make(input: {
+         await stop()
+         return state("no-tailscale-cli")
+       }
++      // A Wi-Fi or Ethernet network handing out 100.64/10 addresses (carrier-grade NAT) overlaps Tailscale's range;
++      // macOS would accept packets for the Tailscale address arriving from that network, so a device there could
++      // pose as a Tailscale peer at the network layer. Refuse rather than rely on the remaining checks alone.
++      if ((input.overlap ?? networkOverlap)()) {
++        await stop()
++        return state("network-overlap")
++      }
+       const same =
+         bound !== undefined &&
+         listeners.length > 0 &&
+@@ -684,10 +948,16 @@ export function make(input: {
+       pending = pending.filter((item) => item.id !== id)
+       changed()
+     },
++    /** Signs every device out. False when the sign-out could not be saved, so other windows may still accept them. */
+     revoke: () => {
++      // Strictly after every device paired so far, even when two happen in the same millisecond.
++      signedOutAt = Math.max(now(), ...devices.map((device) => device.created))
++      const kept = signOuts.save(signedOutAt)
+       write(() => [])
+       for (const id of [...sockets.keys()]) cut(id)
++      if (!kept) log("could not save the sign-out time; other LocalCode windows may still accept signed-out devices")
+       changed()
++      return kept
+     },
+     stop,
+   }
+@@ -713,71 +983,25 @@ export function addresses(): ReadonlyArray<Address> {
+   return found.filter((item, index) => found.findIndex((other) => other.host === item.host) === index)
+ }
+ 
++/** True when a network other than Tailscale gives this Mac an address in Tailscale's 100.64/10 range. */
++export function networkOverlap() {
++  if (process.platform !== "darwin") return false
++  return Object.entries(os.networkInterfaces()).some(
++    ([name, entries]) =>
++      !name.startsWith("utun") &&
++      (entries ?? []).some((entry) => !entry.internal && entry.family === "IPv4" && isTailscale(entry.address)),
++  )
++}
++
+ export function isTailscale(address: string) {
+   const parts = address.split(".").map(Number)
    return parts.length === 4 && parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127
  }
  
@@ -3318,12 +3452,39 @@ index 03056c495b..dee7b37924 100644
    return sameUser(status, peer)
  }
  
-@@ -890,6 +1073,17 @@ function notify(message: string) {
+@@ -890,6 +1114,44 @@ function notify(message: string) {
    )
  }
  
 +// What the proxy refused, and why: an audit trail for the owner and for debugging a phone that cannot load something.
 +// Never contains tokens or codes beyond the path (pairing paths are cut before the code).
++function signOutFile() {
++  const file = path.join(
++    process.env.LOCALCODE_AGENT_RUN_DIR || path.join(os.homedir(), ".local", "share", "localcode-agent", "run"),
++    "remote-signed-out",
++  )
++  return {
++    load: () => {
++      try {
++        const value = Number(readFileSync(file, "utf8").trim())
++        return Number.isFinite(value) ? value : 0
++      } catch {
++        return 0
++      }
++    },
++    save: (at: number) => {
++      try {
++        mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
++        writeFileSync(file + ".tmp", String(at), { mode: 0o600 })
++        renameSync(file + ".tmp", file)
++        return true
++      } catch {
++        return false
++      }
++    },
++  }
++}
++
 +function auditLog(line: string) {
 +  try {
 +    const dir = process.env.LOCALCODE_AGENT_RUN_DIR || path.join(os.homedir(), ".local", "share", "localcode-agent", "run")
@@ -3336,7 +3497,7 @@ index 03056c495b..dee7b37924 100644
  // A lock directory shared by every LocalCode process of this user; a lock older than 10 s is from a crashed process.
  function fileLock<T>(fn: () => T): T {
    const dir = path.join(os.homedir(), ".local", "share", "localcode-agent", "remote-devices.lock")
-@@ -931,7 +1125,7 @@ function deviceStore(): DeviceStore {
+@@ -931,7 +1193,7 @@ function deviceStore(): DeviceStore {
              Number.isFinite(item.created) &&
              Number.isFinite(item.lastSeen) &&
              typeof item.peer === "string" &&
@@ -3345,7 +3506,7 @@ index 03056c495b..dee7b37924 100644
          )
          .map((item) => ({
            id: String(item.id).slice(0, 32),
-@@ -945,18 +1139,21 @@ function deviceStore(): DeviceStore {
+@@ -945,18 +1207,21 @@ function deviceStore(): DeviceStore {
        return []
      }
    }
@@ -3375,7 +3536,7 @@ index 03056c495b..dee7b37924 100644
            )
          } catch (error: any) {
            // 44: no such item yet (nothing paired). Anything else (locked keychain, timeout) is "unknown".
-@@ -965,17 +1162,32 @@ function deviceStore(): DeviceStore {
+@@ -965,17 +1230,32 @@ function deviceStore(): DeviceStore {
        },
        // Synchronous so writes land in order. Only hashes and labels pass through argv; none of it signs anyone in.
        save: (list) => {
@@ -3414,30 +3575,35 @@ index 03056c495b..dee7b37924 100644
        try {
 diff --git a/packages/cli/src/services/tailscale.ts b/packages/cli/src/services/tailscale.ts
 new file mode 100644
-index 0000000000..8b98df1f2e
+index 0000000000..c24f599940
 --- /dev/null
 +++ b/packages/cli/src/services/tailscale.ts
-@@ -0,0 +1,297 @@
+@@ -0,0 +1,331 @@
 +export * as Tailscale from "./tailscale"
 +
-+import { execFile, spawn, type ChildProcess } from "node:child_process"
-+import { existsSync, realpathSync, statSync } from "node:fs"
++import { execFile, execFileSync, spawn, type ChildProcess } from "node:child_process"
++import { existsSync, mkdtempSync, realpathSync, rmSync, statSync } from "node:fs"
 +import http from "node:http"
 +import os from "node:os"
 +import path from "node:path"
 +
 +// Tailscale for /remote: find it, read its state, and set it up from inside LocalCode so the owner never leaves the
 +// terminal on the Mac. Two macOS variants are supported:
-+// - "daemon": Tailscale's open-source tailscaled as a system service (what LocalCode installs, through Homebrew). Its
-+//   local API is a root-owned unix socket, so identity checks never run a binary from a user-writable folder.
-+// - "app": Tailscale.app (Mac App Store or the standalone package). Its CLI lives in the root-owned app bundle.
-+// Installing asks first and shows the download size (LocalCode never downloads silently); the one privileged step
-+// goes through the macOS password dialog.
++// - "app": Tailscale.app (Mac App Store or Tailscale's standalone package, which is what LocalCode installs). Its CLI
++//   lives in the root-owned app bundle.
++// - "daemon": Tailscale's open-source tailscaled as a system service (for example from Homebrew). Its local API is a
++//   root-owned unix socket; it is trusted only when the service's program is root-owned too, so a process running as
++//   the owner cannot have replaced it.
++// Installing asks first and shows the download size (LocalCode never downloads silently, and asks for the size only
++// after the owner chose to install). The package is copied into a root-only folder inside the password-protected step
++// and installed only when Apple confirms it is notarized and signed by Tailscale Inc., so nothing running as the owner
++// can swap it while the password dialog is open.
 +
 +export const IPHONE_APP_URL = "https://apps.apple.com/app/tailscale/id1470499037"
 +const SOCKET = "/var/run/tailscaled.socket"
 +const APP_CLI = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
-+const BREWS = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
++const PKG_URL = "https://pkgs.tailscale.com/stable/Tailscale-latest-macos.pkg"
++const PKG_SIGNER = "Developer ID Installer: Tailscale Inc. (W5364U7YZB)"
 +
 +export type Phone = { readonly name: string; readonly online: boolean }
 +
@@ -3452,8 +3618,8 @@ index 0000000000..8b98df1f2e
 +  readonly name?: string
 +  /** iPhones and iPads signed in to the same Tailscale account. */
 +  readonly phones: ReadonlyArray<Phone>
-+  /** How LocalCode can install Tailscale here when it is missing. */
-+  readonly install?: "brew"
++  /** How LocalCode can install Tailscale here when it is missing: Tailscale's signed package. */
++  readonly install?: "pkg"
 +}
 +
 +// ---- reading state -------------------------------------------------------------------------------------------------
@@ -3461,9 +3627,50 @@ index 0000000000..8b98df1f2e
 +function trustedSocket() {
 +  try {
 +    const info = statSync(SOCKET)
-+    return info.isSocket() && info.uid === 0 ? SOCKET : undefined
++    return info.isSocket() && info.uid === 0 && trustedDaemonProgram() ? SOCKET : undefined
 +  } catch {
 +    return undefined
++  }
++}
++
++// A root-owned socket is only as trustworthy as the program serving it: a tailscaled started from a folder the owner can
++// write (Homebrew's, or Intel Homebrew's /usr/local/bin) could have been replaced by anything running as the owner. The
++// service's settings file is readable by root only, so the running process's own program is checked instead.
++let daemonCheck: { at: number; ok: boolean } | undefined
++function trustedDaemonProgram() {
++  if (daemonCheck && Date.now() - daemonCheck.at < 10_000) return daemonCheck.ok
++  let ok = false
++  try {
++    const pids = execFileSync("/usr/bin/pgrep", ["-x", "tailscaled"], { encoding: "utf8", timeout: 2000 }).trim().split(/\s+/)
++    if (pids.length && pids[0]) {
++      ok = pids.every((pid) => {
++        const line = execFileSync("/bin/ps", ["-o", "user=,comm=", "-p", pid], { encoding: "utf8", timeout: 2000 }).trim()
++        const [user, ...rest] = line.split(/\s+/)
++        const program = rest.join(" ")
++        return user === "root" && program.startsWith("/") && rootOwnedChain(program)
++      })
++    }
++  } catch {
++    // No tailscaled process: the socket belongs to Tailscale.app's network extension, which macOS protects.
++    ok = true
++  }
++  daemonCheck = { at: Date.now(), ok }
++  return ok
++}
++
++/** True when the file and every folder above it are owned by root and writable by no one else. */
++function rootOwnedChain(file: string) {
++  try {
++    let dir = realpathSync(file)
++    while (true) {
++      const info = statSync(dir)
++      if (info.uid !== 0 || info.mode & 0o022) return false
++      const up = path.dirname(dir)
++      if (up === dir) return true
++      dir = up
++    }
++  } catch {
++    return false
 +  }
 +}
 +
@@ -3484,9 +3691,6 @@ index 0000000000..8b98df1f2e
 +  }
 +}
 +
-+function brew() {
-+  return BREWS.find((candidate) => existsSync(candidate))
-+}
 +
 +function localAPI(pathname: string, timeout = 5000) {
 +  const socketPath = trustedSocket()
@@ -3557,7 +3761,7 @@ index 0000000000..8b98df1f2e
 +
 +export async function status(): Promise<Status> {
 +  const installed = trustedSocket() ? "daemon" : trustedAppCLI() ? "app" : "none"
-+  if (installed === "none") return { installed, phones: [], ...(brew() ? { install: "brew" as const } : {}) }
++  if (installed === "none") return { installed, phones: [], ...(process.platform === "darwin" ? { install: "pkg" as const } : {}) }
 +  try {
 +    const raw = await rawStatus(true)
 +    return {
@@ -3575,18 +3779,10 @@ index 0000000000..8b98df1f2e
 +
 +// ---- setting up ----------------------------------------------------------------------------------------------------
 +
-+/** Bytes Homebrew would download for Tailscale on this Mac, when it can tell. */
++/** Bytes of Tailscale's package, asked only once the owner chose to install. */
 +export async function installSize(): Promise<number | undefined> {
-+  const exe = brew()
-+  if (!exe) return undefined
 +  try {
-+    const info = JSON.parse(await run(exe, ["info", "--json=v2", "tailscale"], 20_000))
-+    const files = info?.formulae?.[0]?.bottle?.stable?.files ?? {}
-+    const arch = process.arch === "arm64" ? "arm64" : "x86_64"
-+    const key = Object.keys(files).find((name) => (arch === "arm64" ? name.startsWith("arm64") : !name.startsWith("arm64")))
-+    const url = key ? files[key]?.url : undefined
-+    if (typeof url !== "string" || !url.startsWith("https://ghcr.io/")) return undefined
-+    const head = await run("/usr/bin/curl", ["-sIL", "-H", "Authorization: Bearer QQ==", url], 20_000)
++    const head = await run("/usr/bin/curl", ["-sIL", "--proto", "=https", "--max-time", "15", PKG_URL], 20_000)
 +    const sizes = [...head.matchAll(/^content-length:\s*(\d+)/gim)].map((match) => Number(match[1]))
 +    return sizes.at(-1)
 +  } catch {
@@ -3595,57 +3791,56 @@ index 0000000000..8b98df1f2e
 +}
 +
 +/**
-+ * Installs Tailscale through Homebrew and starts it as a system service. The owner already agreed after seeing the
-+ * size. `onStep` receives short human lines for the dialog. The privileged part runs through the macOS password dialog,
-+ * which also lets the owner's account control Tailscale without sudo (operator).
++ * Downloads Tailscale's package and installs it. The owner already agreed after seeing the size. `onStep` receives short
++ * human lines for the dialog. Inside the one privileged step the package is copied to a folder only root can write,
++ * checked with Apple's notarization and Tailscale Inc.'s signature, and only then installed.
 + */
 +export async function install(onStep: (line: string) => void, signal?: AbortSignal) {
-+  const exe = brew()
-+  if (!exe) throw new Error("Homebrew is not installed")
-+  const prefix = path.dirname(path.dirname(exe))
-+  onStep("Downloading Tailscale from Homebrew…")
-+  await stream(
-+    exe,
-+    ["install", "tailscale"],
-+    {
-+      ...process.env,
-+      HOMEBREW_NO_AUTO_UPDATE: "1",
-+      HOMEBREW_NO_INSTALL_CLEANUP: "1",
-+      HOMEBREW_NO_ENV_HINTS: "1",
-+      HOMEBREW_NO_ANALYTICS: "1",
-+    },
-+    (line) => {
-+      const step = line.replace(/^==>\s*/, "").trim()
-+      if (/^(Fetching|Downloading|Pouring|Installing|Summary)/i.test(step)) onStep(step.slice(0, 80))
-+    },
-+    signal,
-+  )
-+  const daemon = path.join(prefix, "opt", "tailscale", "bin", "tailscaled")
-+  const cli = path.join(prefix, "opt", "tailscale", "bin", "tailscale")
-+  if (!existsSync(daemon) || !existsSync(cli)) throw new Error("Homebrew did not install Tailscale")
-+  onStep("Waiting for your Mac password…")
-+  const user = os.userInfo().username
-+  if (!/^[A-Za-z0-9._-]+$/.test(user)) throw new Error("Unexpected user name")
-+  // Paths and user name are checked above and passed as one argv item, never spliced into AppleScript source.
-+  const script = [
-+    `'${daemon}' install-system-daemon`,
-+    `i=0; while [ ! -S ${SOCKET} ] && [ $i -lt 60 ]; do sleep 0.25; i=$((i+1)); done`,
-+    `'${cli}' set --operator=${user}`,
-+  ].join("; ")
-+  await run(
-+    "/usr/bin/osascript",
-+    [
-+      "-e",
-+      "on run argv",
-+      "-e",
-+      'do shell script (item 1 of argv) with prompt "LocalCode wants to start Tailscale so your iPhone can connect to this Mac." with administrator privileges',
-+      "-e",
-+      "end run",
-+      script,
-+    ],
-+    180_000,
-+  )
-+  onStep("Tailscale is installed.")
++  if (process.platform !== "darwin") throw new Error("Tailscale setup from LocalCode is for macOS")
++  const dir = mkdtempSync(path.join(os.tmpdir(), "localcode-tailscale-"))
++  const pkg = path.join(dir, "Tailscale.pkg")
++  if (!/^[A-Za-z0-9/._-]+$/.test(pkg)) throw new Error("Unexpected temporary folder")
++  try {
++    onStep("Downloading Tailscale from tailscale.com…")
++    await stream(
++      "/usr/bin/curl",
++      ["-fsSL", "--proto", "=https", "--tlsv1.2", "-o", pkg, PKG_URL],
++      process.env,
++      () => {},
++      signal,
++    )
++    onStep("Waiting for your Mac password…")
++    // The path is checked above and the script is one argv item, never spliced into AppleScript source.
++    const script = [
++      "set -e",
++      'd=$(/usr/bin/mktemp -d /private/var/tmp/localcode-tailscale.XXXXXX)',
++      'trap \'/bin/rm -rf "$d"\' EXIT',
++      `/bin/cp '${pkg}' "$d/t.pkg"`,
++      '/usr/sbin/chown -R root:wheel "$d"',
++      '/bin/chmod 700 "$d"',
++      '/usr/sbin/spctl --assess --type install "$d/t.pkg"',
++      `/usr/sbin/pkgutil --check-signature "$d/t.pkg" | /usr/bin/grep -qF '1. ${PKG_SIGNER}'`,
++      '/usr/sbin/installer -pkg "$d/t.pkg" -target /',
++    ].join("\n")
++    await run(
++      "/usr/bin/osascript",
++      [
++        "-e",
++        "on run argv",
++        "-e",
++        'do shell script (item 1 of argv) with prompt "LocalCode wants to install Tailscale (signed by Tailscale Inc.) so your iPhone can connect to this Mac." with administrator privileges',
++        "-e",
++        "end run",
++        script,
++      ],
++      300_000,
++    )
++  } finally {
++    rmSync(dir, { recursive: true, force: true })
++  }
++  onStep("Tailscale is installed. Starting it…")
++  // macOS may ask once to allow Tailscale's VPN configuration.
++  spawn("/usr/bin/open", ["-a", "Tailscale"], { stdio: "ignore" })
 +}
 +
 +let connecting: ChildProcess | undefined
@@ -3661,9 +3856,9 @@ index 0000000000..8b98df1f2e
 +    spawn("/usr/bin/open", ["-a", "Tailscale"], { stdio: "ignore" })
 +    return
 +  }
-+  const exe = brew()
-+  const cli = exe ? path.join(path.dirname(path.dirname(exe)), "opt", "tailscale", "bin", "tailscale") : undefined
-+  if (!cli || !existsSync(cli)) return
++  // A Homebrew tailscaled: bring it up with its CLI only when that CLI is root-owned too.
++  const cli = ["/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"].find((candidate) => existsSync(candidate))
++  if (!cli || !rootOwnedChain(cli)) return
 +  connecting = spawn(cli, ["up"], { stdio: "ignore", detached: false })
 +  connecting.on("exit", () => (connecting = undefined))
 +}
@@ -3711,15 +3906,38 @@ index 0000000000..8b98df1f2e
 +    child.on("exit", (code) => {
 +      signal?.removeEventListener("abort", abort)
 +      if (code === 0) resolve()
-+      else reject(new Error(signal?.aborted ? "Cancelled" : `Homebrew could not install Tailscale (exit ${code})`))
++      else reject(new Error(signal?.aborted ? "Cancelled" : `The download stopped (exit ${code})`))
 +    })
 +  })
 +}
 diff --git a/packages/cli/test/remote-access.test.ts b/packages/cli/test/remote-access.test.ts
-index bd7be39e0b..56012a51d7 100644
+index bd7be39e0b..4540283b70 100644
 --- a/packages/cli/test/remote-access.test.ts
 +++ b/packages/cli/test/remote-access.test.ts
-@@ -19,9 +19,10 @@ let localPeer = false
+@@ -2,8 +2,14 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+ import http from "node:http"
+ import net from "node:net"
+ import type { AddressInfo } from "node:net"
++import { mkdtempSync } from "node:fs"
++import os from "node:os"
++import path from "node:path"
+ import { RemoteAccess } from "../src/services/remote-access"
+ 
++// Audit log and sign-out file go to a throwaway folder, never the real one in HOME.
++process.env.LOCALCODE_AGENT_RUN_DIR = mkdtempSync(path.join(os.tmpdir(), "remote-access-test-"))
++
+ const SECRET = "server-password-never-leaves"
+ const AUTH = RemoteAccess.basicAuthorization({ username: "opencode", password: SECRET })!
+ const IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Safari/604.1"
+@@ -12,6 +18,7 @@ let upstream: http.Server
+ let seen: { url?: string; headers: http.IncomingHttpHeaders }[] = []
+ let remote: RemoteAccess.Host
+ let saved: RemoteAccess.StoredDevice[] = []
++let signedOut = 0
+ let notes: string[] = []
+ let peerOK = true
+ let peerDelay = 0
+@@ -19,11 +26,13 @@ let localPeer = false
  let clock = Date.now()
  let base = ""
  
@@ -3730,8 +3948,11 @@ index bd7be39e0b..56012a51d7 100644
 +    control,
      authorization: AUTH,
      store: { load: () => saved, save: (list) => void (saved = [...list]) },
++    signOuts: { load: () => signedOut, save: (at) => ((signedOut = at), true) },
      discover: () => [{ kind: "tailscale", host: "127.0.0.1" }],
-@@ -34,6 +35,7 @@ function makeRemote(target: string) {
+     verifyPeer: async () => {
+       if (peerDelay) await new Promise((resolve) => setTimeout(resolve, peerDelay))
+@@ -34,12 +43,14 @@ function makeRemote(target: string) {
      now: () => clock,
      isLocal: () => localPeer,
      lock: (fn) => fn(),
@@ -3739,7 +3960,14 @@ index bd7be39e0b..56012a51d7 100644
    })
  }
  
-@@ -187,7 +189,7 @@ describe("pairing", () => {
+ beforeEach(async () => {
+   seen = []
+   saved = []
++  signedOut = 0
+   notes = []
+   peerOK = true
+   peerDelay = 0
+@@ -187,7 +198,7 @@ describe("pairing", () => {
    test("approval signs the phone in with a hardened cookie; only the hash is stored", async () => {
      const { second, raw, cookie } = await pairDevice()
      expect(second.status).toBe(303)
@@ -3748,7 +3976,7 @@ index bd7be39e0b..56012a51d7 100644
      expect(raw).toContain("HttpOnly")
      expect(raw).toContain("SameSite=Strict")
      expect(raw).toContain("Max-Age=")
-@@ -343,7 +345,6 @@ describe("requests", () => {
+@@ -343,7 +354,6 @@ describe("requests", () => {
        "/api/experimental/schedule",
        "/api/permission/saved/abc",
        "/api/session/abc/environment",
@@ -3756,7 +3984,7 @@ index bd7be39e0b..56012a51d7 100644
        "/api/experimental/session/import",
        "/auth/connect/abcdefghijklmnopqrstuvwxyz",
        "/AUTH/anything",
-@@ -372,11 +373,19 @@ describe("requests", () => {
+@@ -372,11 +382,19 @@ describe("requests", () => {
      expect(seen.length).toBe(before)
    })
  
@@ -3778,7 +4006,7 @@ index bd7be39e0b..56012a51d7 100644
    })
  
    test("an unreadable device store is never written back as empty", async () => {
-@@ -398,6 +407,36 @@ describe("requests", () => {
+@@ -398,6 +416,36 @@ describe("requests", () => {
      expect(cookie).toBeTruthy()
    })
  
@@ -3815,7 +4043,7 @@ index bd7be39e0b..56012a51d7 100644
    test("reads and normal writes still reach the server", async () => {
      const { cookie } = await pairDevice()
      const get = (path: string) => fetch(`${base}${path}`, { headers: { cookie } }).then((r) => r.status)
-@@ -495,3 +534,223 @@ describe("helpers", () => {
+@@ -495,3 +543,298 @@ describe("helpers", () => {
      expect(RemoteAccess.deviceName('"; do shell script "rm -rf ~" --')).toBe("browser")
    })
  })
@@ -3991,6 +4219,7 @@ index bd7be39e0b..56012a51d7 100644
 +      target: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
 +      authorization: AUTH,
 +      store: { load: () => saved, save: (list) => void (saved = [...list]) },
++      signOuts: { load: () => signedOut, save: (at) => ((signedOut = at), true) },
 +      discover: () => [{ kind: "tailscale", host: "127.0.0.1" }],
 +      verifyPeer: async () => peerOK,
 +      tailscaleAvailable: () => true,
@@ -4037,6 +4266,80 @@ index bd7be39e0b..56012a51d7 100644
 +    expect(ok.status).toBe(200)
 +    expect(stored).toEqual({ sandbox: false, sandbox_network: true, permissions: "autoaccept", disabled_skills: [] })
 +    expect(seen.some((call) => call.url?.startsWith("/localcode"))).toBe(false)
++  })
++})
++
++describe("sign out every device sticks", () => {
++  test("a Keychain that cannot be read during sign-out does not bring the phone back", async () => {
++    const { cookie } = await pairDevice()
++    expect((await fetch(`${base}/api/x`, { headers: { cookie } })).status).toBe(200)
++    const before = [...saved]
++    // The Keychain is locked: reads fail, nothing can be written.
++    let locked = true
++    await remote.stop()
++    remote = RemoteAccess.make({
++      target: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
++      authorization: AUTH,
++      store: { load: () => (locked ? undefined : before), save: () => false },
++      signOuts: { load: () => signedOut, save: (at) => ((signedOut = at), true) },
++      discover: () => [{ kind: "tailscale", host: "127.0.0.1" }],
++      verifyPeer: async () => true,
++      tailscaleAvailable: () => true,
++      notify: () => {},
++      now: () => clock,
++      isLocal: () => false,
++      lock: (fn) => fn(),
++      log: () => {},
++    })
++    base = `http://127.0.0.1:${(await remote.start()).port}`
++    expect(remote.revoke()).toBe(true)
++    expect((await fetch(`${base}/api/x`, { headers: { cookie } })).status).toBe(401)
++    // The Keychain unlocks still holding the old list, and the refresh interval passes.
++    locked = false
++    clock += 11_000
++    expect((await fetch(`${base}/api/x`, { headers: { cookie } })).status).toBe(401)
++    // A phone paired after the sign-out works.
++    const fresh = await pairDevice()
++    expect((await fetch(`${base}/api/x`, { headers: { cookie: fresh.cookie } })).status).toBe(200)
++  })
++
++  test("a sign-out that cannot be saved anywhere says so", async () => {
++    await remote.stop()
++    remote = RemoteAccess.make({
++      target: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
++      authorization: AUTH,
++      store: { load: () => undefined, save: () => false },
++      signOuts: { load: () => 0, save: () => false },
++      discover: () => [{ kind: "tailscale", host: "127.0.0.1" }],
++      verifyPeer: async () => true,
++      tailscaleAvailable: () => true,
++      notify: () => {},
++      now: () => clock,
++      isLocal: () => false,
++      lock: (fn) => fn(),
++      log: () => {},
++    })
++    await remote.start()
++    expect(remote.revoke()).toBe(false)
++  })
++})
++
++describe("networks that overlap Tailscale", () => {
++  test("sharing refuses to start while another network uses 100.64/10", async () => {
++    await remote.stop()
++    const overlapped = RemoteAccess.make({
++      target: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
++      store: { load: () => [], save: () => true },
++      signOuts: { load: () => 0, save: () => true },
++      discover: () => [{ kind: "tailscale", host: "127.0.0.1" }],
++      tailscaleAvailable: () => true,
++      overlap: () => true,
++      log: () => {},
++    })
++    const state = await overlapped.start()
++    expect(state.problem).toBe("network-overlap")
++    expect(state.port).toBe(0)
++    expect(state.addresses).toEqual([])
 +  })
 +})
 diff --git a/packages/gui-plugins/src/main.ts b/packages/gui-plugins/src/main.ts
@@ -4091,10 +4394,29 @@ index 7bbccc0273..2bb05c6de1 100644
    "devDependencies": {
      "@tsconfig/bun": "catalog:",
 diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
-index c545d42596..184647b6ef 100644
+index c545d42596..d423932c56 100644
 --- a/packages/tui/src/app.tsx
 +++ b/packages/tui/src/app.tsx
-@@ -554,6 +554,8 @@ function App() {
+@@ -510,6 +510,7 @@ function App() {
+   const startup = useTuiStartup()
+   const config = useConfig()
+   const devtools = createMemo(() => config.data.debug?.devtools ?? app.channel === "local")
++  const remoteEnabled = () => config.data.experimental?.remote === true
+   const route = useRoute()
+   const dimensions = useTerminalDimensions()
+   const renderer = useRenderer()
+@@ -543,6 +544,10 @@ function App() {
+   // A phone asking to pair opens /remote wherever the owner is, so the request is approved or denied, never missed.
+   const remote = remoteHost()
+   if (remote) {
++    // Switching the experimental setting off ends sharing at once: nothing stays reachable from the phone.
++    createEffect(() => {
++      if (!remoteEnabled() && remote.state()) void remote.stop()
++    })
+     let seen = 0
+     const off = remote.onChange(() => {
+       const count = remote.state()?.requests.length ?? 0
+@@ -554,6 +559,8 @@ function App() {
        seen = count
      })
      onCleanup(off)
@@ -4103,15 +4425,38 @@ index c545d42596..184647b6ef 100644
    }
    createEffect(() => {
      if (client.connection.status() !== "connected") return
-@@ -1117,7 +1119,7 @@ function App() {
+@@ -1117,7 +1124,9 @@ function App() {
        {
          name: "server.pair",
          title: "Remote control from your phone",
 -        slash: { name: "remote", aliases: ["phone"] },
 +        slash: { name: "remote" },
++        // Experimental: off until switched on in /settings (Experimental).
++        enabled: remoteEnabled,
          run: () => {
            dialog.replace(() => <DialogRemote />)
          },
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index f32a40f97d..3985019131 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -389,6 +389,16 @@ export const settings: Setting[] = [
+     values: ["manual", "select"],
+     keywords: ["selection", "clipboard"],
+   },
++  {
++    title: "Remote control from your phone",
++    category: "Experimental",
++    path: ["experimental", "remote"],
++    description: "Adds /remote: pair an iPhone over Tailscale and use LocalCode from it. Experimental.",
++    default: false,
++    values: [false, true],
++    labels: ["off", "on"],
++    keywords: ["remote", "phone", "iphone", "tailscale", "mobile", "experimental", "labs"],
++  },
+   {
+     title: "Developer tools",
+     category: "Debug",
 diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
 index d61c8fbab7..e2b4e188b4 100644
 --- a/packages/tui/src/component/dialog-localcode-model.tsx
@@ -4137,10 +4482,10 @@ index d61c8fbab7..e2b4e188b4 100644
          }
          options={options()}
 diff --git a/packages/tui/src/component/dialog-remote.tsx b/packages/tui/src/component/dialog-remote.tsx
-index d0be2aab1c..92aae4599c 100644
+index d0be2aab1c..9c88c0cfc2 100644
 --- a/packages/tui/src/component/dialog-remote.tsx
 +++ b/packages/tui/src/component/dialog-remote.tsx
-@@ -1,46 +1,109 @@
+@@ -1,46 +1,113 @@
  import { TextAttributes } from "@opentui/core"
  import { useTerminalDimensions } from "@opentui/solid"
 -import { createMemo, createResource, createSignal, For, onCleanup, Show } from "solid-js"
@@ -4241,9 +4586,13 @@ index d0be2aab1c..92aae4599c 100644
      }
    })
  
-+  createEffect(() => {
-+    if (phase() === "install" && size() === undefined && host) void host.tailscale.installSize().then(setSize)
-+  })
++  // The size is asked only once the owner chose to install, so nothing reaches the network before that.
++  const [asked, setAsked] = createSignal(false)
++  const ask = () => {
++    if (!host || phase() !== "install" || ts()?.install !== "pkg" || asked()) return
++    setAsked(true)
++    void host.tailscale.installSize().then((bytes) => setSize(bytes ?? 0))
++  }
 +
 +  // Once Tailscale is ready, open the listener and show a fresh one-time pairing code.
 +  createEffect(() => {
@@ -4268,12 +4617,12 @@ index d0be2aab1c..92aae4599c 100644
    if (host) {
      const unsubscribe = host.onChange(() => {
        const next = host.state()
-@@ -52,6 +115,21 @@ export function DialogRemote() {
+@@ -52,6 +119,21 @@ export function DialogRemote() {
      onCleanup(unsubscribe)
    }
  
 +  const install = () => {
-+    if (!host || phase() !== "install" || ts()?.install !== "brew") return
++    if (!host || phase() !== "install" || ts()?.install !== "pkg" || !asked() || size() === undefined) return
 +    setFailure(undefined)
 +    setInstalling(true)
 +    setStep("Starting…")
@@ -4290,7 +4639,7 @@ index d0be2aab1c..92aae4599c 100644
    const request = () => live()?.requests.at(-1)
    const digit = (value: string) => {
      const current = request()
-@@ -63,11 +141,10 @@ export function DialogRemote() {
+@@ -63,11 +145,10 @@ export function DialogRemote() {
      const result = host.approve(next)
      if (result === "approved") {
        toast.show({ variant: "success", message: `${current.name} can now control LocalCode` })
@@ -4304,7 +4653,7 @@ index d0be2aab1c..92aae4599c 100644
      } else toast.show({ variant: "warning", message: "Those digits do not match the iPhone. Try again." })
    }
    const deny = () => {
-@@ -76,7 +153,7 @@ export function DialogRemote() {
+@@ -76,7 +157,7 @@ export function DialogRemote() {
      setTyped("")
      host.deny(current.id)
      toast.show({ variant: "info", message: `${current.name} was denied` })
@@ -4313,12 +4662,28 @@ index d0be2aab1c..92aae4599c 100644
    }
    const stop = () => {
      if (!host) return
-@@ -105,154 +182,260 @@ export function DialogRemote() {
+@@ -90,8 +171,12 @@ export function DialogRemote() {
+   }
+   const revokeAll = () => {
+     if (!host) return
+-    host.revoke()
+-    toast.show({ variant: "info", message: "All paired devices signed out" })
++    if (host.revoke()) toast.show({ variant: "info", message: "All paired devices signed out" })
++    else
++      toast.show({
++        variant: "error",
++        message: "Devices are signed out in this window, but the sign-out could not be saved. Quit every LocalCode window to be sure.",
++      })
+   }
+ 
+   Keymap.createLayer(() => ({
+@@ -105,154 +190,288 @@ export function DialogRemote() {
        })),
        { bind: "backspace", title: "Delete digit", group: "Dialog", run: () => setTyped((value) => value.slice(0, -1)) },
        { bind: "d", title: "Deny device", group: "Dialog", run: deny },
 -      { bind: "n", title: "New code", group: "Dialog", run: () => setAttempt((value) => value + 1) },
-+      { bind: "i", title: "Install Tailscale", group: "Dialog", run: install },
++      { bind: "i", title: "Install Tailscale", group: "Dialog", run: ask },
++      { bind: "y", title: "Download and install Tailscale", group: "Dialog", run: install },
 +      {
 +        bind: "o",
 +        title: "Open sign-in in the browser",
@@ -4390,28 +4755,6 @@ index d0be2aab1c..92aae4599c 100644
 -            when={pendingRequest}
 -            fallback={
 -              <box gap={1}>
--                <text fg={theme.text.base} wrapMode="word">
--                  Point your iPhone camera at the code and tap the link. Then type the six digits the iPhone shows.
--                </text>
--                <text fg={theme.text.muted} wrapMode="word">
--                  The code works once, for {value.minutes} minutes, and only from devices on your own Tailscale account.
--                  In Safari, Share, then Add to Home Screen keeps LocalCode one tap away.
--                </text>
--                <Show when={value.link}>
--                  {(link) => (
--                    <Link href={link()} fg={theme.text.base}>
--                      {link()}
--                    </Link>
--                  )}
--                </Show>
--              </box>
--            }
--          >
--            {(current) => (
--              <box gap={1}>
--                <text fg={theme.text.feedback.warning.base} attributes={TextAttributes.BOLD} wrapMode="word">
--                  {current().name} at {current().address} asks to control LocalCode
--                </text>
 +  const steps = (current: number) => (
 +    <text fg={theme.text.muted}>
 +      {["Set up Tailscale", "Sign in", "Add your iPhone", "Pair"].map((name, index) =>
@@ -4432,26 +4775,75 @@ index d0be2aab1c..92aae4599c 100644
 +              Remote control runs over Tailscale: encrypted end to end, and only your own devices can reach this Mac.
 +            </text>
 +            <Show
-+              when={ts()?.install === "brew"}
++              when={ts()?.install === "pkg"}
 +              fallback={
+                 <text fg={theme.text.base} wrapMode="word">
+-                  Point your iPhone camera at the code and tap the link. Then type the six digits the iPhone shows.
+-                </text>
+-                <text fg={theme.text.muted} wrapMode="word">
+-                  The code works once, for {value.minutes} minutes, and only from devices on your own Tailscale account.
+-                  In Safari, Share, then Add to Home Screen keeps LocalCode one tap away.
+-                </text>
+-                <Show when={value.link}>
+-                  {(link) => (
+-                    <Link href={link()} fg={theme.text.base}>
+-                      {link()}
+-                    </Link>
+-                  )}
+-                </Show>
+-              </box>
+-            }
+-          >
+-            {(current) => (
+-              <box gap={1}>
+-                <text fg={theme.text.feedback.warning.base} attributes={TextAttributes.BOLD} wrapMode="word">
+-                  {current().name} at {current().address} asks to control LocalCode
++                  Get Tailscale from the Mac App Store, then come back: this screen moves on by itself.
+                 </text>
++              }
++            >
++              <Show
++                when={asked() && size() !== undefined}
++                fallback={
++                  <>
++                    <text fg={theme.text.base} wrapMode="word">
++                      LocalCode can install Tailscale's official app for you. macOS asks for your password once, and
++                      LocalCode installs it only if Apple confirms it is signed by Tailscale Inc.
++                    </text>
++                    <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
++                      {asked() ? "Checking the download size…" : "Press i to install Tailscale."}
++                    </text>
++                  </>
++                }
++              >
                  <text fg={theme.text.base} wrapMode="word">
 -                  To allow it, type the six digits shown on your iPhone. Only do this if you just scanned the code
 -                  yourself: it will be able to do anything LocalCode can. Press d to deny.
-+                  Tailscale is not on this Mac and Homebrew is not installed, so LocalCode cannot set it up for you. Get
-+                  Tailscale from the Mac App Store, then come back: this screen moves on by itself.
++                  Download Tailscale from tailscale.com ({size() ? megabytes(size()) : "size unknown"}) and install it?
                  </text>
--                <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
+                 <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
 -                  {(typed() + "······").slice(0, 6).replace(/(.{3})/, "$1 ")}
-+              }
-+            >
-+              <text fg={theme.text.base} wrapMode="word">
-+                LocalCode can set it up for you now: it downloads Tailscale from Homebrew ({megabytes(size())}), then
-+                macOS asks for your password once to start it.
-+              </text>
-+              <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
-+                Press i to install Tailscale.
-+              </text>
-+            </Show>
++                  Press y to download and install.
+                 </text>
+-              </box>
+-            )}
+-          </Show>
+-          <box>
+-            <text fg={theme.text.muted}>Paired devices</text>
+-            <Show when={state.devices.length > 0} fallback={<text fg={theme.text.muted}>none yet</text>}>
+-              <For each={state.devices}>
+-                {(device) => (
+-                  <text fg={theme.text.base}>
+-                    {device.name} · last used {new Date(device.lastSeen).toLocaleDateString()}
+-                  </text>
+-                )}
+-              </For>
++              </Show>
+             </Show>
+-          </box>
+-          <text fg={theme.text.muted} wrapMode="word">
+-            Sharing ends when you press s or quit LocalCode. r signs out every paired device; unused ones expire after 30
+-            days.
 +          </>,
 +        )
 +      case "installing":
@@ -4517,6 +4909,22 @@ index d0be2aab1c..92aae4599c 100644
 +    const value = share()
 +    const state = live() ?? value?.state
 +    if (!value || !state) return <text fg={theme.text.muted}>Starting remote control…</text>
++    if (state.problem === "network-overlap")
++      return layout(
++        <>
++          {steps(3)}
++          <text fg={theme.text.feedback.warning.base} wrapMode="word">
++            This Mac's Wi-Fi or Ethernet network uses the same addresses as Tailscale (common on hotel, carrier and
++            some office networks), so a device on that network could pose as one of yours. Remote control stays off
++            here. Switch to another network, or turn that one off, then press n.
+           </text>
+-        </box>
+-        <Show when={!pendingRequest && value.link}>
+-          {(link) => (
+-            <box flexGrow={horizontal() ? 1 : 0} flexShrink={0} alignItems={horizontal() ? "flex-end" : "center"}>
+-              <text fg={theme.text.base}>{renderUnicodeCompact(link(), { border: 1 })}</text>
++        </>,
++      )
 +    const pendingRequest = request()
 +    const offline = (ts()?.phones.length ?? 0) > 0 && !ts()?.phones.some((phone) => phone.online)
 +    return layout(
@@ -4532,18 +4940,7 @@ index d0be2aab1c..92aae4599c 100644
 +              <Show when={offline}>
 +                <text fg={theme.text.feedback.warning.base} wrapMode="word">
 +                  Your iPhone is not connected to Tailscale right now: open the Tailscale app on it and switch it on.
-                 </text>
--              </box>
--            )}
--          </Show>
--          <box>
--            <text fg={theme.text.muted}>Paired devices</text>
--            <Show when={state.devices.length > 0} fallback={<text fg={theme.text.muted}>none yet</text>}>
--              <For each={state.devices}>
--                {(device) => (
--                  <text fg={theme.text.base}>
--                    {device.name} · last used {new Date(device.lastSeen).toLocaleDateString()}
--                  </text>
++                </text>
 +              </Show>
 +              <text fg={theme.text.muted} wrapMode="word">
 +                The code works once, for {value.minutes} minutes. In Safari, Share, then Add to Home Screen keeps
@@ -4554,19 +4951,7 @@ index d0be2aab1c..92aae4599c 100644
 +                  <Link href={link()} fg={theme.text.base}>
 +                    {link()}
 +                  </Link>
-                 )}
--              </For>
--            </Show>
--          </box>
--          <text fg={theme.text.muted} wrapMode="word">
--            Sharing ends when you press s or quit LocalCode. r signs out every paired device; unused ones expire after 30
--            days.
--          </text>
--        </box>
--        <Show when={!pendingRequest && value.link}>
--          {(link) => (
--            <box flexGrow={horizontal() ? 1 : 0} flexShrink={0} alignItems={horizontal() ? "flex-end" : "center"}>
--              <text fg={theme.text.base}>{renderUnicodeCompact(link(), { border: 1 })}</text>
++                )}
 +              </Show>
 +            </box>
 +          }
@@ -4578,7 +4963,8 @@ index d0be2aab1c..92aae4599c 100644
 +              </text>
 +              <text fg={theme.text.base} wrapMode="word">
 +                To allow it, type the six digits shown on your iPhone. Only do this if you just scanned the code
-+                yourself: it will be able to do anything LocalCode can. Press d to deny.
++                yourself: it will be able to do anything you can do in LocalCode, including running commands on this
++                Mac. Signing it out later ends its access but does not undo what it did. Press d to deny.
 +              </text>
 +              <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
 +                {(typed() + "······").slice(0, 6).replace(/(.{3})/, "$1 ")}
@@ -4620,8 +5006,10 @@ index d0be2aab1c..92aae4599c 100644
 +          ? [{ title: "deny", key: "d", onTrigger: deny }]
 +          : [{ title: "new code", key: "n", onTrigger: () => setCodeAttempt((value) => value + 1) }],
 +      }
-+    if (p === "install" && ts()?.install === "brew")
-+      return { primary: [{ title: "install Tailscale", key: "i", onTrigger: install }] }
++    if (p === "install" && ts()?.install === "pkg")
++      return asked() && size() !== undefined
++        ? { primary: [{ title: "download and install", key: "y", onTrigger: install }] }
++        : { primary: [{ title: "install Tailscale", key: "i", onTrigger: ask }] }
 +    if (p === "signin" && ts()?.authURL)
 +      return { primary: [{ title: "open in browser", key: "o", onTrigger: () => host?.tailscale.open(ts()!.authURL!) }] }
 +    if (p === "phone") return { primary: [{ title: "already set up", key: "p", onTrigger: () => setPhoneSkipped(true) }] }
@@ -4807,22 +5195,26 @@ index 741fc4b9eb..06e28b2559 100644
    ))
  }
 diff --git a/packages/tui/src/remote.ts b/packages/tui/src/remote.ts
-index 893ac11470..d3fea0238e 100644
+index 893ac11470..818fbc6fb0 100644
 --- a/packages/tui/src/remote.ts
 +++ b/packages/tui/src/remote.ts
-@@ -28,7 +28,25 @@ export type RemoteState = {
-   readonly problem?: "no-tailscale" | "no-tailscale-cli"
- }
- 
+@@ -25,10 +25,28 @@ export type RemoteState = {
+   readonly addresses: ReadonlyArray<RemoteAddress>
+   readonly devices: ReadonlyArray<RemoteDevice>
+   readonly requests: ReadonlyArray<RemotePairingRequest>
+-  readonly problem?: "no-tailscale" | "no-tailscale-cli"
++  readonly problem?: "no-tailscale" | "no-tailscale-cli" | "network-overlap"
++}
++
 +export type RemoteTailscale = {
 +  readonly installed: "daemon" | "app" | "none"
 +  readonly backend?: string
 +  readonly authURL?: string
 +  readonly name?: string
 +  readonly phones: ReadonlyArray<{ readonly name: string; readonly online: boolean }>
-+  readonly install?: "brew"
-+}
-+
++  readonly install?: "pkg"
+ }
+ 
  export type RemoteHost = {
 +  /** Tailscale setup, so /remote can install and sign in without the owner leaving LocalCode. */
 +  readonly tailscale: {
@@ -4836,8 +5228,13 @@ index 893ac11470..d3fea0238e 100644
    readonly state: () => RemoteState | undefined
    readonly start: () => Promise<RemoteState>
    readonly pair: () => { code: string; expiresIn: number }
-@@ -40,6 +58,8 @@ export type RemoteHost = {
-   readonly revoke: () => void
+@@ -37,9 +55,12 @@ export type RemoteHost = {
+   /** Ends the current pairing code (called when /remote closes). */
+   readonly cancelPairing: () => void
+   readonly deny: (id: string) => void
+-  readonly revoke: () => void
++  /** False when the sign-out could not be saved, so another LocalCode window may still accept those devices. */
++  readonly revoke: () => boolean
    readonly stop: () => Promise<void>
    readonly onChange: (listener: () => void) => () => void
 +  /** Tells the phone which chat is open here, so it lands in the same one. */
