@@ -76,6 +76,7 @@ const autoCheck = () => process.env.LOCALCODE_AUTO_CHECK === "1";
 
 const PLANNING_RULE = `WORKSPACE TASK COMPLETION:
 - Answer greetings, general questions and advice directly. Do not inspect project files, load skills, create todos or run checks unless the user requests project work.
+- A question about this project's code (where something is, what it does, why) is project work: search before answering and cite only locations you have read. Never guess a path or line.
 - For requested project work, use the supplied working directory. Inspect only the relevant files and follow LOCALCODE.md when supplied. Do not seek out legacy agent instructions or unrelated configuration.
 - Complete every requested deliverable and verify it. For three or more steps, make a concise todo list and update it as steps finish. Do not stop at a scaffold or a plan.
 - Match existing project conventions and dependencies. Combine edits to the same file. Run the relevant project check after changes; do not repeat passing checks without new changes. Report failures accurately.
@@ -144,7 +145,12 @@ function runCheck(cwd: string, cmd: string[]): string | null {
   }
 }
 
-function filesChangedSince(root: string, since: number): string[] {
+
+/** Source files created since `since` (birth time, not modified time): a file the agent wrote
+ *  through the shell. Modified times also move when the user's editor, git or a build touches a
+ *  file, and the eval harness copies a whole project in just before the turn, so they no longer
+ *  count as the agent's changes. */
+export function filesCreatedSince(root: string, since: number): string[] {
   const out: string[] = [];
   const stack = [root];
   let seen = 0;
@@ -157,10 +163,21 @@ function filesChangedSince(root: string, since: number): string[] {
       const p = join(dir, name);
       let st; try { st = statSync(p); } catch { continue; }
       if (st.isDirectory()) { if (!SKIP_DIRS.has(name) && !name.startsWith(".")) stack.push(p); continue; }
-      if (SRC_RE.test(name) && st.mtimeMs >= since) out.push(p);
+      if (SRC_RE.test(name) && st.birthtimeMs >= since) out.push(p);
     }
   }
   return out;
+}
+
+/** Text a write/edit/patch call added, line by line: only these lines can be the agent's placeholders. */
+export function addedLines(ev: ToolEvent): string[] {
+  const a = ev.args ?? {};
+  const parts: string[] = [];
+  for (const k of ["content", "newString", "new_string"]) if (typeof a[k] === "string") parts.push(a[k]);
+  if (Array.isArray(a.edits)) for (const e of a.edits) if (typeof e?.newString === "string") parts.push(e.newString);
+  const patch = typeof a.patchText === "string" ? a.patchText : typeof a.patch === "string" ? a.patch : "";
+  if (patch) parts.push(patch.split("\n").filter((l: string) => l.startsWith("+") && !l.startsWith("+++")).map((l: string) => l.slice(1)).join("\n"));
+  return parts.join("\n").split("\n");
 }
 
 function stubLines(files: string[]): string[] {
@@ -640,10 +657,14 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   let lastRemaining = Number.MAX_SAFE_INTEGER;
   let buildVerifyNudges = 0;
   let stubNudgeDone = false;
+  // Placeholder lines the agent itself wrote this turn, by absolute path (see addedLines).
+  let agentStubs = new Map<string, Set<string>>();
   let verificationRequested = false;
   let outputLimited = false;
   let lengthContinuations = 0;
-  let turnStartedAt = Date.now() - 1000;
+  // When the agent's first tool call of the turn started: files born before it were already
+  // there (an eval harness or git can create the whole project a moment before the turn).
+  let firstToolAt = 0;
   let plateau = new PlateauTracker(directory);
   let plateauStopped = false;
   let stopDenials = 0;       // tool calls refused since the plateau stop
@@ -835,7 +856,8 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         continueCount = 0; stuckCount = 0; lastRemaining = Number.MAX_SAFE_INTEGER;
         buildVerifyNudges = 0; stubNudgeDone = false; verificationRequested = false;
         outputLimited = false; lengthContinuations = 0;
-        turnStartedAt = Date.now() - 1000;
+        firstToolAt = 0;
+        agentStubs = new Map();
         plateau = new PlateauTracker(directory); plateauStopped = false; stopDenials = 0; stopReason = ""; seenSteps.clear();
       }
       if (workspaceContext && !text.startsWith(NUDGE_PREFIX)) {
@@ -868,6 +890,13 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         callsSincePlan = 0;
         nudgeAsync(input.sessionID, `${NUDGE_PREFIX} Plan check: ${PLAN_REMINDER_AFTER} tool calls since your last todowrite. If you finished or started an item, update the plan with todowrite now, then continue. If it is still accurate, just continue.`);
       }
+      const stubsWritten = addedLines({ tool: input.tool, args: input.args }).map((l) => l.trim()).filter((l) => l && isStubLine(l));
+      if (stubsWritten.length) for (const p of editedPaths({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata })) {
+        const abs = resolve(directory, p);
+        const set = agentStubs.get(abs) ?? new Set<string>();
+        for (const l of stubsWritten) set.add(l);
+        agentStubs.set(abs, set);
+      }
       for (const p of editedPaths({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata })) {
         const rel = relative(resolve(directory), resolve(directory, p)).replace(/\\/g, "/");
         agentTouched.add(rel);
@@ -877,6 +906,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     },
 
     "tool.execute.before": async (input: { tool: string; sessionID?: string }, output: { args: any }) => {
+      if (!firstToolAt) firstToolAt = Date.now();
       if (plateauStopped && stopReason && (!activeSession || input.sessionID === activeSession)) {
         stopDenials += 1;
         if (stopDenials > PLATEAU_STOP_DENIALS) {
@@ -1014,11 +1044,17 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         }
       }
 
-      const changed = [...new Set([...filesChangedSince(directory, turnStartedAt), ...plateau.mem.changedPaths].map((file) => resolve(directory, file)))].filter((file) => existsSync(file));
+      const created = firstToolAt ? filesCreatedSince(directory, firstToolAt) : [];
+      const changed = [...new Set([...created, ...plateau.mem.changedPaths].map((file) => resolve(directory, file)))].filter((file) => existsSync(file));
       if (!changed.length) return;
 
       if (!stubNudgeDone) {
-        const stubs = stubLines(changed);
+        // Only placeholders the agent wrote: TODOs already in the project are the user's, not "your changes".
+        const stubs = stubLines(created.map((f) => resolve(directory, f)));
+        for (const [file, lines] of agentStubs) {
+          let text = ""; try { text = readFileSync(file, "utf8"); } catch { continue; }
+          for (const line of text.split("\n")) if (lines.has(line.trim()) && stubs.length < 12) stubs.push(`${file}: ${line.trim().slice(0, 160)}`);
+        }
         if (stubs.length) {
           stubNudgeDone = true;
           log(`placeholders found in ${stubs.length} line(s) — sending back`);
@@ -1058,5 +1094,5 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
 
 // Tests read the helpers from `default`.
-Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath });
+Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath });
 export default LocalcodePlugin;

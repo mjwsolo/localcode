@@ -29,7 +29,7 @@ def grade(task: Path, ws: Path) -> dict:
     return json.loads(rf.read_text())
 
 rows, bad = [], 0
-for task in sorted(p for p in ROOT.iterdir() if p.is_dir()):
+for task in sorted(p for p in ROOT.iterdir() if (p / "task.toml").is_file()):
     meta = tomllib.loads((task / "task.toml").read_text())
     ws = stage(task); finish(ws); null = grade(task, ws); shutil.rmtree(ws, ignore_errors=True)
     ws = stage(task)

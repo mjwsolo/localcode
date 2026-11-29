@@ -641,6 +641,26 @@ as it did before #30980. `/v1/models` still reports upstream's output
 modalities. **Delete this patch** if upstream narrows the check to head-less
 checkpoints, or if OpenJev chat is dropped from the product.
 
+### `0017-north-untagged-reasoning.patch` - North tool calls with thinking off
+
+`common/parsers/cohere2moe.cpp` (and a `tests/test-chat.cpp` case block).
+LocalCode serves North-Mini-Code with `--reasoning off --reasoning-budget 0`.
+The template forces `<|START_THINKING|>` and the budget closes it at once (with
+the template's `reasoning=false` it renders an empty block instead). North
+reasons anyway: it opens `<|START_TEXT|>` (sometimes nothing, sometimes a new
+`<|START_THINKING|>`), writes its reasoning, closes it with `<|END_THINKING|>`
+and then emits `<|START_ACTION|>[...]<|END_ACTION|>`. Upstream's parser read
+`<|START_TEXT|>` to the end of the turn as the answer, so the reply was text
+with the raw action markers in it and no tool call ran (9 of 12 tasks of a
+locate eval). The parser now accepts a second reasoning block after the first,
+opened by `<|START_TEXT|>`, `<|START_THINKING|>` or nothing, but only once its
+`<|END_THINKING|>` has arrived (`atomic`). A text that ends in `<|END_TEXT|>`,
+or has no closing tag at all, parses exactly as before, and an answer is never
+streamed as reasoning; the cost is that a North text answer reaches the client
+when it is complete instead of token by token. Both the extracted-reasoning and
+the `reasoning_format=none` branches. **Delete it** if upstream handles the
+misplaced block itself.
+
 ## Retired at the 2026-10-27 bump
 
 **Do not resurrect these.**

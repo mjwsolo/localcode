@@ -1,0 +1,15 @@
+id = "locate-auth-file"
+quality = "efficiency"
+component = "search"
+purpose = "tracking"
+turns = 1
+trials = 1
+require_all_trials = false
+budget_steps = 20
+budget_seconds = 600
+allowed_paths = []
+null_passes = false
+notes = "search precision; gold in tests/gold.txt"
+setup = ""
+teardown = ""
+mcp = {}
