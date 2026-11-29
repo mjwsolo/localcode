@@ -57,7 +57,10 @@ test("command palette opens on /", () =>
     await s.type("/")
     await s.waitFor("/cd")
     const screen = await s.settle()
-    for (const c of ["/clear", "/diff", "/exit"]) assert.ok(screen.includes(c), `palette lists ${c}`)
+    assert.ok(screen.includes("/cd"), "palette lists /cd")
+    // Minimal menu: commands that only open a setting or repeat another command are not listed.
+    for (const c of ["/clear", "/diff", "/import", "/permissions", "/themes", "/decide", "/status", "/show-sidebar"])
+      assert.ok(!screen.includes(c), `palette does not list ${c}`)
     await snap(s, "palette")
   }))
 
@@ -123,19 +126,6 @@ test("a tool call asks permission and runs after approval", () =>
     await snap(s, "permission-approved")
   }))
 
-test("/status dialog", () =>
-  journey("status", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
-    await s.type("/status")
-    await s.waitFor("/status")
-    await s.key("Enter")
-    await s.waitFor("32,768 token context")
-    const screen = await s.settle()
-    assert.match(screen, /Model e2e-model/)
-    assert.match(screen, /No MCP servers/)
-    await snap(s, "status")
-  }))
-
 test("/mcps has an import row that opens the import from other agents", () =>
   journey("mcps", {}, async (s) => {
     await s.waitFor("localcode · e2e-model")
@@ -154,7 +144,7 @@ test("/mcps has an import row that opens the import from other agents", () =>
     await s.waitFor("Import from other agents")
   }))
 
-test("/skills shows each skill's cost and source, and space turns one off", () =>
+test("/skills shows each skill's cost and source; space or enter turns one off, and it can import", () =>
   journey("skills-toggle", {}, async (s) => {
     await s.waitFor("localcode · e2e-model")
     await s.type("/skills")
@@ -168,6 +158,11 @@ test("/skills shows each skill's cost and source, and space turns one off", () =
     await s.waitFor(/\[ \] /)
     screen = await s.settle()
     assert.match(screen, / · off/)
+    // Enter switches it back on, as in /mcps.
+    await s.key("Enter")
+    await s.gone(/ · off/)
+    await s.type("import")
+    await s.waitFor("+ Import skills from Claude Code, Codex or Cursor")
   }))
 
 test("sidebar shows the session context", () =>
@@ -176,9 +171,9 @@ test("sidebar shows the session context", () =>
     await s.type("hello there")
     await s.key("Enter")
     await s.waitFor(/Completed in/)
-    await s.type("/sidebar")
-    await s.waitFor("/show-sidebar")
-    await s.key("Enter")
+    // The sidebar shows itself in a wide window; ctrl+x b toggles it in a narrow one.
+    await s.key("Ctrl+X")
+    await s.key("b")
     await s.waitFor("Context")
     const screen = await s.settle()
     assert.match(screen, /108 tokens/)
@@ -192,9 +187,9 @@ test("the plan panel follows every plan update within a turn", () =>
     await s.type("hello there")
     await s.key("Enter")
     await s.waitFor(/Completed in/)
-    await s.type("/sidebar")
-    await s.waitFor("/show-sidebar")
-    await s.key("Enter")
+    // The sidebar shows itself in a wide window; ctrl+x b toggles it in a narrow one.
+    await s.key("Ctrl+X")
+    await s.key("b")
     await s.waitFor("Context")
     await s.type("make a plan")
     await s.key("Enter")
@@ -291,9 +286,8 @@ test("commands LocalCode dropped are not offered in the / menu", () =>
 // The menu is an allowlist (UI fork: packages/tui/src/util/localcode-menu.ts). Scroll the
 // whole real menu, on the home screen and in a session, and fail on anything else, so an
 // upstream UI update cannot add commands without someone choosing them.
-const MENU = new Set(["bench", "cd", "clear", "compact", "decide", "diff", "exit", "export", "help", "import",
-  "mcps", "models", "new", "permissions", "project-context", "remote", "rename", "resume",
-  "speak", "server", "settings", "show-sidebar", "skills", "status", "themes", "thinking", "undo", "vision"])
+const MENU = new Set(["bench", "cd", "compact", "exit", "export", "mcps", "models", "new", "remote", "rename",
+  "resume", "server", "settings", "skills", "thinking", "vision"])
 
 async function menuNames(s) {
   const seen = new Set()
@@ -321,7 +315,7 @@ test("the / menu offers only LocalCode's allowlist", () =>
     const session = await menuNames(s)
     const extra = [...home, ...session].filter((name) => !MENU.has(name))
     assert.deepEqual(extra, [], `not on the allowlist: ${extra.join(", ")}`)
-    for (const name of ["models", "resume", "undo", "exit"]) assert.ok(session.has(name), `/${name} is offered`)
+    for (const name of ["models", "resume", "exit", "settings"]) assert.ok(session.has(name), `/${name} is offered`)
   }))
 
 // #259: an image bound for a model that cannot see it is never sent silently.
@@ -375,6 +369,15 @@ test("an image without vision support and no projector offers switch or an expli
 
 // ---- /import, the first-launch hint and /bench
 
+// Import is a row in /mcps (and /skills), not a command of its own.
+async function openImport(s) {
+  await openCommand(s, "mcps")
+  await s.waitFor("MCP servers")
+  await s.type("import")
+  await s.waitFor("+ Import from Claude Code, Codex or Cursor")
+  await s.key("Enter")
+}
+
 async function openCommand(s, name) {
   await s.waitFor("localcode · e2e-model")
   await s.type(`/${name}`)
@@ -382,9 +385,9 @@ async function openCommand(s, name) {
   await s.key("Enter")
 }
 
-// Experimental features are off until switched on: /remote (phone control) is not offered on a fresh install, and
-// appears once Settings > Experimental turns it on.
-test("/remote is off until switched on in Settings, Experimental", () =>
+// Experimental features are off until one switch turns them on: /remote (phone control) is not offered on a fresh
+// install, and appears once Settings > Experimental features is on. /decide and /diff are hidden altogether.
+test("/remote is off until Experimental features is switched on in Settings", () =>
   journey("remote-experimental", {}, async (s) => {
     await s.waitFor("localcode · e2e-model")
     await s.type("/rem")
@@ -393,19 +396,28 @@ test("/remote is off until switched on in Settings, Experimental", () =>
     for (let i = 0; i < 4; i++) await s.key("Backspace")
     await openCommand(s, "settings")
     await s.waitFor("Settings")
-    await s.type("remote")
-    await s.waitFor("Remote control from your phone")
+    await s.type("experimental")
+    await s.waitFor("Experimental features")
     await s.key("Right")
-    await s.waitFor(/Remote control from your phone\s+on/)
+    await s.waitFor(/Experimental features\s+on/)
     await s.key("Escape")
     await new Promise((r) => setTimeout(r, 500))
     await s.type("/rem")
     await s.waitFor(/\/remote\s{2,}Remote control/)
+    for (let i = 0; i < 4; i++) await s.key("Backspace")
+    for (const hidden of ["/decide", "/diff"]) {
+      await s.type(hidden)
+      await new Promise((r) => setTimeout(r, 600))
+      // Only the typed text itself: no menu row offers it.
+      const shown = (await s.screen()).split(hidden).length - 1
+      assert.equal(shown, 1, `${hidden} is still offered`)
+      for (let i = 0; i < hidden.length; i++) await s.key("Backspace")
+    }
   }))
 
 test("/import lists other agents' settings, checks nothing, and applies only what is picked", () =>
   journey("import", {}, async (s) => {
-    await openCommand(s, "import")
+    await openImport(s)
     await s.waitFor("Import from other agents")
     let screen = (await s.settle()).replace(/\s+/g, " ")
     assert.match(screen, /Claude Code/)
@@ -418,8 +430,10 @@ test("/import lists other agents' settings, checks nothing, and applies only wha
     screen = (await s.settle()).replace(/\s+/g, " ")
     assert.match(screen, /2 KB/)
     assert.match(screen, /has scripts/)
-    await s.key("Space")
+    // Enter selects the highlighted row (as a click does); i goes on to the import step.
     await s.key("Enter")
+    await s.waitFor("[x] tidy")
+    await s.key("i")
     await s.waitFor("MCP servers arrive off")
     screen = (await s.settle()).replace(/\s+/g, " ")
     assert.match(screen, /1 skill: tidy/)
@@ -429,12 +443,33 @@ test("/import lists other agents' settings, checks nothing, and applies only wha
     assert.ok((await s.posts()).includes("/import/apply"))
   }))
 
+test("a long /import list stays on screen and scrolls to the highlighted row", () =>
+  journey("import-many", { mockArgs: ["--import-many"] }, async (s) => {
+    await openImport(s)
+    await s.waitFor("Import from other agents")
+    let screen = await s.settle()
+    // The header and the footer actions stay visible: the list scrolls inside the dialog instead of spilling.
+    assert.match(screen, /Import from other agents/)
+    assert.match(screen, /select\s+enter/)
+    assert.doesNotMatch(screen, /skill-29/)
+    for (let i = 0; i < 31; i++) await s.key("Down")
+    screen = await s.settle()
+    assert.match(screen, /> \[ \] skill-29/)
+    assert.match(screen, /Import from other agents/)
+    await s.key("Enter")
+    await s.waitFor("[x] skill-29")
+    await s.key("i")
+    await s.waitFor("MCP servers arrive off")
+  }))
+
 test("Esc cancels /import at the confirm step without applying", () =>
   journey("import-esc", {}, async (s) => {
-    await openCommand(s, "import")
+    await openImport(s)
     await s.waitFor("Import from other agents")
+    // Space selects too.
     await s.key("Space")
-    await s.key("Enter")
+    await s.waitFor("[x] files")
+    await s.key("i")
     await s.waitFor("MCP servers arrive off")
     await s.key("Escape")
     await new Promise((r) => setTimeout(r, 500))
@@ -445,7 +480,7 @@ test("Esc cancels /import at the confirm step without applying", () =>
 test("the first-launch hint points to /import once", () =>
   journey("import-hint", { mockArgs: ["--import-hint"] }, async (s) => {
     const screen = (await s.waitFor("Found settings from Claude Code (and Codex)")).replace(/\s+/g, " ")
-    assert.match(screen, /Type \/ ?import to bring over/)
+    assert.match(screen, /Import in \/mcps/)
   }))
 
 test("/bench shows step and elapsed time, esc cancels, and chat is held meanwhile", () =>
@@ -591,9 +626,16 @@ test("/mcps marketplace: shows size and what is missing, asks before adding", ()
     await s.key("Enter")
     await s.waitFor("MCP servers")
     await s.type("browse")
-    await s.waitFor("+ Browse the marketplace")
+    await s.waitFor("+ Browse the LocalCode marketplace")
     await s.key("Enter")
-    await s.waitFor("Marketplace")
+    await s.waitFor("LocalCode marketplace")
+    // Esc steps back to the MCP list instead of closing everything.
+    await s.key("Escape")
+    await s.waitFor("MCP servers")
+    await s.type("browse")
+    await s.waitFor("+ Browse the LocalCode marketplace")
+    await s.key("Enter")
+    await s.waitFor("LocalCode marketplace")
     const list = (await s.settle()).replace(/\s+/g, " ")
     assert.match(list, /Git/)
     assert.match(list, /1 MB · 14 tools/)

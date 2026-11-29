@@ -11,10 +11,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="localcode",
         description="LocalCode — AI coding assistant running entirely on your machine",
-        epilog="Other commands: localcode doctor diagnoses installation; localcode api shows connection details; localcode decide asks a typed question; localcode bench measures model speed.",
+        epilog="Other commands: localcode doctor diagnoses installation; localcode api shows connection details; localcode bench measures model speed.",
     )
     parser.add_argument("--version", action="store_true", help="Print the version and exit")
-    parser.add_argument("--mode", choices=["chat", "decisions"], default="chat", help="Start in normal chat or typed decision mode")
+    # Decisions mode is hidden for now (not in help or the menus); the option still works for existing scripts.
+    parser.add_argument("--mode", choices=["chat", "decisions"], default="chat", help=argparse.SUPPRESS)
     parser.add_argument("--trust-project", action="store_true", help="Allow this project's configuration, plugins and MCP startup commands to load")
     parser.add_argument("--context", choices=["minimal", "full"], default=os.environ.get("LOCALCODE_CONTEXT", "minimal"),
                         help="Minimal context by default; full includes project instructions, skills and complete tool history")

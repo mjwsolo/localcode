@@ -9,8 +9,6 @@ localcode --version
 localcode api [--json] [--show-key] [--port PORT|auto]
 localcode doctor
 localcode mcp add|list|auth|debug|import|remove
-localcode [DIR] --mode chat|decisions
-localcode decide --question TEXT [--type yes-no|choice|score] [--option LABEL ...]
 ```
 
 Run `localcode` by itself to open the interface. Setup, the model picker, and sessions all live inside it. There is no `localcode setup` subcommand.
@@ -21,7 +19,6 @@ Run `localcode` by itself to open the interface. Setup, the model picker, and se
 | --- | --- |
 | `DIR` | Project directory. The default is the current directory |
 | `--model TAG` | Start with an already-downloaded model alias, or a full path to a `.gguf` file, instead of the picker |
-| `--mode chat\|decisions` | Open Chat (default) or the typed decision screen |
 | `--trust-project` | Enable reviewed project configuration, plugins and MCP startup commands for this launch |
 | `--resume SESSION_ID` | Resume that session. If no directory is given, LocalCode opens the project saved with the session. Use `--resume last` for the latest session in the current project |
 | `--context minimal\|full` | Minimal context is the default. `full` also sends project instructions, skills and complete tool history |
@@ -34,6 +31,4 @@ A second `localcode` opens another interface session attached to the running mod
 `localcode doctor` diagnoses the installation: the selected context mode, detected model files, model processes and the running service state, without printing API keys or prompts.
 
 `localcode mcp add|list|auth|debug` manages MCP servers; see [MCP](/localcode/guides/mcp).
-
-`localcode decide` evaluates a typed question using the running OpenJev model and prints JSON. Supply `--state TEXT` or `--state-file PATH`, and optionally `--image PATH`. Repeat `--option` for choice labels or ordered score levels. See [Chat and Decisions](/localcode/guides/decisions).
 

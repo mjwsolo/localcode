@@ -91,3 +91,29 @@ def test_existing_weights_do_not_trigger_an_unrequested_drafter_download(tmp_pat
     sup._select_worker(group, filename, 'custom')
     assert sup.state['state'] == 'ready'
     assert not sup.lock.locked()
+
+
+def test_hidden_groups_stay_out_of_the_picker_unless_loaded(tmp_path, monkeypatch):
+    """OpenJev is hidden from /models for now; it still shows while it is the loaded model."""
+    from localcode.models_catalog import HIDDEN_GROUP_KEYS, MODEL_GROUPS
+    from localcode.ui import supervisor as supmod
+
+    assert "openjev" in HIDDEN_GROUP_KEYS
+    sup = supmod.Supervisor.__new__(supmod.Supervisor)
+    sup._installed_models = lambda: {}
+    sup._group_vision = lambda g, dirs: {}
+    sup.downloading = lambda: False
+    sup.download = {}
+    sup.state = {"state": "idle", "pct": None}
+    sup.ram_gb = 64
+    sup.bandwidth = 150
+    sup.models_dir = tmp_path
+    sup.current = None
+    sup._rec_repo = lambda: None
+    sup._current_repo = lambda: None
+    keys = [g["key"] for g in sup.catalog()["groups"]]
+    assert "openjev" not in keys
+    assert len(keys) == len(MODEL_GROUPS) - len(HIDDEN_GROUP_KEYS)
+    openjev = next(g for g in MODEL_GROUPS if g.key == "openjev")
+    sup._current_repo = lambda: openjev.hf_repo
+    assert "openjev" in [g["key"] for g in sup.catalog()["groups"]]

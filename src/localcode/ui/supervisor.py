@@ -381,7 +381,7 @@ class Supervisor:
         except OSError:
             return None
         names = found[0] if len(found) == 1 else f"{found[0]} (and {' and '.join(found[1:])})"
-        return f"Found settings from {names}. Type /import to bring over your MCP servers and skills."
+        return f"Found settings from {names}. Bring over their MCP servers and skills with Import in /mcps or /skills."
 
     def ensure_mmproj(self, alias: str) -> None:
         """Fetch the model's vision projector (mmproj sidecar). Only called on an
@@ -818,7 +818,10 @@ class Supervisor:
         process = getattr(self, "proc", None)
         loaded = process is not None and process.poll() is None and self.state["state"] == "ready"
         groups = []
+        from localcode.models_catalog import HIDDEN_GROUP_KEYS
         for g in MODEL_GROUPS:
+            if g.key in HIDDEN_GROUP_KEYS and g.hf_repo != cur:
+                continue
             groups.append({
                 "key": g.key, "display_name": g.display_name, "maker": g.maker,
                 "license": g.license, "hf_repo": g.hf_repo,

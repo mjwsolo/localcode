@@ -7,7 +7,7 @@ localcode has **no fixed default model**. When it starts, it checks your Mac's u
 
 ## The rule
 
-A model fits when its files plus the memory it uses while running (KV cache, context checkpoints, compute buffers, measured per model near a full 64K window) stay inside the memory your Mac's GPU can use: about two thirds of RAM on 16 to 36 GB Macs and three quarters or more above. localcode recommends the most capable model that fits. A few models, such as Flint (it always reasons, so tasks take longer) and the decision model OpenJev, are never the default pick, but you can choose them yourself.
+A model fits when its files plus the memory it uses while running (KV cache, context checkpoints, compute buffers, measured per model near a full 64K window) stay inside the memory your Mac's GPU can use: about two thirds of RAM on 16 to 36 GB Macs and three quarters or more above. localcode recommends the most capable model that fits. A few models, such as Flint (it always reasons, so tasks take longer), are never the default pick, but you can choose them yourself.
 
 ## Recommendations for each Mac
 
@@ -26,7 +26,6 @@ Other models in the picker are choices you make yourself:
 - **DeepSeek V4 Flash 284B-A13B** - DeepSeek's large MoE with about 13B active parameters and image input (the Vision-Exp release). Every quant is a multi-part download of 82 GB or more, so it runs on 128 GB Macs only: UD-Q2_K_XL (96.8 GB) is the curated pick; the IQ1, IQ2 and UD-IQ3_XXS (103 GB) quants also fit. It leaves little memory for other apps, so it is never the default pick.
 - **North-Mini-Code, Muse Glimmer, Gemma 4 Diffusion (DiffusionGemma), Kolibri** - more models in the picker, each verified to load, chat and call tools on every release.
 - **Inkling 2 Mini 26B-A5B** - Thinking Machines' looped MoE: 26B weights, about 5B active per token, and image input. UD-Q4_K_XL (17.6 GB, 36 GB Macs and up) and UD-Q8_K_XL (22.9 GB, 48 GB and up) are the curated picks; the picker lists every Unsloth quant from 7.8 GB up, and on a 32 GB Mac it offers quants up to UD-Q3_K_XL (13.6 GB). Beyond its files it needs about 5 GB while running (its 16-bit cache and loop state), which is why the 4-bit file does not fit the GPU memory a 32 GB Mac allows. Its thinking is off by default like every model here. It is new on this stack, so it is never the default pick yet.
-- **OpenJev** - a decision model, not a coding model. See [Chat and Decisions](/localcode/guides/decisions).
 
 ## The model picker
 

@@ -15,6 +15,7 @@ import math
 import os
 import secrets
 import socket
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -211,6 +212,61 @@ def runtime_turn(server, prompt="Reply with exactly OK."):
     assert any(e.get("type") == "text" and e.get("part", {}).get("text", "").strip() for e in events), "bundled runtime returned no text"
 
 
+# Real agent work through the shipped client, for every coding model: the model has to decide on its own to use a
+# tool (nothing in the prompt names one), with LocalCode's full system prompt and tool list. A single forced
+# "use get_weather" call passed for North-Mini-Code while, in real use, its thinking-off reasoning swallowed the call
+# and no tool ever ran. Each task's answer can only be right if a tool actually ran.
+AGENT_FILES = {
+    "README.md": "# inventory\nA small inventory service.\n",
+    "src/inventory/pricing.py": "def apply_discount(price, rate):\n    return round(price * (1 - rate), 2)\n",
+    "src/inventory/ports.py": "def resolve_listen_port(env):\n    return int(env.get('INVENTORY_PORT', 8417))\n",
+    "config/limits.toml": "[limits]\nmax_open_orders = 7391\n",
+}
+AGENT_TASKS = [
+    ("locate", "Which file defines the function that decides which port the service listens on? Reply with the path.",
+     lambda text, work: "src/inventory/ports.py" in text),
+    ("read", "What is max_open_orders set to in this project? Reply with the number only.",
+     lambda text, work: "7391" in text),
+    ("edit", "Create a file named STATUS.txt in the project root containing exactly the word ready.",
+     lambda text, work: (work / "STATUS.txt").is_file() and (work / "STATUS.txt").read_text().strip().lower() == "ready"),
+]
+
+
+def agent_turns(server):
+    """Three small real tasks through the bundled client; each must call a tool and get the result right."""
+    from localcode.ui.launch import write_config, runtime_env
+    config = server.work / "agent-runtime.json"
+    with environment({auth.KEY_ENV: server.key}):
+        ctx = int(server.command[server.command.index("--ctx-size") + 1])
+        write_config(config, port=server.port, ctx=ctx, alias=server.choice.key)
+    failures = []
+    for name, prompt, check in AGENT_TASKS:
+        work = server.work / f"agent-{name}"
+        shutil.rmtree(work, ignore_errors=True)
+        for rel, content in AGENT_FILES.items():
+            (work / rel).parent.mkdir(parents=True, exist_ok=True)
+            (work / rel).write_text(content)
+        subprocess.run(["git", "init", "-q"], cwd=work, check=True)
+        env = {**{k: v for k, v in runtime_env(config, 1).items() if k not in {"GH_TOKEN", "GITHUB_TOKEN"}},
+               "OPENCODE_CONFIG": str(config), "XDG_DATA_HOME": str(server.work / "data"),
+               "XDG_CONFIG_HOME": str(server.work / "config"), "XDG_CACHE_HOME": str(server.work / "cache"),
+               "LOCALCODE_CONTROL_PORT": "1", "LOCALCODE_AUTO_CHECK": "0",
+               # The client takes the project folder from PWD, not the process's working directory.
+               "PWD": str(work)}
+        result = subprocess.run([str(BIN / "localcode-ui"), "run", "--format", "json", "-m", f"localcode/{server.choice.key}", prompt],
+                                cwd=work, env=env, capture_output=True, text=True, timeout=600)
+        events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        tools = [e for e in events if e.get("type") == "tool_use" and ((e.get("part") or {}).get("state") or {}).get("status") == "completed"]
+        text = "\n".join(str((e.get("part") or {}).get("text") or "") for e in events if e.get("type") == "text")
+        if result.returncode != 0:
+            failures.append(f"{name}: client exited {result.returncode}")
+        elif not tools:
+            failures.append(f"{name}: no tool ran")
+        elif not check(text, work):
+            failures.append(f"{name}: wrong result after {len(tools)} tool call(s): {text.strip()[:120]!r}")
+    assert not failures, "agent: " + "; ".join(failures)
+
+
 def decision_control(server, body):
     """Verify the shipped authenticated bridge, not only the model endpoint."""
     from localcode.decision import post, validate_response
@@ -289,6 +345,12 @@ def verify(server, *, runtime=False):
         final = server.request("/v1/chat/completions", body)["choices"][0]["message"]
         assert (final.get("content") or "").strip(), "empty response after tool result"
         checks.append("tool-loop")
+        # Real agent work on what users run: every model's shipped KV cache (q8_0). The turbo KV builds are opt-in
+        # through a config setting and keep their load, tool-loop and long-context checks; turbo4 measurably flips
+        # tokens on code, which is why it is not a default.
+        if server.cache_v in (None, "q8_0"):
+            agent_turns(server)
+            checks.append("agent")
     drafter = getattr(server.choice, "drafter", None)
     if drafter is not None:
         # The shipping configuration includes the vendor drafter: it must be on
@@ -348,7 +410,7 @@ def validate_receipt(receipt, commit, hashes, keys):
     normal = {r["key"]: set(r["checks"]) for r in receipt["models"] if not r.get("matrix", False) and not r["turbo4"]}
     assert set(normal) == keys and REQUIRED_KEYS <= keys, "model coverage changed"
     for key, checks in normal.items():
-        expected = {"auth", "template", "chat", "systemone" if key == "openjev" else "tool-loop"}
+        expected = {"auth", "template", "chat", *({"systemone"} if key == "openjev" else {"tool-loop", "agent"})}
         if key in {"qwen38", "openjev", "diffusiongemma"}:
             expected.add("runtime")
         if key == "openjev":

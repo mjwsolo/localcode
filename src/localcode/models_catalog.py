@@ -950,6 +950,10 @@ class ModelGroup:
         return self.mmproj_filename is not None
 
 
+# Groups kept in the catalog (verified, loadable) but not offered in /models: the owner hid them for now. A hidden group
+# still shows while it is the loaded model, so the picker never hides what is running.
+HIDDEN_GROUP_KEYS: frozenset[str] = frozenset({"openjev"})
+
 MODEL_GROUPS: list[ModelGroup] = [
     ModelGroup(
         key="gemma-4-26b-a4b",

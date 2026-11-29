@@ -30,7 +30,7 @@ NO_MODEL = "--no-model" in sys.argv
 VISION = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--vision=")), "off-unavailable")
 # --bench-history: /bench/history has saved runs. --import-hint: /status carries the one-time /import hint once.
 BENCH_HISTORY = "--bench-history" in sys.argv
-IMPORT_HINT = ["Found settings from Claude Code (and Codex). Type /import to bring over your MCP servers and skills."] if "--import-hint" in sys.argv else []
+IMPORT_HINT = ["Found settings from Claude Code (and Codex). Bring over their MCP servers and skills with Import in /mcps or /skills."] if "--import-hint" in sys.argv else []
 # A scripted slow benchmark: 4 steps, 2 s each. BENCH = {"t0": float, "cancelled": bool} while one exists.
 BENCH = {}
 # /server: the model server panel (state, address, measured speeds, start/stop, port).
@@ -54,6 +54,13 @@ IMPORT_ITEMS = [
     {"id": "2", "kind": "mcp", "source": "codex", "label": "Codex", "name": "docs", "status": "new", "final_name": "docs",
      "warnings": [], "transport": "remote", "url": "https://docs.example/mcp", "header_names": []},
 ]
+# --import-many: thirty more skills, so the import list is longer than the screen.
+if "--import-many" in sys.argv:
+    IMPORT_ITEMS = IMPORT_ITEMS + [
+        {"id": str(10 + i), "kind": "skill", "source": "claude", "label": "Claude Code", "name": f"skill-{i:02d}",
+         "status": "new", "final_name": f"skill-{i:02d}", "warnings": [], "size": "4 KB", "tokens": 20, "has_scripts": False}
+        for i in range(30)
+    ]
 HISTORY = [
     {"id": "bench-20260102-100000.json#0", "date": "2026-01-02T10:00:00", "version": "0.5.0", "model": "alpha-Q4_K_M", "display": "alpha",
      "quant": "Q4_K_M", "machine": "Apple M3, 32 GB", "ttft_s": 1.2, "prefill_1k": 480.0, "prefill_8k": 450.0, "gen_1k": 33.0,
