@@ -273,6 +273,7 @@ def test_dspark_drafters_are_sidecars_not_quants():
     assert [q.label for q in quants] == ["UD-Q2_K_XL"]
 
 
+@pytest.mark.projector_download
 def test_projector_of_a_split_model_downloads_one_file(tmp_path, monkeypatch):
     # The projector proxy must not inherit the model's shard list, or the
     # "projector" download fetches the model's shards instead.

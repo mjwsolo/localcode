@@ -7,6 +7,17 @@ All notable changes to LocalCode will be documented here. The format follows
 
 - An answer that cites files that are not in the project (a path that does not exist, a line past the end of the file, or a folder given line numbers) is sent back once to search and answer again from code it has read. North-Mini-Code sometimes answered "where is ..." at once with made-up paths such as /proc/pid/status; shortened paths like `runtime.py:12` still count as real.
 - Fixed: when LocalCode stops a task that keeps calling tools without progress, the model's next request has no tools, so it answers in text. North-Mini-Code kept calling tools after being told to stop, was cut off, and the turn ended with no answer.
+## 0.5.44rc14 - 2026-11-29
+
+- Experimental features say so. Remote control is "Remote control from your phone (experimental)" in the menu and "Remote control · Experimental" in its dialog, the iPhone's pairing pages carry an "experimental" tag, and the dialog says where to report what works and what breaks. A new docs page, Experimental Features, lists them, how to switch them on, how to try release candidates and what it takes for one to stop being experimental.
+- /vision is gone: image support downloads with a vision model, and for a model you have without it, pasting or attaching an image offers to add it (with its size) before anything downloads. On the phone, Models still offers it.
+- Searching with a file filter (for example only `*.py`) that finds nothing now says other file types were not searched, so a model looks further instead of concluding the setting does not exist. Found by the release gate: North Mini Code gave up this way about 1 run in 5.
+- Settings has no "change ←/→" hint row: enter or a click changes a setting, and ←/→ still step through its values.
+
+## 0.5.44rc13 - 2026-11-29
+
+- Image support downloads with the model. Choosing a vision model now fetches its image projector in the same download, and the size you see and agree to includes it ("sizes include image support"); nothing downloads that was not in that figure. A model you already have without it keeps working text-only, and /vision still adds it. The memory-fit badge already counted the projector, so what fits is unchanged.
+- Muse Glimmer 30B uses the Q8_0 image projector: 2.05 GB instead of 3.85 GB, on disk and in memory, with the same answers on screenshot questions (a table value, a URL, option labels) and passing the full model gate including vision and agent tasks. An install that already has the BF16 projector keeps using it, with no new download. The other vision models publish only 16-bit projectors, which they already use (Gemma 4 12B 0.18 GB, Qwen 3.6 and 3.8 0.9 GB, Gemma 4 26B 1.2 GB, Inkling 0.64 GB).
 
 ## 0.5.44rc12 - 2026-11-29
 

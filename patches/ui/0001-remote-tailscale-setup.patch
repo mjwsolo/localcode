@@ -24,7 +24,7 @@ index c124e661a4..fe0c9bc967 100644
    "icons": [
      {
 diff --git a/packages/app/src/composer/commands.tsx b/packages/app/src/composer/commands.tsx
-index 769cbc4f16..d458d04f71 100644
+index 769cbc4f16..fc76ba7ad9 100644
 --- a/packages/app/src/composer/commands.tsx
 +++ b/packages/app/src/composer/commands.tsx
 @@ -11,6 +11,7 @@ import { formatServerError } from "@/runtime/server/errors"
@@ -80,7 +80,7 @@ index 769cbc4f16..d458d04f71 100644
        onSelect: chooseModel,
      }),
      modelCommand({
-@@ -128,12 +131,89 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+@@ -128,12 +131,81 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
        description: language.t("command.usage.view.description"),
        onSelect: () => void viewUsage(),
      }),
@@ -157,14 +157,6 @@ index 769cbc4f16..d458d04f71 100644
 +      description: "Switch skills on or off, import from other agents",
 +      slash: "skills",
 +      onSelect: () => void import("@/localcode/skills").then(({ DialogSkills }) => dialog.show(() => <DialogSkills />)),
-+    }),
-+    modelCommand({
-+      id: "localcode.vision",
-+      title: "Vision",
-+      description: "Let the model read images",
-+      slash: "vision",
-+      disabled: !localcode(),
-+      onSelect: () => openLocalCode("vision"),
 +    }),
 +    modelCommand({
 +      id: "localcode.bench",
@@ -436,10 +428,10 @@ index 0000000000..4184f105e4
 +}
 diff --git a/packages/app/src/localcode/menu.ts b/packages/app/src/localcode/menu.ts
 new file mode 100644
-index 0000000000..8bcfac0e99
+index 0000000000..5f3b1d883c
 --- /dev/null
 +++ b/packages/app/src/localcode/menu.ts
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,20 @@
 +/**
 + * The phone's / menu matches LocalCode's on the Mac (packages/tui/src/util/localcode-menu.ts): the same short list,
 + * minus what only makes sense at the Mac's keyboard (/exit, /remote, /help). Commands that only open a setting or
@@ -456,7 +448,6 @@ index 0000000000..8bcfac0e99
 +  "server",
 +  "skills",
 +  "thinking",
-+  "vision",
 +])
 +
 +/** Server commands hidden as on the Mac: /init is Settings > Project context there. */
@@ -620,7 +611,7 @@ index 0000000000..f1ad8a0646
 +}
 diff --git a/packages/app/src/localcode/sheet.tsx b/packages/app/src/localcode/sheet.tsx
 new file mode 100644
-index 0000000000..3db3429de9
+index 0000000000..28f0723cf2
 --- /dev/null
 +++ b/packages/app/src/localcode/sheet.tsx
 @@ -0,0 +1,931 @@
@@ -663,7 +654,7 @@ index 0000000000..3db3429de9
 +  installed_count?: number
 +  downloading?: boolean
 +  pct?: number | null
-+  vision?: "none" | "ready" | "download"
++  vision?: "none" | "ready" | "download" | "included"
 +  vision_size_gb?: number
 +  recommended: boolean
 +}
@@ -834,7 +825,7 @@ index 0000000000..3db3429de9
 +    if (q.current && status()?.current === q.alias) return
 +    if (!q.downloaded) {
 +      setConfirm({
-+        text: `Download ${group.display_name} ${q.label} (${gb(q.size_gb)}) from Hugging Face to your Mac? It downloads in the background; switch to it when it is done.`,
++        text: `Download ${group.display_name} ${q.label} (${gb(q.size_gb)}${group.vision && group.vision !== "none" ? ", including image support" : ""}) from Hugging Face to your Mac? It downloads in the background; switch to it when it is done.`,
 +        action: `Download ${gb(q.size_gb)}`,
 +        run: () => post("/select", { group: group.key, filename: q.filename }),
 +      })
@@ -954,7 +945,7 @@ index 0000000000..3db3429de9
 +                        <span class="truncate text-[13px] text-v2-text-text-muted">
 +                          {[
 +                            group.maker,
-+                            group.vision === "ready" ? "Images" : group.vision === "download" ? "Images (download)" : "Text only",
++                            group.vision === "ready" || group.vision === "included" ? "Images" : group.vision === "download" ? "Images (add with /vision)" : "Text only",
 +                          ].join(" · ")}
 +                        </span>
 +                      </span>
@@ -2939,7 +2930,7 @@ index 6e3f364c78..69133dfd3f 100644
 +  }
 +}
 diff --git a/packages/cli/src/services/remote-access.ts b/packages/cli/src/services/remote-access.ts
-index 03056c495b..4a2307f7c4 100644
+index 03056c495b..dd82210e33 100644
 --- a/packages/cli/src/services/remote-access.ts
 +++ b/packages/cli/src/services/remote-access.ts
 @@ -2,11 +2,12 @@ export * as RemoteAccess from "./remote-access"
@@ -3562,7 +3553,20 @@ index 03056c495b..4a2307f7c4 100644
    return sameUser(status, peer)
  }
  
-@@ -890,6 +1114,44 @@ function notify(message: string) {
+@@ -864,10 +1088,11 @@ function page(title: string, body: string, check?: string) {
+ body{margin:0;min-height:100dvh;background:var(--bg);color:var(--text);font:17px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;display:flex;flex-direction:column;justify-content:center;padding:max(32px,env(safe-area-inset-top)) max(24px,env(safe-area-inset-right)) max(32px,env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-left))}
+ main{max-width:420px;width:100%;margin:0 auto}
+ .brand{display:flex;align-items:center;gap:12px;color:var(--text);margin-bottom:28px;font:600 20px/1 ui-monospace,"SF Mono",Menlo,monospace;letter-spacing:-.01em}
++.tag{font:500 12px/1 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;letter-spacing:.02em;color:var(--muted);border:1px solid var(--line);border-radius:999px;padding:4px 8px}
+ h1{font-size:24px;line-height:1.25;font-weight:650;letter-spacing:-.015em;margin:0 0 12px}
+ p{margin:0;color:var(--muted)}
+ .check{margin:24px 0;padding:22px 0;border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--accent);text-align:center;font:600 44px/1 ui-monospace,"SF Mono",Menlo,monospace;letter-spacing:.08em;font-variant-numeric:tabular-nums}
+-</style></head><body><main><div class="brand">${mark}<span>localcode</span></div><h1>${escape(title)}</h1>${digits}<p>${escape(body)}</p></main></body></html>`
++</style></head><body><main><div class="brand">${mark}<span>localcode</span><span class="tag">experimental</span></div><h1>${escape(title)}</h1>${digits}<p>${escape(body)}</p></main></body></html>`
+ }
+ 
+ // A notification on the Mac for every pairing request, so one the owner did not start is visible. The message is an
+@@ -890,6 +1115,44 @@ function notify(message: string) {
    )
  }
  
@@ -3607,7 +3611,7 @@ index 03056c495b..4a2307f7c4 100644
  // A lock directory shared by every LocalCode process of this user; a lock older than 10 s is from a crashed process.
  function fileLock<T>(fn: () => T): T {
    const dir = path.join(os.homedir(), ".local", "share", "localcode-agent", "remote-devices.lock")
-@@ -931,7 +1193,7 @@ function deviceStore(): DeviceStore {
+@@ -931,7 +1194,7 @@ function deviceStore(): DeviceStore {
              Number.isFinite(item.created) &&
              Number.isFinite(item.lastSeen) &&
              typeof item.peer === "string" &&
@@ -3616,7 +3620,7 @@ index 03056c495b..4a2307f7c4 100644
          )
          .map((item) => ({
            id: String(item.id).slice(0, 32),
-@@ -945,18 +1207,21 @@ function deviceStore(): DeviceStore {
+@@ -945,18 +1208,21 @@ function deviceStore(): DeviceStore {
        return []
      }
    }
@@ -3646,7 +3650,7 @@ index 03056c495b..4a2307f7c4 100644
            )
          } catch (error: any) {
            // 44: no such item yet (nothing paired). Anything else (locked keychain, timeout) is "unknown".
-@@ -965,17 +1230,32 @@ function deviceStore(): DeviceStore {
+@@ -965,17 +1231,32 @@ function deviceStore(): DeviceStore {
        },
        // Synchronous so writes land in order. Only hashes and labels pass through argv; none of it signs anyone in.
        save: (list) => {
@@ -4452,6 +4456,65 @@ index bd7be39e0b..4540283b70 100644
 +    expect(state.addresses).toEqual([])
 +  })
 +})
+diff --git a/packages/core/src/tool/plugin/grep.ts b/packages/core/src/tool/plugin/grep.ts
+index 10d5f90404..60e2e4c4e9 100644
+--- a/packages/core/src/tool/plugin/grep.ts
++++ b/packages/core/src/tool/plugin/grep.ts
+@@ -42,8 +42,13 @@ export const Output = Schema.Array(FileSystem.Match)
+ type EncodedOutput = typeof Output.Encoded
+ 
+ /** Format raw search matches into concise model content. */
+-export const toModelContent = (matches: EncodedOutput, truncated = false) => {
+-  const lines = matches.length === 0 ? ["No matches found"] : [`Found ${matches.length} matches`]
++export const toModelContent = (matches: EncodedOutput, truncated = false, include?: string) => {
++  // LocalCode: a filtered search that finds nothing says what it left out, so a model does not read
++  // "no matches in *.py" as "not in the project" and give up (seen on small models in the release gate).
++  const none = include
++    ? `No matches found in files matching ${include}. Other file types were not searched.`
++    : "No matches found"
++  const lines = matches.length === 0 ? [none] : [`Found ${matches.length} matches`]
+   let current = ""
+   for (const match of matches) {
+     if (current !== match.entry.path) {
+@@ -142,6 +147,7 @@ export const Plugin = {
+                     entry: { ...match.entry, path: path.resolve(location.directory, match.entry.path) },
+                   })),
+                   result.truncated,
++                  input.include,
+                 ),
+                 metadata: { matches: result.matches.length, truncated: result.truncated },
+               })),
+diff --git a/packages/core/test/tool-search.test.ts b/packages/core/test/tool-search.test.ts
+index fb4fa5a94a..f0558eae15 100644
+--- a/packages/core/test/tool-search.test.ts
++++ b/packages/core/test/tool-search.test.ts
+@@ -237,6 +237,26 @@ describe("search tools", () => {
+     ),
+   )
+ 
++  it.live("a filtered grep with no matches says other file types were not searched", () =>
++    withTempDir((tmp) =>
++      Effect.promise(() => fs.writeFile(path.join(tmp.path, "limits.toml"), "needle = 1\n")).pipe(
++        Effect.andThen(
++          withTools(tmp.path, (registry) => executeTool(registry, call("grep", { pattern: "needle", include: "*.py" }))),
++        ),
++        Effect.tap((result) =>
++          Effect.sync(() => {
++            expect(result).toMatchObject({
++              status: "completed",
++              content: [
++                { type: "text", text: "No matches found in files matching *.py. Other file types were not searched." },
++              ],
++            })
++          }),
++        ),
++      ),
++    ),
++  )
++
+   it.live("reports invalid grep regex details", () =>
+     withTempDir((tmp) =>
+       withTools(tmp.path, (registry) =>
 diff --git a/packages/gui-plugins/src/main.ts b/packages/gui-plugins/src/main.ts
 index 76cfe0cb24..bd6ee49ccd 100644
 --- a/packages/gui-plugins/src/main.ts
@@ -4504,7 +4567,7 @@ index 7bbccc0273..2bb05c6de1 100644
    "devDependencies": {
      "@tsconfig/bun": "catalog:",
 diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
-index c545d42596..76e63c448d 100644
+index c545d42596..70cbfeb6b8 100644
 --- a/packages/tui/src/app.tsx
 +++ b/packages/tui/src/app.tsx
 @@ -510,6 +510,7 @@ function App() {
@@ -4535,11 +4598,13 @@ index c545d42596..76e63c448d 100644
    }
    createEffect(() => {
      if (client.connection.status() !== "connected") return
-@@ -1117,7 +1124,9 @@ function App() {
+@@ -1116,8 +1123,10 @@ function App() {
+       },
        {
          name: "server.pair",
-         title: "Remote control from your phone",
+-        title: "Remote control from your phone",
 -        slash: { name: "remote", aliases: ["phone"] },
++        title: "Remote control from your phone (experimental)",
 +        slash: { name: "remote" },
 +        // Experimental: off until Experimental features is switched on in /settings.
 +        enabled: remoteEnabled,
@@ -4547,7 +4612,7 @@ index c545d42596..76e63c448d 100644
            dialog.replace(() => <DialogRemote />)
          },
 diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
-index f32a40f97d..126c22e397 100644
+index f32a40f97d..0ef28e6b39 100644
 --- a/packages/tui/src/component/dialog-config.tsx
 +++ b/packages/tui/src/component/dialog-config.tsx
 @@ -5,6 +5,9 @@ import { useDialog, type DialogContext } from "../ui/dialog"
@@ -4630,7 +4695,7 @@ index f32a40f97d..126c22e397 100644
      const current = value(setting)
      const choices = values(setting)
      const next = choices
-@@ -488,6 +526,13 @@ export function DialogConfig(props: { current?: string }) {
+@@ -488,11 +526,19 @@ export function DialogConfig(props: { current?: string }) {
        filterThreshold={0.7}
        onMove={(option) => setSelected(option.value)}
        onSelect={(option) => {
@@ -4644,11 +4709,34 @@ index f32a40f97d..126c22e397 100644
          const open = settings[option.value].open
          if (newDesigns() && open) return open(dialog)
          void change(1, option.value)
+       }}
+-      footerHints={newDesigns() ? [] : [{ title: "change", label: "←/→" }]}
++      // No hint row: enter or a click changes a setting, and ←/→ still step through its values.
++      footerHints={[]}
+       bindings={[
+         {
+           bind: "left",
 diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
-index d61c8fbab7..e2b4e188b4 100644
+index d61c8fbab7..319fef4515 100644
 --- a/packages/tui/src/component/dialog-localcode-model.tsx
 +++ b/packages/tui/src/component/dialog-localcode-model.tsx
-@@ -541,6 +541,7 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+@@ -47,13 +47,13 @@ type Group = {
+   installed_count?: number
+   downloading?: boolean
+   pct?: number | null
+-  vision?: "none" | "ready" | "download"
++  vision?: "none" | "ready" | "download" | "included"
+   vision_size_gb?: number
+ }
+ 
+ /** Picker column: whether the model reads images, and whether its vision file still needs downloading. */
+ export function visionLabel(g: { vision?: string; vision_size_gb?: number }) {
+-  if (g.vision === "ready") return "Images"
++  if (g.vision === "ready" || g.vision === "included") return "Images"
+   if (g.vision === "download") return `Images +${(g.vision_size_gb ?? 0).toFixed(1)} GB`
+   return "Text only"
+ }
+@@ -541,18 +541,16 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
          title={quants.loading ? `${props.group.display_name} · loading…` : props.group.display_name}
          placeholder="Search versions…"
          onMove={(option) => setSelected(option.value)}
@@ -4656,7 +4744,10 @@ index d61c8fbab7..e2b4e188b4 100644
          onFilter={() => setSelected(undefined)}
          footer={
            <box gap={1}>
-@@ -548,11 +549,6 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+-            <text fg={theme.text.muted}>★ recommended · max = largest that fits</text>
++            <text fg={theme.text.muted}>
++              ★ recommended · max = largest that fits{props.group.vision && props.group.vision !== "none" ? " · sizes include image support" : ""}
++            </text>
              <Show when={quants()?.listing}>
                <text fg={theme.text.muted}>Checking downloads…</text>
              </Show>
@@ -4706,7 +4797,7 @@ index affdf4bc8a..126772e50c 100644
      }
      const server = servers().find((entry) => entry.name === name)
 diff --git a/packages/tui/src/component/dialog-remote.tsx b/packages/tui/src/component/dialog-remote.tsx
-index d0be2aab1c..9c88c0cfc2 100644
+index d0be2aab1c..9bc0310bcd 100644
 --- a/packages/tui/src/component/dialog-remote.tsx
 +++ b/packages/tui/src/component/dialog-remote.tsx
 @@ -1,46 +1,113 @@
@@ -4901,7 +4992,7 @@ index d0be2aab1c..9c88c0cfc2 100644
    }
  
    Keymap.createLayer(() => ({
-@@ -105,154 +190,288 @@ export function DialogRemote() {
+@@ -105,154 +190,291 @@ export function DialogRemote() {
        })),
        { bind: "backspace", title: "Delete digit", group: "Dialog", run: () => setTyped((value) => value.slice(0, -1)) },
        { bind: "d", title: "Deny device", group: "Dialog", run: deny },
@@ -5213,6 +5304,9 @@ index d0be2aab1c..9c88c0cfc2 100644
 +          Sharing ends when you press s or quit LocalCode. r signs out every paired device; unused ones expire after 30
 +          days.
 +        </text>
++        <text fg={theme.text.muted} wrapMode="word">
++          Experimental: it may change. Tell us what works and what breaks at github.com/mjwsolo/localcode/issues.
++        </text>
 +      </>,
 +      pendingRequest ? undefined : value.link,
      )
@@ -5255,7 +5349,7 @@ index d0be2aab1c..9c88c0cfc2 100644
 -        },
 -      }}
 -    >
-+    <DialogLayout header={<DialogHeader title="Remote control" />} footer={{ actions: footer() ?? {} }}>
++    <DialogLayout header={<DialogHeader title="Remote control · Experimental" />} footer={{ actions: footer() ?? {} }}>
        <Show
 -        when={!info.error}
 -        fallback={
@@ -5818,15 +5912,15 @@ index f19b7ea0a9..1bf1bc5a45 100644
                    <For each={options}>
                      {(option) => {
 diff --git a/packages/tui/src/util/localcode-menu.ts b/packages/tui/src/util/localcode-menu.ts
-index 51dcb6482d..53a1efa568 100644
+index 51dcb6482d..76931e0747 100644
 --- a/packages/tui/src/util/localcode-menu.ts
 +++ b/packages/tui/src/util/localcode-menu.ts
-@@ -5,33 +5,26 @@
+@@ -5,34 +5,26 @@
   * below are offered; a new upstream command stays hidden until it is added here,
   * and tests/e2e checks the menu against this list.
   */
 +// Minimal on purpose: a command that only opens a setting is left to /settings, and one that repeats another command
-+// is left to that one. Not offered: /permissions, /themes, /project-context (all in /settings), /speak (ask LocalCode to read something aloud), /help (the footer and Settings say what each key does), /undo (ctrl+x u and the message menu still undo), /status (the footer shows the model and context, /mcps the servers), /show-sidebar (the sidebar shows itself
++// is left to that one. Not offered: /permissions, /themes, /project-context (all in /settings), /vision (image support downloads with a vision model, and pasting an image offers it when missing), /speak (ask LocalCode to read something aloud), /help (the footer and Settings say what each key does), /undo (ctrl+x u and the message menu still undo), /status (the footer shows the model and context, /mcps the servers), /show-sidebar (the sidebar shows itself
 +// when the window is wide enough; ctrl+x b still toggles it), /import (the import row
 +// in /mcps and /skills), /clear (/new); hidden for now: decisions mode (/decide, /mode) and /diff.
  export const LOCALCODE_MENU: ReadonlySet<string> = new Set([
@@ -5857,10 +5951,11 @@ index 51dcb6482d..53a1efa568 100644
 -  "themes",
    "thinking",
 -  "undo",
-   "vision",
+-  "vision",
  ])
  
-@@ -55,9 +48,18 @@ export function menuSlash(command: MenuCommand) {
+ type MenuCommand = {
+@@ -55,9 +47,18 @@ export function menuSlash(command: MenuCommand) {
    }
  }
  

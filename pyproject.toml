@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "localcode"
-version = "0.5.44rc12"
+version = "0.5.44rc14"
 description = "High-performance AI coding on consumer hardware."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -105,6 +105,7 @@ pythonpath = [".", "src"]
 markers = [
   "slow: heavyweight tests (real venv install, network) — opt-in, skipped by default",
   "real_models: load a downloaded GGUF and run a real inference turn — opt-in (`-m real_models`), auto-skipped when the model file is absent (so CI skips).",
+  "projector_download: exercises bootstrap.download_mmproj itself (with a fake transport); not stubbed by conftest",
 ]
 
 [tool.ruff]

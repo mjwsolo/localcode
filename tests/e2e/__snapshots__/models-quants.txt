@@ -20,7 +20,7 @@
                     Q6_K                    9.8 GB    ~16.7 GB
                     Q8_0 max                12.7 GB   ~6.8 GB tight
 
-                    ★ recommended · max = largest that fits
+                    ★ recommended · max = largest that fits · sizes include image support
 
                        /private/tmp/lce-ws-models:main
 
