@@ -5883,10 +5883,10 @@ index 51dcb6482d..53a1efa568 100644
  }
 diff --git a/packages/tui/src/util/step-back.ts b/packages/tui/src/util/step-back.ts
 new file mode 100644
-index 0000000000..762e6c81c5
+index 0000000000..c1169d2ba7
 --- /dev/null
 +++ b/packages/tui/src/util/step-back.ts
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,25 @@
 +/**
 + * Esc on a sub-screen (the MCP marketplace, import) returns to the screen that opened it, while finishing the sub-screen
 + * (an install, an import) closes everything. Opening a sub-screen arms the step back; finishing disarms it.
@@ -5903,12 +5903,13 @@ index 0000000000..762e6c81c5
 +export function stepBack(reopen: () => void, open: () => boolean) {
 +  return () => {
 +    if (!armed) return
-+    // The dialog stack pops after this callback, so look on the next tick.
-+    setTimeout(() => {
++    // The dialog stack pops right after this callback: reopen in the same turn of the event loop (a microtask), so no
++    // keystroke typed after Esc can reach the prompt behind in between.
++    queueMicrotask(() => {
 +      if (!armed || open()) return
 +      armed = false
 +      reopen()
-+    }, 0)
++    })
 +  }
 +}
 diff --git a/packages/tui/test/component/image-guard.test.ts b/packages/tui/test/component/image-guard.test.ts
