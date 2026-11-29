@@ -3,6 +3,10 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+- An answer that cites files that are not in the project (a path that does not exist, or a line past the end of the file) is sent back once to search and answer again from code it has read. North-Mini-Code sometimes answered "where is ..." at once with made-up paths such as /proc/pid/status; shortened paths like `runtime.py:12` still count as real.
+
 ## 0.5.44rc12 - 2026-11-29
 
 - A shorter menu. Commands that only opened a setting or repeated another command are gone, on the Mac and the phone alike: /permissions, /themes and /project-context are rows in /settings (Project context opens LOCALCODE.md; on the phone it is in each project's menu, and the permission switches are in Settings), /import is the import row in /mcps and /skills, /clear is /new, /status repeated the footer and /mcps, and /help, /undo (ctrl+x u and the message menu still undo), /speak (ask LocalCode to read something aloud) and /show-sidebar (the sidebar shows itself when the window is wide enough; ctrl+x b toggles it) are gone too. The phone's / menu now matches the Mac's.

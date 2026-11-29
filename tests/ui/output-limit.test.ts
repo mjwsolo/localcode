@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Plugin from "../../src/localcode/ui/plugin/localcode";
@@ -34,6 +34,7 @@ test("actual length finish continues once; guessed limits and interruption do no
 
 test("a turn that ran tools and ended without an answer is asked once to answer", async () => {
   const directory = mkdtempSync(join(tmpdir(), "empty-answer-"));
+  mkdirSync(join(directory, "src")); writeFileSync(join(directory, "src", "ports.py"), "PORT = 8123\n");
   const prompts: any[] = [];
   try {
     const hooks = await (Plugin as any)({directory, client:{session:{prompt: async (p:any) => {prompts.push(p)}},tui:{showToast:async () => {}}}});

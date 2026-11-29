@@ -169,6 +169,54 @@ export function filesCreatedSince(root: string, since: number): string[] {
   return out;
 }
 
+/** Every file under the project (bounded), for matching shortened citations. */
+function projectFiles(root: string): string[] {
+  const out: string[] = [];
+  const stack = [root];
+  while (stack.length && out.length < 20000) {
+    const dir = stack.pop()!;
+    let entries: string[] = [];
+    try { entries = readdirSync(dir); } catch { continue; }
+    for (const name of entries) {
+      const p = join(dir, name);
+      let st; try { st = statSync(p); } catch { continue; }
+      if (st.isDirectory()) { if (!SKIP_DIRS.has(name)) stack.push(p); } else out.push(p);
+    }
+  }
+  return out;
+}
+
+/** Files an answer cites that are not there: a path that does not exist, or a line past the end of
+ *  the file. Seen on North-Mini-Code: asked where something is, it answered at once, without a tool,
+ *  with paths such as /proc/pid/status:176-190 and .localcode-agent/rules.toml. Only citations are
+ *  checked: `path:line` and paths with a folder and an extension; web addresses are left out. */
+export function missingCitations(root: string, text: string, home = process.env.HOME ?? ""): string[] {
+  const body = text.replace(/[a-z][\w+.-]*:\/\/\S+/gi, " ");
+  const found = new Map<string, number>();
+  const withLine = /(?<![\w/.~-])((?:~\/|\.{1,2}\/|\/)?[\w.~-]+(?:\/[\w.~-]+)*):(\d+)(?:-\d+)?/g;
+  for (const m of body.matchAll(withLine)) if (m[1].includes("/") || /\.[A-Za-z]\w*$/.test(m[1])) found.set(m[1], Math.max(found.get(m[1]) ?? 0, Number(m[2])));
+  const bare = /(?<![\w/.~-])((?:~\/|\.{1,2}\/|\/)?[\w.~-]+(?:\/[\w.~-]+)+\.[A-Za-z][\w]{0,6})(?![\w/:-])/g;
+  for (const m of body.matchAll(bare)) if (!found.has(m[1])) found.set(m[1], 0);
+  const out: string[] = [];
+  let files: string[] | undefined;
+  for (const [path, line] of found) {
+    let full = path.startsWith("~/") ? join(home, path.slice(2)) : resolve(root, path);
+    let st; try { st = statSync(full); } catch {}
+    if (!st && !path.startsWith("~/")) {
+      // Shortened paths are not made up: `runtime.py:12`, `ui/launch.py` or `/src/x.py` for a file in the project.
+      const tail = "/" + path.replace(/^(\.{1,2}\/|\/)+/, "");
+      files ??= projectFiles(root);
+      const hit = files.find((f) => (f + "/").endsWith(tail + "/") || f.endsWith(tail));
+      if (hit) { full = hit; try { st = statSync(full); } catch {} }
+    }
+    if (!st) { out.push(path); continue; }
+    if (!st.isFile() || line <= 1) continue;
+    let lines = 0; try { lines = readFileSync(full, "utf8").split("\n").length; } catch { continue; }
+    if (line > lines) out.push(`${path}:${line} (the file has ${lines} lines)`);
+  }
+  return out.slice(0, 8);
+}
+
 /** Text a write/edit/patch call added, line by line: only these lines can be the agent's placeholders. */
 export function addedLines(ev: ToolEvent): string[] {
   const a = ev.args ?? {};
@@ -666,6 +714,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   // stopped with an empty message). Asked once per user turn to answer from what the tools returned.
   let answerSinceTool = true;
   let emptyAnswerNudged = false;
+  // The turn's latest answer text, and whether its citations were already checked this turn.
+  let lastAnswer = "";
+  let userText = "";
+  let citationsNudged = false;
   // When the agent's first tool call of the turn started: files born before it were already
   // there (an eval harness or git can create the whole project a moment before the turn).
   let firstToolAt = 0;
@@ -860,7 +912,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         continueCount = 0; stuckCount = 0; lastRemaining = Number.MAX_SAFE_INTEGER;
         buildVerifyNudges = 0; stubNudgeDone = false; verificationRequested = false;
         outputLimited = false; lengthContinuations = 0;
-        answerSinceTool = true; emptyAnswerNudged = false;
+        answerSinceTool = true; emptyAnswerNudged = false; lastAnswer = ""; citationsNudged = false; userText = text.trim();
         firstToolAt = 0;
         agentStubs = new Map();
         plateau = new PlateauTracker(directory); plateauStopped = false; stopDenials = 0; stopReason = ""; seenSteps.clear();
@@ -1005,7 +1057,12 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         const part = (event.properties as any).part;
         if (part?.sessionID === activeSession) {
           if (part.type === "tool") answerSinceTool = false;
-          else if (part.type === "text" && !part.synthetic && String(part.text ?? "").trim()) answerSinceTool = true;
+          else if (part.type === "text" && !part.synthetic && String(part.text ?? "").trim()) {
+            answerSinceTool = true;
+            // User and nudge text can arrive as parts too: only the model's own words are its answer.
+            const said = String(part.text).trim();
+            if (said !== userText && !said.startsWith(NUDGE_PREFIX)) lastAnswer = said;
+          }
         }
         if (part?.type === "step-finish" && part.sessionID && !seenSteps.has(part.id)) {
           seenSteps.add(part.id);
@@ -1030,6 +1087,15 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         answerSinceTool = true;
         await nudge(sessionID, `${NUDGE_PREFIX} You ran tools but ended without answering. Reply to the user now with your answer, based on what the tools returned.`);
         return;
+      }
+      if (lastAnswer && !citationsNudged && !planMode() && !plateauStopped) {
+        const missing = missingCitations(directory, lastAnswer);
+        if (missing.length) {
+          citationsNudged = true;
+          log(`answer cites ${missing.length} location(s) that are not there — sending back`);
+          await nudge(sessionID, `${NUDGE_PREFIX} Your answer cites locations that do not exist in this project:\n${missing.join("\n")}\nSearch the project and read the code, then answer again with only locations you have read. If you meant a file that does not exist yet, say so plainly.`);
+          return;
+        }
       }
       if (outputLimited && lengthContinuations >= 1) {
         outputLimited = false;
