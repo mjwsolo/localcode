@@ -3,6 +3,10 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+- Fixed: in Apple's Terminal, LocalCode no longer leaves stray characters such as `Gi=31337` on screen after it exits, and the cursor no longer jumps to the top of the window (terminal library updated to OpenTUI 0.9.9).
+
 ## 0.5.44rc9 - 2026-11-29
 
 - Models, image support and benchmarks from the iPhone. /models (or the model button under the message box) lists your models with what is loaded, then each one's versions with Size and Free. Tap a downloaded version to switch, or one you have not downloaded to see its size and confirm; it downloads on the Mac with progress and time left, and can be stopped. "Let this model read images" adds vision after showing its size. /bench runs the benchmark with progress and a stop button, shows the results, and lists past runs, each opening in full.
