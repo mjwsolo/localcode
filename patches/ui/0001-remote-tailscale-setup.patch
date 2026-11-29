@@ -556,10 +556,10 @@ index 0000000000..12fc357a24
 +}
 diff --git a/packages/app/src/localcode/settings-rows.tsx b/packages/app/src/localcode/settings-rows.tsx
 new file mode 100644
-index 0000000000..f1ad8a0646
+index 0000000000..c50d825865
 --- /dev/null
 +++ b/packages/app/src/localcode/settings-rows.tsx
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,84 @@
 +// The Mac's Permissions switches in the phone's Settings, as on the Mac (/settings: Permissions, Sandbox shell commands,
 +// Allow network in sandbox). They read and write the same settings file, so both screens always agree. Without
 +// LocalCode's model manager (not behind /remote) the page keeps its own row.
@@ -575,6 +575,28 @@ index 0000000000..f1ad8a0646
 +  void localcodeAvailable().then((ok) => {
 +    if (ok) void getSettings().then(setLocal, () => undefined)
 +  })
++  // The report is written on the Mac (its Desktop) and also saved on the phone, ready to share.
++  const supportReport = async () => {
++    setError("")
++    try {
++      const res = await fetch("/localcode/support/report", {
++        method: "POST",
++        credentials: "same-origin",
++        headers: { "content-type": "application/json" },
++        body: "{}",
++      })
++      const body = (await res.json()) as { text?: string; display?: string; error?: string }
++      if (!res.ok || !body.text) throw new Error(body.error || `LocalCode did not answer (${res.status})`)
++      const url = URL.createObjectURL(new Blob([body.text], { type: "text/plain" }))
++      const link = document.createElement("a")
++      link.href = url
++      link.download = (body.display ?? "localcode-support.txt").split("/").pop() ?? "localcode-support.txt"
++      link.click()
++      setTimeout(() => URL.revokeObjectURL(url), 10_000)
++    } catch (e) {
++      setError(e instanceof Error ? e.message : String(e))
++    }
++  }
 +  const change = (next: Partial<PhoneSettings>) =>
 +    void setSettings(next).then(setLocal, (e) => setError(e instanceof Error ? e.message : String(e)))
 +  return (
@@ -599,6 +621,19 @@ index 0000000000..f1ad8a0646
 +              <div data-action="localcode-sandbox-network">
 +                <Switch checked={s().sandbox_network} onChange={(on) => change({ sandbox_network: on })} />
 +              </div>
++            </SettingsRow>
++            <SettingsRow
++              title="Create a support report"
++              description="A file to send the LocalCode team: no chats or code; keys, names and addresses removed. Read it before sending."
++            >
++              <button
++                type="button"
++                data-action="localcode-support-report"
++                class="rounded-[6px] border border-v2-border-border-muted px-3 py-1.5 text-[13px] text-v2-text-text-base"
++                onClick={() => void supportReport()}
++              >
++                Create
++              </button>
 +            </SettingsRow>
 +            <Show when={error()}>
 +              <span class="px-1 text-[13px] text-v2-text-feedback-danger-base">{error()}</span>
@@ -2930,7 +2965,7 @@ index 6e3f364c78..69133dfd3f 100644
 +  }
 +}
 diff --git a/packages/cli/src/services/remote-access.ts b/packages/cli/src/services/remote-access.ts
-index 03056c495b..dd82210e33 100644
+index 03056c495b..a808b3b39c 100644
 --- a/packages/cli/src/services/remote-access.ts
 +++ b/packages/cli/src/services/remote-access.ts
 @@ -2,11 +2,12 @@ export * as RemoteAccess from "./remote-access"
@@ -3020,7 +3055,7 @@ index 03056c495b..dd82210e33 100644
 +const CONTROL_GET =
 +  /^\/localcode\/(status|catalog|quants|progress|bench|bench\/history|marketplace|import\/detect|server)$/
 +const CONTROL_POST =
-+  /^\/localcode\/(select|cancel|vision\/install|bench|bench\/cancel|bench\/history\/delete|marketplace\/install|import\/apply|server\/start|server\/stop|server\/port)$/
++  /^\/localcode\/(select|cancel|vision\/install|bench|bench\/cancel|bench\/history\/delete|marketplace\/install|import\/apply|server\/start|server\/stop|server\/port|support\/report)$/
 +const CONTROL_BODY_LIMIT = 16 * 1024
 +
 +/** The session switches the phone can read and change, as /permissions and /skills do on the Mac. */
@@ -4025,7 +4060,7 @@ index 0000000000..c24f599940
 +  })
 +}
 diff --git a/packages/cli/test/remote-access.test.ts b/packages/cli/test/remote-access.test.ts
-index bd7be39e0b..4540283b70 100644
+index bd7be39e0b..f00402c305 100644
 --- a/packages/cli/test/remote-access.test.ts
 +++ b/packages/cli/test/remote-access.test.ts
 @@ -2,8 +2,14 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
@@ -4157,7 +4192,7 @@ index bd7be39e0b..4540283b70 100644
    test("reads and normal writes still reach the server", async () => {
      const { cookie } = await pairDevice()
      const get = (path: string) => fetch(`${base}${path}`, { headers: { cookie } }).then((r) => r.status)
-@@ -495,3 +543,298 @@ describe("helpers", () => {
+@@ -495,3 +543,300 @@ describe("helpers", () => {
      expect(RemoteAccess.deviceName('"; do shell script "rm -rf ~" --')).toBe("browser")
    })
  })
@@ -4225,6 +4260,8 @@ index bd7be39e0b..4540283b70 100644
 +    expect(RemoteAccess.controlRoute("/localcode/server", "GET", "")).toBe("/server")
 +    expect(RemoteAccess.controlRoute("/localcode/server/stop", "POST", "")).toBe("/server/stop")
 +    expect(RemoteAccess.controlRoute("/localcode/server/port", "POST", "")).toBe("/server/port")
++    expect(RemoteAccess.controlRoute("/localcode/support/report", "POST", "")).toBe("/support/report")
++    expect(RemoteAccess.controlRoute("/localcode/support/report", "GET", "")).toBeUndefined()
 +    for (const [path, method] of [
 +      ["/localcode/models_dir", "POST"],
 +      ["/localcode/server/key", "GET"],
@@ -4553,29 +4590,35 @@ index c545d42596..70cbfeb6b8 100644
            dialog.replace(() => <DialogRemote />)
          },
 diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
-index f32a40f97d..0ef28e6b39 100644
+index f32a40f97d..d75d4dd1d4 100644
 --- a/packages/tui/src/component/dialog-config.tsx
 +++ b/packages/tui/src/component/dialog-config.tsx
-@@ -5,6 +5,9 @@ import { useDialog, type DialogContext } from "../ui/dialog"
+@@ -5,6 +5,10 @@ import { useDialog, type DialogContext } from "../ui/dialog"
  import { DialogSelect, DialogSelectChoice } from "../ui/dialog-select"
  import { useToast } from "../ui/toast"
  import { DialogThemeList } from "./dialog-theme-list"
 +import { DialogProjectContext } from "./dialog-project-context"
 +import { loadProjectContext } from "../util/project-context"
 +import { useData } from "../context/data"
++import { postJSON } from "../util/localcode"
  
  type Setting = {
    title: string
-@@ -22,6 +25,8 @@ type Setting = {
+@@ -22,6 +26,13 @@ type Setting = {
    keywords?: readonly string[]
    /** Under the "new-designs" experiment, enter opens this picker instead of cycling. ←/→ still cycle. */
    open?: (dialog: DialogContext) => void
 +  /** A row that opens a screen rather than holding a value (e.g. Project context): enter or a click runs it. */
-+  action?: (context: { dialog: DialogContext; directory: string; fail: (message: string) => void }) => void
++  action?: (context: {
++    dialog: DialogContext
++    directory: string
++    fail: (message: string) => void
++    notify: (message: string) => void
++  }) => void
  }
  
  export const settings: Setting[] = [
-@@ -389,6 +394,29 @@ export const settings: Setting[] = [
+@@ -389,6 +400,46 @@ export const settings: Setting[] = [
      values: ["manual", "select"],
      keywords: ["selection", "clipboard"],
    },
@@ -4593,6 +4636,23 @@ index f32a40f97d..0ef28e6b39 100644
 +      ),
 +  },
 +  {
++    title: "Create a support report",
++    category: "Session",
++    path: ["localcode", "support_report"],
++    description: "Saves a report to your Desktop to send the LocalCode team: no chats or code; keys, names and addresses removed",
++    default: "",
++    keywords: ["support", "bug", "report", "diagnostics", "doctor", "logs", "help", "issue", "problem"],
++    action: ({ fail, notify }) =>
++      void postJSON<{ path: string; display: string }>("/support/report", {}).then(
++        (res) => {
++          notify(`Support report saved to ${res.display}. Read it, then attach it to an issue or send it.`)
++          // Show it in Finder so it is one drag away from an email or an issue.
++          void Bun.spawn(["/usr/bin/open", "-R", res.path], { stdout: "ignore", stderr: "ignore" })
++        },
++        (error) => fail(`Could not create the report: ${error instanceof Error ? error.message : String(error)}`),
++      ),
++  },
++  {
 +    title: "Experimental features",
 +    category: "Experimental",
 +    path: ["experimental", "enabled"],
@@ -4605,7 +4665,7 @@ index f32a40f97d..0ef28e6b39 100644
    {
      title: "Developer tools",
      category: "Debug",
-@@ -411,6 +439,14 @@ export function DialogConfig(props: { current?: string }) {
+@@ -411,6 +462,14 @@ export function DialogConfig(props: { current?: string }) {
    const dialog = useDialog()
    const toast = useToast()
    const themes = useThemes()
@@ -4620,7 +4680,7 @@ index f32a40f97d..0ef28e6b39 100644
    const current = Math.max(
      0,
      settings.findIndex((setting) => settingID(setting) === props.current),
-@@ -431,6 +467,7 @@ export function DialogConfig(props: { current?: string }) {
+@@ -431,6 +490,7 @@ export function DialogConfig(props: { current?: string }) {
        ? Object.keys(themes.all()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
        : setting.values
    const display = (setting: Setting) => {
@@ -4628,7 +4688,7 @@ index f32a40f97d..0ef28e6b39 100644
      const current = value(setting)
      if (setting.format) return setting.format(current)
      const index = setting.values?.indexOf(current)
-@@ -455,6 +492,7 @@ export function DialogConfig(props: { current?: string }) {
+@@ -455,6 +515,7 @@ export function DialogConfig(props: { current?: string }) {
    async function change(direction: number, index = selected()) {
      if (saving()) return
      const setting = settings[index]
@@ -4636,7 +4696,7 @@ index f32a40f97d..0ef28e6b39 100644
      const current = value(setting)
      const choices = values(setting)
      const next = choices
-@@ -488,11 +526,19 @@ export function DialogConfig(props: { current?: string }) {
+@@ -488,11 +549,20 @@ export function DialogConfig(props: { current?: string }) {
        filterThreshold={0.7}
        onMove={(option) => setSelected(option.value)}
        onSelect={(option) => {
@@ -4646,6 +4706,7 @@ index f32a40f97d..0ef28e6b39 100644
 +            dialog,
 +            directory: data?.location.info()?.project.directory || data?.location.default().directory || process.cwd(),
 +            fail: (message) => toast.show({ variant: "error", message }),
++            notify: (message) => toast.show({ variant: "success", message, duration: 10000 }),
 +          })
          const open = settings[option.value].open
          if (newDesigns() && open) return open(dialog)

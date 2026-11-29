@@ -3,6 +3,10 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.44rc15 - 2026-11-29
+
+- Create a support report, in Settings on the Mac and the phone (or `localcode doctor --report`): one plain-text file for the LocalCode team with the doctor report, LocalCode's settings switches, MCP servers and skills by name, and the latest model server and LocalCode logs. No chats, prompts, files or code; keys and tokens, the home folder, the Mac's name, IP addresses and email addresses are removed, and nothing is sent: you read it and attach it yourself. On the Mac it lands on the Desktop and is shown in Finder; on the phone it is saved to share.
+
 ## 0.5.44rc14 - 2026-11-29
 
 - Experimental features say so. Remote control is "Remote control from your phone (experimental)" in the menu and "Remote control · Experimental" in its dialog, the iPhone's pairing pages carry an "experimental" tag, and the dialog says where to report what works and what breaks. A new docs page, Experimental Features, lists them, how to switch them on, how to try release candidates and what it takes for one to stop being experimental.

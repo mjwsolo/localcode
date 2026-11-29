@@ -11,7 +11,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="localcode",
         description="LocalCode — AI coding assistant running entirely on your machine",
-        epilog="Other commands: localcode doctor diagnoses installation; localcode api shows connection details; localcode bench measures model speed.",
+        epilog="Other commands: localcode doctor diagnoses installation (--report saves a support report to send us); localcode api shows connection details; localcode bench measures model speed.",
     )
     parser.add_argument("--version", action="store_true", help="Print the version and exit")
     # Decisions mode is hidden for now (not in help or the menus); the option still works for existing scripts.
@@ -45,6 +45,9 @@ def main(argv: list[str] | None = None) -> None:
     if argv == ["doctor"]:
         from .diagnostics import main as doctor_main
         sys.exit(doctor_main())
+    if argv == ["doctor", "--report"]:
+        from .support_report import main as report_main
+        sys.exit(report_main())
     if argv and argv[0] == "decide":
         from .decision import main as decide_main
         sys.exit(decide_main(argv[1:]))
