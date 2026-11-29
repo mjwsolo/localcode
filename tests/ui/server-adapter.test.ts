@@ -94,6 +94,8 @@ test("system parts become one merged system message", async () => {
 test("runtime events translate to the events the engine's gates read", () => {
   expect(engineEvents({ type: "session.step.ended", id: "e1", data: { sessionID: "s", finish: "length" } }, "build").map((e) => e.type)).toEqual(["message.updated", "message.part.updated"]);
   expect(engineEvents({ type: "session.step.ended", id: "e1", data: { sessionID: "s", finish: "length" } }, "build")[0].properties.info.finish).toBe("length");
+  expect(engineEvents({ type: "session.text.ended", data: { sessionID: "s", text: "done" } }, "build")[0].properties.part).toEqual({ type: "text", text: "done", sessionID: "s" });
+  expect(engineEvents({ type: "session.tool.called", data: { sessionID: "s" } }, "build")[0].properties.part).toEqual({ type: "tool", sessionID: "s" });
   expect(engineEvents({ type: "session.execution.succeeded", data: { sessionID: "s" } }, "build")).toEqual([{ type: "session.idle", properties: { sessionID: "s" } }]);
   expect(engineEvents({ type: "session.execution.interrupted", data: { sessionID: "s", reason: "user" } }, "build")[0].properties.error.name).toBe("MessageAbortedError");
   expect(engineEvents({ type: "session.execution.interrupted", data: { sessionID: "s", reason: "shutdown" } }, "build")).toEqual([]);

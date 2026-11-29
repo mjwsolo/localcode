@@ -181,6 +181,11 @@ export function engineEvents(event: any, agent: string | undefined): { type: str
         { type: "message.updated", properties: { info: { role: "assistant", sessionID: data.sessionID, agent: agent ?? "build", finish: data.finish } } },
         { type: "message.part.updated", properties: { part: { type: "step-finish", id: event.id ?? `${data.assistantMessageID}:${data.sessionID}`, sessionID: data.sessionID } } },
       ];
+    // Answer text and tool calls, so the engine can tell a turn that ran tools and then ended without answering.
+    case "session.text.ended":
+      return [{ type: "message.part.updated", properties: { part: { type: "text", text: data.text ?? "", sessionID: data.sessionID } } }];
+    case "session.tool.called":
+      return [{ type: "message.part.updated", properties: { part: { type: "tool", sessionID: data.sessionID } } }];
     case "session.execution.succeeded":
       return [{ type: "session.idle", properties: { sessionID: data.sessionID } }];
     case "session.execution.interrupted":

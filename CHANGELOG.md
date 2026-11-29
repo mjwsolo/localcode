@@ -14,6 +14,7 @@ All notable changes to LocalCode will be documented here. The format follows
 - /server: grouped into Status, Connection and Server, one row highlighted at a time, shorter numbers.
 - The first-launch hint about other agents' settings points to Import in /mcps or /skills.
 - The release gate now runs real agent work on every model: three small tasks through the actual LocalCode client (find where a function is defined, read a value from a config file, create a file), where nothing in the prompt names a tool and each answer is only right if a tool really ran. The old check (one forced call to a single tool) passed for North-Mini-Code while it never called tools in real use. Gemma 4 12B, Qwen 3.6 and North pass.
+- Fixed: a turn could run its tools and then end with no answer at all (Gemma 4 12B bf16 found the right file, then stopped with an empty message, about one turn in two in the new gate check). LocalCode now asks the model once to answer from what its tools returned; plain chat turns are never pushed.
 
 ## 0.5.44rc11 - 2026-11-29
 

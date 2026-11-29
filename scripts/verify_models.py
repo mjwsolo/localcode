@@ -264,6 +264,11 @@ def agent_turns(server):
             failures.append(f"{name}: no tool ran")
         elif not check(text, work):
             failures.append(f"{name}: wrong result after {len(tools)} tool call(s): {text.strip()[:120]!r}")
+        if failures and failures[-1].startswith(name):
+            # Keep the turn for diagnosis next to the gate's other logs (no model output leaves the Mac).
+            keep = ROOT / ".localcode-gate" / f"agent-{server.choice.key}-{name}.jsonl"
+            keep.parent.mkdir(parents=True, exist_ok=True)
+            keep.write_text(result.stdout + "\n--- stderr ---\n" + result.stderr[-4000:])
     assert not failures, "agent: " + "; ".join(failures)
 
 
