@@ -63,6 +63,16 @@ _DOWNLOAD_TARGETS = {"_download_worker", "_select_worker", "_run_download", "_wa
 
 
 @pytest.fixture(autouse=True)
+def _no_real_projector_downloads(monkeypatch, request):
+    """Image support now downloads with a vision model: no test may fetch a real projector from Hugging Face. A test
+    of download_mmproj itself (with its own fake transport) opts out with @pytest.mark.projector_download."""
+    if request.node.get_closest_marker("projector_download"):
+        return
+    from localcode import bootstrap
+    monkeypatch.setattr(bootstrap, "download_mmproj", lambda choice, on_progress=None: (False, "no downloads in tests"))
+
+
+@pytest.fixture(autouse=True)
 def _join_download_threads():
     """Wait for download/select worker threads a test started.
 

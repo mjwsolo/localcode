@@ -176,9 +176,15 @@ def mmproj_for(gguf: str) -> Path | None:
     choice = catalog_choice(gguf)
     if choice is None or not getattr(choice, "supports_vision", False):
         return None
-    for cand in (getattr(choice, "mmproj_path", None), Path(gguf).parent / (choice.mmproj_filename or "")):
-        if cand and Path(cand).is_file():
-            return Path(cand)
+    current = getattr(choice, "mmproj_path", None)
+    names = [choice.mmproj_filename or "", *getattr(choice, "mmproj_previous", ())]
+    dirs = [Path(current).parent] if current else []
+    dirs.append(Path(gguf).parent)
+    for directory in dirs:
+        for name in names:
+            cand = directory / name if name else None
+            if cand and cand.is_file():
+                return cand
     return None
 
 

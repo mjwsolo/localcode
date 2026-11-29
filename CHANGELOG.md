@@ -3,6 +3,11 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.44rc13 - 2026-11-29
+
+- Image support downloads with the model. Choosing a vision model now fetches its image projector in the same download, and the size you see and agree to includes it ("sizes include image support"); nothing downloads that was not in that figure. A model you already have without it keeps working text-only, and /vision still adds it. The memory-fit badge already counted the projector, so what fits is unchanged.
+- Muse Glimmer 30B uses the Q8_0 image projector: 2.05 GB instead of 3.85 GB, on disk and in memory, with the same answers on screenshot questions (a table value, a URL, option labels) and passing the full model gate including vision and agent tasks. An install that already has the BF16 projector keeps using it, with no new download. The other vision models publish only 16-bit projectors, which they already use (Gemma 4 12B 0.18 GB, Qwen 3.6 and 3.8 0.9 GB, Gemma 4 26B 1.2 GB, Inkling 0.64 GB).
+
 ## 0.5.44rc12 - 2026-11-29
 
 - A shorter menu. Commands that only opened a setting or repeated another command are gone, on the Mac and the phone alike: /permissions, /themes and /project-context are rows in /settings (Project context opens LOCALCODE.md; on the phone it is in each project's menu, and the permission switches are in Settings), /import is the import row in /mcps and /skills, /clear is /new, /status repeated the footer and /mcps, and /help, /undo (ctrl+x u and the message menu still undo), /speak (ask LocalCode to read something aloud) and /show-sidebar (the sidebar shows itself when the window is wide enough; ctrl+x b toggles it) are gone too. The phone's / menu now matches the Mac's.

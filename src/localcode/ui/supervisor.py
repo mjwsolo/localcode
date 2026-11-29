@@ -383,6 +383,23 @@ class Supervisor:
         names = found[0] if len(found) == 1 else f"{found[0]} (and {' and '.join(found[1:])})"
         return f"Found settings from {names}. Bring over their MCP servers and skills with Import in /mcps or /skills."
 
+    def _fetch_vision(self, g, filename: str, on_progress) -> None:
+        """Image support downloads with a vision model, like its drafter: its size was part of the figure the user
+        agreed to. Missing it is not fatal: the model runs text-only and /vision can add it later."""
+        if not getattr(g, "mmproj_filename", None):
+            return
+        choice = choice_for_quant(g, filename, 0.0)
+        dest = getattr(choice, "mmproj_path", None)
+        if dest is None:
+            return
+        if not dest.is_file():
+            ok, msg = bootstrap.download_mmproj(choice, on_progress=on_progress)
+            if not ok:
+                log(f"supervisor: vision projector download failed for {filename}: {msg}")
+                return
+        if dest.is_file() and dest.parent != self.models_dir and not (self.models_dir / dest.name).exists():
+            os.symlink(dest, self.models_dir / dest.name)
+
     def ensure_mmproj(self, alias: str) -> None:
         """Fetch the model's vision projector (mmproj sidecar). Only called on an
         explicit user request (vision_install); failure only means text-only."""
@@ -828,7 +845,10 @@ class Supervisor:
                 "recommended": g.hf_repo == rec, "current": g.hf_repo == cur,
                 "loaded": loaded and g.hf_repo == cur,
                 "installed_count": installed.get(g.key, 0),
-                **self._group_vision(g, dirs.get(g.key, set())),
+                # A model not downloaded yet gets image support with it; "download" is left for one already on
+                # disk without it (added with /vision).
+                **({"vision": "included", "vision_size_gb": 0.0} if getattr(g, "mmproj_filename", None) and not installed.get(g.key)
+                   else self._group_vision(g, dirs.get(g.key, set()))),
                 "downloading": self.downloading() and self.download.get("group") == g.key,
                 "pct": self.download.get("pct") if self.downloading() and self.download.get("group") == g.key else None,
             })
@@ -842,7 +862,9 @@ class Supervisor:
         if not g.mmproj_filename:
             return {"vision": "none", "vision_size_gb": 0.0}
         from localcode.bootstrap import _is_mmproj_complete
-        ready = any(_is_mmproj_complete(d / g.mmproj_filename, g) for d in {Path(self.models_dir), *weight_dirs})
+        dirs = {Path(self.models_dir), *weight_dirs}
+        ready = any(_is_mmproj_complete(d / g.mmproj_filename, g) for d in dirs) or any(
+            (d / name).is_file() for d in dirs for name in getattr(g, "mmproj_previous", ()))
         return {"vision": "ready" if ready else "download", "vision_size_gb": round(float(g.mmproj_size_gb or 0.0), 2)}
 
     def _quant_rows(self, g, refresh: bool = False):
@@ -927,7 +949,8 @@ class Supervisor:
         # The fit badge counts weights + drafter + vision projector (footprint_gb).
         for i, q in enumerate(rows):
             spd = estimate_decode_tok_s(q.size_gb, g.display_name, self.bandwidth)
-            total_gb = q.size_gb + draft_gb
+            # The figure the user agrees to: weights, drafter and image support (all downloaded together).
+            total_gb = footprint_gb(q.size_gb, g)
             footprint = footprint_gb(q.size_gb, g)
             out.append({
                 "filename": q.filename, "alias": _alias(q.filename), "label": q.label,
@@ -1081,7 +1104,7 @@ class Supervisor:
         try:
             quant = self._quant_for(g, filename)
             if quant is not None:
-                self.download = {**self.download, "size_gb": round(float(quant.size_gb), 1)}
+                self.download = {**self.download, "size_gb": round(footprint_gb(float(quant.size_gb), g), 1)}
             choice = choice_for_quant(g, filename, quant.size_gb if quant else 0.0, getattr(quant, "shards", ()))
             ok, res = bootstrap.download_model(choice, on_progress=progress(""), cancel_event=self.download_cancel)
             if self.download_cancel.is_set():
@@ -1107,6 +1130,9 @@ class Supervisor:
                     log(f"supervisor: drafter download failed for {alias}: {res}")
                 else:
                     self._drop_retired_sidecars()
+            self._fetch_vision(g, filename, progress("image support: "))
+            if self.download_cancel.is_set():
+                return finish("cancelled", "download cancelled")
             finish("done", "downloaded")
             # Nothing loaded yet (first run): there is no model to keep using, so load this one.
             if not self.current and self.state["state"] in ("idle", "stopped", "error") and not self._closing.is_set():
@@ -1176,6 +1202,19 @@ class Supervisor:
                     log(f"supervisor: drafter download failed for {alias}: {res}")
                 else:
                     self._drop_retired_sidecars()
+            if download_requested:
+                def on_vision_progress(msg: str) -> None:
+                    pct = None
+                    if "(" in msg and "%)" in msg:
+                        try:
+                            pct = int(msg.rsplit("(", 1)[1].split("%")[0])
+                        except ValueError:
+                            pct = None
+                    self.state = {"state": "downloading", "model": alias, "detail": f"image support: {msg}", "pct": pct}
+                self._fetch_vision(g, filename, on_vision_progress)
+                if self.cancel.is_set():
+                    self.state = {"state": "idle", "model": self.current, "detail": "download cancelled", "pct": None}
+                    return
             # Downloads may take minutes; another client can start a request
             # before the switch gets here. Never terminate that active reply.
             process = getattr(self, "proc", None)
