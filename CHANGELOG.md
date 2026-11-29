@@ -9,6 +9,10 @@ All notable changes to LocalCode will be documented here. The format follows
 - The quant list's memory column is "Free RAM" (was "Free"): roughly how much memory is left with that version loaded.
 - Import is one kind per screen: /mcps imports MCP servers and /skills imports skills (Mac and phone), grouped "From Claude Code", "From Codex", with a plain "enter or click select · i import" footer. Imported servers are switched on and connect straight away; servers switched off in the agent they come from are not offered, and a server whose program is a path inside that agent's own folder is resolved, or left out with a note (Codex's computer-use failed this way).
 - Quieter dialogs: no "esc" in every corner, no key-hint rows in /mcps and /skills (the keys still work), no "Add your own" line (it is in the docs), a gap before the + rows, and a scrollbar on lists that are longer than the dialog.
+- Thinking is a Settings row (off by default; on lets models that can reason think first) instead of /thinking, and reasoning stays collapsed to one line unless "Reasoning shown" is set to in full.
+- Every dialog has a clickable x in its corner instead of "esc" labels; the unfinished upstream design experiment is never used, even if an old config turned it on (it changed list markers, Settings and footers).
+- The benchmark results fit the dialog: two versions of one model show only what differs, each chart row is one line, and the battery note is short.
+- On the phone: a remembered model that is no longer loaded falls back to the loaded one (no more "Select an agent and model"), the LocalCode sheet scrolls, the terminal pane is gone (its helper is not part of LocalCode), and the session details say LocalCode.
 - /server: status rows do nothing when clicked (they used to close and reopen the dialog). The "Prompt cache: disabled" row was the warm start, not the prompt cache; it is now "Warm start" and only shown when on. Prompt reuse is the live cache.
 
 ## 0.5.44rc16 - 2026-11-29

@@ -382,7 +382,7 @@ async function openImport(s, from = "mcps") {
     // Typed keys reach the search only once the skills have loaded.
     await s.waitFor(/ tok/)
     await s.type("import")
-    await s.waitFor(/Skills\s+import/)
+    await s.waitFor(/^\s+import\s*$/m)
     await s.waitFor("+ Import skills from Claude Code, Codex or Cursor")
   }
   await s.key("Enter")
@@ -537,7 +537,7 @@ test("/bench shows step and elapsed time, esc cancels, and chat is held meanwhil
     await s.waitFor(/step \d of 4/)
     const screen = await s.settle()
     assert.match(screen, /Elapsed \d\d:\d\d/)
-    assert.match(screen, /esc: cancel/)
+    assert.match(screen, /Benchmarking e2e-model\s+x/)
     await s.key("Escape")
     await s.waitFor("Benchmark cancelled")
     assert.ok((await s.posts()).includes("/bench/cancel"), "cancel reached the supervisor")

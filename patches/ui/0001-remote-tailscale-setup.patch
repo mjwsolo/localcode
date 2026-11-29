@@ -428,10 +428,10 @@ index 0000000000..4184f105e4
 +}
 diff --git a/packages/app/src/localcode/menu.ts b/packages/app/src/localcode/menu.ts
 new file mode 100644
-index 0000000000..5f3b1d883c
+index 0000000000..2d813e673a
 --- /dev/null
 +++ b/packages/app/src/localcode/menu.ts
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,19 @@
 +/**
 + * The phone's / menu matches LocalCode's on the Mac (packages/tui/src/util/localcode-menu.ts): the same short list,
 + * minus what only makes sense at the Mac's keyboard (/exit, /remote, /help). Commands that only open a setting or
@@ -447,7 +447,6 @@ index 0000000000..5f3b1d883c
 +  "new",
 +  "server",
 +  "skills",
-+  "thinking",
 +])
 +
 +/** Server commands hidden as on the Mac: /init is Settings > Project context there. */
@@ -646,10 +645,10 @@ index 0000000000..c50d825865
 +}
 diff --git a/packages/app/src/localcode/sheet.tsx b/packages/app/src/localcode/sheet.tsx
 new file mode 100644
-index 0000000000..776af9baa3
+index 0000000000..74e15a08ba
 --- /dev/null
 +++ b/packages/app/src/localcode/sheet.tsx
-@@ -0,0 +1,952 @@
+@@ -0,0 +1,959 @@
 +// LocalCode on the phone: the model this Mac runs, other versions to switch to or download, image support and
 +// benchmarks. It talks to LocalCode's model manager through the /remote proxy's /localcode/ routes, which forward a
 +// fixed list of actions and add the Mac-side credential; nothing here can change the Mac's settings, MCP servers or
@@ -904,6 +903,12 @@ index 0000000000..776af9baa3
 +        />
 +      </DialogHeader>
 +      <DialogBody>
++        {/* Its own scroll area, sized to the visible screen (100dvh: iOS's 100vh is taller than what shows), because
++            the shared dialog clips its body and a fitted dialog's scroll area never gets a height. */}
++        <div
++          class="flex flex-col"
++          style={{ "overflow-y": "auto", "max-height": "calc(100dvh - 200px)", "overscroll-behavior": "contain" }}
++        >
 +        <div data-component="localcode-sheet" class="flex flex-col gap-3 px-4 pb-4 text-[14px] leading-5">
 +          <Show when={status()?.download?.state === "downloading" && status()?.download}>
 +            {(dl) => (
@@ -1036,6 +1041,7 @@ index 0000000000..776af9baa3
 +              />
 +            </Match>
 +          </Switch>
++        </div>
 +        </div>
 +      </DialogBody>
 +    </Dialog>
@@ -1873,6 +1879,26 @@ index a07ba432a4..bb7d924cc4 100644
                  <Tooltip placement="top" gutter={4} value={language.t("dialog.model.manage")} ignoreSafeArea={false}>
                    <IconButton
                      variant="ghost-muted"
+diff --git a/packages/app/src/providers/models/selection.tsx b/packages/app/src/providers/models/selection.tsx
+index 93591a5e8f..3d198d5ee4 100644
+--- a/packages/app/src/providers/models/selection.tsx
++++ b/packages/app/src/providers/models/selection.tsx
+@@ -465,10 +465,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
+       if (!configuredModel.ready()) return
+ 
+       // Catalog availability must not replace a user's choice with a default on the next submission.
+-      return (
+-        selectChosenModel(scope(), durable(), agent.current()?.name) ??
+-        firstModel(() => agent.current()?.model, fallback)
+-      )
++      // LocalCode: except for a local model that is no longer loaded. LocalCode offers only the Mac's loaded model, so a
++      // remembered one (the model before a switch on the Mac) would only block sending; the loaded model is used.
++      const chosen = selectChosenModel(scope(), durable(), agent.current()?.name)
++      if (chosen && (chosen.providerID !== "localcode" || validModel(chosen))) return chosen
++      return firstModel(() => agent.current()?.model, fallback)
+     })
+ 
+     const current = createMemo(() => {
 diff --git a/packages/app/src/runtime/i18n/am.ts b/packages/app/src/runtime/i18n/am.ts
 index 3ca0b96c8b..c3b887755b 100644
 --- a/packages/app/src/runtime/i18n/am.ts
@@ -4573,11 +4599,54 @@ index fb4fa5a94a..f0558eae15 100644
    it.live("reports invalid grep regex details", () =>
      withTempDir((tmp) =>
        withTools(tmp.path, (registry) =>
+diff --git a/packages/gui-plugins/src/details/i18n/en.ts b/packages/gui-plugins/src/details/i18n/en.ts
+index 6d627d07db..713d7d063f 100644
+--- a/packages/gui-plugins/src/details/i18n/en.ts
++++ b/packages/gui-plugins/src/details/i18n/en.ts
+@@ -28,15 +28,15 @@ export default {
+   copyConfigPath: "Copy configuration file path",
+   configFileMissing: "No configuration file found",
+   timedOut: "The server took too long to respond",
+-  "setup.mcp": "Add a server with OpenCode",
++  "setup.mcp": "Add a server with LocalCode",
+   "setup.mcp.prompt":
+-    "Help me add an MCP server to my global OpenCode config. Ask me which service I want to connect, then set it up and check that it connects.",
+-  "setup.plugins": "Add a plugin with OpenCode",
++    "Help me add an MCP server to my global LocalCode config. Ask me which service I want to connect, then set it up and check that it connects.",
++  "setup.plugins": "Add a plugin with LocalCode",
+   "setup.plugins.prompt":
+-    "Help me add a plugin to my global OpenCode config. Ask me what I want it to do, suggest a plugin, then add it.",
+-  "setup.skills": "New skill with OpenCode",
++    "Help me add a plugin to my global LocalCode config. Ask me what I want it to do, suggest a plugin, then add it.",
++  "setup.skills": "New skill with LocalCode",
+   "setup.skills.prompt":
+-    "Help me write a new OpenCode skill in my global config. Ask me what it should teach you, then write its SKILL.md.",
++    "Help me write a new LocalCode skill in my global config. Ask me what it should teach you, then write its SKILL.md.",
+   loadingChanges: "Loading changes…",
+   noChanges: "No changes",
+   changesFailed: "Couldn't load changes",
+@@ -55,7 +55,7 @@ export default {
+   "mcp.error.actionLabel": "Details for {{name}}",
+   "mcp.signIn.open": "Sign in to {{name}}",
+   "mcp.signIn.description":
+-    "Your browser opens so you can sign in to {{name}}. If it can't reach the machine running OpenCode, paste the URL it was redirected to below.",
++    "Your browser opens so you can sign in to {{name}}. If it can't reach the machine running LocalCode, paste the URL it was redirected to below.",
+   "mcp.signIn.waiting": "Waiting for authorization…",
+   "mcp.signIn.failed": "Authorization failed: {{error}}",
+   "mcp.signIn.expired": "Authorization expired",
 diff --git a/packages/gui-plugins/src/main.ts b/packages/gui-plugins/src/main.ts
-index 76cfe0cb24..bd6ee49ccd 100644
+index 76cfe0cb24..8b6b7b4f6f 100644
 --- a/packages/gui-plugins/src/main.ts
 +++ b/packages/gui-plugins/src/main.ts
-@@ -13,7 +13,6 @@ import ssh from "./ssh"
+@@ -2,7 +2,6 @@ import { compose } from "@opencode/plugin/gui/host"
+ import context from "./context"
+ import btw from "./btw"
+ import debug from "./debug"
+-import terminal from "./terminal"
+ import file from "./file"
+ import review from "./review"
+ import details from "./details"
+@@ -13,14 +12,12 @@ import ssh from "./ssh"
  import wsl from "./wsl"
  import microsoftOffice from "./microsoft-office"
  import sources from "./sources"
@@ -4585,17 +4654,33 @@ index 76cfe0cb24..bd6ee49ccd 100644
  
  /** Built-in plugins with their main entries, by id. Lists every built-in so their ids stay reserved. */
  export const builtins = compose({
-@@ -31,5 +30,4 @@ export const builtins = compose({
+   context,
+   btw,
+   debug: { ...debug, mainEntry: () => import("./debug/main") },
+-  terminal,
+   file,
+   review,
+   details,
+@@ -31,5 +28,4 @@ export const builtins = compose({
    wsl: { ...wsl, mainEntry: () => import("./wsl/main") },
    "microsoft-office": microsoftOffice,
    sources,
 -  goal,
  })
 diff --git a/packages/gui-plugins/src/renderer.ts b/packages/gui-plugins/src/renderer.ts
-index 5c131e235d..cc2e73f170 100644
+index 5c131e235d..f11fc55db6 100644
 --- a/packages/gui-plugins/src/renderer.ts
 +++ b/packages/gui-plugins/src/renderer.ts
-@@ -27,8 +27,6 @@ import microsoftOffice from "./microsoft-office"
+@@ -5,8 +5,6 @@ import btw from "./btw"
+ import btwRenderer from "./btw/renderer"
+ import debug from "./debug"
+ import debugRenderer from "./debug/renderer"
+-import terminal from "./terminal"
+-import terminalRenderer from "./terminal/renderer"
+ import file from "./file"
+ import fileRenderer from "./file/renderer"
+ import review from "./review"
+@@ -27,8 +25,6 @@ import microsoftOffice from "./microsoft-office"
  import microsoftOfficeRenderer from "./microsoft-office/renderer"
  import sources from "./sources"
  import sourcesRenderer from "./sources/renderer"
@@ -4604,7 +4689,16 @@ index 5c131e235d..cc2e73f170 100644
  
  // The window renders once every built-in is active, so the small renderer entries load with the app, like the
  // features they replaced. Heavy UI stays behind `lazy()` inside them.
-@@ -51,5 +49,4 @@ export const builtins = compose({
+@@ -40,7 +36,7 @@ export const builtins = compose({
+   context: { ...context, windowEntry: eager(contextRenderer) },
+   btw: { ...btw, windowEntry: eager(btwRenderer) },
+   debug: { ...debug, windowEntry: eager(debugRenderer) },
+-  terminal: { ...terminal, windowEntry: eager(terminalRenderer) },
++  // LocalCode: no terminal pane; its PTY helper is not part of LocalCode (run commands through the agent).
+   file: { ...file, windowEntry: eager(fileRenderer) },
+   review: { ...review, windowEntry: eager(reviewRenderer) },
+   details: { ...details, windowEntry: eager(detailsRenderer) },
+@@ -51,5 +47,4 @@ export const builtins = compose({
    wsl: { ...wsl, windowEntry: eager(wslRenderer) },
    "microsoft-office": { ...microsoftOffice, windowEntry: eager(microsoftOfficeRenderer) },
    sources: { ...sources, windowEntry: eager(sourcesRenderer) },
@@ -4684,7 +4778,7 @@ index c545d42596..70cbfeb6b8 100644
            dialog.replace(() => <DialogRemote />)
          },
 diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
-index f32a40f97d..99b11a46ca 100644
+index f32a40f97d..62cb7f3f00 100644
 --- a/packages/tui/src/component/dialog-config.tsx
 +++ b/packages/tui/src/component/dialog-config.tsx
 @@ -5,6 +5,10 @@ import { useDialog, type DialogContext } from "../ui/dialog"
@@ -4712,7 +4806,31 @@ index f32a40f97d..99b11a46ca 100644
  }
  
  export const settings: Setting[] = [
-@@ -389,6 +400,50 @@ export const settings: Setting[] = [
+@@ -88,11 +99,21 @@ export const settings: Setting[] = [
+   {
+     title: "Thinking",
+     category: "Session",
++    path: ["session", "reasoning"],
++    description: "Let models that can reason think before answering: slower, sometimes better answers",
++    default: "off",
++    values: ["off", "on"],
++    keywords: ["reasoning", "thinking", "chain of thought", "think"],
++  },
++  {
++    title: "Reasoning shown",
++    category: "Session",
+     path: ["session", "thinking"],
+-    description: "Whether model thinking is shown in the chat",
++    description: "Collapsed to one line you can open, or in full",
+     default: "hide",
+     values: ["hide", "show"],
+-    keywords: ["reasoning", "chain of thought"],
++    labels: ["collapsed", "in full"],
++    keywords: ["reasoning", "thinking", "chain of thought", "expand", "collapse"],
+   },
+   {
+     title: "Markdown",
+@@ -389,6 +410,50 @@ export const settings: Setting[] = [
      values: ["manual", "select"],
      keywords: ["selection", "clipboard"],
    },
@@ -4763,7 +4881,7 @@ index f32a40f97d..99b11a46ca 100644
    {
      title: "Developer tools",
      category: "Debug",
-@@ -411,6 +466,14 @@ export function DialogConfig(props: { current?: string }) {
+@@ -411,6 +476,14 @@ export function DialogConfig(props: { current?: string }) {
    const dialog = useDialog()
    const toast = useToast()
    const themes = useThemes()
@@ -4778,7 +4896,7 @@ index f32a40f97d..99b11a46ca 100644
    const current = Math.max(
      0,
      settings.findIndex((setting) => settingID(setting) === props.current),
-@@ -431,6 +494,7 @@ export function DialogConfig(props: { current?: string }) {
+@@ -431,6 +504,7 @@ export function DialogConfig(props: { current?: string }) {
        ? Object.keys(themes.all()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
        : setting.values
    const display = (setting: Setting) => {
@@ -4786,7 +4904,7 @@ index f32a40f97d..99b11a46ca 100644
      const current = value(setting)
      if (setting.format) return setting.format(current)
      const index = setting.values?.indexOf(current)
-@@ -455,6 +519,7 @@ export function DialogConfig(props: { current?: string }) {
+@@ -455,6 +529,7 @@ export function DialogConfig(props: { current?: string }) {
    async function change(direction: number, index = selected()) {
      if (saving()) return
      const setting = settings[index]
@@ -4794,7 +4912,7 @@ index f32a40f97d..99b11a46ca 100644
      const current = value(setting)
      const choices = values(setting)
      const next = choices
-@@ -488,11 +553,20 @@ export function DialogConfig(props: { current?: string }) {
+@@ -488,11 +563,20 @@ export function DialogConfig(props: { current?: string }) {
        filterThreshold={0.7}
        onMove={(option) => setSelected(option.value)}
        onSelect={(option) => {
@@ -4816,6 +4934,19 @@ index f32a40f97d..99b11a46ca 100644
        bindings={[
          {
            bind: "left",
+diff --git a/packages/tui/src/component/dialog-integration.tsx b/packages/tui/src/component/dialog-integration.tsx
+index bf622dbe61..fdc046eff2 100644
+--- a/packages/tui/src/component/dialog-integration.tsx
++++ b/packages/tui/src/component/dialog-integration.tsx
+@@ -526,7 +526,7 @@ function CommandView(props: { title: string; output: string; message: string })
+   const overlayTheme = useTheme()
+   onMount(() => dialog.setSize("large"))
+   return (
+-    <DialogLayout header={<DialogHeader title={props.title} closeLabel="esc close" />}>
++    <DialogLayout header={<DialogHeader title={props.title} />}>
+       <box gap={1}>
+         <DialogBleed>
+           <box
 diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
 index d61c8fbab7..ef1e2f1fff 100644
 --- a/packages/tui/src/component/dialog-localcode-model.tsx
@@ -5656,10 +5787,69 @@ index 6b4bdd2d07..a336ecdfdc 100644
          },
        ]}
        renderFilter={!showError() && !skills.loading}
+diff --git a/packages/tui/src/component/localcode-bench-math.ts b/packages/tui/src/component/localcode-bench-math.ts
+index 130747202f..73f4e7e44a 100644
+--- a/packages/tui/src/component/localcode-bench-math.ts
++++ b/packages/tui/src/component/localcode-bench-math.ts
+@@ -96,12 +96,25 @@ export function bar(value: number, max: number, width: number) {
+ export type ChartRow = { label: string; value: number | null | undefined; current?: boolean }
+ 
+ /** Label, bar and value per row, scaled to the largest value; rows without a value are dropped. */
+-export function chartLines(rows: ChartRow[], width = 24, digits = 1) {
++/** Labels without the part they all share (e.g. two quants of one model show only the quant), cut at a "-". */
++export function distinctLabels(labels: string[]) {
++  if (labels.length < 2) return labels
++  let prefix = labels[0]
++  for (const l of labels) while (!l.startsWith(prefix)) prefix = prefix.slice(0, -1)
++  const cut = prefix.lastIndexOf("-") + 1
++  if (cut <= 0) return labels
++  return labels.map((l) => l.slice(cut) || l)
++}
++
++export function chartLines(rows: ChartRow[], width = 16, digits = 1) {
+   const shown = rows.filter((r): r is ChartRow & { value: number } => r.value != null && r.value > 0)
+   const max = Math.max(0, ...shown.map((r) => r.value))
+-  const labelWidth = Math.min(28, Math.max(0, ...shown.map((r) => r.label.length)))
+-  return shown.map((r) => ({
++  // One line per row inside the dialog: label, bar and number together.
++  const labels = distinctLabels(shown.map((r) => r.label))
++  const labelWidth = Math.min(22, Math.max(0, ...labels.map((l) => l.length)))
++  const cut = (l: string) => (l.length > labelWidth ? l.slice(0, labelWidth - 1) + "…" : l)
++  return shown.map((r, i) => ({
+     current: !!r.current,
+-    text: `${r.label.slice(0, labelWidth).padEnd(labelWidth)}  ${bar(r.value, max, width).padEnd(width)}  ${r.value.toFixed(digits)}`,
++    text: `${cut(labels[i]).padEnd(labelWidth)}  ${bar(r.value, max, width).padEnd(width)}  ${r.value.toFixed(digits)}`,
+   }))
+ }
 diff --git a/packages/tui/src/component/localcode-bench.tsx b/packages/tui/src/component/localcode-bench.tsx
-index 741fc4b9eb..06e28b2559 100644
+index 741fc4b9eb..c6f5a613b6 100644
 --- a/packages/tui/src/component/localcode-bench.tsx
 +++ b/packages/tui/src/component/localcode-bench.tsx
+@@ -81,13 +81,13 @@ export function benchCharts(report: BenchReport, compare: CompareRow[]) {
+     if (rows.length < 2) return []
+     return [
+       { title: "Generation tok/s", lines: chartLines(Object.entries(report.sizes).map(([k, v]) => ({ label: `${Math.round(Number(k) / 1024)}K prompt`, value: v.gen_tps, current: true }))) },
+-      { title: "Prompt tok/s", lines: chartLines(Object.entries(report.sizes).map(([k, v]) => ({ label: `${Math.round(Number(k) / 1024)}K prompt`, value: v.prefill_tps, current: true })), 24, 0) },
++      { title: "Prompt tok/s", lines: chartLines(Object.entries(report.sizes).map(([k, v]) => ({ label: `${Math.round(Number(k) / 1024)}K prompt`, value: v.prefill_tps, current: true })), 16, 0) },
+     ]
+   }
+   const me = { label: `${label(report.model)} (now)`, current: true }
+   return [
+     { title: "Generation tok/s (1K prompt)", lines: chartLines([{ ...me, value: s1k?.gen_tps }, ...others.map((r) => ({ label: label(r.model), value: r.gen_1k }))]) },
+-    { title: "Prompt tok/s (1K prompt)", lines: chartLines([{ ...me, value: s1k?.prefill_tps }, ...others.map((r) => ({ label: label(r.model), value: r.prefill_1k }))], 24, 0) },
++    { title: "Prompt tok/s (1K prompt)", lines: chartLines([{ ...me, value: s1k?.prefill_tps }, ...others.map((r) => ({ label: label(r.model), value: r.prefill_1k }))], 16, 0) },
+   ]
+ }
+ 
+@@ -135,7 +135,7 @@ function BenchRunning(props: { model: string; onEnd: (s: Running) => void; ended
+   const total = () => st().total ?? 0
+   return (
+     <DialogLayout
+-      header={<DialogHeader title={`Benchmarking ${props.model}`} closeLabel="esc: cancel" />}
++      header={<DialogHeader title={`Benchmarking ${props.model}`} />}
+       footer={{ actions: { secondary: [] } }}
+       legacyFooter={<box />}
+     >
 @@ -213,10 +213,57 @@ function BenchResult(props: { report: BenchReport; power?: string | null; compar
    )
  }
@@ -6072,6 +6262,33 @@ index 8c63547b69..cb26a100c8 100644
          display: `/${name}`,
          description: command.description ?? command.title,
          onSelect: slash.arguments ? () => insertSlash(name) : command.run,
+diff --git a/packages/tui/src/config/index.tsx b/packages/tui/src/config/index.tsx
+index 84534342dd..9b0c8d2f68 100644
+--- a/packages/tui/src/config/index.tsx
++++ b/packages/tui/src/config/index.tsx
+@@ -161,6 +161,10 @@ export const Info = Schema.Struct({
+       thinking: Schema.optional(Schema.Literals(["show", "hide"])).annotate({
+         description: "Show or hide model reasoning by default",
+       }),
++      // LocalCode: whether models that can reason do so before answering (off by default: faster).
++      reasoning: Schema.optional(Schema.Literals(["off", "on"])).annotate({
++        description: "Let models that can reason think before answering",
++      }),
+       grouping: Schema.optional(Schema.Literals(["auto", "none"])).annotate({
+         description: "Group related transcript items automatically or render each item separately",
+       }),
+@@ -408,8 +412,9 @@ export function useCursorStyle() {
+ 
+ /** Reactive accessor for the temporary "new-designs" experiment. */
+ export function useNewDesigns() {
+-  const config = useConfig()
+-  return () => config.data.experimental?.["new-designs"] === true
++  // LocalCode: upstream's unfinished "new designs" experiment is never used, even if an old config switched it on (it
++  // changed list markers, Settings and footers half way).
++  return () => false
+ }
+ 
+ /** Reactive accessor for the temporary "client-mcp" experiment. */
 diff --git a/packages/tui/src/context/keymap.tsx b/packages/tui/src/context/keymap.tsx
 index 42da8dbf8a..9921f2b787 100644
 --- a/packages/tui/src/context/keymap.tsx
@@ -6101,6 +6318,19 @@ index 42da8dbf8a..9921f2b787 100644
    )
  }
  
+diff --git a/packages/tui/src/feature-plugins/system/diff-viewer.tsx b/packages/tui/src/feature-plugins/system/diff-viewer.tsx
+index 716fa83923..f98a22cc75 100644
+--- a/packages/tui/src/feature-plugins/system/diff-viewer.tsx
++++ b/packages/tui/src/feature-plugins/system/diff-viewer.tsx
+@@ -1268,7 +1268,7 @@ function DiffViewerHelpDialog(props: { context: Plugin.Context; single: boolean;
+   return (
+     <DialogLayout
+       header={
+-        <DialogHeader title="Diff shortcuts" closeLabel="esc close" onClose={() => props.context.ui.dialog.clear()} />
++        <DialogHeader title="Diff shortcuts" onClose={() => props.context.ui.dialog.clear()} />
+       }
+     >
+       <scrollbox
 diff --git a/packages/tui/src/plugin/api.tsx b/packages/tui/src/plugin/api.tsx
 index c79b86a37a..fd80348904 100644
 --- a/packages/tui/src/plugin/api.tsx
@@ -6163,10 +6393,27 @@ index 893ac11470..818fbc6fb0 100644
  
  let host: RemoteHost | undefined
 diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
-index 404711fd47..09a0549fb7 100644
+index 404711fd47..7a775ad77d 100644
 --- a/packages/tui/src/routes/session/index.tsx
 +++ b/packages/tui/src/routes/session/index.tsx
-@@ -931,6 +931,7 @@ export function Session(props: {
+@@ -242,6 +242,16 @@ export function Session(props: {
+   const renderer = useRenderer()
+   const dimensions = useTerminalDimensions()
+   const thinkingMode = createMemo<ThinkingMode>(() => config.session?.thinking ?? "hide")
++  // LocalCode: Settings > Thinking (off by default) decides whether a model that can reason does so, for whichever
++  // model is selected; switching models applies it again. Reasoning stays collapsed unless "Reasoning shown" says so.
++  createEffect(() => {
++    const on = (config.session?.reasoning ?? "off") === "on"
++    if (!local.model.variant.list().includes("thinking")) return
++    const current = local.model.variant.current()
++    // Off is the model's default (thinking is off unless asked for), so it clears the variant: no "· none" anywhere.
++    if (on && current !== "thinking") local.model.variant.set("thinking")
++    else if (!on && current === "thinking") local.model.variant.set(undefined)
++  })
+   const showScrollbar = createMemo(() => config.session?.scrollbar ?? false)
+   const markdownMode = createMemo(() => config.session?.markdown ?? "rendered")
+   const diffWrapMode = createMemo(() => config.diffs?.wrap ?? "word")
+@@ -931,6 +941,7 @@ export function Session(props: {
    const baseCommands = createMemo(() => [
      {
        title: "Rename session",
@@ -6174,7 +6421,7 @@ index 404711fd47..09a0549fb7 100644
        id: "session.rename",
        group: "Session",
        slash: { name: "rename", arguments: true as const },
-@@ -1040,7 +1041,7 @@ export function Session(props: {
+@@ -1040,7 +1051,7 @@ export function Session(props: {
            setDisplay(on ? "hide" : "show")
            toast.show({
              variant: "info",
@@ -6183,6 +6430,19 @@ index 404711fd47..09a0549fb7 100644
              duration: 2500,
            })
            dialog.clear()
+diff --git a/packages/tui/src/ui/dialog-help.tsx b/packages/tui/src/ui/dialog-help.tsx
+index 905e5159b6..d91e66a52d 100644
+--- a/packages/tui/src/ui/dialog-help.tsx
++++ b/packages/tui/src/ui/dialog-help.tsx
+@@ -21,7 +21,7 @@ export function DialogHelp() {
+ 
+   return (
+     <DialogLayout
+-      header={<DialogHeader title="localcode help" closeLabel="esc/enter" />}
++      header={<DialogHeader title="localcode help" />}
+       footer={{ actions: { primary: [{ title: "ok", key: "enter", onTrigger: () => dialog.clear() }] } }}
+       legacyFooter={
+         <box flexDirection="row" justifyContent="flex-end">
 diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
 index f19b7ea0a9..5cde69f499 100644
 --- a/packages/tui/src/ui/dialog-select.tsx
@@ -6243,36 +6503,30 @@ index f19b7ea0a9..5cde69f499 100644
      <box paddingTop={props.first ? 0 : 1} paddingLeft={DIALOG_LIST_INSET - (newDesigns() ? 0 : 1)}>
        <text fg={newDesigns() ? theme.text.muted : theme.hue.accent[200]} attributes={TextAttributes.BOLD}>
 diff --git a/packages/tui/src/ui/dialog.tsx b/packages/tui/src/ui/dialog.tsx
-index 30752572bb..87ccb4afe9 100644
+index 30752572bb..b05350ba13 100644
 --- a/packages/tui/src/ui/dialog.tsx
 +++ b/packages/tui/src/ui/dialog.tsx
-@@ -117,9 +117,13 @@ export function DialogHeader(
+@@ -117,8 +117,9 @@ export function DialogHeader(
          </text>
        )}
        {props.children}
--      <text fg={theme.text.muted} flexShrink={0} onMouseUp={() => (props.onClose ?? dialog.clear)()}>
++      {/* LocalCode: a clickable x in the corner instead of an "esc" label (Esc still closes). */}
+       <text fg={theme.text.muted} flexShrink={0} onMouseUp={() => (props.onClose ?? dialog.clear)()}>
 -        {props.closeLabel ?? "esc"}
--      </text>
-+      {/* LocalCode: no "esc" in every corner (Esc closing a dialog goes without saying); a dialog that needs to say
-+          what Esc does passes closeLabel. */}
-+      <Show when={props.closeLabel}>
-+        <text fg={theme.text.muted} flexShrink={0} onMouseUp={() => (props.onClose ?? dialog.clear)()}>
-+          {props.closeLabel}
-+        </text>
-+      </Show>
++        {props.closeLabel ?? "x"}
+       </text>
      </box>
    )
-   return (
 diff --git a/packages/tui/src/util/localcode-menu.ts b/packages/tui/src/util/localcode-menu.ts
-index 51dcb6482d..76931e0747 100644
+index 51dcb6482d..9bb48475a9 100644
 --- a/packages/tui/src/util/localcode-menu.ts
 +++ b/packages/tui/src/util/localcode-menu.ts
-@@ -5,34 +5,26 @@
+@@ -5,34 +5,25 @@
   * below are offered; a new upstream command stays hidden until it is added here,
   * and tests/e2e checks the menu against this list.
   */
 +// Minimal on purpose: a command that only opens a setting is left to /settings, and one that repeats another command
-+// is left to that one. Not offered: /permissions, /themes, /project-context (all in /settings), /vision (image support downloads with a vision model, and pasting an image offers it when missing), /speak (ask LocalCode to read something aloud), /help (the footer and Settings say what each key does), /undo (ctrl+x u and the message menu still undo), /status (the footer shows the model and context, /mcps the servers), /show-sidebar (the sidebar shows itself
++// is left to that one. Not offered: /permissions, /themes, /project-context (all in /settings), /thinking (Settings, Thinking), /vision (image support downloads with a vision model, and pasting an image offers it when missing), /speak (ask LocalCode to read something aloud), /help (the footer and Settings say what each key does), /undo (ctrl+x u and the message menu still undo), /status (the footer shows the model and context, /mcps the servers), /show-sidebar (the sidebar shows itself
 +// when the window is wide enough; ctrl+x b still toggles it), /import (the import row
 +// in /mcps and /skills), /clear (/new); hidden for now: decisions mode (/decide, /mode) and /diff.
  export const LOCALCODE_MENU: ReadonlySet<string> = new Set([
@@ -6301,13 +6555,13 @@ index 51dcb6482d..76931e0747 100644
    "skills",
 -  "status",
 -  "themes",
-   "thinking",
+-  "thinking",
 -  "undo",
 -  "vision",
  ])
  
  type MenuCommand = {
-@@ -55,9 +47,18 @@ export function menuSlash(command: MenuCommand) {
+@@ -55,9 +46,18 @@ export function menuSlash(command: MenuCommand) {
    }
  }
  
