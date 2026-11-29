@@ -3,6 +3,11 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.44rc8 - 2026-11-29
+
+- Models, image support and benchmarks from the iPhone. /models (or the model button under the message box) lists your models with what is loaded, then each one's versions with Size and Free. Tap a downloaded version to switch, or one you have not downloaded to see its size and confirm; it downloads on the Mac with progress and time left, and can be stopped. "Let this model read images" adds vision after showing its size. /bench runs the benchmark with progress and a stop button, shows the results, and lists past runs, each opening in full.
+- The phone reaches only these actions on LocalCode's model manager, through a fixed list in /remote's proxy that adds the Mac-side credential itself; the manager's models folder, port, MCP marketplace and import stay on the Mac, as do /mcps and /permissions.
+
 ## 0.5.44rc7 - 2026-11-29
 
 - The footer shows the installed version with its release candidate (0.5.44rc7), so you can tell an RC from a release.
