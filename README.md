@@ -42,7 +42,7 @@ has no Tailscale yet, LocalCode shows the download size, installs it through Hom
 and asks for your Mac password once. Sign in with the QR code, scan the next code to get Tailscale on
 the iPhone, then scan the pairing code and type the six digits the iPhone shows into LocalCode. The
 session opens on the phone and stays live on both screens: send prompts, watch tool calls, answer
-permission asks, switch light and dark. In Safari, Share, then Add to Home Screen keeps it one tap away.
+permission asks, switch light and dark, switch or download models, add image support and run benchmarks. In Safari, Share, then Add to Home Screen keeps it one tap away.
 
 It runs over [Tailscale](https://tailscale.com) (free, on the Mac and the iPhone with the same account),
 so it works from anywhere, encrypted end to end, with no relay or LocalCode account.
