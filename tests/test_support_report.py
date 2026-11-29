@@ -43,3 +43,40 @@ def test_build_writes_one_private_file_with_every_section(tmp_path, monkeypatch)
         "== localcode doctor", "== settings", "== LocalCode log (last 400 lines)", "== model server log (last 400 lines)"]
     assert "SECRETSECRETSECRET1" not in text and "supervisor started" in text
     assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+
+def test_settings_row_route_writes_the_report_to_the_desktop(tmp_path, monkeypatch):
+    """The real supervisor handler: Settings' "Create a support report" POSTs here with the control token."""
+    import json
+    import threading
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+    from types import SimpleNamespace
+
+    from localcode.ui import auth, supervisor
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALCODE_AGENT_RUN_DIR", str(tmp_path / "run"))
+    monkeypatch.setattr(support_report, "_names", lambda: [])
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), supervisor.make_handler(SimpleNamespace()))
+    port = httpd.server_address[1]
+    sup = SimpleNamespace(control_token="t0ken", control_port=port)
+    httpd.RequestHandlerClass = supervisor.make_handler(sup)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        def post(token):
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/support/report", data=b"{}", method="POST",
+                                         headers={"Content-Type": "application/json", auth.TOKEN_HEADER: token})
+            with urllib.request.urlopen(req, timeout=30) as res:
+                return json.loads(res.read())
+        try:
+            post("wrong")
+            raise AssertionError("a request without the control token was served")
+        except urllib.error.HTTPError as exc:
+            assert exc.code in (401, 403)
+        body = post("t0ken")
+        path = tmp_path / "Desktop" / body["display"].split("/")[-1]
+        assert body["ok"] and path.is_file() and body["display"].startswith("~/Desktop/localcode-support-")
+        assert body["text"] == path.read_text() and str(tmp_path) not in body["text"]
+    finally:
+        httpd.shutdown()

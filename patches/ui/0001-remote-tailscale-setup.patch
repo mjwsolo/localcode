@@ -4590,7 +4590,7 @@ index c545d42596..70cbfeb6b8 100644
            dialog.replace(() => <DialogRemote />)
          },
 diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
-index f32a40f97d..d75d4dd1d4 100644
+index f32a40f97d..99b11a46ca 100644
 --- a/packages/tui/src/component/dialog-config.tsx
 +++ b/packages/tui/src/component/dialog-config.tsx
 @@ -5,6 +5,10 @@ import { useDialog, type DialogContext } from "../ui/dialog"
@@ -4618,7 +4618,7 @@ index f32a40f97d..d75d4dd1d4 100644
  }
  
  export const settings: Setting[] = [
-@@ -389,6 +400,46 @@ export const settings: Setting[] = [
+@@ -389,6 +400,50 @@ export const settings: Setting[] = [
      values: ["manual", "select"],
      keywords: ["selection", "clipboard"],
    },
@@ -4647,7 +4647,11 @@ index f32a40f97d..d75d4dd1d4 100644
 +        (res) => {
 +          notify(`Support report saved to ${res.display}. Read it, then attach it to an issue or send it.`)
 +          // Show it in Finder so it is one drag away from an email or an issue.
-+          void Bun.spawn(["/usr/bin/open", "-R", res.path], { stdout: "ignore", stderr: "ignore" })
++          try {
++            Bun.spawn(["/usr/bin/open", "-R", res.path], { stdout: "ignore", stderr: "ignore" })
++          } catch {
++            // The toast already says where it is.
++          }
 +        },
 +        (error) => fail(`Could not create the report: ${error instanceof Error ? error.message : String(error)}`),
 +      ),
@@ -4665,7 +4669,7 @@ index f32a40f97d..d75d4dd1d4 100644
    {
      title: "Developer tools",
      category: "Debug",
-@@ -411,6 +462,14 @@ export function DialogConfig(props: { current?: string }) {
+@@ -411,6 +466,14 @@ export function DialogConfig(props: { current?: string }) {
    const dialog = useDialog()
    const toast = useToast()
    const themes = useThemes()
@@ -4680,7 +4684,7 @@ index f32a40f97d..d75d4dd1d4 100644
    const current = Math.max(
      0,
      settings.findIndex((setting) => settingID(setting) === props.current),
-@@ -431,6 +490,7 @@ export function DialogConfig(props: { current?: string }) {
+@@ -431,6 +494,7 @@ export function DialogConfig(props: { current?: string }) {
        ? Object.keys(themes.all()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
        : setting.values
    const display = (setting: Setting) => {
@@ -4688,7 +4692,7 @@ index f32a40f97d..d75d4dd1d4 100644
      const current = value(setting)
      if (setting.format) return setting.format(current)
      const index = setting.values?.indexOf(current)
-@@ -455,6 +515,7 @@ export function DialogConfig(props: { current?: string }) {
+@@ -455,6 +519,7 @@ export function DialogConfig(props: { current?: string }) {
    async function change(direction: number, index = selected()) {
      if (saving()) return
      const setting = settings[index]
@@ -4696,7 +4700,7 @@ index f32a40f97d..d75d4dd1d4 100644
      const current = value(setting)
      const choices = values(setting)
      const next = choices
-@@ -488,11 +549,20 @@ export function DialogConfig(props: { current?: string }) {
+@@ -488,11 +553,20 @@ export function DialogConfig(props: { current?: string }) {
        filterThreshold={0.7}
        onMove={(option) => setSelected(option.value)}
        onSelect={(option) => {

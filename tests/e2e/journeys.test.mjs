@@ -415,6 +415,20 @@ test("/remote is off until Experimental features is switched on in Settings", ()
     }
   }))
 
+// Settings > Create a support report: asks the model manager for the report and says where it was saved.
+test("Settings creates a support report and says where it is", () =>
+  journey("support-report", {}, async (s) => {
+    await s.waitFor("localcode · e2e-model")
+    await openCommand(s, "settings")
+    await s.waitFor("Settings")
+    await s.type("support")
+    await s.waitFor("Create a support report")
+    await s.key("Enter")
+    // The toast wraps the file name onto the next line.
+    await s.waitFor(/Support report saved to ~\/Desktop\/localcode-/)
+    assert.ok((await s.posts()).includes("/support/report"), "report requested")
+  }))
+
 test("/import lists other agents' settings, checks nothing, and applies only what is picked", () =>
   journey("import", {}, async (s) => {
     await openImport(s)

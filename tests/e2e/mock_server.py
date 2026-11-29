@@ -282,6 +282,10 @@ class H(http.server.BaseHTTPRequestHandler):
         ln = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(ln) if ln else b"{}"
         LOG.append(self.path)
+        if self.path == "/support/report":
+            # A path that does not exist, so revealing it in Finder does nothing during tests.
+            return self._json({"ok": True, "path": "/nonexistent/localcode-support-e2e.txt",
+                               "display": "~/Desktop/localcode-support-e2e.txt", "text": "LocalCode support report\n"})
         if self.path == "/vision/install":
             global VISION
             VISION = "on"
