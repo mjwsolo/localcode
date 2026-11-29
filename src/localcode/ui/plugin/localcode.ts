@@ -662,7 +662,9 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   let verificationRequested = false;
   let outputLimited = false;
   let lengthContinuations = 0;
-  let turnStartedAt = Date.now() - 1000;
+  // When the agent's first tool call of the turn started: files born before it were already
+  // there (an eval harness or git can create the whole project a moment before the turn).
+  let firstToolAt = 0;
   let plateau = new PlateauTracker(directory);
   let plateauStopped = false;
   let stopDenials = 0;       // tool calls refused since the plateau stop
@@ -854,7 +856,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         continueCount = 0; stuckCount = 0; lastRemaining = Number.MAX_SAFE_INTEGER;
         buildVerifyNudges = 0; stubNudgeDone = false; verificationRequested = false;
         outputLimited = false; lengthContinuations = 0;
-        turnStartedAt = Date.now() - 1000;
+        firstToolAt = 0;
         agentStubs = new Map();
         plateau = new PlateauTracker(directory); plateauStopped = false; stopDenials = 0; stopReason = ""; seenSteps.clear();
       }
@@ -904,6 +906,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     },
 
     "tool.execute.before": async (input: { tool: string; sessionID?: string }, output: { args: any }) => {
+      if (!firstToolAt) firstToolAt = Date.now();
       if (plateauStopped && stopReason && (!activeSession || input.sessionID === activeSession)) {
         stopDenials += 1;
         if (stopDenials > PLATEAU_STOP_DENIALS) {
@@ -1041,7 +1044,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         }
       }
 
-      const created = filesCreatedSince(directory, turnStartedAt);
+      const created = firstToolAt ? filesCreatedSince(directory, firstToolAt) : [];
       const changed = [...new Set([...created, ...plateau.mem.changedPaths].map((file) => resolve(directory, file)))].filter((file) => existsSync(file));
       if (!changed.length) return;
 
