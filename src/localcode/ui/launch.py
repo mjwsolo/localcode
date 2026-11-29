@@ -296,6 +296,10 @@ def runtime_env(config_path: Path, ctrl: int, *, trust_project: bool = False) ->
     bypass_local_proxies(env)
     env["LOCALCODE_CONTROL_URL"] = f"http://127.0.0.1:{ctrl}"
     env["LOCALCODE_CONFIG"] = str(config_path)
+    # The footer shows the installed version, rc included; the UI binary only carries the base version.
+    from localcode import __version__
+
+    env["LOCALCODE_VERSION"] = __version__
     # The branded alias takes precedence in the fork. Set both explicitly so
     # an inherited alias cannot accidentally reopen project code loading.
     disabled = "0" if trust_project else "1"

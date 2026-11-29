@@ -3,6 +3,12 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.44rc7 - 2026-11-29
+
+- The footer shows the installed version with its release candidate (0.5.44rc7), so you can tell an RC from a release.
+- /models versions: Size and Free sit on each section heading (Downloaded, Available to download) instead of under the list.
+- Past benchmarks: enter opens a saved run with its prompt and generation speeds, first token time, memory and notes; enter goes back. Sort by speed is gone (the list is newest first).
+
 ## 0.5.44rc6 - 2026-11-29
 
 - /remote sets everything up without leaving LocalCode: it finds Tailscale on the Mac, or shows the download size and installs it through Homebrew when you agree (one Mac password prompt), then shows the Tailscale sign-in as a QR code, a second code to get Tailscale on the iPhone, and notices when the iPhone joins. The steps are shown at the top of the dialog.
