@@ -10,11 +10,32 @@ index 4ef427ee6d..2c9bce3d13 100644
        },
        "devDependencies": {
          "@tsconfig/bun": "catalog:",
+diff --git a/packages/app/manifest.json b/packages/app/manifest.json
+index c124e661a4..fe0c9bc967 100644
+--- a/packages/app/manifest.json
++++ b/packages/app/manifest.json
+@@ -2,7 +2,7 @@
+   "name": "LocalCode",
+   "short_name": "LocalCode",
+   "id": "/",
+-  "start_url": "/",
++  "start_url": "/?open=current",
+   "scope": "/",
+   "icons": [
+     {
 diff --git a/packages/app/src/composer/commands.tsx b/packages/app/src/composer/commands.tsx
-index 769cbc4f16..d1d67add41 100644
+index 769cbc4f16..34138908e6 100644
 --- a/packages/app/src/composer/commands.tsx
 +++ b/packages/app/src/composer/commands.tsx
-@@ -31,17 +31,9 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+@@ -11,6 +11,7 @@ import { formatServerError } from "@/runtime/server/errors"
+ import { showToast } from "@/shell/notifications/toast"
+ import { toaster } from "@opencode/ui/toast"
+ import { createConfigReloadState, transitionConfigReload, type ConfigReloadEvent } from "@/composer/reload-machine"
++import { createResource } from "solid-js"
+ 
+ const withCategory = (category: string) => {
+   return (option: Omit<CommandOption, "category">): CommandOption => ({
+@@ -31,17 +32,9 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
    const model = input.model ?? local.model
    const modelCommand = withCategory(language.t("command.category.model"))
    const agentCommand = withCategory(language.t("command.category.agent"))
@@ -32,7 +53,34 @@ index 769cbc4f16..d1d67add41 100644
    // Mirrors the TUI's `/reload`. The server rebuilds every loaded location and announces the changed agents,
    // commands, models and skills, so the data layer refreshes them without restarting the app.
    // The result still reports after this composer unmounts: toasts are app-wide.
-@@ -128,13 +120,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+@@ -83,7 +76,16 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+     })
+   }
+ 
++  // LocalCode's own model, image support and benchmark screens, on the phone (behind /remote) only.
++  const [localcode] = createResource(() => import("@/localcode/sheet").then((m) => m.localcodeAvailable()))
++  const openLocalCode = (start: "models" | "vision" | "bench") =>
++    void import("@/localcode/sheet").then(({ DialogLocalCode }) =>
++      dialog.show(() => <DialogLocalCode model={model} start={start} />),
++    )
++
++  // On the phone the one model screen is LocalCode's: it can switch and download, the generic list cannot.
+   const chooseModel = () => {
++    if (localcode()) return openLocalCode("models")
+     void dialog.show(() => <DialogSelectModel model={model} />)
+   }
+ 
+@@ -112,7 +114,8 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+       title: language.t("command.model.choose"),
+       description: language.t("command.model.choose.description"),
+       keybind: "mod+'",
+-      slash: "model",
++      // /models is the phone's name for the same screen; listing both read as two different things.
++      slash: localcode() ? undefined : "model",
+       onSelect: chooseModel,
+     }),
+     modelCommand({
+@@ -128,12 +131,49 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
        description: language.t("command.usage.view.description"),
        onSelect: () => void viewUsage(),
      }),
@@ -42,11 +90,106 @@ index 769cbc4f16..d1d67add41 100644
 -      description: language.t("command.provider.connect.description"),
 -      slash: "connect",
 -      onSelect: connectProvider,
--    }),
 +    // LocalCode: no /connect; models run on this Mac, there are no cloud providers to sign in to.
++    modelCommand({
++      id: "localcode.models",
++      title: "Models",
++      description: "Switch or download a model on your Mac",
++      slash: "models",
++      disabled: !localcode(),
++      onSelect: () => openLocalCode("models"),
++    }),
++    // Inside a chat /mcps comes from the session's commands; before one, the same screen opens from here, as on the Mac.
++    modelCommand({
++      id: "localcode.mcps",
++      title: language.t("command.mcp.toggle"),
++      description: "Turn MCP servers on or off, browse the marketplace, import",
++      slash: "mcps",
++      disabled: !!params.id,
++      onSelect: () =>
++        void import("@/providers/connect/mcp-dialog").then(({ DialogMcp }) =>
++          dialog.show(() => <DialogMcp directory={workspace().directory} />),
++        ),
++    }),
++    modelCommand({
++      id: "localcode.skills",
++      title: "Skills",
++      description: "Add a skill to your message",
++      slash: "skills",
++      onSelect: () => void import("@/localcode/skills").then(({ DialogSkills }) => dialog.show(() => <DialogSkills />)),
++    }),
++    modelCommand({
++      id: "localcode.vision",
++      title: "Vision",
++      description: "Let the model read images",
++      slash: "vision",
++      disabled: !localcode(),
++      onSelect: () => openLocalCode("vision"),
++    }),
++    modelCommand({
++      id: "localcode.bench",
++      title: "Benchmark",
++      description: "Measure the loaded model's speed",
++      slash: "bench",
++      disabled: !localcode(),
++      onSelect: () => openLocalCode("bench"),
+     }),
      serverCommand({
        id: "config.reload",
-       title: language.t("command.config.reload"),
+diff --git a/packages/app/src/composer/composer.tsx b/packages/app/src/composer/composer.tsx
+index f469517a9d..cfd2bd9bf1 100644
+--- a/packages/app/src/composer/composer.tsx
++++ b/packages/app/src/composer/composer.tsx
+@@ -1,4 +1,4 @@
+-import { Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js"
++import { Show, createEffect, createMemo, createResource, createSignal, onCleanup, untrack } from "solid-js"
+ import { makeEventListener } from "@solid-primitives/event-listener"
+ import { createMediaQuery } from "@solid-primitives/media"
+ import { Button } from "@opencode/ui/button"
+@@ -104,6 +104,7 @@ function ComposerModelControl(props: {
+   const shouldAnimate = createMemo<boolean>((previous) => previous ?? (props.loading && !props.preview))
+   const mobile = createMediaQuery("(max-width: 767px)")
+   const dialog = useDialog()
++  const [localcode] = createResource(() => import("@/localcode/sheet").then((m) => m.localcodeAvailable()))
+ 
+   const open = (detail: number) => {
+     if (!props.paid) return props.onUnpaidClick()
+@@ -218,6 +219,27 @@ function ComposerModelControl(props: {
+             </Button>
+           }
+         >
++          {/* LocalCode on the phone: the chip opens LocalCode's own model sheet, which can switch and download. */}
++          <Show
++            when={!localcode()}
++            fallback={
++              <Button
++                variant="ghost-muted"
++                size="normal"
++                style={{ height: "28px" }}
++                class="min-w-0 max-w-[60cqw] justify-start ![font-weight:440]"
++                data-action="composer-model"
++                data-control-type="localcode"
++                onClick={() =>
++                  void import("@/localcode/sheet").then(({ DialogLocalCode }) =>
++                    dialog.show(() => <DialogLocalCode model={props.model} />, props.onClose),
++                  )
++                }
++              >
++                {content()}
++              </Button>
++            }
++          >
+           <ModelSelectorDrawer
+             model={props.model}
+             trigger={(triggerProps) => (
+@@ -236,6 +258,7 @@ function ComposerModelControl(props: {
+             )}
+             onClose={props.onClose}
+           />
++          </Show>
+         </Show>
+       </Tooltip>
+     </Show>
 diff --git a/packages/app/src/home/projects/view.tsx b/packages/app/src/home/projects/view.tsx
 index 6c6c42f7ad..3ab3b5ec1d 100644
 --- a/packages/app/src/home/projects/view.tsx
@@ -67,6 +210,951 @@ index 6c6c42f7ad..3ab3b5ec1d 100644
      </div>
    )
  }
+diff --git a/packages/app/src/home/route.tsx b/packages/app/src/home/route.tsx
+index de440b56f5..79ded0794e 100644
+--- a/packages/app/src/home/route.tsx
++++ b/packages/app/src/home/route.tsx
+@@ -1,6 +1,9 @@
+ import { ScrollView } from "@opencode/ui/scroll-view"
+ import { createMediaQuery } from "@solid-primitives/media"
+-import { onMount, Show } from "solid-js"
++import { createEffect, onMount, Show } from "solid-js"
++import { useNavigate } from "@solidjs/router"
++import { ServerConnection } from "@/runtime/server/registry"
++import { sessionHref } from "@/shell/routes/session"
+ import { useLayout } from "@/shell/state/layout"
+ import { createHomeController } from "./model"
+ import { createHomeProjectsController } from "./projects/controller"
+@@ -22,6 +25,25 @@ export function Home() {
+     if (layout.home.searchFocus.take()) search.query.focus()
+   })
+ 
++  // LocalCode on the phone: after pairing, and from the Home Screen icon, open the chat that is open on the Mac.
++  const navigate = useNavigate()
++  const opening = new URLSearchParams(location.search).get("open") === "current"
++  if (opening) history.replaceState(history.state, "", location.pathname)
++  let opened = false
++  createEffect(() => {
++    const conn = home.server.list()[0]
++    if (!opening || opened || !conn) return
++    opened = true
++    const key = ServerConnection.key(conn)
++    void fetch("/localcode/current", { credentials: "same-origin", cache: "no-store" })
++      .then((res) => (res.ok ? (res.json() as Promise<{ sessionID?: string | null }>) : undefined))
++      .then((body) => {
++        if (body?.sessionID && /^[A-Za-z0-9_-]{1,128}$/.test(body.sessionID))
++          navigate(sessionHref(key, body.sessionID), { replace: true })
++      })
++      .catch(() => {})
++  })
++
+   return <HomeView projects={projects} sessions={sessions} search={search} />
+ }
+ 
+diff --git a/packages/app/src/localcode/sheet.tsx b/packages/app/src/localcode/sheet.tsx
+new file mode 100644
+index 0000000000..29c7525340
+--- /dev/null
++++ b/packages/app/src/localcode/sheet.tsx
+@@ -0,0 +1,768 @@
++// LocalCode on the phone: the model this Mac runs, other versions to switch to or download, image support and
++// benchmarks. It talks to LocalCode's model manager through the /remote proxy's /localcode/ routes, which forward a
++// fixed list of actions and add the Mac-side credential; nothing here can change the Mac's settings, MCP servers or
++// permissions. Every download shows its size and waits for a tap before it starts.
++import { Button } from "@opencode/ui/button"
++import { useDialog } from "@opencode/ui/context/dialog"
++import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
++import { createResource, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
++import type { ModelSelection } from "@/providers/models/selection"
++
++type Status = {
++  state: "idle" | "downloading" | "loading" | "ready" | "error"
++  current?: string | null
++  model?: string
++  detail?: string
++  pct?: number | null
++  vision?: boolean
++  vision_available?: boolean
++  vision_size_gb?: number
++  bench_running?: boolean
++  download?: {
++    model: string
++    state: string
++    pct?: number | null
++    size_gb?: number
++    eta_s?: number | null
++    detail?: string
++  } | null
++}
++type Group = {
++  key: string
++  display_name: string
++  maker: string
++  current: boolean
++  loaded?: boolean
++  installed_count?: number
++  downloading?: boolean
++  pct?: number | null
++  vision?: "none" | "ready" | "download"
++  vision_size_gb?: number
++  recommended: boolean
++}
++type Quant = {
++  filename: string
++  alias: string
++  label: string
++  size_gb: number
++  fit: string
++  recommended: boolean
++  comfortable?: boolean
++  free_gb?: number
++  downloaded: boolean
++  current: boolean
++  loaded?: boolean
++  downloading?: boolean
++  pct?: number | null
++}
++type BenchSize = { ttft_s: number | null; prefill_tps: number | null; gen_tps: number | null }
++type BenchStatus = {
++  state: string
++  progress?: string
++  error?: string
++  report?: { model: string; sizes: Record<string, BenchSize>; peak_memory_mb: number | null; warnings: string[] }
++}
++type HistoryRun = {
++  id: string
++  date: string
++  model: string
++  display: string
++  quant: string
++  version: string
++  ttft_s: number | null
++  prefill_1k: number | null
++  prefill_8k: number | null
++  gen_1k: number | null
++  gen_8k: number | null
++  peak_memory_mb: number | null
++  on_battery: boolean
++  throttled: boolean
++  warnings: string[]
++}
++
++async function get<T>(path: string): Promise<T> {
++  const res = await fetch(`/localcode${path}`, { credentials: "same-origin", cache: "no-store" })
++  if (!res.ok) throw new Error(res.status === 404 ? "Not available here" : `LocalCode did not answer (${res.status})`)
++  return (await res.json()) as T
++}
++
++async function post<T>(path: string, body: unknown = {}): Promise<T> {
++  const res = await fetch(`/localcode${path}`, {
++    method: "POST",
++    credentials: "same-origin",
++    headers: { "content-type": "application/json" },
++    body: JSON.stringify(body),
++  })
++  const data = (await res.json().catch(() => ({}))) as T & { error?: string }
++  if (!res.ok || data.error) throw new Error(data.error ?? `LocalCode did not answer (${res.status})`)
++  return data
++}
++
++let available: Promise<boolean> | undefined
++/** True when this page runs behind /remote with LocalCode's model manager reachable. Asked once per page load. */
++export function localcodeAvailable() {
++  available ??= get<Status>("/status").then(
++    () => true,
++    () => false,
++  )
++  return available
++}
++
++const gb = (value: number | null | undefined, digits = 1) => (value == null ? "-" : `${value.toFixed(digits)} GB`)
++const num = (value: number | null | undefined, digits: number) => (value == null ? "-" : value.toFixed(digits))
++const tooBig = (fit: string) => fit === "too_big" || fit === "too big"
++
++function progress(pct: number | null | undefined, eta?: number | null) {
++  const done = pct == null ? "starting" : `${Math.round(pct)}%`
++  if (eta == null) return done
++  return `${done} · ${eta < 60 ? "under a minute left" : `about ${Math.round(eta / 60)} min left`}`
++}
++
++function statusLine(st: Status | undefined) {
++  if (!st) return "Checking…"
++  if (st.bench_running) return "Benchmark running, chat paused"
++  if (st.state === "ready") return "Ready"
++  if (st.state === "loading") return "Loading…"
++  if (st.state === "downloading") return `Downloading ${progress(st.pct)}`
++  if (st.state === "error") return st.detail || "The model stopped"
++  return "No model loaded"
++}
++
++type View = { type: "models" } | { type: "versions"; group: Group } | { type: "bench" } | { type: "market" } | { type: "import" }
++
++export function DialogLocalCode(props: { model?: ModelSelection; start?: "models" | "vision" | "bench" | "market" | "import" }) {
++  const dialog = useDialog()
++  const [view, setView] = createSignal<View>(
++    props.start === "bench" || props.start === "market" || props.start === "import" ? { type: props.start } : { type: "models" },
++  )
++  const [error, setError] = createSignal("")
++  const [status, { refetch: refreshStatus, mutate: setStatus }] = createResource(() => get<Status>("/status"))
++  const [catalog, { refetch: refreshCatalog }] = createResource(() =>
++    get<{ groups: Group[]; ram_gb: number }>("/catalog"),
++  )
++  const [confirm, setConfirm] = createSignal<{ text: string; action: string; run: () => Promise<unknown> }>()
++  const [waiting, setWaiting] = createSignal<string>()
++
++  // Follows downloads, loads and benchmarks while the sheet is open.
++  const timer = setInterval(() => {
++    const st = status()
++    const busy =
++      !st ||
++      st.state === "downloading" ||
++      st.state === "loading" ||
++      st.bench_running ||
++      st.download?.state === "downloading" ||
++      !!waiting()
++    if (!busy) return
++    void get<Status>("/status")
++      .then((next) => {
++        const finished = st?.download?.state === "downloading" && next.download?.state !== "downloading"
++        setStatus(next)
++        if (finished) void refreshCatalog()
++        followSwitch(next)
++      })
++      .catch(() => {})
++  }, 1500)
++  onCleanup(() => clearInterval(timer))
++
++  // After a switch, select the new model in the composer once the server lists it.
++  let listedSince = 0
++  function followSwitch(st: Status) {
++    const alias = waiting()
++    if (!alias) return
++    if (st.state === "error") {
++      setWaiting(undefined)
++      setError(st.detail || "The model could not load")
++      return
++    }
++    if (st.state !== "ready" || st.current !== alias) return
++    const entry = props.model?.list().find((item) => item.provider.id === "localcode" && item.id === alias)
++    if (!entry) {
++      listedSince ||= Date.now()
++      if (Date.now() - listedSince < 10_000) return
++    }
++    listedSince = 0
++    setWaiting(undefined)
++    if (entry) props.model?.set({ providerID: "localcode", modelID: alias }, { recent: true })
++    void refreshCatalog()
++  }
++
++  async function act(run: () => Promise<unknown>) {
++    setError("")
++    setConfirm(undefined)
++    try {
++      await run()
++      await refreshStatus()
++    } catch (e) {
++      setError(e instanceof Error ? e.message : String(e))
++    }
++  }
++
++  function pick(group: Group, q: Quant) {
++    if (q.downloading) {
++      setConfirm({ text: `Stop downloading ${q.label}?`, action: "Stop download", run: () => post("/cancel") })
++      return
++    }
++    if (q.current && status()?.current === q.alias) return
++    if (!q.downloaded) {
++      setConfirm({
++        text: `Download ${group.display_name} ${q.label} (${gb(q.size_gb)}) from Hugging Face to your Mac? It downloads in the background; switch to it when it is done.`,
++        action: `Download ${gb(q.size_gb)}`,
++        run: () => post("/select", { group: group.key, filename: q.filename }),
++      })
++      return
++    }
++    setConfirm({
++      text: `Switch to ${group.display_name} ${q.label}? The model reloads on your Mac; a reply in progress stops.`,
++      action: "Switch",
++      run: async () => {
++        const res = await post<{ already_loaded?: boolean }>("/select", { group: group.key, filename: q.filename })
++        if (res.already_loaded) props.model?.set({ providerID: "localcode", modelID: q.alias }, { recent: true })
++        else setWaiting(q.alias)
++      },
++    })
++  }
++
++  return (
++    <Dialog size="large" fit>
++      <DialogHeader>
++        <DialogTitleGroup
++          title={
++            {
++              bench: "Benchmark",
++              market: "MCP marketplace",
++              import: "Import from other agents",
++              models: "Models",
++              versions: view().type === "versions" ? (view() as { group: Group }).group.display_name : "",
++            }[view().type]
++          }
++          description={
++            <span data-slot="localcode-status">
++              {status()?.current ?? "No model"} · {waiting() ? "Switching…" : statusLine(status())}
++            </span>
++          }
++        />
++      </DialogHeader>
++      <DialogBody>
++        <div data-component="localcode-sheet" class="flex flex-col gap-3 px-4 pb-4 text-[14px] leading-5">
++          <Show when={status()?.download?.state === "downloading" && status()?.download}>
++            {(dl) => (
++              <div class="flex items-center gap-3 rounded-[8px] bg-v2-background-bg-layer-02 px-3 py-2">
++                <span class="min-w-0 flex-1 truncate text-v2-text-text-base">
++                  Downloading {dl().model} · {progress(dl().pct, dl().eta_s)}
++                </span>
++                <Button
++                  variant="ghost"
++                  size="small"
++                  onClick={() =>
++                    setConfirm({ text: `Stop downloading ${dl().model}?`, action: "Stop download", run: () => post("/cancel") })
++                  }
++                >
++                  Stop
++                </Button>
++              </div>
++            )}
++          </Show>
++
++          <Show when={confirm()}>
++            {(ask) => (
++              <div
++                data-slot="localcode-confirm"
++                class="flex flex-col gap-3 rounded-[8px] border border-v2-border-border-muted px-3 py-3"
++              >
++                <span class="text-v2-text-text-base">{ask().text}</span>
++                <div class="flex justify-end gap-2">
++                  <Button variant="ghost" size="large" onClick={() => setConfirm(undefined)}>
++                    Cancel
++                  </Button>
++                  <Button variant="contrast" size="large" onClick={() => void act(ask().run)}>
++                    {ask().action}
++                  </Button>
++                </div>
++              </div>
++            )}
++          </Show>
++
++          <Show when={error()}>
++            <span data-slot="localcode-error" class="text-v2-text-feedback-danger-base">
++              {error()}
++            </span>
++          </Show>
++
++          <Switch>
++            <Match when={view().type === "models"}>
++              <Show when={status()?.vision_available && !status()?.vision}>
++                <button
++                  type="button"
++                  data-action="localcode-vision"
++                  class="flex items-center gap-3 rounded-[8px] bg-v2-background-bg-layer-02 px-3 py-3 text-start"
++                  onClick={() =>
++                    setConfirm({
++                      text: `Download image support for ${status()?.current} (${gb(status()?.vision_size_gb)}) so it can read screenshots and photos?`,
++                      action: `Download ${gb(status()?.vision_size_gb)}`,
++                      run: () => post("/vision/install"),
++                    })
++                  }
++                >
++                  <span class="flex-1 text-v2-text-text-base">Let this model read images</span>
++                  <span class="text-v2-text-text-muted">{gb(status()?.vision_size_gb)}</span>
++                </button>
++              </Show>
++              <div class="flex flex-col">
++                <For each={catalog()?.groups ?? []} fallback={<span class="text-v2-text-text-muted">{catalog.error ? String(catalog.error) : "Loading…"}</span>}>
++                  {(group) => (
++                    <button
++                      type="button"
++                      data-action="localcode-group"
++                      class="flex min-h-12 items-center gap-3 border-b border-v2-border-border-muted px-1 py-2 text-start last:border-b-0"
++                      onClick={() => setView({ type: "versions", group })}
++                    >
++                      <span class="flex min-w-0 flex-1 flex-col">
++                        <span class="truncate text-v2-text-text-base">
++                          {group.display_name}
++                          {group.recommended ? " ★" : ""}
++                        </span>
++                        <span class="truncate text-[13px] text-v2-text-text-muted">
++                          {[
++                            group.maker,
++                            group.vision === "ready" ? "Images" : group.vision === "download" ? "Images (download)" : "Text only",
++                          ].join(" · ")}
++                        </span>
++                      </span>
++                      <span class="shrink-0 text-[13px] text-v2-text-text-muted">
++                        {group.downloading
++                          ? progress(group.pct)
++                          : group.loaded || group.current
++                            ? "Loaded"
++                            : group.installed_count
++                              ? `${group.installed_count} downloaded`
++                              : ""}
++                      </span>
++                    </button>
++                  )}
++                </For>
++              </div>
++              <Button variant="ghost" size="large" data-action="localcode-bench" onClick={() => setView({ type: "bench" })}>
++                Benchmark this model
++              </Button>
++            </Match>
++
++            <Match when={view().type === "versions" && (view() as { group: Group }).group}>
++              {(group) => <Versions group={group()} onPick={(q) => pick(group(), q)} onBack={() => setView({ type: "models" })} />}
++            </Match>
++
++            <Match when={view().type === "market"}>
++              <Market onConfirm={setConfirm} onError={setError} onBack={() => dialog.close()} />
++            </Match>
++
++            <Match when={view().type === "import"}>
++              <Import onConfirm={setConfirm} onError={setError} onBack={() => dialog.close()} />
++            </Match>
++
++            <Match when={view().type === "bench"}>
++              <Bench
++                running={!!status()?.bench_running}
++                model={status()?.current ?? undefined}
++                onChanged={() => void refreshStatus()}
++                onBack={() => (props.start === "bench" ? dialog.close() : setView({ type: "models" }))}
++              />
++            </Match>
++          </Switch>
++        </div>
++      </DialogBody>
++    </Dialog>
++  )
++}
++
++function Versions(props: { group: Group; onPick: (q: Quant) => void; onBack: () => void }) {
++  const [quants] = createResource(
++    () => props.group.key,
++    (key) =>
++      get<{ quants: Quant[]; largest_fit_idx?: number | null; error?: string }>(
++        `/quants?group=${encodeURIComponent(key)}`,
++      ),
++  )
++  const max = () => {
++    const i = quants()?.largest_fit_idx
++    return i == null ? undefined : quants()?.quants[i]?.alias
++  }
++  const rows = (downloaded: boolean) => (quants()?.quants ?? []).filter((q) => (q.downloaded || q.current) === downloaded)
++  const Row = (q: Quant) => (
++    <button
++      type="button"
++      data-action="localcode-quant"
++      disabled={tooBig(q.fit) && !q.downloading}
++      class="flex min-h-12 items-center gap-3 border-b border-v2-border-border-muted px-1 py-2 text-start last:border-b-0 disabled:opacity-50"
++      onClick={() => props.onPick(q)}
++    >
++      <span class="min-w-0 flex-1 truncate text-v2-text-text-base">
++        {q.label}
++        {q.recommended ? " ★" : q.alias === max() ? " max" : ""}
++      </span>
++      <span class="w-16 shrink-0 text-end text-[13px] text-v2-text-text-muted">{gb(q.size_gb)}</span>
++      <span class="w-24 shrink-0 text-end text-[13px] text-v2-text-text-muted">
++        {q.downloading
++          ? progress(q.pct)
++          : q.loaded || (q.current && q.downloaded)
++            ? "Loaded"
++            : tooBig(q.fit)
++              ? "too big"
++              : q.free_gb == null
++                ? ""
++                : `~${q.free_gb} GB free`}
++      </span>
++    </button>
++  )
++  const Heading = (title: string) => (
++    <div class="flex items-center gap-3 px-1 pt-2 text-[13px] font-semibold text-v2-text-text-base">
++      <span class="flex-1">{title}</span>
++      <span class="w-16 text-end">Size</span>
++      <span class="w-24 text-end">Free</span>
++    </div>
++  )
++  return (
++    <div class="flex flex-col gap-1">
++      <Show when={!quants.loading} fallback={<span class="text-v2-text-text-muted">Loading…</span>}>
++        <Show when={!quants.error && !quants()?.error} fallback={<span>{String(quants.error ?? quants()?.error)}</span>}>
++          <Show when={rows(true).length}>
++            {Heading("Downloaded")}
++            <For each={rows(true)}>{Row}</For>
++          </Show>
++          <Show when={rows(false).length}>
++            {Heading("Available to download")}
++            <For each={rows(false)}>{Row}</For>
++          </Show>
++          <span class="px-1 pt-2 text-[13px] text-v2-text-text-muted">★ recommended · max = largest that fits</span>
++        </Show>
++      </Show>
++      <Button variant="ghost" size="large" onClick={props.onBack}>
++        Back
++      </Button>
++    </div>
++  )
++}
++
++function Bench(props: { running: boolean; model?: string; onChanged: () => void; onBack: () => void }) {
++  const [bench, { refetch, mutate }] = createResource(() => get<BenchStatus>("/bench"))
++  const [history, { refetch: refetchHistory }] = createResource(() =>
++    get<{ runs: HistoryRun[] }>("/bench/history").then((res) => [...res.runs].sort((a, b) => b.date.localeCompare(a.date))),
++  )
++  const [open, setOpen] = createSignal<string>()
++  const [error, setError] = createSignal("")
++  const timer = setInterval(() => {
++    if (bench()?.state !== "running") return
++    void get<BenchStatus>("/bench").then((next) => {
++      mutate(next)
++      if (next.state !== "running") {
++        props.onChanged()
++        void refetchHistory()
++      }
++    })
++  }, 1000)
++  onCleanup(() => clearInterval(timer))
++
++  const start = () =>
++    post("/bench", { runs: 2, sizes: [1024, 8192] })
++      .then(() => refetch())
++      .then(props.onChanged)
++      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
++  const cancel = () => post("/bench/cancel").then(() => refetch()).then(props.onChanged)
++
++  return (
++    <div class="flex flex-col gap-3">
++      <Switch>
++        <Match when={bench()?.state === "running"}>
++          <span data-slot="localcode-bench-progress" class="text-v2-text-text-base">
++            {bench()?.progress ?? "Starting…"}
++          </span>
++          <Button variant="ghost" size="large" onClick={() => void cancel()}>
++            Stop benchmark
++          </Button>
++        </Match>
++        <Match when={true}>
++          <Show when={bench()?.state === "done" && bench()?.report}>
++            {(report) => (
++              <div data-slot="localcode-bench-result" class="flex flex-col gap-1">
++                <div class="grid grid-cols-4 gap-2 text-[13px] text-v2-text-text-muted">
++                  <span>Prompt</span>
++                  <span>First token</span>
++                  <span>Prompt tok/s</span>
++                  <span>Gen tok/s</span>
++                </div>
++                <For each={Object.entries(report().sizes).sort((a, b) => Number(a[0]) - Number(b[0]))}>
++                  {([size, s]) => (
++                    <div class="grid grid-cols-4 gap-2 text-v2-text-text-base">
++                      <span>{Math.round(Number(size) / 1024)}K</span>
++                      <span>{num(s.ttft_s, 2)} s</span>
++                      <span>{num(s.prefill_tps, 0)}</span>
++                      <span>{num(s.gen_tps, 1)}</span>
++                    </div>
++                  )}
++                </For>
++                <span class="text-[13px] text-v2-text-text-muted">
++                  Memory {report().peak_memory_mb == null ? "-" : gb(report().peak_memory_mb! / 1024)}
++                </span>
++              </div>
++            )}
++          </Show>
++          <span class="text-[13px] text-v2-text-text-muted">
++            Measures {props.model ?? "the loaded model"} with 1K and 8K token prompts. Takes 1-2 minutes; chat is paused
++            while it runs.
++          </span>
++          <Button variant="contrast" size="large" disabled={!props.model} onClick={() => void start()}>
++            Run benchmark
++          </Button>
++        </Match>
++      </Switch>
++      <Show when={error()}>
++        <span class="text-v2-text-feedback-danger-base">{error()}</span>
++      </Show>
++      <Show when={history()?.length}>
++        <span class="pt-2 text-[13px] font-semibold text-v2-text-text-base">Past benchmarks</span>
++        <For each={history()}>
++          {(run) => (
++            <button
++              type="button"
++              data-action="localcode-bench-run"
++              class="flex flex-col gap-1 border-b border-v2-border-border-muted px-1 py-2 text-start last:border-b-0"
++              onClick={() => setOpen(open() === run.id ? undefined : run.id)}
++            >
++              <span class="flex gap-2 text-v2-text-text-base">
++                <span class="min-w-0 flex-1 truncate">{run.display || run.model}</span>
++                <span class="shrink-0 text-[13px] text-v2-text-text-muted">{run.date.replace("T", " ").slice(0, 16)}</span>
++              </span>
++              <span class="text-[13px] text-v2-text-text-muted">
++                gen {num(run.gen_1k, 1)} tok/s{run.on_battery ? " · on battery" : ""}
++                {run.throttled ? " · throttled" : ""}
++              </span>
++              <Show when={open() === run.id}>
++                <span data-slot="localcode-bench-detail" class="flex flex-col gap-0.5 text-[13px] text-v2-text-text-base">
++                  <span>
++                    1K: prompt {num(run.prefill_1k, 0)} tok/s · gen {num(run.gen_1k, 1)} tok/s
++                  </span>
++                  <span>
++                    8K: prompt {num(run.prefill_8k, 0)} tok/s · gen {num(run.gen_8k, 1)} tok/s
++                  </span>
++                  <span>
++                    First token {run.ttft_s == null ? "-" : `${run.ttft_s.toFixed(2)} s`} · Memory{" "}
++                    {run.peak_memory_mb == null ? "-" : gb(run.peak_memory_mb / 1024)} · {run.quant} · LocalCode{" "}
++                    {run.version}
++                  </span>
++                  <For each={run.warnings}>{(w) => <span class="text-v2-text-text-muted">{w}</span>}</For>
++                </span>
++              </Show>
++            </button>
++          )}
++        </For>
++      </Show>
++      <Button variant="ghost" size="large" onClick={props.onBack}>
++        Back
++      </Button>
++    </div>
++  )
++}
++
++type Ask = { text: string; action: string; run: () => Promise<unknown> }
++
++type MarketEntry = {
++  id: string
++  name: string
++  description: string
++  size_mb: number
++  runtime: "node" | "python"
++  runtime_ok: boolean
++  needs: string[]
++  installed: boolean
++  tools?: number
++}
++
++function marketState(e: MarketEntry) {
++  if (e.installed) return "Installed"
++  if (!e.runtime_ok) return `needs ${e.runtime === "node" ? "Node" : "uv"}`
++  const size = e.size_mb >= 1 ? `${Math.round(e.size_mb)} MB` : "<1 MB"
++  return e.tools ? `${size} · ${e.tools} tools` : size
++}
++
++// LocalCode's MCP catalog, as on the Mac (/mcps, Browse the marketplace): each entry shows its download size and tool
++// count, and adding one asks first. Entries come from LocalCode's own catalog; the phone cannot add an arbitrary command.
++function Market(props: { onConfirm: (ask: Ask | undefined) => void; onError: (text: string) => void; onBack: () => void }) {
++  const [data, { refetch }] = createResource(() => get<{ entries: MarketEntry[] }>("/marketplace"))
++  const [values, setValues] = createSignal<{ entry: MarketEntry; values: Record<string, string> }>()
++  const [done, setDone] = createSignal("")
++
++  const add = (entry: MarketEntry, filled: Record<string, string>) =>
++    props.onConfirm({
++      text: `Add ${entry.name}? It downloads ${marketState({ ...entry, installed: false, runtime_ok: true, tools: undefined })} on your Mac the first time it starts and adds ${entry.tools ?? "its"} tools to every request.`,
++      action: "Add",
++      run: async () => {
++        await post("/marketplace/install", { id: entry.id, values: filled })
++        setValues(undefined)
++        setDone(`${entry.name} added. It starts in your next session.`)
++        await refetch()
++      },
++    })
++
++  const pick = (entry: MarketEntry) => {
++    props.onError("")
++    if (entry.installed) return
++    if (!entry.runtime_ok)
++      return props.onError(`${entry.name} needs ${entry.runtime === "node" ? "Node" : "uv"} on your Mac. Install it there first.`)
++    if (entry.needs.length) return setValues({ entry, values: Object.fromEntries(entry.needs.map((name) => [name, ""])) })
++    add(entry, {})
++  }
++
++  return (
++    <div class="flex flex-col gap-1">
++      <Show when={done()}>
++        <span class="text-v2-text-text-base">{done()}</span>
++      </Show>
++      <Show when={values()}>
++        {(form) => (
++          <div data-slot="localcode-market-form" class="flex flex-col gap-2 rounded-[8px] border border-v2-border-border-muted p-3">
++            <span class="text-v2-text-text-base">{form().entry.name} needs:</span>
++            <For each={form().entry.needs}>
++              {(name) => (
++                <label class="flex flex-col gap-1 text-[13px] text-v2-text-text-muted">
++                  {name}
++                  <input
++                    class="rounded-[6px] border border-v2-border-border-muted bg-v2-background-bg-base px-2 py-2 text-[16px] text-v2-text-text-base"
++                    autocapitalize="off"
++                    autocorrect="off"
++                    value={form().values[name] ?? ""}
++                    onInput={(event) =>
++                      setValues({ entry: form().entry, values: { ...form().values, [name]: event.currentTarget.value } })
++                    }
++                  />
++                </label>
++              )}
++            </For>
++            <div class="flex justify-end gap-2">
++              <Button variant="ghost" size="large" onClick={() => setValues(undefined)}>
++                Cancel
++              </Button>
++              <Button
++                variant="contrast"
++                size="large"
++                disabled={form().entry.needs.some((name) => !form().values[name]?.trim())}
++                onClick={() => add(form().entry, form().values)}
++              >
++                Continue
++              </Button>
++            </div>
++          </div>
++        )}
++      </Show>
++      <For
++        each={data()?.entries ?? []}
++        fallback={<span class="text-v2-text-text-muted">{data.error ? String(data.error) : "Loading…"}</span>}
++      >
++        {(entry) => (
++          <button
++            type="button"
++            data-action="localcode-market-entry"
++            class="flex min-h-12 items-center gap-3 border-b border-v2-border-border-muted px-1 py-2 text-start last:border-b-0"
++            onClick={() => pick(entry)}
++          >
++            <span class="flex min-w-0 flex-1 flex-col">
++              <span class="truncate text-v2-text-text-base">{entry.name}</span>
++              <span class="text-[13px] text-v2-text-text-muted">{entry.description}</span>
++            </span>
++            <span class="shrink-0 text-[13px] text-v2-text-text-muted">{marketState(entry)}</span>
++          </button>
++        )}
++      </For>
++      <Button variant="ghost" size="large" onClick={props.onBack}>
++        Done
++      </Button>
++    </div>
++  )
++}
++
++type ImportItem = {
++  id: string
++  kind: "mcp" | "skill"
++  label: string
++  name: string
++  status: string
++  final_name: string
++  warnings: string[]
++  command?: string
++  url?: string
++  env_names?: string[]
++  size?: string
++}
++
++// MCP servers and skills other agents on this Mac use (Claude Code, Codex, Cursor), as on the Mac (/import). Commands
++// are shown with secrets masked; imported servers arrive switched off.
++function Import(props: { onConfirm: (ask: Ask | undefined) => void; onError: (text: string) => void; onBack: () => void }) {
++  const [data, { refetch }] = createResource(() => get<{ items: ImportItem[]; notes: string[] }>("/import/detect"))
++  const [picked, setPicked] = createSignal<string[]>([])
++  const [done, setDone] = createSignal("")
++  const toggle = (id: string) => setPicked((list) => (list.includes(id) ? list.filter((item) => item !== id) : [...list, id]))
++  const available = () => (data()?.items ?? []).filter((item) => item.status !== "exists")
++
++  const apply = () => {
++    const items = available().filter((item) => picked().includes(item.id))
++    if (!items.length) return
++    props.onConfirm({
++      text: `Import ${items.length} item${items.length === 1 ? "" : "s"}? MCP servers arrive switched off; turn them on in /mcps. Your LocalCode settings are backed up first.`,
++      action: "Import",
++      run: async () => {
++        const res = await post<{ servers: string[]; skills: string[] }>("/import/apply", { items: items.map((item) => item.id) })
++        setPicked([])
++        setDone(
++          [res.servers.length ? `${res.servers.length} MCP server${res.servers.length === 1 ? "" : "s"}` : "", res.skills.length ? `${res.skills.length} skill${res.skills.length === 1 ? "" : "s"}` : ""]
++            .filter(Boolean)
++            .join(" and ") + " imported.",
++        )
++        await refetch()
++      },
++    })
++  }
++
++  return (
++    <div class="flex flex-col gap-1">
++      <Show when={done()}>
++        <span class="text-v2-text-text-base">{done()}</span>
++      </Show>
++      <Show when={!data.loading} fallback={<span class="text-v2-text-text-muted">Looking for other agents' settings…</span>}>
++        <Show
++          when={available().length}
++          fallback={<span class="text-v2-text-text-muted">{data.error ? String(data.error) : "Nothing new to import."}</span>}
++        >
++          <For each={available()}>
++            {(item) => (
++              <button
++                type="button"
++                data-action="localcode-import-item"
++                aria-pressed={picked().includes(item.id)}
++                class="flex items-start gap-3 border-b border-v2-border-border-muted px-1 py-2 text-start last:border-b-0"
++                onClick={() => toggle(item.id)}
++              >
++                <span class="pt-0.5 text-v2-text-text-base">{picked().includes(item.id) ? "☑" : "☐"}</span>
++                <span class="flex min-w-0 flex-1 flex-col gap-0.5">
++                  <span class="text-v2-text-text-base">
++                    {item.final_name} <span class="text-[13px] text-v2-text-text-muted">· {item.kind === "mcp" ? "MCP server" : "skill"} from {item.label}</span>
++                  </span>
++                  <Show when={item.command || item.url}>
++                    <span class="break-all font-mono text-[12px] text-v2-text-text-muted">{item.command || item.url}</span>
++                  </Show>
++                  <Show when={item.env_names?.length}>
++                    <span class="text-[12px] text-v2-text-text-muted">environment: {item.env_names!.join(", ")} (values stay hidden)</span>
++                  </Show>
++                  <For each={item.warnings}>{(w) => <span class="text-[12px] text-v2-text-feedback-warning-base">{w}</span>}</For>
++                </span>
++              </button>
++            )}
++          </For>
++          <Button variant="contrast" size="large" disabled={!picked().length} onClick={apply}>
++            Import {picked().length || ""}
++          </Button>
++        </Show>
++      </Show>
++      <Button variant="ghost" size="large" onClick={props.onBack}>
++        Done
++      </Button>
++    </div>
++  )
++}
+diff --git a/packages/app/src/localcode/skills.tsx b/packages/app/src/localcode/skills.tsx
+new file mode 100644
+index 0000000000..b151f7abf6
+--- /dev/null
++++ b/packages/app/src/localcode/skills.tsx
+@@ -0,0 +1,84 @@
++// /skills on the phone, as on the Mac: the skills this project can use, where each comes from and what it costs the
++// model every turn; tapping one adds it to the message as a skill mention, exactly like picking it after typing @.
++import { useDialog } from "@opencode/ui/context/dialog"
++import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
++import { Skill } from "@opencode/schema/skill"
++import { createResource, For, Show } from "solid-js"
++import { useComposerState } from "@/composer/persistence"
++import { useData } from "@/runtime/server/current"
++import { useWorkspaceLocation } from "@/workspaces/location"
++
++export function skillSource(file: string) {
++  const dir = file.replace(/\/SKILL\.md$/i, "")
++  if (dir.includes("/.localcode-agent/skills/")) return "project"
++  if (dir.includes("/localcode-agent/skills/")) return "user"
++  if (dir.includes("/.agents/skills/")) return "shared (~/.agents)"
++  return "other"
++}
++
++const tokens = (description: string | undefined) =>
++  Math.ceil((description?.replace(/\s+/g, " ").trim().length ?? 0) / 4)
++
++export function DialogSkills() {
++  const dialog = useDialog()
++  const data = useData()
++  const workspace = useWorkspaceLocation()
++  const prompt = useComposerState()
++  const location = () => ({ directory: workspace().directory })
++  const [skills] = createResource(async () => {
++    await data.location.skill.sync(location()).catch(() => undefined)
++    return [...(data.location.skill.list(location()) ?? [])].sort((a, b) => a.id.localeCompare(b.id))
++  })
++
++  const add = (skill: { id: string; name: string }) => {
++    const parts = [...prompt.current()]
++    const end = parts.reduce((max, part) => ("end" in part && typeof part.end === "number" ? Math.max(max, part.end) : max), 0)
++    const content = `@${skill.id}`
++    const lead = end > 0 ? [{ type: "text" as const, content: " ", start: end, end: end + 1 }] : []
++    const at = end + lead.length
++    prompt.set(
++      [
++        ...parts,
++        ...lead,
++        { type: "skill" as const, id: Skill.ID.make(skill.id), name: Skill.Name.make(skill.name), content, start: at, end: at + content.length },
++        { type: "text" as const, content: " ", start: at + content.length, end: at + content.length + 1 },
++      ] as Parameters<typeof prompt.set>[0],
++      at + content.length + 1,
++    )
++    dialog.close()
++  }
++
++  return (
++    <Dialog size="large" fit>
++      <DialogHeader>
++        <DialogTitleGroup title="Skills" description="Tap one to add it to your message" />
++      </DialogHeader>
++      <DialogBody>
++        <div data-component="localcode-skills" class="flex flex-col px-4 pb-4 text-[14px] leading-5">
++          <Show when={!skills.loading} fallback={<span class="text-v2-text-text-muted">Loading…</span>}>
++            <For each={skills() ?? []} fallback={<span class="text-v2-text-text-muted">No skills in this project.</span>}>
++              {(skill) => (
++                <button
++                  type="button"
++                  data-action="localcode-skill"
++                  class="flex flex-col gap-0.5 border-b border-v2-border-border-muted px-1 py-2 text-start last:border-b-0"
++                  onClick={() => add(skill)}
++                >
++                  <span class="flex gap-2">
++                    <span class="min-w-0 flex-1 truncate text-v2-text-text-base">{skill.id}</span>
++                    <span class="shrink-0 text-[13px] text-v2-text-text-muted">
++                      {skillSource(skill.path)} · ~{tokens(skill.description)} tokens
++                    </span>
++                  </span>
++                  <Show when={skill.description}>
++                    <span class="line-clamp-2 text-[13px] text-v2-text-text-muted">{skill.description}</span>
++                  </Show>
++                </button>
++              )}
++            </For>
++          </Show>
++        </div>
++      </DialogBody>
++    </Dialog>
++  )
++}
+diff --git a/packages/app/src/providers/connect/mcp-dialog.tsx b/packages/app/src/providers/connect/mcp-dialog.tsx
+index 608dc17963..8fabb78ed2 100644
+--- a/packages/app/src/providers/connect/mcp-dialog.tsx
++++ b/packages/app/src/providers/connect/mcp-dialog.tsx
+@@ -1,4 +1,5 @@
+-import { Component, createEffect, createMemo, createSignal, onCleanup, Show, untrack } from "solid-js"
++import { Component, createEffect, createMemo, createResource, createSignal, onCleanup, Show, untrack } from "solid-js"
++import { useDialog } from "@opencode/ui/context/dialog"
+ import fuzzysort from "fuzzysort"
+ import type { McpServer } from "@opencode/client/promise"
+ import { useData } from "@/runtime/server/current"
+@@ -56,6 +57,10 @@ export function McpDialog(props: {
+   const language = useLanguage()
+   const platform = usePlatform()
+   const [query, setQuery] = createSignal("")
++  const dialog = useDialog()
++  const [localcode] = createResource(() => import("@/localcode/sheet").then((m) => m.localcodeAvailable()))
++  const openLocalCode = (start: "market" | "import") =>
++    void import("@/localcode/sheet").then(({ DialogLocalCode }) => dialog.show(() => <DialogLocalCode start={start} />))
+ 
+   const servers = createMemo(() => props.servers ?? [])
+   const statusOf = (name: string) => servers().find((server) => server.name === name)?.status
+@@ -309,6 +314,17 @@ export function McpDialog(props: {
+               )
+             }}
+           </SearchList>
++          {/* LocalCode on the phone: add servers from LocalCode's catalog, or bring over ones other agents use. */}
++          <Show when={localcode()}>
++            <div data-slot="mcp-localcode-actions" class="flex flex-col gap-1 border-t border-v2-border-border-muted px-2 pt-2">
++              <Button variant="ghost" class="w-full !h-10 !justify-start" icon="plus" onClick={() => openLocalCode("market")}>
++                Browse the marketplace
++              </Button>
++              <Button variant="ghost" class="w-full !h-10 !justify-start" icon="download" onClick={() => openLocalCode("import")}>
++                Import from other agents
++              </Button>
++            </div>
++          </Show>
+         </DialogBody>
+       </div>
+     </Dialog>
 diff --git a/packages/app/src/providers/models/manage.tsx b/packages/app/src/providers/models/manage.tsx
 index 90d3c4833d..2775c1075e 100644
 --- a/packages/app/src/providers/models/manage.tsx
@@ -973,6 +2061,20 @@ index 28944b0657..9a2500e034 100644
        })
  
        notification.onclick = () => {
+diff --git a/packages/app/src/session/commands/use-session-commands.tsx b/packages/app/src/session/commands/use-session-commands.tsx
+index db507390e6..cdee1b471f 100644
+--- a/packages/app/src/session/commands/use-session-commands.tsx
++++ b/packages/app/src/session/commands/use-session-commands.tsx
+@@ -703,7 +703,8 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
+       title: language.t("command.mcp.toggle"),
+       description: language.t("command.mcp.toggle.description"),
+       keybind: "mod+;",
+-      slash: "mcp",
++      // The Mac's name for it, so the same command works on both.
++      slash: "mcps",
+       onSelect: chooseMcp,
+     }),
+   ]
 diff --git a/packages/app/src/settings/about/about.tsx b/packages/app/src/settings/about/about.tsx
 index ab9241d7ca..349f0e7422 100644
 --- a/packages/app/src/settings/about/about.tsx
@@ -1124,7 +2226,7 @@ index 69af99c151..ec9419e62f 100644
 +  )
 +}
 diff --git a/packages/cli/src/commands/handlers/default.ts b/packages/cli/src/commands/handlers/default.ts
-index 6e3f364c78..a98a3dbd24 100644
+index 6e3f364c78..064f3c9013 100644
 --- a/packages/cli/src/commands/handlers/default.ts
 +++ b/packages/cli/src/commands/handlers/default.ts
 @@ -16,6 +16,7 @@ import { OpenCode } from "@opencode/client/promise"
@@ -1135,7 +2237,7 @@ index 6e3f364c78..a98a3dbd24 100644
  
  export default Runtime.handler(Commands, (input) =>
    Effect.gen(function* () {
-@@ -78,16 +79,36 @@ export default Runtime.handler(Commands, (input) =>
+@@ -78,16 +79,38 @@ export default Runtime.handler(Commands, (input) =>
      const runPromise = Effect.runPromiseWith(context)
      const service = server.service
      // Phone access forwards to the TUI's own private server; a --server client does not own one.
@@ -1150,6 +2252,8 @@ index 6e3f364c78..a98a3dbd24 100644
 +            ...RemoteAccess.make({
 +              target: server.endpoint.url,
 +              authorization: RemoteAccess.basicAuthorization(server.endpoint.auth),
++              // The launcher's model manager on loopback, so the phone can switch models, add vision and benchmark.
++              control: localControl(),
 +            }),
 +            // Tailscale setup from inside /remote, so the owner never leaves LocalCode on the Mac.
 +            tailscale: {
@@ -1178,7 +2282,7 @@ index 6e3f364c78..a98a3dbd24 100644
          channel: process.env.OPENCODE_TUI_CHANNEL ?? OPENCODE_CHANNEL,
          highlights: OPENCODE_HIGHLIGHTS,
        },
-@@ -151,3 +172,10 @@ export default Runtime.handler(Commands, (input) =>
+@@ -151,3 +174,17 @@ export default Runtime.handler(Commands, (input) =>
      }).pipe(Effect.provide(LayerNode.compile(Global.node)))
    }),
  )
@@ -1189,8 +2293,15 @@ index 6e3f364c78..a98a3dbd24 100644
 +  const installed = process.env.LOCALCODE_VERSION ?? ""
 +  return /^\d+\.\d+\.\d+((a|b|rc)\d+)?$/.test(installed) ? installed : OPENCODE_VERSION
 +}
++
++function localControl() {
++  const url = process.env.LOCALCODE_CONTROL_URL ?? ""
++  const token = process.env.LOCALCODE_CONTROL_TOKEN ?? ""
++  if (!token || !/^http:\/\/127\.0\.0\.1:\d{1,5}\/?$/.test(url)) return undefined
++  return { url, token }
++}
 diff --git a/packages/cli/src/services/remote-access.ts b/packages/cli/src/services/remote-access.ts
-index 03056c495b..62e28407bc 100644
+index 03056c495b..5708023252 100644
 --- a/packages/cli/src/services/remote-access.ts
 +++ b/packages/cli/src/services/remote-access.ts
 @@ -2,11 +2,12 @@ export * as RemoteAccess from "./remote-access"
@@ -1225,17 +2336,46 @@ index 03056c495b..62e28407bc 100644
    /^\/api\/experimental\/persistent-pty\/handoff$/,
  ]
  const BLOCKED_WRITES = [
-@@ -226,7 +227,9 @@ export function make(input: {
+@@ -180,6 +181,25 @@ const BLOCKED_WRITES = [
+ // Connecting or disconnecting an MCP server that is already configured is a normal action from the phone.
+ const ALLOWED_WRITES = [/^\/api\/experimental\/mcp\/[^/]+\/(connect|disconnect)$/]
+ 
++// LocalCode's model manager (the launcher's supervisor) behind /localcode/: models, image support, benchmarks, the MCP
++// marketplace (LocalCode's own catalog, never a free-form command) and importing MCP servers and skills already on this
++// Mac (they arrive switched off). Never its port, models folder or voice. The phone never sees the supervisor's token.
++const CONTROL_GET = /^\/localcode\/(status|catalog|quants|progress|bench|bench\/history|marketplace|import\/detect)$/
++const CONTROL_POST =
++  /^\/localcode\/(select|cancel|vision\/install|bench|bench\/cancel|bench\/history\/delete|marketplace\/install|import\/apply)$/
++const CONTROL_BODY_LIMIT = 16 * 1024
++
++/** The supervisor path a phone request maps to, or undefined when it is not one LocalCode offers the phone. */
++export function controlRoute(canonical: string, method: string, query: string) {
++  const allowed = method === "GET" ? CONTROL_GET : method === "POST" ? CONTROL_POST : undefined
++  if (!allowed?.test(canonical)) return undefined
++  const path = canonical.slice("/localcode".length)
++  if (path !== "/quants") return path
++  // The one query LocalCode reads: which model family's versions to list.
++  const group = new URLSearchParams(query).get("group") ?? ""
++  return /^[A-Za-z0-9._-]{1,80}$/.test(group) ? `${path}?group=${encodeURIComponent(group)}` : undefined
++}
++
+ export function blockedRoute(canonical: string, method: string) {
+   if (BLOCKED_ANY_METHOD.some((rule) => rule.test(canonical))) return true
+   if (method === "GET" || method === "HEAD") return false
+@@ -226,15 +246,20 @@ export function make(input: {
    readonly now?: () => number
    readonly isLocal?: (address: string) => boolean
    readonly lock?: <T>(fn: () => T) => T
 +  readonly log?: (line: string) => void
++  /** LocalCode's supervisor, when the launcher started this UI: its loopback URL and control token. */
++  readonly control?: { readonly url: string; readonly token: string }
  }) {
 +  const log = input.log ?? auditLog
    const withLock = input.lock ?? fileLock
    const isLocal = input.isLocal ?? ((address: string) => localAddresses().has(address))
    const now = input.now ?? Date.now
-@@ -234,7 +237,7 @@ export function make(input: {
+   const upstream = new URL(input.target)
++  let currentSession: string | undefined
    const store = input.store ?? deviceStore()
    const discover = input.discover ?? addresses
    const verifyPeer = input.verifyPeer ?? sameTailscaleUser
@@ -1244,7 +2384,7 @@ index 03056c495b..62e28407bc 100644
    const alert = input.notify ?? notify
    let devices: StoredDevice[] = (store.load() ?? []).filter((device) => now() - device.lastSeen < DEVICE_IDLE_MS)
    
-@@ -252,6 +255,9 @@ export function make(input: {
+@@ -252,6 +277,9 @@ export function make(input: {
    const failures = new Map<string, { count: number; since: number }>()
    const connections = new Map<string, number>()
    let lastRefresh = now()
@@ -1254,7 +2394,7 @@ index 03056c495b..62e28407bc 100644
    // Identity verdicts per peer address: a pass is trusted for 10 minutes, a refusal re-checked after 30 seconds (so a
    // transient tailscale error does not lock a device out, and a refused peer cannot make us spawn whois per packet).
    const peers = new Map<string, { verdict: Promise<boolean>; until: number }>()
-@@ -274,14 +280,17 @@ export function make(input: {
+@@ -274,14 +302,17 @@ export function make(input: {
          return
        }
        devices = live(change(stored))
@@ -1274,7 +2414,7 @@ index 03056c495b..62e28407bc 100644
      lastRefresh = now()
      const raw = store.load()
      if (raw === undefined) return
-@@ -305,6 +314,7 @@ export function make(input: {
+@@ -305,6 +336,7 @@ export function make(input: {
    // Of the cookie values presented, exactly one may belong to a device paired from this peer, so a value tossed in from
    // another port on this host cannot sign anyone in. (A page on another port can still overwrite or flood the cookie
    // and sign the phone out until it pairs again; cookies are not isolated by port. That is a nuisance, not a way in.)
@@ -1282,7 +2422,7 @@ index 03056c495b..62e28407bc 100644
    const findDevice = (tokens: ReadonlyArray<string>, peer: string) => {
      refresh()
      const matches = tokens
-@@ -314,9 +324,15 @@ export function make(input: {
+@@ -314,9 +346,15 @@ export function make(input: {
          return devices.find((item) => safeEqual(Buffer.from(item.hash, "hex"), hash))
        })
        .filter((device): device is StoredDevice => device !== undefined)
@@ -1300,7 +2440,7 @@ index 03056c495b..62e28407bc 100644
      if (now() - device.lastSeen >= DEVICE_IDLE_MS) {
        write((stored) => stored.filter((item) => item.hash !== device.hash))
        return undefined
-@@ -329,6 +345,12 @@ export function make(input: {
+@@ -329,6 +367,12 @@ export function make(input: {
    }
  
    const respond = (res: http.ServerResponse, status: number, body: string, headers: Record<string, string> = {}) => {
@@ -1313,10 +2453,12 @@ index 03056c495b..62e28407bc 100644
      if (res.headersSent) return void res.destroy()
      res.writeHead(status, {
        ...SECURITY_HEADERS,
-@@ -405,10 +427,9 @@ export function make(input: {
+@@ -404,11 +448,10 @@ export function make(input: {
+     write((stored) => [...stored, device])
      changed()
      respond(res, 303, "", {
-       location: "/",
+-      location: "/",
++      location: "/?open=current",
 +      // No Clear-Site-Data here: iPhone WebKit applies it to the cookie set by this same response and signs the phone
 +      // straight out. The self-removing service worker below clears anything planted at this origin instead.
        "set-cookie": `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${COOKIE_MAX_AGE}`,
@@ -1326,7 +2468,7 @@ index 03056c495b..62e28407bc 100644
      })
    }
  
-@@ -418,6 +439,7 @@ export function make(input: {
+@@ -418,6 +461,7 @@ export function make(input: {
      req.pause()
      void verdict(address).then((ok) => {
        if (!ok) {
@@ -1334,7 +2476,7 @@ index 03056c495b..62e28407bc 100644
          req.socket.destroy()
          return
        }
-@@ -461,8 +483,14 @@ export function make(input: {
+@@ -461,8 +505,14 @@ export function make(input: {
        )
      }
  
@@ -1350,7 +2492,33 @@ index 03056c495b..62e28407bc 100644
        return respond(
          res,
          401,
-@@ -490,11 +518,13 @@ export function make(input: {
+@@ -477,6 +527,25 @@ export function make(input: {
+       return respond(res, 403, page("Blocked", "Cross-site request."))
+     if (blockedRoute(canonical, method))
+       return respond(res, 403, page("Not available from a phone", "Do this in LocalCode on your Mac."))
++    // The chat open on the Mac right now: the phone opens it after pairing and from its Home Screen icon.
++    if (canonical === "/localcode/current" && readOnly) {
++      res.writeHead(200, {
++        ...SECURITY_HEADERS,
++        "content-type": "application/json; charset=utf-8",
++        "cache-control": "no-store",
++        "content-security-policy": "default-src 'none'",
++      })
++      return void res.end(JSON.stringify({ sessionID: currentSession ?? null }))
++    }
++    if (canonical === "/localcode" || canonical.startsWith("/localcode/")) {
++      const path = controlRoute(canonical, method, query === -1 ? "" : raw.slice(query + 1))
++      if (!path || !input.control) {
++        req.resume()
++        return respond(res, 404, page("Not available from a phone", ""), { connection: "close" })
++      }
++      if (device) track(device.id, req.socket)
++      return controlForward(req, res, input.control, method, path)
++    }
+ 
+     const headers: http.OutgoingHttpHeaders = { ...req.headers }
+     for (const name of String(req.headers.connection ?? "").split(",")) delete headers[name.trim().toLowerCase()]
+@@ -490,16 +559,91 @@ export function make(input: {
          const out: http.OutgoingHttpHeaders = { ...reply.headers, ...SECURITY_HEADERS }
          for (const name of DROPPED_RESPONSE_HEADERS) delete out[name]
          out["content-security-policy"] = lockPolicy(reply.headers["content-security-policy"] as string | undefined)
@@ -1365,7 +2533,85 @@ index 03056c495b..62e28407bc 100644
      forward.on("error", () => respond(res, 502, page("LocalCode is not responding", "")))
      res.on("close", () => forward.destroy())
      req.pipe(forward)
-@@ -529,7 +559,10 @@ export function make(input: {
+   }
+ 
++  // A fresh request to the supervisor: nothing from the phone's headers is copied, the body must be small JSON, and the
++  // token is added here.
++  const controlForward = (
++    req: http.IncomingMessage,
++    res: http.ServerResponse,
++    control: { readonly url: string; readonly token: string },
++    method: string,
++    path: string,
++  ) => {
++    const target = new URL(control.url)
++    const send = (body?: Buffer) => {
++      const forward = http.request(
++        {
++          host: target.hostname,
++          port: target.port,
++          method,
++          path,
++          headers: {
++            host: target.host,
++            "x-localcode-token": control.token,
++            ...(body ? { "content-type": "application/json", "content-length": String(body.length) } : {}),
++          },
++          timeout: 30_000,
++        },
++        (reply) => {
++          const status = reply.statusCode ?? 502
++          if (method === "POST" || status >= 400) log(`localcode ${status} ${method} ${path} from ${peerAddress(req.socket)}`)
++          res.writeHead(status, {
++            ...SECURITY_HEADERS,
++            "content-type": "application/json; charset=utf-8",
++            "cache-control": "no-store",
++            "content-security-policy": "default-src 'none'",
++          })
++          reply.pipe(res)
++        },
++      )
++      forward.on("timeout", () => forward.destroy(new Error("timeout")))
++      forward.on("error", () => respond(res, 502, page("LocalCode is not responding", "")))
++      res.on("close", () => forward.destroy())
++      forward.end(body)
++    }
++    if (method !== "POST") return send()
++    const type = String(req.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase()
++    if (type !== "application/json") {
++      req.resume()
++      return respond(res, 415, page("Bad request", ""), { connection: "close" })
++    }
++    const chunks: Buffer[] = []
++    let size = 0
++    req.on("data", (chunk: Buffer) => {
++      size += chunk.length
++      if (size > CONTROL_BODY_LIMIT) {
++        respond(res, 413, page("Bad request", ""), { connection: "close" })
++        req.destroy()
++        return
++      }
++      chunks.push(chunk)
++    })
++    req.on("end", () => {
++      if (size > CONTROL_BODY_LIMIT) return
++      const body = Buffer.concat(chunks)
++      try {
++        const parsed = JSON.parse(body.length ? body.toString("utf8") : "{}")
++        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not an object")
++      } catch {
++        return respond(res, 400, page("Bad request", ""))
++      }
++      send(body.length ? body : Buffer.from("{}"))
++    })
++    // handle() paused the request until the identity check passed; a data listener alone does not resume it.
++    req.resume()
++  }
++
+   const track = (id: string, socket: Socket) => {
+     const set = sockets.get(id) ?? new Set()
+     if (set.has(socket)) return
+@@ -529,7 +673,10 @@ export function make(input: {
    const admit = (socket: Socket) => {
      const address = peerAddress(socket)
      const open = (connections.get(address) ?? 0) + 1
@@ -1377,7 +2623,18 @@ index 03056c495b..62e28407bc 100644
      connections.set(address, open)
      socket.once("close", () => {
        const left = (connections.get(address) ?? 1) - 1
-@@ -718,66 +751,10 @@ export function isTailscale(address: string) {
+@@ -624,6 +771,10 @@ export function make(input: {
+ 
+   return {
+     state: () => (bound ? state() : undefined),
++    /** The chat open on the Mac, so the phone lands in it; undefined on the home screen. */
++    setCurrentSession: (sessionID: string | undefined) => {
++      currentSession = sessionID && /^[A-Za-z0-9_-]{1,128}$/.test(sessionID) ? sessionID : undefined
++    },
+     /** Called whenever a device asks to pair or the device list changes. */
+     onChange: (listener: () => void) => {
+       changeListeners.add(listener)
+@@ -718,66 +869,10 @@ export function isTailscale(address: string) {
    return parts.length === 4 && parts[0] === 100 && parts[1]! >= 64 && parts[1]! <= 127
  }
  
@@ -1445,7 +2702,7 @@ index 03056c495b..62e28407bc 100644
    return sameUser(status, peer)
  }
  
-@@ -890,6 +867,17 @@ function notify(message: string) {
+@@ -890,6 +985,17 @@ function notify(message: string) {
    )
  }
  
@@ -1463,7 +2720,7 @@ index 03056c495b..62e28407bc 100644
  // A lock directory shared by every LocalCode process of this user; a lock older than 10 s is from a crashed process.
  function fileLock<T>(fn: () => T): T {
    const dir = path.join(os.homedir(), ".local", "share", "localcode-agent", "remote-devices.lock")
-@@ -931,7 +919,7 @@ function deviceStore(): DeviceStore {
+@@ -931,7 +1037,7 @@ function deviceStore(): DeviceStore {
              Number.isFinite(item.created) &&
              Number.isFinite(item.lastSeen) &&
              typeof item.peer === "string" &&
@@ -1472,7 +2729,7 @@ index 03056c495b..62e28407bc 100644
          )
          .map((item) => ({
            id: String(item.id).slice(0, 32),
-@@ -945,18 +933,21 @@ function deviceStore(): DeviceStore {
+@@ -945,18 +1051,21 @@ function deviceStore(): DeviceStore {
        return []
      }
    }
@@ -1502,7 +2759,7 @@ index 03056c495b..62e28407bc 100644
            )
          } catch (error: any) {
            // 44: no such item yet (nothing paired). Anything else (locked keychain, timeout) is "unknown".
-@@ -965,17 +956,32 @@ function deviceStore(): DeviceStore {
+@@ -965,17 +1074,32 @@ function deviceStore(): DeviceStore {
        },
        // Synchronous so writes land in order. Only hashes and labels pass through argv; none of it signs anyone in.
        save: (list) => {
@@ -1843,10 +3100,22 @@ index 0000000000..8b98df1f2e
 +  })
 +}
 diff --git a/packages/cli/test/remote-access.test.ts b/packages/cli/test/remote-access.test.ts
-index bd7be39e0b..5fa434e7fc 100644
+index bd7be39e0b..bdbd04ae2f 100644
 --- a/packages/cli/test/remote-access.test.ts
 +++ b/packages/cli/test/remote-access.test.ts
-@@ -34,6 +34,7 @@ function makeRemote(target: string) {
+@@ -19,9 +19,10 @@ let localPeer = false
+ let clock = Date.now()
+ let base = ""
+ 
+-function makeRemote(target: string) {
++function makeRemote(target: string, control?: { url: string; token: string }) {
+   return RemoteAccess.make({
+     target,
++    control,
+     authorization: AUTH,
+     store: { load: () => saved, save: (list) => void (saved = [...list]) },
+     discover: () => [{ kind: "tailscale", host: "127.0.0.1" }],
+@@ -34,6 +35,7 @@ function makeRemote(target: string) {
      now: () => clock,
      isLocal: () => localPeer,
      lock: (fn) => fn(),
@@ -1854,7 +3123,16 @@ index bd7be39e0b..5fa434e7fc 100644
    })
  }
  
-@@ -343,7 +344,6 @@ describe("requests", () => {
+@@ -187,7 +189,7 @@ describe("pairing", () => {
+   test("approval signs the phone in with a hardened cookie; only the hash is stored", async () => {
+     const { second, raw, cookie } = await pairDevice()
+     expect(second.status).toBe(303)
+-    expect(second.headers.get("location")).toBe("/")
++    expect(second.headers.get("location")).toBe("/?open=current")
+     expect(raw).toContain("HttpOnly")
+     expect(raw).toContain("SameSite=Strict")
+     expect(raw).toContain("Max-Age=")
+@@ -343,7 +345,6 @@ describe("requests", () => {
        "/api/experimental/schedule",
        "/api/permission/saved/abc",
        "/api/session/abc/environment",
@@ -1862,7 +3140,7 @@ index bd7be39e0b..5fa434e7fc 100644
        "/api/experimental/session/import",
        "/auth/connect/abcdefghijklmnopqrstuvwxyz",
        "/AUTH/anything",
-@@ -372,11 +372,19 @@ describe("requests", () => {
+@@ -372,11 +373,19 @@ describe("requests", () => {
      expect(seen.length).toBe(before)
    })
  
@@ -1884,7 +3162,7 @@ index bd7be39e0b..5fa434e7fc 100644
    })
  
    test("an unreadable device store is never written back as empty", async () => {
-@@ -398,6 +406,36 @@ describe("requests", () => {
+@@ -398,6 +407,36 @@ describe("requests", () => {
      expect(cookie).toBeTruthy()
    })
  
@@ -1921,7 +3199,7 @@ index bd7be39e0b..5fa434e7fc 100644
    test("reads and normal writes still reach the server", async () => {
      const { cookie } = await pairDevice()
      const get = (path: string) => fetch(`${base}${path}`, { headers: { cookie } }).then((r) => r.status)
-@@ -495,3 +533,19 @@ describe("helpers", () => {
+@@ -495,3 +534,161 @@ describe("helpers", () => {
      expect(RemoteAccess.deviceName('"; do shell script "rm -rf ~" --')).toBe("browser")
    })
  })
@@ -1939,6 +3217,148 @@ index bd7be39e0b..5fa434e7fc 100644
 +    }
 +    expect(Tailscale.phonesOf(status)).toEqual([{ name: "iphone", online: true }])
 +    expect(Tailscale.phonesOf({ Self: { UserID: 0 }, Peer: status.Peer })).toEqual([])
++  })
++})
++
++describe("LocalCode model manager from the phone", () => {
++  const TOKEN = "supervisor-token-never-leaves"
++  let control: http.Server
++  let calls: { method?: string; url?: string; headers: http.IncomingHttpHeaders; body: string }[] = []
++
++  beforeEach(async () => {
++    calls = []
++    control = http.createServer((req, res) => {
++      let body = ""
++      req.on("data", (chunk) => (body += chunk))
++      req.on("end", () => {
++        calls.push({ method: req.method, url: req.url, headers: req.headers, body })
++        res.writeHead(200, { "content-type": "application/json", "set-cookie": "control=1" })
++        res.end(JSON.stringify({ ok: true, path: req.url }))
++      })
++    })
++    await new Promise<void>((resolve) => control.listen(0, "127.0.0.1", resolve))
++    await remote.stop()
++    remote = makeRemote(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, {
++      url: `http://127.0.0.1:${(control.address() as AddressInfo).port}`,
++      token: TOKEN,
++    })
++    base = `http://127.0.0.1:${(await remote.start()).port}`
++  })
++
++  afterEach(async () => {
++    await new Promise<void>((resolve) => control.close(() => resolve()))
++  })
++
++  const post = (cookie: string, path: string, body: string, type = "application/json") =>
++    fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base, "content-type": type }, body })
++
++  test("only model, vision and benchmark actions map to the supervisor", () => {
++    expect(RemoteAccess.controlRoute("/localcode/status", "GET", "")).toBe("/status")
++    expect(RemoteAccess.controlRoute("/localcode/quants", "GET", "group=qwen&x=1")).toBe("/quants?group=qwen")
++    expect(RemoteAccess.controlRoute("/localcode/select", "POST", "")).toBe("/select")
++    expect(RemoteAccess.controlRoute("/localcode/vision/install", "POST", "")).toBe("/vision/install")
++    expect(RemoteAccess.controlRoute("/localcode/bench/cancel", "POST", "")).toBe("/bench/cancel")
++    expect(RemoteAccess.controlRoute("/localcode/marketplace", "GET", "")).toBe("/marketplace")
++    expect(RemoteAccess.controlRoute("/localcode/marketplace/install", "POST", "")).toBe("/marketplace/install")
++    expect(RemoteAccess.controlRoute("/localcode/import/detect", "GET", "")).toBe("/import/detect")
++    expect(RemoteAccess.controlRoute("/localcode/import/apply", "POST", "")).toBe("/import/apply")
++    expect(RemoteAccess.controlRoute("/localcode/marketplace", "POST", "")).toBeUndefined()
++    expect(RemoteAccess.controlRoute("/localcode/voice/speak", "POST", "")).toBeUndefined()
++    for (const [path, method] of [
++      ["/localcode/models_dir", "POST"],
++      ["/localcode/server/port", "POST"],
++      ["/localcode/decision", "POST"],
++      ["/localcode/voice/start", "POST"],
++      ["/localcode/status", "POST"],
++      ["/localcode/select", "GET"],
++      ["/localcode/select", "PUT"],
++      ["/localcode/quants", "GET"],
++    ] as const)
++      expect(RemoteAccess.controlRoute(path, method, path.endsWith("quants") ? "group=../x" : "")).toBeUndefined()
++  })
++
++  test("a paired phone reads status; the token is added Mac-side and none of the phone's headers pass", async () => {
++    const { cookie } = await pairDevice()
++    const res = await fetch(`${base}/localcode/status`, { headers: { cookie, "x-localcode-token": "phone-guess" } })
++    expect(res.status).toBe(200)
++    expect(await res.json()).toEqual({ ok: true, path: "/status" })
++    expect(res.headers.get("set-cookie")).toBeNull()
++    expect(calls).toHaveLength(1)
++    expect(calls[0]!.headers["x-localcode-token"]).toBe(TOKEN)
++    expect(calls[0]!.headers.cookie).toBeUndefined()
++    expect(calls[0]!.headers.origin).toBeUndefined()
++    expect(calls[0]!.headers.authorization).toBeUndefined()
++  })
++
++  test("an unpaired request never reaches the supervisor", async () => {
++    expect((await fetch(`${base}/localcode/status`)).status).toBe(401)
++    expect((await post("", "/localcode/select", "{}")).status).toBe(401)
++    expect(calls).toHaveLength(0)
++  })
++
++  test("writes need same-origin JSON objects of modest size", async () => {
++    const { cookie } = await pairDevice()
++    const cross = await fetch(`${base}/localcode/select`, {
++      method: "POST",
++      headers: { cookie, origin: "http://evil.example", "content-type": "application/json" },
++      body: "{}",
++    })
++    expect(cross.status).toBe(403)
++    expect((await post(cookie, "/localcode/select", "[1]")).status).toBe(400)
++    expect((await post(cookie, "/localcode/select", "{}", "text/plain")).status).toBe(415)
++    expect((await post(cookie, "/localcode/select", "[1]")).status).toBe(400)
++    expect((await post(cookie, "/localcode/select", "not json")).status).toBe(400)
++    expect((await post(cookie, "/localcode/select", JSON.stringify({ pad: "x".repeat(20_000) })).catch(() => ({ status: 413 }))).status).toBe(413)
++    expect((await post(cookie, "/localcode/models_dir", JSON.stringify({ path: "/" }))).status).toBe(404)
++    expect((await post(cookie, "/localcode/server/port", "{}")).status).toBe(404)
++    expect(calls).toHaveLength(0)
++    const ok = await post(cookie, "/localcode/select", JSON.stringify({ group: "qwen", filename: "q.gguf" }))
++    expect(ok.status).toBe(200)
++    expect(calls[0]!.body).toBe(JSON.stringify({ group: "qwen", filename: "q.gguf" }))
++    expect(calls[0]!.headers["content-type"]).toBe("application/json")
++  })
++
++  test("encoded and dotted paths cannot reach other supervisor routes", async () => {
++    const { cookie } = await pairDevice()
++    for (const path of [
++      "/localcode/select/../models_dir",
++      "/localcode/%2e%2e/models_dir",
++      "/localcode%2Fmodels_dir",
++      "/localcode/models_dir",
++      "/localcode/voice/start",
++      "/localcode//status",
++    ])
++      await post(cookie, path, "{}")
++    // Whatever the client or the path rules make of these, none reaches the model manager.
++    expect(calls).toHaveLength(0)
++    for (const path of ["/localcode/select/%2E%2E/models_dir", "/localcode/select;/../models_dir", "/localcode\\models_dir"]) {
++      const reply = await rawRequest(`POST ${path} HTTP/1.1\r\nHost: ${new URL(base).host}\r\nCookie: ${cookie}\r\nOrigin: ${base}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}`)
++      expect(reply).toMatch(/^HTTP\/1\.1 (400|404) /)
++    }
++    expect(calls).toHaveLength(0)
++  })
++
++  test("without a supervisor the route is absent", async () => {
++    await remote.stop()
++    remote = makeRemote(`http://127.0.0.1:${(upstream.address() as AddressInfo).port}`)
++    base = `http://127.0.0.1:${(await remote.start()).port}`
++    const { cookie } = await pairDevice()
++    expect((await fetch(`${base}/localcode/status`, { headers: { cookie } })).status).toBe(404)
++    expect(seen.some((call) => call.url?.startsWith("/localcode"))).toBe(false)
++  })
++})
++
++describe("the phone lands in the chat open on the Mac", () => {
++  test("approval sends the phone to open=current, which reports the Mac's chat to paired devices only", async () => {
++    const { second, cookie } = await pairDevice()
++    expect(second.headers.get("location")).toBe("/?open=current")
++    expect((await fetch(`${base}/localcode/current`)).status).toBe(401)
++    expect(await (await fetch(`${base}/localcode/current`, { headers: { cookie } })).json()).toEqual({ sessionID: null })
++    remote.setCurrentSession("ses_abc123")
++    expect(await (await fetch(`${base}/localcode/current`, { headers: { cookie } })).json()).toEqual({ sessionID: "ses_abc123" })
++    remote.setCurrentSession("../../etc")
++    expect(await (await fetch(`${base}/localcode/current`, { headers: { cookie } })).json()).toEqual({ sessionID: null })
++    expect(seen.some((call) => call.url?.startsWith("/localcode"))).toBe(false)
 +  })
 +})
 diff --git a/packages/gui-plugins/src/main.ts b/packages/gui-plugins/src/main.ts
@@ -1993,10 +3413,19 @@ index 7bbccc0273..2bb05c6de1 100644
    "devDependencies": {
      "@tsconfig/bun": "catalog:",
 diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
-index c545d42596..68d1fbbfde 100644
+index c545d42596..184647b6ef 100644
 --- a/packages/tui/src/app.tsx
 +++ b/packages/tui/src/app.tsx
-@@ -1117,7 +1117,7 @@ function App() {
+@@ -554,6 +554,8 @@ function App() {
+       seen = count
+     })
+     onCleanup(off)
++    // The phone opens the chat that is open here.
++    createEffect(() => remote.setCurrentSession(route.data.type === "session" ? route.data.sessionID : undefined))
+   }
+   createEffect(() => {
+     if (client.connection.status() !== "connected") return
+@@ -1117,7 +1119,7 @@ function App() {
        {
          name: "server.pair",
          title: "Remote control from your phone",
@@ -2700,7 +4129,7 @@ index 741fc4b9eb..06e28b2559 100644
    ))
  }
 diff --git a/packages/tui/src/remote.ts b/packages/tui/src/remote.ts
-index 893ac11470..e9f5f05dd8 100644
+index 893ac11470..d3fea0238e 100644
 --- a/packages/tui/src/remote.ts
 +++ b/packages/tui/src/remote.ts
 @@ -28,7 +28,25 @@ export type RemoteState = {
@@ -2729,6 +4158,15 @@ index 893ac11470..e9f5f05dd8 100644
    readonly state: () => RemoteState | undefined
    readonly start: () => Promise<RemoteState>
    readonly pair: () => { code: string; expiresIn: number }
+@@ -40,6 +58,8 @@ export type RemoteHost = {
+   readonly revoke: () => void
+   readonly stop: () => Promise<void>
+   readonly onChange: (listener: () => void) => () => void
++  /** Tells the phone which chat is open here, so it lands in the same one. */
++  readonly setCurrentSession: (sessionID: string | undefined) => void
+ }
+ 
+ let host: RemoteHost | undefined
 diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
 index f19b7ea0a9..1bf1bc5a45 100644
 --- a/packages/tui/src/ui/dialog-select.tsx
@@ -2778,6 +4216,19 @@ index c1cd1a73f0..b4bfdbce37 100644
      expect(headroomLabel({ fit: "too_big", comfortable: false, free_gb: 0 })).toBe("")
      expect(quantMarker({ recommended: true }, true)).toBe(" ★")
      expect(quantMarker({ recommended: false }, true)).toBe(" max")
+diff --git a/packages/ui/src/assets/favicon/site.webmanifest b/packages/ui/src/assets/favicon/site.webmanifest
+index 427c3adf42..d66f921d69 100644
+--- a/packages/ui/src/assets/favicon/site.webmanifest
++++ b/packages/ui/src/assets/favicon/site.webmanifest
+@@ -2,7 +2,7 @@
+   "name": "OpenCode",
+   "short_name": "OpenCode",
+   "id": "/",
+-  "start_url": "/",
++  "start_url": "/?open=current",
+   "scope": "/",
+   "icons": [
+     {
 diff --git a/packages/ui/src/components/provider-icon.tsx b/packages/ui/src/components/provider-icon.tsx
 index bc21bd7613..66aa9ae333 100644
 --- a/packages/ui/src/components/provider-icon.tsx

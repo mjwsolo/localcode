@@ -3,6 +3,14 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.44rc9 - 2026-11-29
+
+- Models, image support and benchmarks from the iPhone. /models (or the model button under the message box) lists your models with what is loaded, then each one's versions with Size and Free. Tap a downloaded version to switch, or one you have not downloaded to see its size and confirm; it downloads on the Mac with progress and time left, and can be stopped. "Let this model read images" adds vision after showing its size. /bench runs the benchmark with progress and a stop button, shows the results, and lists past runs, each opening in full.
+- The phone reaches LocalCode's model manager only through a fixed list in /remote's proxy (models, image support, benchmarks, the MCP marketplace and import), which adds the Mac-side credential itself; the models folder, server port and voice stay on the Mac, and pairing new devices is only ever approved on the Mac.
+- The iPhone opens the chat that is open on the Mac: right after pairing, and every time LocalCode is opened from its Home Screen icon. With no chat open on the Mac it shows Home.
+- /mcps on the phone, by the Mac's name and also before a chat starts: switch servers on and off, browse the marketplace (size and tool count, asks before adding, asks for a folder or key when an entry needs one) and import MCP servers and skills from Claude Code, Codex and Cursor (commands shown with secrets masked; servers arrive switched off).
+- /skills on the phone: the project's skills with where each comes from and its cost per turn; tapping one adds it to the message.
+
 ## 0.5.44rc8 - 2026-11-29
 
 - Finding code is more accurate. Asked where something is in your project, the agent now searches before answering, runs its searches together, reads what it found and answers with the one place that does it, instead of a guess or a list of every related file. On 12 "where is" questions over LocalCode's own source, the first location given was right in 85% of tries on Qwen 3.6 and two thirds on Gemma 4 12B.
