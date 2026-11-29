@@ -3,6 +3,12 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+- Finding code is more accurate. Asked where something is in your project, the agent now searches before answering, runs its searches together, reads what it found and answers with the one place that does it, instead of a guess or a list of every related file. On 12 "where is" questions over LocalCode's own source, Qwen 3.6's first answer was right in 18 of 21 tries (5 of 12 before).
+- North-Mini-Code calls tools again. Its template always opens a thinking block, and with thinking off it wrote that reasoning into the answer right before the tool call, so the server read the whole turn as text and no tool ran (9 of 12 search tasks). North now thinks in its own block, and the server reads reasoning written into the answer as reasoning (llama.cpp patch 0017).
+- Fixed: the check for placeholder code at the end of a turn could flag files the agent never touched. It now looks only at files created this turn and stub lines the agent itself wrote.
+
 ## 0.5.44rc6 - 2026-11-29
 
 - /remote sets everything up without leaving LocalCode: it finds Tailscale on the Mac, or shows the download size and installs it through Homebrew when you agree (one Mac password prompt), then shows the Tailscale sign-in as a QR code, a second code to get Tailscale on the iPhone, and notices when the iPhone joins. The steps are shown at the top of the dialog.

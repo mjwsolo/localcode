@@ -1,0 +1,135 @@
+diff --git a/common/parsers/cohere2moe.cpp b/common/parsers/cohere2moe.cpp
+index 40e851a04..6e67cf262 100644
+--- a/common/parsers/cohere2moe.cpp
++++ b/common/parsers/cohere2moe.cpp
+@@ -81,18 +81,33 @@ common_chat_params common_chat_params_init_cohere2moe(const common_chat_template
+         auto generation_prompt = p.literal(GEN_PREFIX);
+         auto end               = p.end();
+ 
+-        // The thinking block is always present (the generation prompt forces <|START_THINKING|>).
++        // The thinking block is normally present (the generation prompt forces <|START_THINKING|>).
+         // When extracting reasoning, capture its body; otherwise keep the whole block (markers
+         // included) inline as content, matching reasoning_format=NONE conventions.
++        //
++        // fork (PATCHES.md 0017): with thinking off the block is closed before the model writes
++        // anything (an empty <|START_THINKING|><|END_THINKING|>, from the template or from the
++        // reasoning budget), and North still reasons: it writes the reasoning as plain text, or
++        // opens <|START_TEXT|> (or <|START_THINKING|>) for it, and closes it with a second
++        // <|END_THINKING|> before <|START_ACTION|>. Upstream took that turn as one text answer
++        // with the raw markers in it, so no tool call ran. The second block is accepted only once
++        // its <|END_THINKING|> has arrived: atomic() keeps a partial match out of the stream, so
++        // an answer is never streamed as reasoning, and a block without that closing tag falls
++        // through to the content and tool rules exactly as before.
++        const std::vector<std::string> think_stops  = { THINK_END, TEXT_START, ACTION_START };
++        const std::vector<std::string> second_stops = { THINK_END, TEXT_START, TEXT_END, ACTION_START };
++        auto second_open = p.optional(p.choice({ p.literal(THINK_START), p.literal(TEXT_START) }));
+         common_peg_parser reasoning = p.eps();
+         if (extract_reasoning) {
+-            reasoning = p.optional(p.literal(THINK_START) +
+-                                   p.reasoning(p.until_one_of({ THINK_END, TEXT_START, ACTION_START })) +
+-                                   p.optional(p.literal(THINK_END)));
++            auto first  = p.literal(THINK_START) + p.reasoning(p.until_one_of(think_stops)) +
++                          p.optional(p.literal(THINK_END));
++            auto second = p.atomic(second_open + p.reasoning(p.until_one_of(second_stops)) + p.literal(THINK_END));
++            reasoning   = p.optional(first) + p.optional(second);
+         } else {
+-            reasoning = p.optional(p.content(p.literal(THINK_START) +
+-                                             p.until_one_of({ THINK_END, TEXT_START, ACTION_START }) +
+-                                             p.optional(p.literal(THINK_END))));
++            auto first  = p.content(p.literal(THINK_START) + p.until_one_of(think_stops) +
++                                    p.optional(p.literal(THINK_END)));
++            auto second = p.atomic(p.content(second_open + p.until_one_of(second_stops) + p.literal(THINK_END)));
++            reasoning   = p.optional(first) + p.optional(second);
+         }
+ 
+         auto text_content = has_response_format
+diff --git a/tests/test-chat.cpp b/tests/test-chat.cpp
+index 6139fc112..f15e5ab42 100644
+--- a/tests/test-chat.cpp
++++ b/tests/test-chat.cpp
+@@ -3106,6 +3106,85 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
+             .is_partial(true)
+             .expect(message_assist_thoughts_partial_call)
+             .run();
++
++        // Thinking off. The block is closed before the model writes anything, either by the
++        // reasoning budget (--reasoning-budget 0 forces <|END_THINKING|> after the opener in the
++        // generation prompt) or by the template (reasoning=false renders an empty block), and
++        // North still writes its reasoning as untagged text closed by a second <|END_THINKING|>.
++        const std::string north_call =
++               "<|START_ACTION|>[\n"
++               "    {\"tool_call_id\": \"0\", \"tool_name\": \"special_function\", \"parameters\": {\"arg1\": 1}}\n"
++               "]<|END_ACTION|>";
++        const std::map<std::string, std::string> thinking_off = { { "reasoning", "false" } };
++
++        // Untagged reasoning + action, block closed by the reasoning budget.
++        tst.test("<|END_THINKING|>I'm\nthinking<|END_THINKING|>" + north_call)
++            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
++            .enable_thinking(false)
++            .tools({ special_function_tool })
++            .expect(message_assist_thoughts_call_idx)
++            .run();
++
++        // Untagged reasoning + action, block closed by the template.
++        tst.test("I'm\nthinking<|END_THINKING|>" + north_call)
++            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
++            .enable_thinking(false)
++            .chat_template_kwargs(thinking_off)
++            .tools({ special_function_tool })
++            .expect(message_assist_thoughts_call_idx)
++            .run();
++
++        // What North writes most often: <|START_TEXT|> opened after the closed block, the
++        // reasoning in it, then <|END_THINKING|> instead of <|END_TEXT|>, then the action.
++        tst.test("<|END_THINKING|><|START_TEXT|>I'm\nthinking<|END_THINKING|>" + north_call)
++            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
++            .enable_thinking(false)
++            .tools({ special_function_tool })
++            .expect(message_assist_thoughts_call_idx)
++            .run();
++
++        // The same text closed with <|END_TEXT|> is an answer, not reasoning.
++        tst.test("<|END_THINKING|><|START_TEXT|>Hello, world!\nWhat's up?<|END_TEXT|>")
++            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
++            .enable_thinking(false)
++            .tools({ special_function_tool })
++            .expect(message_assist)
++            .run();
++
++        // Tagged reasoning + action written by the model after the empty block.
++        tst.test("<|START_THINKING|>I'm\nthinking<|END_THINKING|>" + north_call)
++            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
++            .enable_thinking(false)
++            .chat_template_kwargs(thinking_off)
++            .tools({ special_function_tool })
++            .expect(message_assist_thoughts_call_idx)
++            .run();
++
++        // Plain text answer with thinking off: content, never reasoning.
++        tst.test("<|START_TEXT|>Hello, world!\nWhat's up?<|END_TEXT|>")
++            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
++            .enable_thinking(false)
++            .chat_template_kwargs(thinking_off)
++            .tools({ special_function_tool })
++            .expect(message_assist)
++            .run();
++
++        // An answer with no markers at all is not reported as reasoning while it streams.
++        tst.test("Hello, world!\nWhat's up?")
++            .reasoning_format(COMMON_REASONING_FORMAT_DEEPSEEK)
++            .enable_thinking(false)
++            .chat_template_kwargs(thinking_off)
++            .tools({ special_function_tool })
++            .is_partial(true)
++            .expect(simple_assist_msg("", ""))
++            .run();
++
++        // reasoning_format=NONE keeps the untagged reasoning inline as content.
++        tst.test("I'm\nthinking<|END_THINKING|><|START_TEXT|>Hello, world!\nWhat's up?<|END_TEXT|>")
++            .enable_thinking(false)
++            .chat_template_kwargs(thinking_off)
++            .expect_content("<|START_THINKING|><|END_THINKING|>I'm\nthinking<|END_THINKING|>Hello, world!\nWhat's up?")
++            .run();
+     }
+ 
+     {

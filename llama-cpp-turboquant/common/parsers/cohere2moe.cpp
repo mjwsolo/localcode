@@ -81,18 +81,33 @@ common_chat_params common_chat_params_init_cohere2moe(const common_chat_template
         auto generation_prompt = p.literal(GEN_PREFIX);
         auto end               = p.end();
 
-        // The thinking block is always present (the generation prompt forces <|START_THINKING|>).
+        // The thinking block is normally present (the generation prompt forces <|START_THINKING|>).
         // When extracting reasoning, capture its body; otherwise keep the whole block (markers
         // included) inline as content, matching reasoning_format=NONE conventions.
+        //
+        // fork (PATCHES.md 0017): with thinking off the block is closed before the model writes
+        // anything (an empty <|START_THINKING|><|END_THINKING|>, from the template or from the
+        // reasoning budget), and North still reasons: it writes the reasoning as plain text, or
+        // opens <|START_TEXT|> (or <|START_THINKING|>) for it, and closes it with a second
+        // <|END_THINKING|> before <|START_ACTION|>. Upstream took that turn as one text answer
+        // with the raw markers in it, so no tool call ran. The second block is accepted only once
+        // its <|END_THINKING|> has arrived: atomic() keeps a partial match out of the stream, so
+        // an answer is never streamed as reasoning, and a block without that closing tag falls
+        // through to the content and tool rules exactly as before.
+        const std::vector<std::string> think_stops  = { THINK_END, TEXT_START, ACTION_START };
+        const std::vector<std::string> second_stops = { THINK_END, TEXT_START, TEXT_END, ACTION_START };
+        auto second_open = p.optional(p.choice({ p.literal(THINK_START), p.literal(TEXT_START) }));
         common_peg_parser reasoning = p.eps();
         if (extract_reasoning) {
-            reasoning = p.optional(p.literal(THINK_START) +
-                                   p.reasoning(p.until_one_of({ THINK_END, TEXT_START, ACTION_START })) +
-                                   p.optional(p.literal(THINK_END)));
+            auto first  = p.literal(THINK_START) + p.reasoning(p.until_one_of(think_stops)) +
+                          p.optional(p.literal(THINK_END));
+            auto second = p.atomic(second_open + p.reasoning(p.until_one_of(second_stops)) + p.literal(THINK_END));
+            reasoning   = p.optional(first) + p.optional(second);
         } else {
-            reasoning = p.optional(p.content(p.literal(THINK_START) +
-                                             p.until_one_of({ THINK_END, TEXT_START, ACTION_START }) +
-                                             p.optional(p.literal(THINK_END))));
+            auto first  = p.content(p.literal(THINK_START) + p.until_one_of(think_stops) +
+                                    p.optional(p.literal(THINK_END)));
+            auto second = p.atomic(p.content(second_open + p.until_one_of(second_stops) + p.literal(THINK_END)));
+            reasoning   = p.optional(first) + p.optional(second);
         }
 
         auto text_content = has_response_format
