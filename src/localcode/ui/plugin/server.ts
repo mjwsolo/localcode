@@ -275,6 +275,12 @@ export default {
           messages = [...messages, { role: "user", content: [{ type: "text", text: `[Summary guidance from LocalCode, not from the user] ${text}` }] }];
         }
       }
+      const stopped = kind === "context" ? (hooks as any)["localcode.stopReason"]?.(event.sessionID) : "";
+      if (stopped) {
+        // Stopped: this request has no tools, so the model can only answer in text.
+        for (const name of Object.keys(event.tools ?? {})) delete event.tools[name];
+        messages = [...messages, { role: "user", content: [{ type: "text", text: stopped }] }];
+      }
       event.messages = messages;
       for (const [name, tool] of Object.entries<any>(event.tools ?? {})) {
         const output = { description: tool.description };

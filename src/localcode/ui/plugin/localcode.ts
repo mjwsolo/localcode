@@ -848,6 +848,11 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   }
 
   return {
+    // After a stop, the model's next request carries no tools: North-Mini-Code kept calling tools through
+    // "Do not call any more tools", was interrupted, and the turn ended with no answer at all.
+    "localcode.stopReason": (sessionID: string) =>
+      plateauStopped && stopReason && (!activeSession || sessionID === activeSession) ? stopReason : "",
+
     "experimental.chat.messages.transform": async (_input: unknown, output: { messages: any[] }) => {
       if (process.env.LOCALCODE_CONTEXT !== "minimal") return;
       const messages = leanMessages(output.messages, workspaceContext);
