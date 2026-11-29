@@ -37,12 +37,15 @@ OpenAI compatible endpoint. See the [Local API guide](https://mjwsolo.github.io/
 
 ## Control it from your iPhone
 
-Type `/remote`, point the iPhone camera at the QR code, tap the link, then press `y` on the Mac to
-approve the iPhone. The session opens in Safari and stays live on both screens: send prompts, watch
-tool calls, answer permission asks. In Safari, Share, then Add to Home Screen keeps it one tap away.
+Type `/remote` and follow the steps on screen; everything is set up from inside LocalCode. If the Mac
+has no Tailscale yet, LocalCode shows the download size, installs it through Homebrew when you agree
+and asks for your Mac password once. Sign in with the QR code, scan the next code to get Tailscale on
+the iPhone, then scan the pairing code and type the six digits the iPhone shows into LocalCode. The
+session opens on the phone and stays live on both screens: send prompts, watch tool calls, answer
+permission asks, switch light and dark. In Safari, Share, then Add to Home Screen keeps it one tap away.
 
-It runs over [Tailscale](https://tailscale.com) (free; install it on the Mac and the iPhone and sign in
-to the same account), so it works from anywhere, encrypted end to end, with no relay or LocalCode account.
+It runs over [Tailscale](https://tailscale.com) (free, on the Mac and the iPhone with the same account),
+so it works from anywhere, encrypted end to end, with no relay or LocalCode account.
 
 - Only devices signed in to your own Tailscale account can connect. Each QR code works once, for 5
   minutes, and a scan only asks: nothing gets in until you approve it on the Mac.
