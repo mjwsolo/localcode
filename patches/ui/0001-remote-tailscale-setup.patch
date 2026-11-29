@@ -1124,7 +1124,7 @@ index 69af99c151..ec9419e62f 100644
 +  )
 +}
 diff --git a/packages/cli/src/commands/handlers/default.ts b/packages/cli/src/commands/handlers/default.ts
-index 6e3f364c78..6099f0c2d9 100644
+index 6e3f364c78..a98a3dbd24 100644
 --- a/packages/cli/src/commands/handlers/default.ts
 +++ b/packages/cli/src/commands/handlers/default.ts
 @@ -16,6 +16,7 @@ import { OpenCode } from "@opencode/client/promise"
@@ -1135,7 +1135,7 @@ index 6e3f364c78..6099f0c2d9 100644
  
  export default Runtime.handler(Commands, (input) =>
    Effect.gen(function* () {
-@@ -78,11 +79,31 @@ export default Runtime.handler(Commands, (input) =>
+@@ -78,16 +79,36 @@ export default Runtime.handler(Commands, (input) =>
      const runPromise = Effect.runPromiseWith(context)
      const service = server.service
      // Phone access forwards to the TUI's own private server; a --server client does not own one.
@@ -1172,6 +1172,23 @@ index 6e3f364c78..6099f0c2d9 100644
      yield* run({
        remote,
        app: {
+         name: process.env.OPENCODE_CLIENT ?? OPENCODE_ARTIFACT,
+-        version: OPENCODE_VERSION,
++        version: displayVersion(),
+         channel: process.env.OPENCODE_TUI_CHANNEL ?? OPENCODE_CHANNEL,
+         highlights: OPENCODE_HIGHLIGHTS,
+       },
+@@ -151,3 +172,10 @@ export default Runtime.handler(Commands, (input) =>
+     }).pipe(Effect.provide(LayerNode.compile(Global.node)))
+   }),
+ )
++
++// LocalCode: the launcher passes the installed package version, so a release candidate shows "0.5.44rc6" in the
++// footer while the binary itself carries only the base version (it is promoted to the final release unchanged).
++function displayVersion() {
++  const installed = process.env.LOCALCODE_VERSION ?? ""
++  return /^\d+\.\d+\.\d+((a|b|rc)\d+)?$/.test(installed) ? installed : OPENCODE_VERSION
++}
 diff --git a/packages/cli/src/services/remote-access.ts b/packages/cli/src/services/remote-access.ts
 index 03056c495b..62e28407bc 100644
 --- a/packages/cli/src/services/remote-access.ts
@@ -1988,6 +2005,30 @@ index c545d42596..68d1fbbfde 100644
          run: () => {
            dialog.replace(() => <DialogRemote />)
          },
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index d61c8fbab7..e2b4e188b4 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -541,6 +541,7 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+         title={quants.loading ? `${props.group.display_name} · loading…` : props.group.display_name}
+         placeholder="Search versions…"
+         onMove={(option) => setSelected(option.value)}
++        categoryLabel={(category) => `${category.padEnd(nameWidth())}${"Size".padEnd(10)}${showHeadroom() ? "Free" : ""}`}
+         onFilter={() => setSelected(undefined)}
+         footer={
+           <box gap={1}>
+@@ -548,11 +549,6 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+             <Show when={quants()?.listing}>
+               <text fg={theme.text.muted}>Checking downloads…</text>
+             </Show>
+-            <text fg={theme.text.muted}>
+-              {"".padEnd(nameWidth())}
+-              {"Size".padEnd(10)}
+-              {showHeadroom() ? "Free" : ""}
+-            </text>
+           </box>
+         }
+         options={options()}
 diff --git a/packages/tui/src/component/dialog-remote.tsx b/packages/tui/src/component/dialog-remote.tsx
 index d0be2aab1c..92aae4599c 100644
 --- a/packages/tui/src/component/dialog-remote.tsx
@@ -2550,6 +2591,114 @@ index d0be2aab1c..92aae4599c 100644
          </Show>
        </Show>
      </DialogLayout>
+diff --git a/packages/tui/src/component/localcode-bench.tsx b/packages/tui/src/component/localcode-bench.tsx
+index 741fc4b9eb..06e28b2559 100644
+--- a/packages/tui/src/component/localcode-bench.tsx
++++ b/packages/tui/src/component/localcode-bench.tsx
+@@ -213,10 +213,57 @@ function BenchResult(props: { report: BenchReport; power?: string | null; compar
+   )
+ }
+ 
+-function BenchHistory(props: { runs: HistoryRun[]; sort: "date" | "gen"; toast: Toast; model?: string }) {
++// One saved run in full: what the history row only summarises.
++function BenchRunDetail(props: { run: HistoryRun; onBack: () => void }) {
++  const theme = useTheme().surface("dialog")
++  Keymap.createLayer(() => ({
++    mode: "modal",
++    commands: [{ bind: "return", title: "Back", group: "Dialog", run: props.onBack }],
++  }))
++  const r = props.run
++  const num = (v: number | null, digits = 1) => (v == null ? "-" : v.toFixed(digits))
++  const cell = (v: string, w: number) => v.padEnd(w)
++  return (
++    <DialogLayout
++      header={<DialogHeader title={r.display || r.model} />}
++      footer={{ actions: { primary: [{ title: "back", key: "enter", onTrigger: props.onBack }] } }}
++      legacyFooter={<box />}
++    >
++      <text fg={theme.text.muted}>
++        {[r.date.replace("T", " ").slice(0, 16), r.quant, r.machine, `LocalCode ${r.version}`, r.on_battery ? "on battery" : ""]
++          .filter(Boolean)
++          .join(" · ")}
++      </text>
++      <text fg={theme.text.muted}>{["Prompt", "Prompt tok/s", "Gen tok/s"].map((h) => cell(h, 14)).join("")}</text>
++      <text fg={theme.text.base}>
++        {cell("1K", 14)}
++        {cell(num(r.prefill_1k, 0), 14)}
++        {cell(num(r.gen_1k), 14)}
++      </text>
++      <text fg={theme.text.base}>
++        {cell("8K", 14)}
++        {cell(num(r.prefill_8k, 0), 14)}
++        {cell(num(r.gen_8k), 14)}
++      </text>
++      <text fg={theme.text.muted}>
++        First token {r.ttft_s == null ? "-" : `${r.ttft_s.toFixed(2)} s`} · Memory{" "}
++        {r.peak_memory_mb == null ? "-" : `${(r.peak_memory_mb / 1024).toFixed(1)} GB`}
++      </text>
++      <For each={[...r.warnings, ...(r.throttled ? ["the Mac was throttling during this run"] : [])]}>
++        {(w) => (
++          <text fg={theme.text.muted} wrapMode="word">
++            {w.charAt(0).toUpperCase() + w.slice(1)}
++          </text>
++        )}
++      </For>
++    </DialogLayout>
++  )
++}
++
++function BenchHistory(props: { runs: HistoryRun[]; toast: Toast; model?: string }) {
+   const dialog = useDialog()
+-  const reopen = (sort: "date" | "gen" = props.sort) => void showHistory(dialog, props.toast, sort, props.model)
+-  const rows = () => sortHistory(props.runs, props.sort)
++  const reopen = () => void showHistory(dialog, props.toast, props.model)
++  const rows = () => sortHistory(props.runs, "date")
+   return (
+     <DialogSelect
+       title="Past benchmarks"
+@@ -224,16 +271,13 @@ function BenchHistory(props: { runs: HistoryRun[]; sort: "date" | "gen"; toast:
+         value: r.id,
+         title: historyLine(r),
+         description: r.machine ? `${r.machine} · LocalCode ${r.version}` : `LocalCode ${r.version}`,
++        onSelect: () =>
++          dialog.replace(() => (
++            <BenchRunDetail run={r} onBack={() => dialog.replace(() => <BenchHistory {...props} />)} />
++          )),
+       }))}
+       emptyView={<text>No saved results yet.</text>}
+       actions={[
+-        {
+-          title: props.sort === "date" ? "sort by speed" : "sort by date",
+-          command: "dialog.bench.sort",
+-          bind: "ctrl+s",
+-          selection: "none",
+-          onTrigger: () => reopen(props.sort === "date" ? "gen" : "date"),
+-        },
+         {
+           title: "delete",
+           command: "dialog.bench.delete",
+@@ -258,10 +302,10 @@ function BenchHistory(props: { runs: HistoryRun[]; sort: "date" | "gen"; toast:
+   )
+ }
+ 
+-async function showHistory(dialog: DialogContext, toast: Toast, sort: "date" | "gen" = "date", model?: string) {
++async function showHistory(dialog: DialogContext, toast: Toast, model?: string) {
+   try {
+     const res = await getJSON<{ runs: HistoryRun[] }>("/bench/history")
+-    dialog.replace(() => <BenchHistory runs={res.runs} sort={sort} toast={toast} model={model} />)
++    dialog.replace(() => <BenchHistory runs={res.runs} toast={toast} model={model} />)
+   } catch (e) {
+     dialog.replace(() => <DialogAlert title="Benchmark" message={e instanceof Error ? e.message : String(e)} />)
+   }
+@@ -345,7 +389,7 @@ export async function runBench(dialog: DialogContext, toast: Toast, model?: stri
+         { value: "run", title: `Run benchmark on ${name}` },
+         { value: "history", title: "View past results", description: `${history.runs.length} saved` },
+       ]}
+-      onSelect={(o) => (o.value === "run" ? void startBench(dialog, toast, name) : void showHistory(dialog, toast, "date", name))}
++      onSelect={(o) => (o.value === "run" ? void startBench(dialog, toast, name) : void showHistory(dialog, toast, name))}
+     />
+   ))
+ }
 diff --git a/packages/tui/src/remote.ts b/packages/tui/src/remote.ts
 index 893ac11470..e9f5f05dd8 100644
 --- a/packages/tui/src/remote.ts
@@ -2580,6 +2729,28 @@ index 893ac11470..e9f5f05dd8 100644
    readonly state: () => RemoteState | undefined
    readonly start: () => Promise<RemoteState>
    readonly pair: () => { code: string; expiresIn: number }
+diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
+index f19b7ea0a9..1bf1bc5a45 100644
+--- a/packages/tui/src/ui/dialog-select.tsx
++++ b/packages/tui/src/ui/dialog-select.tsx
+@@ -24,6 +24,8 @@ import { useConfig, useCursorStyle, useNewDesigns } from "../config"
+ import { moveSelection, reconcileSelection } from "./select-controller"
+ 
+ export interface DialogSelectProps<T> {
++  /** The text of a category heading, e.g. to put column labels beside it. Search still matches the plain category. */
++  categoryLabel?: (category: string) => string
+   title: string
+   titleView?: JSX.Element
+   /** Muted line below the title, under the "new-designs" experiment. Not shown with `searchInTitle`. */
+@@ -775,7 +777,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+               {([category, options], index) => (
+                 <>
+                   <Show when={category}>
+-                    <DialogSelectCategory title={category} first={index() === 0} />
++                    <DialogSelectCategory title={props.categoryLabel?.(category) ?? category} first={index() === 0} />
+                   </Show>
+                   <For each={options}>
+                     {(option) => {
 diff --git a/packages/tui/src/util/localcode-menu.ts b/packages/tui/src/util/localcode-menu.ts
 index 51dcb6482d..dd930e1f19 100644
 --- a/packages/tui/src/util/localcode-menu.ts
@@ -2592,6 +2763,21 @@ index 51dcb6482d..dd930e1f19 100644
    "rename",
    "resume",
    "speak",
+diff --git a/packages/tui/test/component/image-guard.test.ts b/packages/tui/test/component/image-guard.test.ts
+index c1cd1a73f0..b4bfdbce37 100644
+--- a/packages/tui/test/component/image-guard.test.ts
++++ b/packages/tui/test/component/image-guard.test.ts
+@@ -37,8 +37,8 @@ describe("imageGuard", () => {
+ describe("quant row labels", () => {
+   test("headroom and marker", async () => {
+     const { headroomLabel, quantMarker } = await import("../../src/component/dialog-localcode-model")
+-    expect(headroomLabel({ fit: "fits", comfortable: true, free_gb: 14.2 })).toBe("leaves ~14.2 GB free")
+-    expect(headroomLabel({ fit: "fits", comfortable: false, free_gb: 3.1 })).toBe("tight: ~3.1 GB free")
++    expect(headroomLabel({ fit: "fits", comfortable: true, free_gb: 14.2 })).toBe("~14.2 GB")
++    expect(headroomLabel({ fit: "fits", comfortable: false, free_gb: 3.1 })).toBe("~3.1 GB tight")
+     expect(headroomLabel({ fit: "too_big", comfortable: false, free_gb: 0 })).toBe("")
+     expect(quantMarker({ recommended: true }, true)).toBe(" ★")
+     expect(quantMarker({ recommended: false }, true)).toBe(" max")
 diff --git a/packages/ui/src/components/provider-icon.tsx b/packages/ui/src/components/provider-icon.tsx
 index bc21bd7613..66aa9ae333 100644
 --- a/packages/ui/src/components/provider-icon.tsx

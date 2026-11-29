@@ -3,11 +3,17 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## 0.5.44rc8 - 2026-11-29
 
 - Finding code is more accurate. Asked where something is in your project, the agent now searches before answering, runs its searches together, reads what it found and answers with the one place that does it, instead of a guess or a list of every related file. On 12 "where is" questions over LocalCode's own source, Qwen 3.6's first answer was right in 18 of 21 tries (5 of 12 before).
 - North-Mini-Code calls tools again. Its template always opens a thinking block, and with thinking off it wrote that reasoning into the answer right before the tool call, so the server read the whole turn as text and no tool ran (9 of 12 search tasks). North now thinks in its own block, and the server reads reasoning written into the answer as reasoning (llama.cpp patch 0017).
-- Fixed: the check for placeholder code at the end of a turn could flag files the agent never touched. It now looks only at files created this turn and stub lines the agent itself wrote.
+- Fixed: the end-of-turn placeholder check sent the agent back to "fix" TODOs that were already in the project, even after a question with no edits (a fresh clone or checkout looked like the agent's own files). It now counts only files created after the agent's first action and stub lines the agent wrote.
+
+## 0.5.44rc7 - 2026-11-29
+
+- The footer shows the installed version with its release candidate (0.5.44rc7), so you can tell an RC from a release.
+- /models versions: Size and Free sit on each section heading (Downloaded, Available to download) instead of under the list.
+- Past benchmarks: enter opens a saved run with its prompt and generation speeds, first token time, memory and notes; enter goes back. Sort by speed is gone (the list is newest first).
 
 ## 0.5.44rc6 - 2026-11-29
 
