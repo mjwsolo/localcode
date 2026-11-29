@@ -21,8 +21,7 @@ Type `/` in the prompt to open the command palette. Text that starts with `/` is
 | `/settings` | Settings, including Permissions, Project context (LOCALCODE.md) and Experimental features |
 | `/skills` | Skills: switch them on or off, import from other agents. Use one by typing `@` and its name |
 | `/thinking` | Turn the model's thinking on or off, when it has a thinking mode |
-| `/vision` | Let the loaded model read images (shows the download size first) |
-| `/remote` | Control LocalCode from your iPhone. Experimental: shown once Settings, Experimental features is on |
+| `/remote` | Control LocalCode from your iPhone. [Experimental](/localcode/reference/experimental/): shown once Settings, Experimental features is on |
 
 ## Shell commands
 
@@ -38,6 +37,6 @@ Dictation runs on this Mac and shares the GPU with the coding model, so it gives
 
 ## Notes
 
-- `/vision` shows the projector size first and downloads only after you confirm. It applies to the loaded model only.
+- Image support downloads with a vision model. For a model you downloaded without it, pasting or attaching an image offers to add it, with its size, before anything downloads.
 - `/thinking` turns a model's thinking mode on or off. Hidden reasoning is off by default for every model.
 - `/models` opens the picker described in [Models](/localcode/start-here/choose-a-model).
