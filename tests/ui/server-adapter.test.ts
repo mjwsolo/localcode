@@ -130,6 +130,9 @@ test("the server plugin registers the todo tool, carries turn context, guards to
     expect(request.system).toHaveLength(1);
     expect(request.messages[0].content.some((part: any) => part.metadata?.localcode === true && part.text.startsWith("WORKSPACE SNAPSHOT"))).toBe(true);
 
+    // Not stopped: tools stay.
+    expect(Object.keys(request.tools)).toEqual(["shell", "todowrite"]);
+
     // Compaction requests carry LocalCode's checklist as its own labelled message, never
     // inside the user's turn (summaries recorded it as the user's words).
     const compaction: any = { agent: "build", system: [{ type: "text", text: "Summarize" }], messages: [{ role: "user", content: [{ type: "text", text: "build it" }] }], tools: {} };

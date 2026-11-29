@@ -1690,6 +1690,14 @@ def make_handler(sup: Supervisor):
             if u.path == "/models_dir":
                 res = sup.set_models_dir(str(body.get("path", "")))
                 return self._json(res, 200 if "error" not in res else 400)
+            if u.path == "/support/report":
+                # Settings > Create a support report: writes the file to the Desktop and returns where.
+                from localcode.support_report import build, redact
+                try:
+                    path = build()
+                except OSError as exc:
+                    return self._json({"error": f"Could not write the report: {exc}"}, 500)
+                return self._json({"ok": True, "path": str(path), "display": redact(str(path)), "text": path.read_text()})
             if u.path == "/vision/install":
                 res = sup.vision_install()
                 return self._json(res, 200 if "error" not in res else 409)

@@ -173,7 +173,7 @@ def test_packaging_declares_ui_files():
 
 CONTROL_ROUTES = [
     "/status", "/catalog", "/quants", "/select", "/cancel", "/progress",
-    "/models_dir", "/vision/install",
+    "/models_dir", "/vision/install", "/support/report",
     "/voice/status", "/voice/setup", "/voice/start", "/voice/stop", "/voice/transcribe", "/voice/speak",
 ]
 

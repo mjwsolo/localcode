@@ -32,3 +32,7 @@ A second `localcode` opens another interface session attached to the running mod
 
 `localcode mcp add|list|auth|debug` manages MCP servers; see [MCP](/localcode/guides/mcp).
 
+
+## Support report
+
+`localcode doctor --report` (or Settings, Create a support report) saves a plain-text file to your Desktop for the LocalCode team: the `localcode doctor` report, LocalCode's settings switches, MCP servers and skills by name, and the most recent model server and LocalCode logs. It has no chats, prompts, files or code; keys and tokens, your home folder, your Mac's name, IP addresses and email addresses are removed. Nothing is sent: read it, then attach it to an issue or send it yourself.
