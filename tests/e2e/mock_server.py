@@ -33,6 +33,18 @@ BENCH_HISTORY = "--bench-history" in sys.argv
 IMPORT_HINT = ["Found settings from Claude Code (and Codex). Type /import to bring over your MCP servers and skills."] if "--import-hint" in sys.argv else []
 # A scripted slow benchmark: 4 steps, 2 s each. BENCH = {"t0": float, "cancelled": bool} while one exists.
 BENCH = {}
+# /server: the model server panel (state, address, measured speeds, start/stop, port).
+SERVER = {"running": True, "port": 8123}
+
+
+def server_info():
+    running = SERVER["running"]
+    return {"state": "ready" if running else "stopped", "server_ready": running, "server_running": running,
+            "port": SERVER["port"], "preferred_port": None, "base_url": f"http://127.0.0.1:{SERVER['port']}/v1",
+            "model": "localcode/" + ALIAS if running else None, "budget": 24000, "ctx": 32768, "warmup": "warm",
+            "detail": "Serving " + ALIAS if running else "Stopped",
+            "performance": {"decode_tps": 41.2, "prefill_tps": 812.0, "prompt_reuse_estimate_pct": 88},
+            "machine": {"warnings": [], "swap_used_bytes": 0, "on_battery": False}}
 BENCH_STEPS, BENCH_STEP_S = 4, 2.0
 IMPORT_ITEMS = [
     {"id": "0", "kind": "mcp", "source": "claude", "label": "Claude Code", "name": "files", "status": "new", "final_name": "files",
@@ -255,6 +267,8 @@ class H(http.server.BaseHTTPRequestHandler):
             return self._json({"phase": "idle"})
         if p == "/models_dir":
             return self._json({"path": "~/models", "exists": True})
+        if p == "/server":
+            return self._json(server_info())
         return self._json({"error": "not found"}, 404)
 
     def do_POST(self):
@@ -287,6 +301,12 @@ class H(http.server.BaseHTTPRequestHandler):
             picked = [i for i in IMPORT_ITEMS if i["id"] in ids]
             return self._json({"ok": True, "servers": [i["name"] for i in picked if i["kind"] == "mcp"],
                                "skills": [i["name"] for i in picked if i["kind"] == "skill"], "backup": None})
+        if self.path in ("/server/start", "/server/stop"):
+            SERVER["running"] = self.path.endswith("start")
+            return self._json({"ok": True, "state": "ready" if SERVER["running"] else "stopped"})
+        if self.path == "/server/port":
+            SERVER["port"] = json.loads(raw or b"{}").get("port") or 8123
+            return self._json({"ok": True, "base_url": f"http://127.0.0.1:{SERVER['port']}/v1"})
         if self.path == "/select":
             req = json.loads(raw or b"{}")
             name = req.get("filename", "")
