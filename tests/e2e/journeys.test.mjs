@@ -526,7 +526,8 @@ test("chat is refused while a benchmark runs, and /bench reopens the run instead
     await s.key("Ctrl+U")
     const before = (await s.posts()).filter((p) => p === "/bench").length
     await s.type("/bench")
-    await s.waitFor("/bench")
+    // The menu row, not the typed text: Enter before the row appears would send "/bench" as chat.
+    await s.waitFor(/\/bench\s{2,}\S/)
     await s.key("Enter")
     await s.waitFor(/step \d of 4/)
     assert.equal((await s.posts()).filter((p) => p === "/bench").length, before, "no second run was started")
