@@ -382,6 +382,27 @@ async function openCommand(s, name) {
   await s.key("Enter")
 }
 
+// Experimental features are off until switched on: /remote (phone control) is not offered on a fresh install, and
+// appears once Settings > Experimental turns it on.
+test("/remote is off until switched on in Settings, Experimental", () =>
+  journey("remote-experimental", {}, async (s) => {
+    await s.waitFor("localcode · e2e-model")
+    await s.type("/rem")
+    await new Promise((r) => setTimeout(r, 800))
+    assert.doesNotMatch(await s.screen(), /\/remote\s{2,}Remote control/)
+    for (let i = 0; i < 4; i++) await s.key("Backspace")
+    await openCommand(s, "settings")
+    await s.waitFor("Settings")
+    await s.type("remote")
+    await s.waitFor("Remote control from your phone")
+    await s.key("Right")
+    await s.waitFor(/Remote control from your phone\s+on/)
+    await s.key("Escape")
+    await new Promise((r) => setTimeout(r, 500))
+    await s.type("/rem")
+    await s.waitFor(/\/remote\s{2,}Remote control/)
+  }))
+
 test("/import lists other agents' settings, checks nothing, and applies only what is picked", () =>
   journey("import", {}, async (s) => {
     await openCommand(s, "import")

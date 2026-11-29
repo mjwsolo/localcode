@@ -3,6 +3,17 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.44rc11 - 2026-11-29
+
+- Fixed: in Apple's Terminal, LocalCode no longer leaves stray characters such as `Gi=31337` on screen after it exits, and the cursor no longer jumps to the top of the window (terminal library updated to OpenTUI 0.9.9).
+- Experimental features are off until you switch them on in /settings, Experimental. Remote control from your phone (/remote) is the first: it is not in the menu until turned on, and turning it off ends sharing at once.
+- Security review fixes for /remote:
+  - Tailscale is installed from its official app package instead of Homebrew. Inside the one password-protected step the package is copied to a folder only the system can write and installed only when Apple confirms it is notarized and signed by Tailscale Inc., so nothing running as you can swap it while the password dialog is open. LocalCode no longer gives your account control of Tailscale, and does not trust a Tailscale service whose program your account could replace.
+  - Signing out every device is also saved apart from the device list, so a locked or slow Keychain can never bring a signed-out phone back. If the sign-out cannot be saved at all, the Mac says so.
+  - The download size is checked only after you choose to install, so nothing reaches the network before you agree.
+  - /remote does not start while another network on the Mac uses Tailscale's addresses (some hotel, carrier and office networks), where a device on that network could pose as one of yours.
+  - The approval step says plainly that a paired phone can do anything you can in LocalCode, and that signing it out does not undo what it did.
+
 ## 0.5.44rc10 - 2026-11-29
 
 - /server on the phone: the model server's status, generation and prompt speeds, prompt reuse, context budget, swap, power and prompt cache; start or stop it (asking first, and again when it is busy), change its API port, and tap the address or model to copy it. The API key stays on the Mac: it only works on the Mac's own loopback address.
