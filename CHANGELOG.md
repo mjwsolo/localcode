@@ -11,6 +11,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 - Experimental features say so. Remote control is "Remote control from your phone (experimental)" in the menu and "Remote control · Experimental" in its dialog, the iPhone's pairing pages carry an "experimental" tag, and the dialog says where to report what works and what breaks. A new docs page, Experimental Features, lists them, how to switch them on, how to try release candidates and what it takes for one to stop being experimental.
 - /vision is gone: image support downloads with a vision model, and for a model you have without it, pasting or attaching an image offers to add it (with its size) before anything downloads. On the phone, Models still offers it.
+- Searching with a file filter (for example only `*.py`) that finds nothing now says other file types were not searched, so a model looks further instead of concluding the setting does not exist. Found by the release gate: North Mini Code gave up this way about 1 run in 5.
 - Settings has no "change ←/→" hint row: enter or a click changes a setting, and ←/→ still step through its values.
 
 ## 0.5.44rc13 - 2026-11-29
