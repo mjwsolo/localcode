@@ -210,6 +210,8 @@ export function missingCitations(root: string, text: string, home = process.env.
       if (hit) { full = hit; try { st = statSync(full); } catch {} }
     }
     if (!st) { out.push(path); continue; }
+    // A folder with line numbers is not a location: `src/localcode:1-1` was given as an answer.
+    if (st.isDirectory() && line > 0) { out.push(`${path}:${line} (a folder, not a file)`); continue; }
     if (!st.isFile() || line <= 1) continue;
     let lines = 0; try { lines = readFileSync(full, "utf8").split("\n").length; } catch { continue; }
     if (line > lines) out.push(`${path}:${line} (the file has ${lines} lines)`);

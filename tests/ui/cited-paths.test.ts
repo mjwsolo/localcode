@@ -20,6 +20,7 @@ test("citations that are not there are found; real ones, prose and web addresses
     expect(missingCitations(dir, "~/.nope-folder/x.toml:3", "/nonexistent-home")).toEqual(["~/.nope-folder/x.toml"]);
     expect(missingCitations(dir, "At 10:30 we ran v1.2:3, e.g. see https://example.com/a/b.js:12 and ratio 3.5:1")).toEqual([]);
     expect(missingCitations(dir, "I created src/new_file.py for you")).toEqual(["src/new_file.py"]);
+    expect(missingCitations(dir, "./src:1-1")).toEqual(["./src:1 (a folder, not a file)"]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
