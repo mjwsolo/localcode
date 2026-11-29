@@ -620,7 +620,7 @@ index 0000000000..f1ad8a0646
 +}
 diff --git a/packages/app/src/localcode/sheet.tsx b/packages/app/src/localcode/sheet.tsx
 new file mode 100644
-index 0000000000..3db3429de9
+index 0000000000..28f0723cf2
 --- /dev/null
 +++ b/packages/app/src/localcode/sheet.tsx
 @@ -0,0 +1,931 @@
@@ -663,7 +663,7 @@ index 0000000000..3db3429de9
 +  installed_count?: number
 +  downloading?: boolean
 +  pct?: number | null
-+  vision?: "none" | "ready" | "download"
++  vision?: "none" | "ready" | "download" | "included"
 +  vision_size_gb?: number
 +  recommended: boolean
 +}
@@ -834,7 +834,7 @@ index 0000000000..3db3429de9
 +    if (q.current && status()?.current === q.alias) return
 +    if (!q.downloaded) {
 +      setConfirm({
-+        text: `Download ${group.display_name} ${q.label} (${gb(q.size_gb)}) from Hugging Face to your Mac? It downloads in the background; switch to it when it is done.`,
++        text: `Download ${group.display_name} ${q.label} (${gb(q.size_gb)}${group.vision && group.vision !== "none" ? ", including image support" : ""}) from Hugging Face to your Mac? It downloads in the background; switch to it when it is done.`,
 +        action: `Download ${gb(q.size_gb)}`,
 +        run: () => post("/select", { group: group.key, filename: q.filename }),
 +      })
@@ -954,7 +954,7 @@ index 0000000000..3db3429de9
 +                        <span class="truncate text-[13px] text-v2-text-text-muted">
 +                          {[
 +                            group.maker,
-+                            group.vision === "ready" ? "Images" : group.vision === "download" ? "Images (download)" : "Text only",
++                            group.vision === "ready" || group.vision === "included" ? "Images" : group.vision === "download" ? "Images (add with /vision)" : "Text only",
 +                          ].join(" · ")}
 +                        </span>
 +                      </span>
@@ -4645,10 +4645,26 @@ index f32a40f97d..126c22e397 100644
          if (newDesigns() && open) return open(dialog)
          void change(1, option.value)
 diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
-index d61c8fbab7..e2b4e188b4 100644
+index d61c8fbab7..319fef4515 100644
 --- a/packages/tui/src/component/dialog-localcode-model.tsx
 +++ b/packages/tui/src/component/dialog-localcode-model.tsx
-@@ -541,6 +541,7 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+@@ -47,13 +47,13 @@ type Group = {
+   installed_count?: number
+   downloading?: boolean
+   pct?: number | null
+-  vision?: "none" | "ready" | "download"
++  vision?: "none" | "ready" | "download" | "included"
+   vision_size_gb?: number
+ }
+ 
+ /** Picker column: whether the model reads images, and whether its vision file still needs downloading. */
+ export function visionLabel(g: { vision?: string; vision_size_gb?: number }) {
+-  if (g.vision === "ready") return "Images"
++  if (g.vision === "ready" || g.vision === "included") return "Images"
+   if (g.vision === "download") return `Images +${(g.vision_size_gb ?? 0).toFixed(1)} GB`
+   return "Text only"
+ }
+@@ -541,18 +541,16 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
          title={quants.loading ? `${props.group.display_name} · loading…` : props.group.display_name}
          placeholder="Search versions…"
          onMove={(option) => setSelected(option.value)}
@@ -4656,7 +4672,10 @@ index d61c8fbab7..e2b4e188b4 100644
          onFilter={() => setSelected(undefined)}
          footer={
            <box gap={1}>
-@@ -548,11 +549,6 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+-            <text fg={theme.text.muted}>★ recommended · max = largest that fits</text>
++            <text fg={theme.text.muted}>
++              ★ recommended · max = largest that fits{props.group.vision && props.group.vision !== "none" ? " · sizes include image support" : ""}
++            </text>
              <Show when={quants()?.listing}>
                <text fg={theme.text.muted}>Checking downloads…</text>
              </Show>

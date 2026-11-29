@@ -136,6 +136,9 @@ class ModelChoice:
     mmproj_filename: str | None = None
     mmproj_size_gb: float = 0.0  # download size of the mmproj sidecar
     mmproj_hf_filename: str | None = None  # HF-side filename; defaults to mmproj_filename
+    # Projectors an earlier release downloaded for this model: still used when present, so an existing install keeps
+    # image support without downloading the current file again.
+    mmproj_previous: tuple[str, ...] = ()
     # Integrity pinning (both optional, default = unpinned = current behavior).
     # `revision` pins the download to a specific git revision (commit SHA or
     # tag) instead of the mutable `main` branch tip — upstream silently swaps
@@ -494,9 +497,12 @@ CHOICES: list[ModelChoice] = [
             "BF16 perception encoder for image input. ~15.9 GiB; recommend 32 GB+ "
             "unified memory."
         ),
-        mmproj_filename="mmproj-Muse-Glimmer-30B-BF16.gguf",
-        mmproj_size_gb=3.85,
-        mmproj_hf_filename="mmproj-Muse-Glimmer-30B-BF16.gguf",
+        # Q8_0 projector: half the BF16 one (2.05 vs 3.85 GB on disk and in memory) with the same answers on screenshot
+        # questions (table value, URL, option labels; temperature 0). An existing BF16 projector is still used.
+        mmproj_filename="mmproj-Muse-Glimmer-30B-Q8_0.gguf",
+        mmproj_size_gb=2.05,
+        mmproj_hf_filename="mmproj-Muse-Glimmer-30B-Q8_0.gguf",
+        mmproj_previous=("mmproj-Muse-Glimmer-30B-BF16.gguf",),
         reasoning_control="always",
         reasoning_budget_tokens=0,
         drafter=DRAFTER_MUSE,
@@ -940,6 +946,7 @@ class ModelGroup:
     mmproj_filename: str | None = None
     mmproj_size_gb: float = 0.0
     mmproj_hf_filename: str | None = None
+    mmproj_previous: tuple[str, ...] = ()
 
     supports_systemone: bool = False
     # Vendor-trained speculative drafter, same file for every quant of the model.
@@ -1095,9 +1102,12 @@ MODEL_GROUPS: list[ModelGroup] = [
             "serves it with stock flags + --jinja. Pair with the BF16 perception "
             "encoder for image input."
         ),
-        mmproj_filename="mmproj-Muse-Glimmer-30B-BF16.gguf",
-        mmproj_size_gb=3.85,
-        mmproj_hf_filename="mmproj-Muse-Glimmer-30B-BF16.gguf",
+        # Q8_0 projector: half the BF16 one (2.05 vs 3.85 GB on disk and in memory) with the same answers on screenshot
+        # questions (table value, URL, option labels; temperature 0). An existing BF16 projector is still used.
+        mmproj_filename="mmproj-Muse-Glimmer-30B-Q8_0.gguf",
+        mmproj_size_gb=2.05,
+        mmproj_hf_filename="mmproj-Muse-Glimmer-30B-Q8_0.gguf",
+        mmproj_previous=("mmproj-Muse-Glimmer-30B-BF16.gguf",),
         drafter=DRAFTER_MUSE,
     ),
     ModelGroup(
@@ -1219,6 +1229,7 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
         mmproj_filename=group.mmproj_filename,
         mmproj_size_gb=group.mmproj_size_gb,
         mmproj_hf_filename=group.mmproj_hf_filename,
+        mmproj_previous=group.mmproj_previous,
         supports_systemone=group.supports_systemone,
         drafter=group.drafter,
         reasoning_control=canonical.reasoning_control if canonical else "chat_template",

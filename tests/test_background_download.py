@@ -108,7 +108,8 @@ def test_time_left_comes_from_the_downloads_own_speed(sup, monkeypatch):
         if sup.download['state'] == 'done':
             break
         threading.Event().wait(0.02)
-    assert seen[0]['eta_s'] is None and seen[0]['size_gb'] == 1.0
+    # The figure covers everything the download fetches: weights plus this model's image support.
+    assert seen[0]['eta_s'] is None and seen[0]['size_gb'] == round(1.0 + g.mmproj_size_gb, 1)
     assert seen[1]['eta_s'] == 50   # 10 % in 10 s, 50 % to go
     assert seen[2]['eta_s'] == 40   # 20 % in 20 s, 40 % to go
     assert sup.download['state'] == 'done' and sup.download['eta_s'] is None
