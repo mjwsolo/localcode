@@ -8,8 +8,6 @@ All notable changes to LocalCode will be documented here. The format follows
 - An answer that cites files that are not in the project (a path that does not exist, or a line past the end of the file) is sent back once to search and answer again from code it has read. North-Mini-Code sometimes answered "where is ..." at once with made-up paths such as /proc/pid/status; shortened paths like `runtime.py:12` still count as real.
 - Fixed: when LocalCode stops a task that keeps calling tools without progress, the model's next request has no tools, so it answers in text. North-Mini-Code kept calling tools after being told to stop, was cut off, and the turn ended with no answer.
 
-## 0.5.44rc15 - 2026-11-29
-
 - Create a support report, in Settings on the Mac and the phone (or `localcode doctor --report`): one plain-text file for the LocalCode team with the doctor report, LocalCode's settings switches, MCP servers and skills by name, and the latest model server and LocalCode logs. No chats, prompts, files or code; keys and tokens, the home folder, the Mac's name, IP addresses and email addresses are removed, and nothing is sent: you read it and attach it yourself. On the Mac it lands on the Desktop and is shown in Finder; on the phone it is saved to share.
 
 ## 0.5.44rc14 - 2026-11-29
