@@ -3,6 +3,13 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.44rc5 - 2026-11-29
+
+- Control LocalCode from your iPhone: type /remote, point the iPhone camera at the QR code, then type the six digits the iPhone shows into LocalCode on the Mac. The session opens in Safari and stays live on both screens (prompts, tool calls, permission answers). It runs over Tailscale only (encrypted end to end, no relay, no account), and only devices signed in to your own Tailscale account can connect.
+- Security: a scan only asks; nothing signs in until you type the matching digits on the Mac. Each sign-in is tied to that phone's Tailscale address, stored only as a hash in the macOS Keychain, expires after 30 days unused, and r in /remote signs every device out. The server password never leaves the Mac, the phone can only load from the Mac, and pairing, debug, credential, plugin, MCP, config and schedule changes stay on the Mac. Nothing listens until you run /remote; sharing ends with s or when you quit.
+- The phone app is LocalCode: its own colours (ink and bone, LocalCode blue), mark, wordmark and Home Screen icon, light and dark with the system, no zoom when typing, and a new session can be started from the phone.
+- The web app ships beside the UI binary (bin/localcode-web.bin), because the binary is close to the 100 MiB file limit.
+
 ## 0.5.44rc4 - 2026-11-28
 
 - Marketplace rows show each server's measured tool count (what the model re-reads on every request), and adding one says so. The fetch and filesystem servers are no longer listed: they only duplicated LocalCode's built-in web fetch and file tools while adding 15 tools.
