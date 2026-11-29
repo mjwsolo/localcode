@@ -1,0 +1,2 @@
+src/localcode/performance.py:371-392
+src/localcode/diagnostics.py:47-48
