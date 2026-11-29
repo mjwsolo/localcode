@@ -292,7 +292,7 @@ test("commands LocalCode dropped are not offered in the / menu", () =>
 // whole real menu, on the home screen and in a session, and fail on anything else, so an
 // upstream UI update cannot add commands without someone choosing them.
 const MENU = new Set(["bench", "cd", "clear", "compact", "decide", "diff", "exit", "export", "help", "import",
-  "mcps", "models", "new", "permissions", "project-context", "rename", "resume",
+  "mcps", "models", "new", "permissions", "project-context", "remote", "rename", "resume",
   "speak", "server", "settings", "show-sidebar", "skills", "status", "themes", "thinking", "undo", "vision"])
 
 async function menuNames(s) {
