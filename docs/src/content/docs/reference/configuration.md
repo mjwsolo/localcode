@@ -57,8 +57,8 @@ tail -f .localcode-agent/localcode-plugin.log
 ## `LOCALCODE.md`
 
 `LOCALCODE.md` stores project instructions: checks to run, conventions and files
-to leave alone. `/project-context` opens it for editing. Full context mode
-includes it automatically; in minimal mode, ask the agent to read it when relevant.
+to leave alone. Settings, Project context opens it for editing. It is sent to the
+model with every request; Settings, Use project context switches that off.
 
 ## `localcode.json`
 

@@ -4438,7 +4438,7 @@ index 5889b47288..9fea380478 100644
        )
      })
 diff --git a/packages/core/src/plugin/system-prompt/localcode.txt b/packages/core/src/plugin/system-prompt/localcode.txt
-index 2a5e4680b6..3866164438 100644
+index 2a5e4680b6..3130e1e60d 100644
 --- a/packages/core/src/plugin/system-prompt/localcode.txt
 +++ b/packages/core/src/plugin/system-prompt/localcode.txt
 @@ -4,8 +4,8 @@ You are localcode, a helpful assistant running on the user's Mac. Help with gene
@@ -4448,10 +4448,60 @@ index 2a5e4680b6..3866164438 100644
 -Your available tools are supplied with each request. Use websearch for online research and webfetch to read a specific URL when these tools are available. Report an actual tool failure accurately; do not claim you lack internet access without trying the available web tool when research is requested.
 -For requested project work, inspect the relevant files before making changes. File tools use the current directory by default. Project instructions and skills are opt-in; use them when supplied or requested. Use only LOCALCODE.md for project instructions.
 +Your available tools are supplied with each request. Use websearch for online research and webfetch to read a specific URL. Report an actual tool failure accurately; do not claim you lack internet access without trying the web tools.
-+File tools use the current directory by default. Follow LOCALCODE.md when the project has one; do not seek out other agents' instruction files.
++File tools use the current directory by default. Do not seek out other agents' instruction files.
  
  # Answers
  Be clear and concise. Answer directly without a preamble about the conversation or workspace. Match the user's requested level of detail. Distinguish verified facts from assumptions. Use Markdown suitable for a terminal.
+diff --git a/packages/core/src/session/context.ts b/packages/core/src/session/context.ts
+index c8a6912f9e..22021edefb 100644
+--- a/packages/core/src/session/context.ts
++++ b/packages/core/src/session/context.ts
+@@ -167,11 +167,10 @@ const layer = Layer.effect(
+           CodeModeInstructions.make(loaded.tools.codeModeCatalog),
+           loaded.mcp,
+           loaded.references,
+-          // Skills are always listed: their one-line descriptions are how the model finds them, and
+-          // hiding them left bundled and imported skills unused. Project instructions stay opt-in
+-          // for a local model (LOCALCODE_CONTEXT=full).
+           loaded.skills,
+-          ...(LocalContext.fullContext(session.model?.providerID) ? [loaded.discovery] : []),
++          // LOCALCODE.md: the user's own project instructions reach the model in every mode, unless
++          // switched off in Settings (Use project context).
++          ...(LocalContext.projectContextOn() ? [loaded.discovery] : []),
+           loaded.builtins,
+           loaded.entries,
+         ]),
+diff --git a/packages/core/src/session/local-context.ts b/packages/core/src/session/local-context.ts
+index bd9d19d7d8..b23eca560c 100644
+--- a/packages/core/src/session/local-context.ts
++++ b/packages/core/src/session/local-context.ts
+@@ -1,3 +1,7 @@
++import { readFileSync } from "fs"
++import path from "path"
++import { parse } from "jsonc-parser"
++import { Global } from "@opencode/util/global"
+ export * as LocalContext from "./local-context.js"
+ 
+ /**
+@@ -60,3 +64,18 @@ function compact(value: unknown): unknown {
+   }
+   return result
+ }
++
++/**
++ * Settings > Use project context (`session.project_context` in cli.json, on unless set to false): whether
++ * LOCALCODE.md reaches the model. Read on every request, so a toggle applies to the next message.
++ */
++export function projectContextOn(configDir: string = Global.Path.config): boolean {
++  try {
++    const text = readFileSync(path.join(configDir, "cli.json"), "utf8")
++    const value = (parse(text, [], { allowTrailingComma: true }) as { session?: { project_context?: unknown } } | undefined)
++      ?.session?.project_context
++    return value !== false
++  } catch {
++    return true
++  }
++}
 diff --git a/packages/core/src/tool/plugin/grep.ts b/packages/core/src/tool/plugin/grep.ts
 index 10d5f90404..60e2e4c4e9 100644
 --- a/packages/core/src/tool/plugin/grep.ts
@@ -4630,6 +4680,21 @@ index fe641b39d5..f7748e144b 100644
  }
  
  export type DialogSelectAction<Value> = {
+diff --git a/packages/server/src/routes.ts b/packages/server/src/routes.ts
+index 942a9dc40d..263b0e8070 100644
+--- a/packages/server/src/routes.ts
++++ b/packages/server/src/routes.ts
+@@ -146,7 +146,9 @@ function makeRoutes<AuthError, AuthServices>(
+         content: options.config?.content,
+       }),
+     ),
+-    InstructionDiscovery.node.replace(InstructionDiscovery.configured({ project: options.config?.project })),
++    // LocalCode: LOCALCODE.md is text the user wrote for the agent, not code, so it is read in every project.
++    // The project switch keeps guarding project config and plugins, which can run code.
++    InstructionDiscovery.node.replace(InstructionDiscovery.configured({})),
+     ShellSelect.node.replace(ShellSelect.configured({ gitbash: options.windows?.gitbash })),
+     Mcp.node.replace(
+       Mcp.configured({
 diff --git a/packages/tui/package.json b/packages/tui/package.json
 index 7bbccc0273..2bb05c6de1 100644
 --- a/packages/tui/package.json
@@ -4690,7 +4755,7 @@ index c545d42596..70cbfeb6b8 100644
            dialog.replace(() => <DialogRemote />)
          },
 diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
-index f32a40f97d..62cb7f3f00 100644
+index f32a40f97d..d35d1bb972 100644
 --- a/packages/tui/src/component/dialog-config.tsx
 +++ b/packages/tui/src/component/dialog-config.tsx
 @@ -5,6 +5,10 @@ import { useDialog, type DialogContext } from "../ui/dialog"
@@ -4742,10 +4807,20 @@ index f32a40f97d..62cb7f3f00 100644
    },
    {
      title: "Markdown",
-@@ -389,6 +410,50 @@ export const settings: Setting[] = [
+@@ -389,6 +410,60 @@ export const settings: Setting[] = [
      values: ["manual", "select"],
      keywords: ["selection", "clipboard"],
    },
++  {
++    title: "Use project context",
++    category: "Session",
++    path: ["session", "project_context"],
++    description: "Send this project's LOCALCODE.md to the model with every request",
++    default: true,
++    values: [false, true],
++    labels: ["off", "on"],
++    keywords: ["localcode.md", "agents.md", "claude.md", "instructions", "rules", "project", "context"],
++  },
 +  {
 +    title: "Project context",
 +    category: "Session",
@@ -4793,7 +4868,7 @@ index f32a40f97d..62cb7f3f00 100644
    {
      title: "Developer tools",
      category: "Debug",
-@@ -411,6 +476,14 @@ export function DialogConfig(props: { current?: string }) {
+@@ -411,6 +486,14 @@ export function DialogConfig(props: { current?: string }) {
    const dialog = useDialog()
    const toast = useToast()
    const themes = useThemes()
@@ -4808,7 +4883,7 @@ index f32a40f97d..62cb7f3f00 100644
    const current = Math.max(
      0,
      settings.findIndex((setting) => settingID(setting) === props.current),
-@@ -431,6 +504,7 @@ export function DialogConfig(props: { current?: string }) {
+@@ -431,6 +514,7 @@ export function DialogConfig(props: { current?: string }) {
        ? Object.keys(themes.all()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
        : setting.values
    const display = (setting: Setting) => {
@@ -4816,7 +4891,7 @@ index f32a40f97d..62cb7f3f00 100644
      const current = value(setting)
      if (setting.format) return setting.format(current)
      const index = setting.values?.indexOf(current)
-@@ -455,6 +529,7 @@ export function DialogConfig(props: { current?: string }) {
+@@ -455,6 +539,7 @@ export function DialogConfig(props: { current?: string }) {
    async function change(direction: number, index = selected()) {
      if (saving()) return
      const setting = settings[index]
@@ -4824,7 +4899,7 @@ index f32a40f97d..62cb7f3f00 100644
      const current = value(setting)
      const choices = values(setting)
      const next = choices
-@@ -488,11 +563,20 @@ export function DialogConfig(props: { current?: string }) {
+@@ -488,11 +573,20 @@ export function DialogConfig(props: { current?: string }) {
        filterThreshold={0.7}
        onMove={(option) => setSelected(option.value)}
        onSelect={(option) => {
@@ -6252,7 +6327,7 @@ index 8c63547b69..cb26a100c8 100644
          description: command.description ?? command.title,
          onSelect: slash.arguments ? () => insertSlash(name) : command.run,
 diff --git a/packages/tui/src/config/index.tsx b/packages/tui/src/config/index.tsx
-index 84534342dd..9b0c8d2f68 100644
+index 84534342dd..e8a4a0b403 100644
 --- a/packages/tui/src/config/index.tsx
 +++ b/packages/tui/src/config/index.tsx
 @@ -161,6 +161,10 @@ export const Info = Schema.Struct({
@@ -6266,7 +6341,17 @@ index 84534342dd..9b0c8d2f68 100644
        grouping: Schema.optional(Schema.Literals(["auto", "none"])).annotate({
          description: "Group related transcript items automatically or render each item separately",
        }),
-@@ -408,8 +412,9 @@ export function useCursorStyle() {
+@@ -186,6 +190,9 @@ export const Info = Schema.Struct({
+       sandbox_network: Schema.optional(Schema.Boolean).annotate({
+         description: "Allow network access inside the shell sandbox (default on)",
+       }),
++      project_context: Schema.optional(Schema.Boolean).annotate({
++        description: "Send the project's LOCALCODE.md to the model with every request (default on)",
++      }),
+       disabled_skills: Schema.optional(Schema.Array(Schema.String)).annotate({
+         description: "Skills switched off in /skills: not offered to the model and not loadable",
+       }),
+@@ -408,8 +415,9 @@ export function useCursorStyle() {
  
  /** Reactive accessor for the temporary "new-designs" experiment. */
  export function useNewDesigns() {
