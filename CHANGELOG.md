@@ -7,6 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Fixed
 
+- "Use my changelog-style skill" works without @: when your message says skill and names an imported skill exactly, its instructions are added to that message (imported skills stay out of the system prompt, so the model could not know they existed). Qwen 3.6 found the skill in 0 of 3 tries with that wording before.
 - A model that copies the project's own folder path with a character dropped can now create a new file there (it was refused as a folder outside the project, and the turn ended). The release gate also names a refused tool call instead of reporting that no tool ran.
 
 ## 0.5.44 - 2026-11-30

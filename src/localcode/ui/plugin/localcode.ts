@@ -39,7 +39,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { leanMessages } from "./context";
 import { isImagePart, needsVision } from "./vision";
@@ -388,6 +388,52 @@ function repairProjectPath(value: string, directory: string, mustExist: boolean)
   // root that matches nothing, is left to the normal flow.
   if (!mustExist || dirname(ancestor) === ancestor) return {};
   return { error: `That path is not inside the project: the directory ${dirname(target)} does not exist. The project root is ${root}. Retry with a path relative to the project root${rest.length ? `, for example ${JSON.stringify(rest[rest.length - 1])}` : ""}.` };
+}
+
+// Imported skills are manual-only: the runtime keeps them out of the system prompt, so a
+// model cannot know they exist. When the user's own message says "skill" and names one
+// exactly ("use my changelog-style skill"), its instructions ride on that message only,
+// the way @ and its name would attach it (an @ mention is left to the runtime, which
+// attaches it itself). Nothing is added when no skill is named.
+function skillDirs(): string[] {
+  const dirs = [join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "localcode-agent", "skills")];
+  for (const file of [process.env.OPENCODE_CONFIG, process.env.LOCALCODE_CONFIG]) {
+    if (!file) continue;
+    try {
+      const paths = JSON.parse(readFileSync(file, "utf8"))?.skills?.paths;
+      if (Array.isArray(paths)) for (const d of paths) if (typeof d === "string") dirs.push(d);
+    } catch {}
+  }
+  return [...new Set(dirs)];
+}
+type NamedSkill = { name: string; dir: string; body: string };
+function manualSkills(dirs: string[] = skillDirs()): NamedSkill[] {
+  const out: NamedSkill[] = [];
+  for (const root of dirs) {
+    let entries: string[] = [];
+    try { entries = readdirSync(root); } catch { continue; }
+    for (const entry of entries) {
+      const dir = join(root, entry);
+      let text = "";
+      try { text = readFileSync(join(dir, "SKILL.md"), "utf8"); } catch { continue; }
+      const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+      if (!m) continue;
+      if (!/^disable-model-invocation\s*:\s*true\s*$/mi.test(m[1])) continue;   // listed skills the model already sees
+      const name = (m[1].match(/^name\s*:\s*["']?([^"'\r\n]+?)["']?\s*$/m)?.[1] ?? entry).trim();
+      out.push({ name, dir, body: m[2].trim() });
+    }
+  }
+  return out;
+}
+const SKILL_BODY_MAX = 20000;
+function namedSkills(text: string, skills: NamedSkill[]): NamedSkill[] {
+  if (!/\bskills?\b/i.test(text)) return [];
+  const esc = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return skills.filter((s) => s.name && new RegExp(`(^|[^\\w@/-])${esc(s.name)}(?=$|[^\\w-])`, "i").test(text));
+}
+function skillPart(s: NamedSkill): string {
+  const body = s.body.length > SKILL_BODY_MAX ? s.body.slice(0, SKILL_BODY_MAX) + "\n[...]" : s.body;
+  return `The user named the skill "${s.name}". Follow its instructions for this request. Files it mentions are in ${s.dir}.\n\n<skill name="${s.name}">\n${body}\n</skill>`;
 }
 
 const EDIT_TOOLS = new Set(["edit", "write", "multiedit", "apply_patch", "patch"]);
@@ -955,6 +1001,11 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         }
         saveWs(input.sessionID, { sent: true, tree: Object.fromEntries(now), touched: [] });
       }
+      if (!text.startsWith(NUDGE_PREFIX)) {
+        for (const skill of namedSkills(text, manualSkills())) {
+          output.parts.push({ type: "text", text: skillPart(skill), synthetic: true, sessionID: input.sessionID, messageID: input.messageID } as any);
+        }
+      }
       // Open todos travel with the turn (user message or nudge), never in the
       // system prompt, so the cached prefix stays stable across todo updates.
       // Nudges already carry them (see nudge()).
@@ -1201,5 +1252,5 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
 
 // Tests read the helpers from `default`.
-Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath });
+Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, manualSkills, namedSkills });
 export default LocalcodePlugin;
