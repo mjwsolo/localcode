@@ -39,7 +39,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { leanMessages } from "./context";
 import { isImagePart, needsVision } from "./vision";
@@ -75,14 +75,13 @@ const controlHeaders = (): Record<string, string> => ({
 const autoCheck = () => process.env.LOCALCODE_AUTO_CHECK === "1";
 
 const PLANNING_RULE = `WORKSPACE TASK COMPLETION:
-- Answer greetings, general questions and advice directly. Do not inspect project files, load skills, create todos or run checks unless the user requests project work.
+- Answer greetings, general questions and advice directly. Do not inspect project files, create todos or run checks unless the user requests project work.
 - A question about this project's code (where something is, what it does, why) is project work: search before answering and cite only locations you have read. Never guess a path or line.
-- For requested project work, use the supplied working directory. Inspect only the relevant files and follow LOCALCODE.md when supplied. Do not seek out legacy agent instructions or unrelated configuration.
+- For requested project work, use the supplied working directory and inspect only the relevant files.
 - Complete every requested deliverable and verify it. For three or more steps, make a concise todo list and update it as steps finish. Do not stop at a scaffold or a plan.
 - Match existing project conventions and dependencies. Combine edits to the same file. Run the relevant project check after changes; do not repeat passing checks without new changes. Report failures accurately.
 - Preserve the user's changes. Do not run destructive git commands or commit without permission. Never expose secrets. Background persistent servers and verify their endpoint.
 - Old tool results may be abbreviated in history. Reread a specific file only when needed; never scan the whole project to answer an unrelated question.
-- You can do anything a computer can do through the shell. When no dedicated tool exists, check the skills, then use built-in command-line tools or write and run a script. Never give the user a different file type than they asked for. Ask before installing anything.
 - Use measured limits and timings; do not invent token counts or inference speed. If blocked, state the specific blocker.`;
 
 // A dev server is a PROGRAM being run, so only match in program position (start of
@@ -350,6 +349,17 @@ function isInside(root: string, target: string): boolean {
 }
 function real(p: string): string { try { return realpathSync(p); } catch { return p; } }
 function isDir(p: string): boolean { try { return statSync(p).isDirectory(); } catch { return false; } }
+function editDistanceAtMost(a: string, b: string, max: number): boolean {
+  if (Math.abs(a.length - b.length) > max) return false;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    if (Math.min(...cur) > max) return false;
+    prev = cur;
+  }
+  return prev[b.length] <= max;
+}
 function repairProjectPath(value: string, directory: string, mustExist: boolean): { path?: string; error?: string } {
   if (!isAbsolute(value)) return {};
   const root = resolve(directory), target = resolve(value);
@@ -359,6 +369,14 @@ function repairProjectPath(value: string, directory: string, mustExist: boolean)
   while (!existsSync(ancestor) && dirname(ancestor) !== ancestor) ancestor = dirname(ancestor);
   if (!isInside(real(ancestor), real(root))) return {};
   const rest = target.slice(ancestor.length).split(sep).filter(Boolean);     // rest[0] is the component that does not exist
+  // The project's own path with a character or two dropped or changed in a directory name:
+  // same depth, same project folder name. This places a new file (which no lookup below can
+  // find) where the model meant it, e.g. STATUS.txt at the project root.
+  const rootRest = relative(real(ancestor), real(root)).split(sep).filter(Boolean);
+  if (rootRest.length && rest.length > rootRest.length && rest[rootRest.length - 1] === rootRest[rootRest.length - 1]
+      && rootRest.every((c, i) => c === rest[i] || editDistanceAtMost(c, rest[i], 2))) {
+    return { path: join(root, ...rest.slice(rootRest.length)) };
+  }
   for (let k = 1; k < rest.length; k++) {
     const candidate = join(root, ...rest.slice(k));
     if (existsSync(candidate) || (!mustExist && rest.length - k > 1 && isDir(join(root, rest[k])))) return { path: candidate };
@@ -369,6 +387,52 @@ function repairProjectPath(value: string, directory: string, mustExist: boolean)
   // root that matches nothing, is left to the normal flow.
   if (!mustExist || dirname(ancestor) === ancestor) return {};
   return { error: `That path is not inside the project: the directory ${dirname(target)} does not exist. The project root is ${root}. Retry with a path relative to the project root${rest.length ? `, for example ${JSON.stringify(rest[rest.length - 1])}` : ""}.` };
+}
+
+// Imported skills are manual-only: the runtime keeps them out of the system prompt, so a
+// model cannot know they exist. When the user's own message says "skill" and names one
+// exactly ("use my changelog-style skill"), its instructions ride on that message only,
+// the way @ and its name would attach it (an @ mention is left to the runtime, which
+// attaches it itself). Nothing is added when no skill is named.
+function skillDirs(): string[] {
+  const dirs = [join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "localcode-agent", "skills")];
+  for (const file of [process.env.OPENCODE_CONFIG, process.env.LOCALCODE_CONFIG]) {
+    if (!file) continue;
+    try {
+      const paths = JSON.parse(readFileSync(file, "utf8"))?.skills?.paths;
+      if (Array.isArray(paths)) for (const d of paths) if (typeof d === "string") dirs.push(d);
+    } catch {}
+  }
+  return [...new Set(dirs)];
+}
+type NamedSkill = { name: string; dir: string; body: string };
+function manualSkills(dirs: string[] = skillDirs()): NamedSkill[] {
+  const out: NamedSkill[] = [];
+  for (const root of dirs) {
+    let entries: string[] = [];
+    try { entries = readdirSync(root); } catch { continue; }
+    for (const entry of entries) {
+      const dir = join(root, entry);
+      let text = "";
+      try { text = readFileSync(join(dir, "SKILL.md"), "utf8"); } catch { continue; }
+      const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+      if (!m) continue;
+      if (!/^disable-model-invocation\s*:\s*true\s*$/mi.test(m[1])) continue;   // listed skills the model already sees
+      const name = (m[1].match(/^name\s*:\s*["']?([^"'\r\n]+?)["']?\s*$/m)?.[1] ?? entry).trim();
+      out.push({ name, dir, body: m[2].trim() });
+    }
+  }
+  return out;
+}
+const SKILL_BODY_MAX = 20000;
+function namedSkills(text: string, skills: NamedSkill[]): NamedSkill[] {
+  if (!/\bskills?\b/i.test(text)) return [];
+  const esc = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return skills.filter((s) => s.name && new RegExp(`(^|[^\\w@/-])${esc(s.name)}(?=$|[^\\w-])`, "i").test(text));
+}
+function skillPart(s: NamedSkill): string {
+  const body = s.body.length > SKILL_BODY_MAX ? s.body.slice(0, SKILL_BODY_MAX) + "\n[...]" : s.body;
+  return `The user named the skill "${s.name}". Follow its instructions for this request. Files it mentions are in ${s.dir}.\n\n<skill name="${s.name}">\n${body}\n</skill>`;
 }
 
 const EDIT_TOOLS = new Set(["edit", "write", "multiedit", "apply_patch", "patch"]);
@@ -936,6 +1000,11 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         }
         saveWs(input.sessionID, { sent: true, tree: Object.fromEntries(now), touched: [] });
       }
+      if (!text.startsWith(NUDGE_PREFIX)) {
+        for (const skill of namedSkills(text, manualSkills())) {
+          output.parts.push({ type: "text", text: skillPart(skill), synthetic: true, sessionID: input.sessionID, messageID: input.messageID } as any);
+        }
+      }
       // Open todos travel with the turn (user message or nudge), never in the
       // system prompt, so the cached prefix stays stable across todo updates.
       // Nudges already carry them (see nudge()).
@@ -1182,5 +1251,5 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
 
 // Tests read the helpers from `default`.
-Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath });
+Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, manualSkills, namedSkills });
 export default LocalcodePlugin;

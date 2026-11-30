@@ -3,6 +3,15 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.45 - 2026-12-01
+
+### Fixed
+
+- LOCALCODE.md (Settings, Project context) now reaches the model in every project. Before, it was only sent in full context mode for a trusted project, so the instructions you wrote there were usually ignored. Settings, Use project context switches it off.
+- A leaner system prompt, about 765 tokens instead of 1,230: the two built-in skills (customize LocalCode, report an issue) are typed with @ like imported ones instead of being listed in every request, and stale or repeated lines are gone.
+- "Use my changelog-style skill" works without @: when your message says skill and names an imported skill exactly, its instructions are added to that message (imported skills stay out of the system prompt, so the model could not know they existed). Qwen 3.6 found the skill in 0 of 3 tries with that wording before.
+- A model that copies the project's own folder path with a character dropped can now create a new file there (it was refused as a folder outside the project, and the turn ended). The release gate also names a refused tool call instead of reporting that no tool ran.
+
 ## 0.5.44 - 2026-11-30
 
 ### Added
