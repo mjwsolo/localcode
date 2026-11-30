@@ -75,10 +75,10 @@ test("/models picker and quant list", () =>
     let screen = await s.settle()
     assert.match(screen, /Alpha 4 12B ★/)
     // The maker column fits the longest maker: "Thinking Machines" must not run into the state.
-    assert.match(screen, /Beta 3 8B\s+Thinking Machines {2,}Download\s+Images \+1\.2 GB/)
+    assert.match(screen, /Beta 3 8B\s+Thinking Machines {2,}Download\s+Text & Images \+1\.2 GB/)
     // Which models read images, and whether their vision file is already on disk.
-    assert.match(screen, /Alpha 4 12B ★\s+Acme\s+1 on disk\s+Images\s/)
-    assert.match(screen, /Gamma 2 30B\s+Initech\s+Download\s+Text only/)
+    assert.match(screen, /Alpha 4 12B ★\s+Acme\s+1 on disk\s+Text & Images\s/)
+    assert.match(screen, /Gamma 2 30B\s+Initech\s+Download\s+Text\b/)
     await snap(s, "models-picker")
 
     await s.key("Enter")
@@ -135,13 +135,13 @@ test("/mcps has an import row that opens the import from other agents", () =>
     await s.waitFor("MCP servers")
     const screen = (await s.settle()).replace(/\s+/g, " ")
     assert.match(screen, /\+ Import from Claude Code, Codex or Cursor/)
-    assert.match(screen, /Add your own: localcode mcp add <name> -- <command>/)
+    assert.doesNotMatch(screen, /Add your own/)
     assert.doesNotMatch(screen, /ctrl\+a|ctrl\+d/i)
     // Typing "import" in the search keeps the row, and Enter opens the import.
     await s.type("import")
     await s.waitFor("+ Import from Claude Code")
     await s.key("Enter")
-    await s.waitFor("Import from other agents")
+    await s.waitFor("Import MCP servers")
   }))
 
 test("/skills shows each skill's cost and source; space or enter turns one off, and it can import", () =>
@@ -370,11 +370,21 @@ test("an image without vision support and no projector offers switch or an expli
 // ---- /import, the first-launch hint and /bench
 
 // Import is a row in /mcps (and /skills), not a command of its own.
-async function openImport(s) {
-  await openCommand(s, "mcps")
-  await s.waitFor("MCP servers")
-  await s.type("import")
-  await s.waitFor("+ Import from Claude Code, Codex or Cursor")
+// Import is one kind per screen: MCP servers from /mcps, skills from /skills.
+async function openImport(s, from = "mcps") {
+  await openCommand(s, from)
+  if (from === "mcps") {
+    await s.waitFor("MCP servers")
+    await s.type("import")
+    await s.waitFor("+ Import from Claude Code, Codex or Cursor")
+  } else {
+    await s.waitFor("Skills")
+    // Typed keys reach the search only once the skills have loaded.
+    await s.waitFor(/ tok/)
+    await s.type("import")
+    await s.waitFor(/^\s+import\s*$/m)
+    await s.waitFor("+ Import skills from Claude Code, Codex or Cursor")
+  }
   await s.key("Enter")
 }
 
@@ -429,62 +439,83 @@ test("Settings creates a support report and says where it is", () =>
     assert.ok((await s.posts()).includes("/support/report"), "report requested")
   }))
 
-test("/import lists other agents' settings, checks nothing, and applies only what is picked", () =>
+test("Import in /mcps lists only MCP servers, checks nothing, and applies only what is picked", () =>
   journey("import", {}, async (s) => {
-    await openImport(s)
-    await s.waitFor("Import from other agents")
+    await openImport(s, "mcps")
+    await s.waitFor("Import MCP servers")
     let screen = (await s.settle()).replace(/\s+/g, " ")
-    assert.match(screen, /Claude Code/)
-    assert.match(screen, /Codex/)
+    assert.match(screen, /From Claude Code/)
+    assert.match(screen, /From Codex/)
     assert.match(screen, /\[ \] files/)
+    assert.doesNotMatch(screen, /tidy/, "skills are imported from /skills")
     assert.doesNotMatch(screen, /\[x\]/, "nothing is checked by default")
     assert.match(screen, /npx -y @example\/files-server --root \. --api-key \*\*\*/)
-    assert.match(screen, /starts off/)
-    await s.key("Down")
-    screen = (await s.settle()).replace(/\s+/g, " ")
-    assert.match(screen, /2 KB/)
-    assert.match(screen, /has scripts/)
+    assert.match(screen, /Imported servers connect straight away/)
+    assert.match(screen, /enter or click select · i import/)
     // Enter selects the highlighted row (as a click does); i goes on to the import step.
+    await s.key("Down")
     await s.key("Enter")
-    await s.waitFor("[x] tidy")
+    await s.waitFor("[x] docs")
     await s.key("i")
-    await s.waitFor("MCP servers arrive off")
+    await s.waitFor("They connect as soon as they are imported")
     screen = (await s.settle()).replace(/\s+/g, " ")
-    assert.match(screen, /1 skill: tidy/)
-    assert.match(screen, /Turn them on in \/mcps/)
+    assert.match(screen, /1 MCP server: docs/)
     await s.key("Enter")
     await s.waitFor("Imported")
     assert.ok((await s.posts()).includes("/import/apply"))
   }))
 
-test("a long /import list stays on screen and scrolls to the highlighted row", () =>
+test("Import in /skills lists only skills", () =>
+  journey("import-skills", {}, async (s) => {
+    await openImport(s, "skills")
+    await s.waitFor("Import skills")
+    let screen = (await s.settle()).replace(/\s+/g, " ")
+    assert.match(screen, /From Claude Code/)
+    assert.match(screen, /\[ \] tidy/)
+    assert.match(screen, /2 KB/)
+    assert.match(screen, /has scripts/)
+    assert.doesNotMatch(screen, /files|docs/, "MCP servers are imported from /mcps")
+    assert.doesNotMatch(screen, /connect straight away/)
+    await s.key("Enter")
+    await s.waitFor("[x] tidy")
+    await s.key("i")
+    await s.waitFor("Import these?")
+    screen = (await s.settle()).replace(/\s+/g, " ")
+    assert.match(screen, /1 skill: tidy/)
+    assert.doesNotMatch(screen, /They connect/)
+    await s.key("Enter")
+    await s.waitFor("Imported")
+  }))
+
+test("a long import list stays on screen and scrolls to the highlighted row", () =>
   journey("import-many", { mockArgs: ["--import-many"] }, async (s) => {
-    await openImport(s)
-    await s.waitFor("Import from other agents")
+    await openImport(s, "skills")
+    await s.waitFor("Import skills")
     let screen = await s.settle()
     // The header and the footer actions stay visible: the list scrolls inside the dialog instead of spilling.
-    assert.match(screen, /Import from other agents/)
-    assert.match(screen, /select\s+enter/)
+    assert.match(screen, /Import skills/)
+    assert.match(screen, /enter or click select/)
     assert.doesNotMatch(screen, /skill-29/)
-    for (let i = 0; i < 31; i++) await s.key("Down")
+    // tidy, then skill-00 to skill-29.
+    for (let i = 0; i < 30; i++) await s.key("Down")
     screen = await s.settle()
     assert.match(screen, /> \[ \] skill-29/)
-    assert.match(screen, /Import from other agents/)
+    assert.match(screen, /Import skills/)
     await s.key("Enter")
     await s.waitFor("[x] skill-29")
     await s.key("i")
-    await s.waitFor("MCP servers arrive off")
+    await s.waitFor("Import these?")
   }))
 
-test("Esc cancels /import at the confirm step without applying", () =>
+test("Esc cancels the import at the confirm step without applying", () =>
   journey("import-esc", {}, async (s) => {
-    await openImport(s)
-    await s.waitFor("Import from other agents")
+    await openImport(s, "mcps")
+    await s.waitFor("Import MCP servers")
     // Space selects too.
     await s.key("Space")
     await s.waitFor("[x] files")
     await s.key("i")
-    await s.waitFor("MCP servers arrive off")
+    await s.waitFor("They connect as soon as they are imported")
     await s.key("Escape")
     await new Promise((r) => setTimeout(r, 500))
     assert.doesNotMatch(await s.screen(), /These will be added/)
@@ -506,7 +537,7 @@ test("/bench shows step and elapsed time, esc cancels, and chat is held meanwhil
     await s.waitFor(/step \d of 4/)
     const screen = await s.settle()
     assert.match(screen, /Elapsed \d\d:\d\d/)
-    assert.match(screen, /esc: cancel/)
+    assert.match(screen, /Benchmarking e2e-model\s+x/)
     await s.key("Escape")
     await s.waitFor("Benchmark cancelled")
     assert.ok((await s.posts()).includes("/bench/cancel"), "cancel reached the supervisor")

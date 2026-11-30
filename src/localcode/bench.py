@@ -113,7 +113,7 @@ def _run_text(cmd: list[str], timeout: float = 3) -> str:
 def power_warning() -> str | None:
     text = _run_text(["pmset", "-g", "batt"])
     if "Battery Power" in text:
-        return "on battery, so speeds may be lower than when plugged in"
+        return "on battery: may be slower than plugged in"
     if re.search(r"low power mode\s*=\s*1|lowpowermode\s+1", _run_text(["pmset", "-g"]), re.I):
         return "Low Power Mode is on; results will be lower"
     return None

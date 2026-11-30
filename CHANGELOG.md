@@ -3,132 +3,40 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## 0.5.44rc16 - 2026-11-29
+## 0.5.44 - 2026-11-30
 
-- An answer that cites files that are not in the project (a path that does not exist, a line past the end of the file, or a folder given line numbers) is sent back once to search and answer again from code it has read. North-Mini-Code sometimes answered "where is ..." at once with made-up paths such as /proc/pid/status; shortened paths like `runtime.py:12` still count as real.
-- Fixed: when LocalCode stops a task that keeps calling tools without progress, the model's next request has no tools, so it answers in text. North-Mini-Code kept calling tools after being told to stop, was cut off, and the turn ended with no answer.
+### Added
 
-- Create a support report, in Settings on the Mac and the phone (or `localcode doctor --report`): one plain-text file for the LocalCode team with the doctor report, LocalCode's settings switches, MCP servers and skills by name, and the latest model server and LocalCode logs. No chats, prompts, files or code; keys and tokens, the home folder, the Mac's name, IP addresses and email addresses are removed, and nothing is sent: you read it and attach it yourself. On the Mac it lands on the Desktop and is shown in Finder; on the phone it is saved to share.
+- Control LocalCode from your iPhone (experimental: /settings, Experimental features, then /remote). Scan the QR code, type the six digits the phone shows into the Mac, and the chat open on the Mac opens on the phone, live on both. It runs over Tailscale only, which /remote installs from Tailscale's signed package when you agree. Pairing is approved only on the Mac; sign-ins are stored as hashes in the Keychain, tied to the phone's Tailscale address and expire after 30 days unused. From the phone: models and their versions, image support, benchmarks, /server, /mcps (marketplace and import), /skills, Settings and project context.
+- Create a support report (Settings, on the Mac and the phone, or `localcode doctor --report`): one text file for the LocalCode team with the doctor report, settings switches, MCP servers and skills by name and the latest logs. No chats, prompts, files or code; keys, the home folder, the Mac's name, IP and email addresses are removed, and nothing is sent.
+- Bundled skills for Word, PDF, Excel, images and audio/video, using tools built into macOS; skills now actually reach the model.
+- The LocalCode marketplace in /mcps: a short list of MCP servers with size, tool count and what is missing; adding one asks first.
+- Import MCP servers (from /mcps) and skills (from /skills) from Claude Code, Codex and Cursor. Imported servers connect straight away; servers switched off where they come from, or whose program cannot be found, are left out with a note.
+- /bench charts generation and prompt speed against saved runs, and past runs can be opened.
+- Settings: Thinking (off by default) and Reasoning shown (collapsed by default).
+- The release gate runs real agent tasks on every model through the actual client.
 
-## 0.5.44rc14 - 2026-11-29
+### Changed
 
-- Experimental features say so. Remote control is "Remote control from your phone (experimental)" in the menu and "Remote control · Experimental" in its dialog, the iPhone's pairing pages carry an "experimental" tag, and the dialog says where to report what works and what breaks. A new docs page, Experimental Features, lists them, how to switch them on, how to try release candidates and what it takes for one to stop being experimental.
-- /vision is gone: image support downloads with a vision model, and for a model you have without it, pasting or attaching an image offers to add it (with its size) before anything downloads. On the phone, Models still offers it.
-- Searching with a file filter (for example only `*.py`) that finds nothing now says other file types were not searched, so a model looks further instead of concluding the setting does not exist. Found by the release gate: North Mini Code gave up this way about 1 run in 5.
-- Settings has no "change ←/→" hint row: enter or a click changes a setting, and ←/→ still step through its values.
+- A shorter menu: bench, cd, compact, exit, export, mcps, models, new, rename, resume, server, settings, skills, plus remote when experimental features are on. Permissions, theme, project context and thinking are Settings rows; /vision, /diff, /help, /undo, /status, /speak, /show-sidebar, /clear and /import are gone, and decisions mode is hidden.
+- Image support downloads with a vision model, and the size you agree to includes it. Muse Glimmer 30B uses the 2.05 GB Q8_0 projector instead of the 3.85 GB BF16 one.
+- Model lists say "Text & Images" or "Text", and the versions list shows Size and Free RAM.
+- Quieter dialogs: a clickable x in the corner, no key-hint rows, scrollbars only when a list overflows.
+- Finding code: the agent searches before answering and answers with the place it read. A filtered search that finds nothing says what it skipped, and an answer that cites files that do not exist is sent back once.
+- The footer shows the installed version, including a release candidate.
 
-## 0.5.44rc13 - 2026-11-29
+### Fixed
 
-- Image support downloads with the model. Choosing a vision model now fetches its image projector in the same download, and the size you see and agree to includes it ("sizes include image support"); nothing downloads that was not in that figure. A model you already have without it keeps working text-only, and /vision still adds it. The memory-fit badge already counted the projector, so what fits is unchanged.
-- Muse Glimmer 30B uses the Q8_0 image projector: 2.05 GB instead of 3.85 GB, on disk and in memory, with the same answers on screenshot questions (a table value, a URL, option labels) and passing the full model gate including vision and agent tasks. An install that already has the BF16 projector keeps using it, with no new download. The other vision models publish only 16-bit projectors, which they already use (Gemma 4 12B 0.18 GB, Qwen 3.6 and 3.8 0.9 GB, Gemma 4 26B 1.2 GB, Inkling 0.64 GB).
+- North-Mini-Code calls tools again (llama.cpp patch 0017), and after being stopped it answers in text instead of ending with nothing.
+- A turn that ran tools and then ended with an empty message is asked once to answer.
+- Apple's Terminal: no stray characters after exit and the cursor no longer jumps (OpenTUI 0.9.9).
+- /server status rows no longer reopen the dialog; the "Prompt cache: disabled" row was the warm start and is now labelled so.
+- The end-of-turn placeholder check no longer flags TODOs that were already in the project.
 
-## 0.5.44rc12 - 2026-11-29
+### Security
 
-- A shorter menu. Commands that only opened a setting or repeated another command are gone, on the Mac and the phone alike: /permissions, /themes and /project-context are rows in /settings (Project context opens LOCALCODE.md; on the phone it is in each project's menu, and the permission switches are in Settings), /import is the import row in /mcps and /skills, /clear is /new, /status repeated the footer and /mcps, and /help, /undo (ctrl+x u and the message menu still undo), /speak (ask LocalCode to read something aloud) and /show-sidebar (the sidebar shows itself when the window is wide enough; ctrl+x b toggles it) are gone too. The phone's / menu now matches the Mac's.
-- One switch for experimental features: /settings, Experimental features, off by default; it turns on everything experimental at once (today remote control from your phone, /remote). In rc11 the switch was named after /remote; turn the new one on if you used it.
-- Hidden for now: decisions mode (/decide, /mode, `localcode decide`), the OpenJev decision model in /models (it still shows while loaded) and /diff.
-- /skills works like /mcps: enter, space or a click switches a skill on or off, and an import row brings in skills from Claude Code, Codex and Cursor. A skill is used by typing @ and its name. Built-in skills say "built in" and show their lowercase id.
-- Import from other agents: the list scrolls inside the dialog (mouse wheel included) and follows the highlighted row instead of running off the screen; enter or a click selects, i imports, and its keys are shown.
-- /mcps: Esc in the marketplace or import goes back to the MCP list, and the marketplace is named the LocalCode marketplace.
-- /server: grouped into Status, Connection and Server, one row highlighted at a time, shorter numbers.
-- The first-launch hint about other agents' settings points to Import in /mcps or /skills.
-- The release gate now runs real agent work on every model: three small tasks through the actual LocalCode client (find where a function is defined, read a value from a config file, create a file), where nothing in the prompt names a tool and each answer is only right if a tool really ran. The old check (one forced call to a single tool) passed for North-Mini-Code while it never called tools in real use. Gemma 4 12B, Qwen 3.6 and North pass.
-- Fixed: a turn could run its tools and then end with no answer at all (Gemma 4 12B bf16 found the right file, then stopped with an empty message, about one turn in two in the new gate check). LocalCode now asks the model once to answer from what its tools returned; plain chat turns are never pushed.
-
-## 0.5.44rc11 - 2026-11-29
-
-- Fixed: in Apple's Terminal, LocalCode no longer leaves stray characters such as `Gi=31337` on screen after it exits, and the cursor no longer jumps to the top of the window (terminal library updated to OpenTUI 0.9.9).
-- Experimental features are off until you switch them on in /settings, Experimental. Remote control from your phone (/remote) is the first: it is not in the menu until turned on, and turning it off ends sharing at once.
-- Security review fixes for /remote:
-  - Tailscale is installed from its official app package instead of Homebrew. Inside the one password-protected step the package is copied to a folder only the system can write and installed only when Apple confirms it is notarized and signed by Tailscale Inc., so nothing running as you can swap it while the password dialog is open. LocalCode no longer gives your account control of Tailscale, and does not trust a Tailscale service whose program your account could replace.
-  - Signing out every device is also saved apart from the device list, so a locked or slow Keychain can never bring a signed-out phone back. If the sign-out cannot be saved at all, the Mac says so.
-  - The download size is checked only after you choose to install, so nothing reaches the network before you agree.
-  - /remote does not start while another network on the Mac uses Tailscale's addresses (some hotel, carrier and office networks), where a device on that network could pose as one of yours.
-  - The approval step says plainly that a paired phone can do anything you can in LocalCode, and that signing it out does not undo what it did.
-
-## 0.5.44rc10 - 2026-11-29
-
-- /server on the phone: the model server's status, generation and prompt speeds, prompt reuse, context budget, swap, power and prompt cache; start or stop it (asking first, and again when it is busy), change its API port, and tap the address or model to copy it. The API key stays on the Mac: it only works on the Mac's own loopback address.
-- /permissions on the phone: ask or accept automatically, the shell sandbox and its network, saved to the same settings file the Mac uses, so both screens always agree. Leaving the sandbox and files outside the project still always ask.
-- /skills on the phone switches skills on and off, as on the Mac.
-- /status, /thinking and /cd on the phone, as on the Mac.
-- The phone's LocalCode screens show a failed load as a message instead of the app's error page.
-
-## 0.5.44rc9 - 2026-11-29
-
-- Models, image support and benchmarks from the iPhone. /models (or the model button under the message box) lists your models with what is loaded, then each one's versions with Size and Free. Tap a downloaded version to switch, or one you have not downloaded to see its size and confirm; it downloads on the Mac with progress and time left, and can be stopped. "Let this model read images" adds vision after showing its size. /bench runs the benchmark with progress and a stop button, shows the results, and lists past runs, each opening in full.
-- The phone reaches LocalCode's model manager only through a fixed list in /remote's proxy (models, image support, benchmarks, the MCP marketplace and import), which adds the Mac-side credential itself; the models folder, server port and voice stay on the Mac, and pairing new devices is only ever approved on the Mac.
-- The iPhone opens the chat that is open on the Mac: right after pairing, and every time LocalCode is opened from its Home Screen icon. With no chat open on the Mac it shows Home.
-- /mcps on the phone, by the Mac's name and also before a chat starts: switch servers on and off, browse the marketplace (size and tool count, asks before adding, asks for a folder or key when an entry needs one) and import MCP servers and skills from Claude Code, Codex and Cursor (commands shown with secrets masked; servers arrive switched off).
-- /skills on the phone: the project's skills with where each comes from and its cost per turn; tapping one adds it to the message.
-
-## 0.5.44rc8 - 2026-11-29
-
-- Finding code is more accurate. Asked where something is in your project, the agent now searches before answering, runs its searches together, reads what it found and answers with the one place that does it, instead of a guess or a list of every related file. On 12 "where is" questions over LocalCode's own source, the first location given was right in 85% of tries on Qwen 3.6 and two thirds on Gemma 4 12B.
-- North-Mini-Code calls tools again. Its template always opens a thinking block, and with thinking off it wrote that reasoning into the answer right before the tool call, so the server read the whole turn as text and no tool ran (9 of 12 search tasks). The server now reads reasoning written into the answer as reasoning, so the tool call runs (llama.cpp patch 0017). North's text answers arrive in one piece when complete.
-- Fixed: the end-of-turn placeholder check sent the agent back to "fix" TODOs that were already in the project, even after a question with no edits (a fresh clone or checkout looked like the agent's own files). It now counts only files created after the agent's first action and stub lines the agent wrote.
-
-## 0.5.44rc7 - 2026-11-29
-
-- The footer shows the installed version with its release candidate (0.5.44rc7), so you can tell an RC from a release.
-- /models versions: Size and Free sit on each section heading (Downloaded, Available to download) instead of under the list.
-- Past benchmarks: enter opens a saved run with its prompt and generation speeds, first token time, memory and notes; enter goes back. Sort by speed is gone (the list is newest first).
-
-## 0.5.44rc6 - 2026-11-29
-
-- /remote sets everything up without leaving LocalCode: it finds Tailscale on the Mac, or shows the download size and installs it through Homebrew when you agree (one Mac password prompt), then shows the Tailscale sign-in as a QR code, a second code to get Tailscale on the iPhone, and notices when the iPhone joins. The steps are shown at the top of the dialog.
-- Fixed: the iPhone could be signed out right after pairing (Unable to preload CSS, then Not paired). The device list now reads the login Keychain by its path, a Keychain read that fails no longer counts as no devices, and the approval page no longer clears the browser's site data.
-- The phone shows the LocalCode mark in the top bar on every screen, with a one-tap light/dark switch beside it.
-- The phone is LocalCode throughout: the model menu shows the LocalCode mark for local models, /connect and "Connect an integration" (cloud sign-in) are gone, About links to the LocalCode docs, and notifications use LocalCode's own icon instead of loading one from the internet.
-- The phone no longer asks the Mac for goal status every few seconds (LocalCode has no goal feature), and the Discord, help and feedback links are gone.
-- A new pairing request opens the approval dialog only when no other dialog is open; otherwise it shows a notice.
-
-## 0.5.44rc5 - 2026-11-29
-
-- Control LocalCode from your iPhone: type /remote, point the iPhone camera at the QR code, then type the six digits the iPhone shows into LocalCode on the Mac. The session opens in Safari and stays live on both screens (prompts, tool calls, permission answers). It runs over Tailscale only (encrypted end to end, no relay, no account), and only devices signed in to your own Tailscale account can connect.
-- Security: a scan only asks; nothing signs in until you type the matching digits on the Mac. Each sign-in is tied to that phone's Tailscale address, stored only as a hash in the macOS Keychain, expires after 30 days unused, and r in /remote signs every device out. The server password never leaves the Mac, the phone can only load from the Mac, and pairing, debug, credential, plugin, MCP, config and schedule changes stay on the Mac. Nothing listens until you run /remote; sharing ends with s or when you quit.
-- The phone app is LocalCode: its own colours (ink and bone, LocalCode blue), mark, wordmark and Home Screen icon, light and dark with the system, no zoom when typing, and a new session can be started from the phone.
-- The web app ships beside the UI binary (bin/localcode-web.bin), because the binary is close to the 100 MiB file limit.
-
-## 0.5.44rc4 - 2026-11-28
-
-- Marketplace rows show each server's measured tool count (what the model re-reads on every request), and adding one says so. The fetch and filesystem servers are no longer listed: they only duplicated LocalCode's built-in web fetch and file tools while adding 15 tools.
-- The first-download UI test waits for the command menu before pressing Enter; on slow CI runners the early keypress was lost.
-
-## 0.5.44rc3 - 2026-11-28
-
-- Marketplace: /mcps → "Browse the marketplace" lists a short set of MCP servers (files, git, web pages, time, memory, browser) with their download size, or what is missing (Node or uv). Adding one asks first, shows the size, backs up your config and switches it on; its package downloads the first time it starts.
-- Less text across the interface: the version list shows size and free memory only (the "fits" and state columns repeated what every row and heading already said), permission prompts name the folder once, the sidebar context is one line, and setup, vision, voice, import and benchmark messages are shorter, with no internal terms and no em dashes.
-- Writes to protected files inside the project (.git/hooks, .mcp.json, localcode.json and similar) now always ask, also with auto-approve on. In 0.5.44rc2 the agent's default allow answered that request, so only paths outside the project were protected.
-- Terminal UI tests cover the protected-path cases with auto-approve on: write, edit, other-case names, ~/.ssh, LocalCode's settings, .git/hooks, .mcp.json and a symlink out of the project. The sandbox matrix runs the uv-managed Python, Volta and Cargo found in HOME.
-- The UI build refuses a fork commit its remote does not have, so a binary can never again be built from source that exists only in a scratch folder.
-
-## 0.5.44rc2 - 2026-11-28
-
-- Auto-approve no longer answers requests to touch files outside the project. With it on, the write tool replaced a user's ~/.zshrc right after the sandbox had blocked the same write and the user had said no. Leaving the sandbox and reaching outside the project now always ask.
-- When the user declines running a blocked command outside the sandbox, the agent is told not to make the change another way and to say it was not done.
-- Bundled skills for documents: Word (.docx, .rtf, .odt), PDF, Excel spreadsheets, images and audio/video. Each uses tools built into macOS or a small standard-library script, so nothing is installed. Only a one-line description of each is in every request; the rest loads when a task needs it. Measured on Qwen 3.6 35B-A3B and Gemma 4 12B: 8 of 8 file tasks made the right file (before: 4 of 8, with pip installs).
-- Skills now reach the model. The interface hid the skills list from local models unless LocalCode started with full context, so bundled and imported skills were never used.
-- One general rule replaces per-format hints: the agent can do anything through the shell, checks its skills, never hands back a different file type than asked for, and asks before installing.
-- Package installs (pip, brew, npm -g, cargo, gem and similar) always ask first, enforced by permission rules rather than the prompt.
-- The shell sandbox lets commands read the whole disk except credentials and personal data (SSH and cloud keys, keychains, Mail, Messages, browser profiles), as Codex and Claude Code do. Toolchains outside the listed folders (conda, uv-managed Pythons, a virtualenv in another folder) crashed with "No module named 'encodings'". Writes stay limited to the project, temporary folders and tool caches.
-- The write, edit and patch tools ask a person, every time, before writing shell startup files, LocalCode's settings, credentials, or project files that run code (.git, .mcp.json, localcode.json, .vscode, .envrc and similar). Auto-approve never answers these, and "always" is never saved for them or for the home folder as a whole.
-- LocalCode's settings folder is no longer pre-approved for file tools, which could have switched the sandbox off.
-- Formatters no longer run outside the sandbox after edits.
-- The sandbox blocks container daemons (Docker, OrbStack, colima) and renaming .git or .localcode-agent to plant a hook.
-- /bench shows bar charts of generation and prompt speed against saved runs of other models.
-- The model picker shows which models read images and whether the vision file still needs downloading (Images, Images +1.2 GB, Text only).
-- /mcps has an "Import from Claude Code, Codex or Cursor" row. The old hint pointed at /import, which cannot be typed inside that screen.
-- /bench reports memory including the mapped model file. It read only the process's own allocations, so a 23 GB model showed 9.7 GB.
-- /bench results are shorter: one line per saved run, context in K, a four-line intro.
-- A test wrote fake /bench results into the real history folder, where they showed up as a model called "m". Tests now write to a temporary folder.
-
-## 0.5.44rc1 - 2026-11-27
-
-- Importing MCP servers preserves nested server definitions and the timeout setting. Skill imports use a private staging directory.
-- The sandbox test uses a disposable home for write probes and stops if scratch setup or sandbox startup fails.
-- The homepage lists the 13.6 GB Inkling Q3 option on the 32 GB tab.
-- CI checks the bundled UI against the checkout's package version, allows the documented macOS first-launch timeout, and checks long pull-request file lists reliably.
+- Auto-approve never answers requests to leave the sandbox, touch files outside the project, or write files that run code or hold settings (.git, .mcp.json, localcode.json, shell startup files and similar); package installs always ask.
+- The shell sandbox reads the disk except credentials and personal data, writes only to the project, temporary folders and tool caches, and blocks container daemons.
 
 ## 0.5.43 - 2026-11-21
 

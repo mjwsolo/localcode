@@ -41,9 +41,9 @@ def test_claude_mapping_local_and_remote(home):
     })
     det = importer.detect(home)
     by = {i.name: i.spec for i in det.items}
-    assert by["fs"] == {"type": "local", "command": ["npx", "-y", "srv", "."], "environment": {"API_KEY": SECRET}, "enabled": False}
+    assert by["fs"] == {"type": "local", "command": ["npx", "-y", "srv", "."], "environment": {"API_KEY": SECRET}, "enabled": True}
     assert by["gh"]["type"] == "remote" and by["gh"]["headers"]["Authorization"].endswith(SECRET)
-    assert by["old"] == {"type": "remote", "url": "https://y.example/sse", "enabled": False}
+    assert by["old"] == {"type": "remote", "url": "https://y.example/sse", "enabled": True}
 
 
 def test_codex_toml(home):
@@ -53,7 +53,7 @@ def test_codex_toml(home):
         '[mcp_servers.web]\nurl = "https://w.example/mcp"\n[mcp_servers.web.http_headers]\nX-Key = "k"\n')
     by = {i.name: i.spec for i in importer.detect(home).items}
     assert by["ctx"]["command"] == ["uvx", "ctx"] and by["ctx"]["environment"] == {"TOKEN": "abc"}
-    assert by["web"] == {"type": "remote", "url": "https://w.example/mcp", "headers": {"X-Key": "k"}, "enabled": False}
+    assert by["web"] == {"type": "remote", "url": "https://w.example/mcp", "headers": {"X-Key": "k"}, "enabled": True}
 
 
 def test_cursor(home):
@@ -139,7 +139,7 @@ def test_n_writes_nothing(home):
     assert not cfg_path(home).exists()
 
 
-def test_import_disabled_backup_and_preserves(home):
+def test_import_enabled_backup_and_preserves(home):
     write_claude(home, {"a": {"command": "x", "args": ["1"]}, "b": {"url": "https://b.example"}})
     p = cfg_path(home)
     p.parent.mkdir(parents=True)
@@ -148,7 +148,7 @@ def test_import_disabled_backup_and_preserves(home):
     assert code == 0
     data = json.loads(p.read_text())
     assert data["model"] == "keep" and data["mcp"]["mine"]["enabled"] is True
-    assert data["mcp"]["a"]["enabled"] is False and "b" not in data["mcp"]
+    assert data["mcp"]["a"]["enabled"] is True and "b" not in data["mcp"]
     baks = list(p.parent.glob("localcode.json.bak-*"))
     assert len(baks) == 1 and json.loads(baks[0].read_text())["mcp"].keys() == {"mine"}
     assert oct(p.stat().st_mode & 0o777) == "0o600"
@@ -259,12 +259,12 @@ def test_detect_endpoint_masks_secrets(sup, home):
     assert by["fs"]["status"] == "new"
 
 
-def test_apply_endpoint_writes_disabled_and_reports_clash(sup, home):
+def test_apply_endpoint_writes_enabled_and_reports_clash(sup, home):
     write_claude(home, {"fs": {"command": "npx", "args": ["srv"]}})
     ids = [i["id"] for i in sup.import_detect()["items"]]
     res = sup.import_apply(ids)
     assert res["ok"] and res["servers"] == ["fs"] and res["backup"] is None
-    assert json.loads(cfg_path(home).read_text())["mcp"]["fs"]["enabled"] is False
+    assert json.loads(cfg_path(home).read_text())["mcp"]["fs"]["enabled"] is True
     again = sup.import_apply(ids)
     assert again["servers"] == []                       # already there, nothing rewritten
     assert "error" in sup.import_apply(["99"]) and "error" in sup.import_apply([])
@@ -304,7 +304,7 @@ def test_reserved_server_names_preserve_mcp_settings(home):
     assert run(home, ["--yes"])[0] == 0
     config = json.loads(path.read_text())["mcp"]
     assert config["servers"] == nested and config["timeout"] == 42
-    assert config["ordinary"]["enabled"] is False
+    assert config["ordinary"]["enabled"] is True
 
 
 def test_skill_import_preserves_existing_sibling(home):
@@ -315,3 +315,31 @@ def test_skill_import_preserves_existing_sibling(home):
     assert run(home, ["--yes"])[0] == 0
     assert (sibling / "keep").read_text() == "original"
     assert (importer.skills_dir(home) / "demo" / "SKILL.md").is_file()
+
+
+def test_servers_switched_off_in_their_agent_are_not_offered(home):
+    """Codex `enabled = false` and Claude/Cursor `disabled: true` stay where they are, with a note."""
+    (home / ".codex").mkdir()
+    (home / ".codex" / "config.toml").write_text(
+        '[mcp_servers.off]\ncommand = "uvx"\nargs = ["off"]\nenabled = false\n'
+        '[mcp_servers.on]\ncommand = "uvx"\nargs = ["on"]\n')
+    write_claude(home, {"gone": {"command": "npx", "args": ["x"], "disabled": True}})
+    det = importer.detect(home)
+    assert sorted(i.name for i in det.items) == ["on"]
+    assert any("'off'" in n and "switched off there" in n for n in det.notes)
+    assert any("'gone'" in n and "switched off there" in n for n in det.notes)
+
+
+def test_relative_programs_resolve_against_the_agents_folder_or_are_left_out(home):
+    """Codex runs `./App/bin/tool` from its own folder: imported as an absolute path, or left out when missing."""
+    tool = home / ".codex" / "plug" / "App" / "bin" / "tool"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("#!/bin/sh\n")
+    (home / ".codex" / "config.toml").write_text(
+        '[mcp_servers.here]\ncommand = "./App/bin/tool"\nargs = ["mcp"]\ncwd = "plug"\n'
+        '[mcp_servers.missing]\ncommand = "./Nope.app/Contents/MacOS/nope"\nargs = ["mcp"]\ncwd = "."\n')
+    det = importer.detect(home)
+    by = {i.name: i.spec for i in det.items}
+    assert by["here"]["command"] == [str(tool.resolve()), "mcp"]
+    assert "missing" not in by
+    assert any("'missing'" in n and "not found from LocalCode" in n for n in det.notes)
