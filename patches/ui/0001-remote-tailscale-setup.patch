@@ -4416,6 +4416,42 @@ index bd7be39e0b..981f631b3a 100644
 +    expect(state.addresses).toEqual([])
 +  })
 +})
+diff --git a/packages/core/src/plugin/skill.ts b/packages/core/src/plugin/skill.ts
+index 5889b47288..9fea380478 100644
+--- a/packages/core/src/plugin/skill.ts
++++ b/packages/core/src/plugin/skill.ts
+@@ -32,6 +32,8 @@ export const Plugin = define({
+           description: CustomizeLocalcodeDescription,
+           path: AbsolutePath.make("skill://customize-localcode/SKILL.md"),
+           content: CustomizeLocalcodeContent,
++          // LocalCode: built-in skills are typed with @ and their name; they are not listed in every request.
++          autoinvoke: false,
+         }),
+       )
+       editor.add(
+@@ -41,6 +43,7 @@ export const Plugin = define({
+           description: REPORT_DESCRIPTION,
+           path: AbsolutePath.make("skill://report/SKILL.md"),
+           content: reportContent,
++          autoinvoke: false,
+         }),
+       )
+     })
+diff --git a/packages/core/src/plugin/system-prompt/localcode.txt b/packages/core/src/plugin/system-prompt/localcode.txt
+index 2a5e4680b6..3866164438 100644
+--- a/packages/core/src/plugin/system-prompt/localcode.txt
++++ b/packages/core/src/plugin/system-prompt/localcode.txt
+@@ -4,8 +4,8 @@ You are localcode, a helpful assistant running on the user's Mac. Help with gene
+ A new subject is a valid new request. Use relevant knowledge or research to answer it. Previous messages provide context only when relevant; they do not make every question part of the earlier task. Ask a specific question only when essential information is missing from the current request.
+ 
+ # Tools
+-Your available tools are supplied with each request. Use websearch for online research and webfetch to read a specific URL when these tools are available. Report an actual tool failure accurately; do not claim you lack internet access without trying the available web tool when research is requested.
+-For requested project work, inspect the relevant files before making changes. File tools use the current directory by default. Project instructions and skills are opt-in; use them when supplied or requested. Use only LOCALCODE.md for project instructions.
++Your available tools are supplied with each request. Use websearch for online research and webfetch to read a specific URL. Report an actual tool failure accurately; do not claim you lack internet access without trying the web tools.
++File tools use the current directory by default. Follow LOCALCODE.md when the project has one; do not seek out other agents' instruction files.
+ 
+ # Answers
+ Be clear and concise. Answer directly without a preamble about the conversation or workspace. Match the user's requested level of detail. Distinguish verified facts from assumptions. Use Markdown suitable for a terminal.
 diff --git a/packages/core/src/tool/plugin/grep.ts b/packages/core/src/tool/plugin/grep.ts
 index 10d5f90404..60e2e4c4e9 100644
 --- a/packages/core/src/tool/plugin/grep.ts

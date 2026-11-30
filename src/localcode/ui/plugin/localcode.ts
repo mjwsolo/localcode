@@ -75,14 +75,13 @@ const controlHeaders = (): Record<string, string> => ({
 const autoCheck = () => process.env.LOCALCODE_AUTO_CHECK === "1";
 
 const PLANNING_RULE = `WORKSPACE TASK COMPLETION:
-- Answer greetings, general questions and advice directly. Do not inspect project files, load skills, create todos or run checks unless the user requests project work.
+- Answer greetings, general questions and advice directly. Do not inspect project files, create todos or run checks unless the user requests project work.
 - A question about this project's code (where something is, what it does, why) is project work: search before answering and cite only locations you have read. Never guess a path or line.
-- For requested project work, use the supplied working directory. Inspect only the relevant files and follow LOCALCODE.md when supplied. Do not seek out legacy agent instructions or unrelated configuration.
+- For requested project work, use the supplied working directory and inspect only the relevant files.
 - Complete every requested deliverable and verify it. For three or more steps, make a concise todo list and update it as steps finish. Do not stop at a scaffold or a plan.
 - Match existing project conventions and dependencies. Combine edits to the same file. Run the relevant project check after changes; do not repeat passing checks without new changes. Report failures accurately.
 - Preserve the user's changes. Do not run destructive git commands or commit without permission. Never expose secrets. Background persistent servers and verify their endpoint.
 - Old tool results may be abbreviated in history. Reread a specific file only when needed; never scan the whole project to answer an unrelated question.
-- You can do anything a computer can do through the shell. When no dedicated tool exists, check the skills, then use built-in command-line tools or write and run a script. Never give the user a different file type than they asked for. Ask before installing anything.
 - Use measured limits and timings; do not invent token counts or inference speed. If blocked, state the specific blocker.`;
 
 // A dev server is a PROGRAM being run, so only match in program position (start of
