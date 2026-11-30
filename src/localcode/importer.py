@@ -370,9 +370,31 @@ def apply(steps: list[Step], home: Path | None = None) -> dict:
         with tempfile.TemporaryDirectory(dir=dest.parent) as staging:
             tmp = Path(staging) / "skill"
             shutil.copytree(s.item.path.resolve(), tmp, ignore=_ignore_links)
+            manual_only(tmp / "SKILL.md", s.final_name)
             os.rename(tmp, dest)
         result["skills"].append(s.final_name)
     return result
+
+
+def manual_only(md: Path, name: str) -> None:
+    """Mark an imported skill as used only when the user types @ and its name.
+
+    The runtime lists every skill the model may pick by itself in the system prompt of every
+    request. Imported skills stay out of it: they cost nothing until the user calls one.
+    """
+    try:
+        text = md.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return
+    if text.startswith("---"):
+        end = text.find("\n---", 3)
+        if end >= 0:
+            head = [l for l in text[3:end].strip("\n").splitlines()
+                    if not re.match(r"^disable-model-invocation\s*:", l)]
+            text = "---\n" + "\n".join(head + ["disable-model-invocation: true"]) + text[end:]
+            md.write_text(text, encoding="utf-8")
+            return
+    md.write_text(f"---\nname: {name}\ndisable-model-invocation: true\n---\n\n{text}", encoding="utf-8")
 
 
 # ---------------------------------------------------------------- display

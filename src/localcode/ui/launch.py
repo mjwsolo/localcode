@@ -136,13 +136,6 @@ def _context_size(models_dir: Path, ctrl: int) -> int:
             return 2048
 
 
-def bundled_skills_dir() -> Path:
-    """Skills shipped with LocalCode (documents, PDFs, spreadsheets, images, audio
-    and video): only their one-line descriptions are in every request; the body and
-    any helper script load when a task needs them."""
-    return Path(__file__).resolve().parent.parent / "agent_skills"
-
-
 def _external_directory_rules() -> list[dict]:
     """Ask before touching anything outside the project, as opencode v1 did.
 
@@ -157,9 +150,7 @@ def _external_directory_rules() -> list[dict]:
     tmp = Path(tempfile.gettempdir()) / "localcode-agent"
     # Not LocalCode's own settings folder: a file tool allowed there could switch the shell
     # sandbox off in cli.json, and the next command would run without it.
-    allowed = [data / "shell" / "*" / "*", data / "tool-output" / "*", tmp / "*",
-               # The bundled skills: the agent reads them and runs their helper scripts.
-               bundled_skills_dir() / "*"]
+    allowed = [data / "shell" / "*" / "*", data / "tool-output" / "*", tmp / "*"]
     # The runtime compares canonical paths (/var -> /private/var on macOS).
     allowed += [Path(os.path.realpath(p.parent)) / p.name for p in allowed]
     return [{"action": "external_directory", "resource": "*", "effect": "ask"}] + [
@@ -238,7 +229,6 @@ def write_config(path: Path, *, port: int, ctx: int, alias: str | None) -> None:
             {"action": "edit.protected", "resource": "*", "effect": "ask"},
         ],
         "agents": {"plan": {"disabled": True}},
-        "skills": {"paths": [str(bundled_skills_dir())]},
         # The runtime would run the project's own formatter (prettier, biome, ruff) after
         # every edit, outside the shell sandbox; a sandboxed command could plant one.
         # The model formats through the shell, inside the sandbox.

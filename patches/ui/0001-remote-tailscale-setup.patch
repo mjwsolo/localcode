@@ -24,7 +24,7 @@ index c124e661a4..fe0c9bc967 100644
    "icons": [
      {
 diff --git a/packages/app/src/composer/commands.tsx b/packages/app/src/composer/commands.tsx
-index 769cbc4f16..fc76ba7ad9 100644
+index 769cbc4f16..e447ba1e05 100644
 --- a/packages/app/src/composer/commands.tsx
 +++ b/packages/app/src/composer/commands.tsx
 @@ -11,6 +11,7 @@ import { formatServerError } from "@/runtime/server/errors"
@@ -103,7 +103,7 @@ index 769cbc4f16..fc76ba7ad9 100644
 +    modelCommand({
 +      id: "localcode.mcps",
 +      title: language.t("command.mcp.toggle"),
-+      description: "Turn MCP servers on or off, browse the marketplace, import",
++      description: "Turn MCP servers on or off, import",
 +      slash: "mcps",
 +      disabled: !!params.id,
 +      onSelect: () =>
@@ -645,10 +645,10 @@ index 0000000000..c50d825865
 +}
 diff --git a/packages/app/src/localcode/sheet.tsx b/packages/app/src/localcode/sheet.tsx
 new file mode 100644
-index 0000000000..74e15a08ba
+index 0000000000..513357309f
 --- /dev/null
 +++ b/packages/app/src/localcode/sheet.tsx
-@@ -0,0 +1,959 @@
+@@ -0,0 +1,840 @@
 +// LocalCode on the phone: the model this Mac runs, other versions to switch to or download, image support and
 +// benchmarks. It talks to LocalCode's model manager through the /remote proxy's /localcode/ routes, which forward a
 +// fixed list of actions and add the Mac-side credential; nothing here can change the Mac's settings, MCP servers or
@@ -780,17 +780,17 @@ index 0000000000..74e15a08ba
 +  return "No model loaded"
 +}
 +
-+type View = { type: "models" } | { type: "versions"; group: Group } | { type: "bench" } | { type: "market" } | { type: "import" } | { type: "server" }
++type View = { type: "models" } | { type: "versions"; group: Group } | { type: "bench" } | { type: "import" } | { type: "server" }
 +
 +export function DialogLocalCode(props: {
 +  model?: ModelSelection
-+  start?: "models" | "vision" | "bench" | "market" | "import" | "server"
++  start?: "models" | "vision" | "bench" | "import" | "server"
 +  // Import is one kind at a time: MCP servers from MCP settings, skills from Skills.
 +  importKind?: "mcp" | "skill"
 +}) {
 +  const dialog = useDialog()
 +  const [view, setView] = createSignal<View>(
-+    props.start === "bench" || props.start === "market" || props.start === "import" || props.start === "server"
++    props.start === "bench" || props.start === "import" || props.start === "server"
 +      ? { type: props.start } : { type: "models" },
 +  )
 +  const [error, setError] = createSignal("")
@@ -888,7 +888,6 @@ index 0000000000..74e15a08ba
 +          title={
 +            {
 +              bench: "Benchmark",
-+              market: "LocalCode marketplace",
 +              server: "Model server",
 +              import: props.importKind === "skill" ? "Import skills" : "Import MCP servers",
 +              models: "Models",
@@ -1018,10 +1017,6 @@ index 0000000000..74e15a08ba
 +
 +            <Match when={view().type === "versions" && (view() as { group: Group }).group}>
 +              {(group) => <Versions group={group()} onPick={(q) => pick(group(), q)} onBack={() => setView({ type: "models" })} />}
-+            </Match>
-+
-+            <Match when={view().type === "market"}>
-+              <Market onConfirm={setConfirm} onError={setError} onBack={() => dialog.close()} />
 +            </Match>
 +
 +            <Match when={view().type === "import"}>
@@ -1237,120 +1232,6 @@ index 0000000000..74e15a08ba
 +}
 +
 +type Ask = { text: string; action: string; run: () => Promise<unknown> }
-+
-+type MarketEntry = {
-+  id: string
-+  name: string
-+  description: string
-+  size_mb: number
-+  runtime: "node" | "python"
-+  runtime_ok: boolean
-+  needs: string[]
-+  installed: boolean
-+  tools?: number
-+}
-+
-+function marketState(e: MarketEntry) {
-+  if (e.installed) return "Installed"
-+  if (!e.runtime_ok) return `needs ${e.runtime === "node" ? "Node" : "uv"}`
-+  const size = e.size_mb >= 1 ? `${Math.round(e.size_mb)} MB` : "<1 MB"
-+  return e.tools ? `${size} · ${e.tools} tools` : size
-+}
-+
-+// LocalCode's MCP catalog, as on the Mac (/mcps, Browse the LocalCode marketplace): each entry shows its download size and tool
-+// count, and adding one asks first. Entries come from LocalCode's own catalog; the phone cannot add an arbitrary command.
-+function Market(props: { onConfirm: (ask: Ask | undefined) => void; onError: (text: string) => void; onBack: () => void }) {
-+  const [data, { refetch }] = load(() => get<{ entries: MarketEntry[] }>("/marketplace"))
-+  const [values, setValues] = createSignal<{ entry: MarketEntry; values: Record<string, string> }>()
-+  const [done, setDone] = createSignal("")
-+
-+  const add = (entry: MarketEntry, filled: Record<string, string>) =>
-+    props.onConfirm({
-+      text: `Add ${entry.name}? It downloads ${marketState({ ...entry, installed: false, runtime_ok: true, tools: undefined })} on your Mac the first time it starts and adds ${entry.tools ?? "its"} tools to every request.`,
-+      action: "Add",
-+      run: async () => {
-+        await post("/marketplace/install", { id: entry.id, values: filled })
-+        setValues(undefined)
-+        setDone(`${entry.name} added. It starts in your next session.`)
-+        await refetch()
-+      },
-+    })
-+
-+  const pick = (entry: MarketEntry) => {
-+    props.onError("")
-+    if (entry.installed) return
-+    if (!entry.runtime_ok)
-+      return props.onError(`${entry.name} needs ${entry.runtime === "node" ? "Node" : "uv"} on your Mac. Install it there first.`)
-+    if (entry.needs.length) return setValues({ entry, values: Object.fromEntries(entry.needs.map((name) => [name, ""])) })
-+    add(entry, {})
-+  }
-+
-+  return (
-+    <div class="flex flex-col gap-1">
-+      <Show when={done()}>
-+        <span class="text-v2-text-text-base">{done()}</span>
-+      </Show>
-+      <Show when={values()}>
-+        {(form) => (
-+          <div data-slot="localcode-market-form" class="flex flex-col gap-2 rounded-[8px] border border-v2-border-border-muted p-3">
-+            <span class="text-v2-text-text-base">{form().entry.name} needs:</span>
-+            <For each={form().entry.needs}>
-+              {(name) => (
-+                <label class="flex flex-col gap-1 text-[13px] text-v2-text-text-muted">
-+                  {name}
-+                  <input
-+                    class="rounded-[6px] border border-v2-border-border-muted bg-v2-background-bg-base px-2 py-2 text-[16px] text-v2-text-text-base"
-+                    autocapitalize="off"
-+                    autocorrect="off"
-+                    value={form().values[name] ?? ""}
-+                    onInput={(event) =>
-+                      setValues({ entry: form().entry, values: { ...form().values, [name]: event.currentTarget.value } })
-+                    }
-+                  />
-+                </label>
-+              )}
-+            </For>
-+            <div class="flex justify-end gap-2">
-+              <Button variant="ghost" size="large" onClick={() => setValues(undefined)}>
-+                Cancel
-+              </Button>
-+              <Button
-+                variant="contrast"
-+                size="large"
-+                disabled={form().entry.needs.some((name) => !form().values[name]?.trim())}
-+                onClick={() => add(form().entry, form().values)}
-+              >
-+                Continue
-+              </Button>
-+            </div>
-+          </div>
-+        )}
-+      </Show>
-+      <For
-+        each={data()?.entries ?? []}
-+        fallback={<span class="text-v2-text-text-muted">{data.error ? String(data.error) : "Loading…"}</span>}
-+      >
-+        {(entry) => (
-+          <button
-+            type="button"
-+            data-action="localcode-market-entry"
-+            class="flex min-h-12 items-center gap-3 border-b border-v2-border-border-muted px-1 py-2 text-start last:border-b-0"
-+            onClick={() => pick(entry)}
-+          >
-+            <span class="flex min-w-0 flex-1 flex-col">
-+              <span class="truncate text-v2-text-text-base">{entry.name}</span>
-+              <span class="text-[13px] text-v2-text-text-muted">{entry.description}</span>
-+            </span>
-+            <span class="shrink-0 text-[13px] text-v2-text-text-muted">{marketState(entry)}</span>
-+          </button>
-+        )}
-+      </For>
-+      <Button variant="ghost" size="large" onClick={props.onBack}>
-+        Done
-+      </Button>
-+    </div>
-+  )
-+}
 +
 +type ImportItem = {
 +  id: string
@@ -1720,7 +1601,7 @@ index 0000000000..3c994cc390
 +  )
 +}
 diff --git a/packages/app/src/providers/connect/mcp-dialog.tsx b/packages/app/src/providers/connect/mcp-dialog.tsx
-index 608dc17963..e97aaf9a29 100644
+index 608dc17963..a72baed3f3 100644
 --- a/packages/app/src/providers/connect/mcp-dialog.tsx
 +++ b/packages/app/src/providers/connect/mcp-dialog.tsx
 @@ -1,4 +1,5 @@
@@ -1736,21 +1617,18 @@ index 608dc17963..e97aaf9a29 100644
    const [query, setQuery] = createSignal("")
 +  const dialog = useDialog()
 +  const [localcode] = createResource(() => import("@/localcode/sheet").then((m) => m.localcodeAvailable()))
-+  const openLocalCode = (start: "market" | "import") =>
++  const openLocalCode = (start: "import") =>
 +    void import("@/localcode/sheet").then(({ DialogLocalCode }) => dialog.show(() => <DialogLocalCode start={start} importKind="mcp" />))
  
    const servers = createMemo(() => props.servers ?? [])
    const statusOf = (name: string) => servers().find((server) => server.name === name)?.status
-@@ -309,6 +314,17 @@ export function McpDialog(props: {
+@@ -309,6 +314,14 @@ export function McpDialog(props: {
                )
              }}
            </SearchList>
-+          {/* LocalCode on the phone: add servers from LocalCode's catalog, or bring over ones other agents use. */}
++          {/* LocalCode on the phone: bring over servers other agents use. */}
 +          <Show when={localcode()}>
 +            <div data-slot="mcp-localcode-actions" class="flex flex-col gap-1 border-t border-v2-border-border-muted px-2 pt-2">
-+              <Button variant="ghost" class="w-full !h-10 !justify-start" icon="plus" onClick={() => openLocalCode("market")}>
-+                Browse the LocalCode marketplace
-+              </Button>
 +              <Button variant="ghost" class="w-full !h-10 !justify-start" icon="download" onClick={() => openLocalCode("import")}>
 +                Import from other agents
 +              </Button>
@@ -3012,7 +2890,7 @@ index 6e3f364c78..69133dfd3f 100644
 +  }
 +}
 diff --git a/packages/cli/src/services/remote-access.ts b/packages/cli/src/services/remote-access.ts
-index 03056c495b..a808b3b39c 100644
+index 03056c495b..534f146a5f 100644
 --- a/packages/cli/src/services/remote-access.ts
 +++ b/packages/cli/src/services/remote-access.ts
 @@ -2,11 +2,12 @@ export * as RemoteAccess from "./remote-access"
@@ -3091,18 +2969,17 @@ index 03056c495b..a808b3b39c 100644
    /^\/api\/experimental\/schedule(\/|$)/,
    /^\/api\/permission\/saved(\/|$)/,
    /^\/api\/session\/[^/]+\/environment$/,
-@@ -180,6 +186,54 @@ const BLOCKED_WRITES = [
+@@ -180,6 +186,53 @@ const BLOCKED_WRITES = [
  // Connecting or disconnecting an MCP server that is already configured is a normal action from the phone.
  const ALLOWED_WRITES = [/^\/api\/experimental\/mcp\/[^/]+\/(connect|disconnect)$/]
  
-+// LocalCode's model manager (the launcher's supervisor) behind /localcode/: models, image support, benchmarks, the MCP
-+// marketplace (LocalCode's own catalog, never a free-form command) and importing MCP servers and skills already on this
-+// Mac (they arrive switched off). Never its port, models folder or voice. The phone never sees the supervisor's token.
++// LocalCode's model manager (the launcher's supervisor) behind /localcode/: models, image support, benchmarks and
++// importing MCP servers and skills already on this Mac. Never its port, models folder or voice. The phone never sees the supervisor's token.
 +// The model server's status, start, stop and API port (/server) too; its API key never leaves the Mac.
 +const CONTROL_GET =
-+  /^\/localcode\/(status|catalog|quants|progress|bench|bench\/history|marketplace|import\/detect|server)$/
++  /^\/localcode\/(status|catalog|quants|progress|bench|bench\/history|import\/detect|server)$/
 +const CONTROL_POST =
-+  /^\/localcode\/(select|cancel|vision\/install|bench|bench\/cancel|bench\/history\/delete|marketplace\/install|import\/apply|server\/start|server\/stop|server\/port|support\/report)$/
++  /^\/localcode\/(select|cancel|vision\/install|bench|bench\/cancel|bench\/history\/delete|import\/apply|server\/start|server\/stop|server\/port|support\/report)$/
 +const CONTROL_BODY_LIMIT = 16 * 1024
 +
 +/** The session switches the phone can read and change, as /permissions and /skills do on the Mac. */
@@ -3146,7 +3023,7 @@ index 03056c495b..a808b3b39c 100644
  export function blockedRoute(canonical: string, method: string) {
    if (BLOCKED_ANY_METHOD.some((rule) => rule.test(canonical))) return true
    if (method === "GET" || method === "HEAD") return false
-@@ -219,6 +273,10 @@ export function make(input: {
+@@ -219,6 +272,10 @@ export function make(input: {
    readonly authorization?: string
    /** Tests only. */
    readonly store?: DeviceStore
@@ -3157,7 +3034,7 @@ index 03056c495b..a808b3b39c 100644
    readonly discover?: () => ReadonlyArray<Address>
    readonly verifyPeer?: (address: string) => Promise<boolean>
    readonly tailscaleAvailable?: () => boolean
-@@ -226,17 +284,32 @@ export function make(input: {
+@@ -226,17 +283,32 @@ export function make(input: {
    readonly now?: () => number
    readonly isLocal?: (address: string) => boolean
    readonly lock?: <T>(fn: () => T) => T
@@ -3192,7 +3069,7 @@ index 03056c495b..a808b3b39c 100644
    
    let lastWrite = now()
    let listeners: http.Server[] = []
-@@ -252,6 +325,9 @@ export function make(input: {
+@@ -252,6 +324,9 @@ export function make(input: {
    const failures = new Map<string, { count: number; since: number }>()
    const connections = new Map<string, number>()
    let lastRefresh = now()
@@ -3202,7 +3079,7 @@ index 03056c495b..a808b3b39c 100644
    // Identity verdicts per peer address: a pass is trusted for 10 minutes, a refusal re-checked after 30 seconds (so a
    // transient tailscale error does not lock a device out, and a refused peer cannot make us spawn whois per packet).
    const peers = new Map<string, { verdict: Promise<boolean>; until: number }>()
-@@ -263,7 +339,10 @@ export function make(input: {
+@@ -263,7 +338,10 @@ export function make(input: {
      for (const listener of changeListeners) listener()
    }
    // Every write starts from what is stored now, so two LocalCode windows never undo each other's changes.
@@ -3214,7 +3091,7 @@ index 03056c495b..a808b3b39c 100644
    // Under a lock shared by every LocalCode window, so a sign-out cannot be undone by another window's write landing after
    // it. When the store cannot be read, the change applies to this window only and nothing is written.
    const write = (change: (stored: StoredDevice[]) => StoredDevice[]) => {
-@@ -274,14 +353,17 @@ export function make(input: {
+@@ -274,14 +352,17 @@ export function make(input: {
          return
        }
        devices = live(change(stored))
@@ -3234,7 +3111,7 @@ index 03056c495b..a808b3b39c 100644
      lastRefresh = now()
      const raw = store.load()
      if (raw === undefined) return
-@@ -305,18 +387,25 @@ export function make(input: {
+@@ -305,18 +386,25 @@ export function make(input: {
    // Of the cookie values presented, exactly one may belong to a device paired from this peer, so a value tossed in from
    // another port on this host cannot sign anyone in. (A page on another port can still overwrite or flood the cookie
    // and sign the phone out until it pairs again; cookies are not isolated by port. That is a nuisance, not a way in.)
@@ -3263,7 +3140,7 @@ index 03056c495b..a808b3b39c 100644
      if (now() - device.lastSeen >= DEVICE_IDLE_MS) {
        write((stored) => stored.filter((item) => item.hash !== device.hash))
        return undefined
-@@ -329,6 +418,12 @@ export function make(input: {
+@@ -329,6 +417,12 @@ export function make(input: {
    }
  
    const respond = (res: http.ServerResponse, status: number, body: string, headers: Record<string, string> = {}) => {
@@ -3276,7 +3153,7 @@ index 03056c495b..a808b3b39c 100644
      if (res.headersSent) return void res.destroy()
      res.writeHead(status, {
        ...SECURITY_HEADERS,
-@@ -396,7 +491,8 @@ export function make(input: {
+@@ -396,7 +490,8 @@ export function make(input: {
      const device: StoredDevice = {
        id: randomBytes(6).toString("hex"),
        name: request.name,
@@ -3286,7 +3163,7 @@ index 03056c495b..a808b3b39c 100644
        lastSeen: now(),
        hash: sha256(token).toString("hex"),
        peer: request.address,
-@@ -404,11 +500,10 @@ export function make(input: {
+@@ -404,11 +499,10 @@ export function make(input: {
      write((stored) => [...stored, device])
      changed()
      respond(res, 303, "", {
@@ -3301,7 +3178,7 @@ index 03056c495b..a808b3b39c 100644
      })
    }
  
-@@ -418,6 +513,7 @@ export function make(input: {
+@@ -418,6 +512,7 @@ export function make(input: {
      req.pause()
      void verdict(address).then((ok) => {
        if (!ok) {
@@ -3309,7 +3186,7 @@ index 03056c495b..a808b3b39c 100644
          req.socket.destroy()
          return
        }
-@@ -461,8 +557,14 @@ export function make(input: {
+@@ -461,8 +556,14 @@ export function make(input: {
        )
      }
  
@@ -3325,7 +3202,7 @@ index 03056c495b..a808b3b39c 100644
        return respond(
          res,
          401,
-@@ -477,6 +579,29 @@ export function make(input: {
+@@ -477,6 +578,29 @@ export function make(input: {
        return respond(res, 403, page("Blocked", "Cross-site request."))
      if (blockedRoute(canonical, method))
        return respond(res, 403, page("Not available from a phone", "Do this in LocalCode on your Mac."))
@@ -3355,7 +3232,7 @@ index 03056c495b..a808b3b39c 100644
  
      const headers: http.OutgoingHttpHeaders = { ...req.headers }
      for (const name of String(req.headers.connection ?? "").split(",")) delete headers[name.trim().toLowerCase()]
-@@ -490,16 +615,141 @@ export function make(input: {
+@@ -490,16 +614,141 @@ export function make(input: {
          const out: http.OutgoingHttpHeaders = { ...reply.headers, ...SECURITY_HEADERS }
          for (const name of DROPPED_RESPONSE_HEADERS) delete out[name]
          out["content-security-policy"] = lockPolicy(reply.headers["content-security-policy"] as string | undefined)
@@ -3498,7 +3375,7 @@ index 03056c495b..a808b3b39c 100644
    const track = (id: string, socket: Socket) => {
      const set = sockets.get(id) ?? new Set()
      if (set.has(socket)) return
-@@ -529,7 +779,10 @@ export function make(input: {
+@@ -529,7 +778,10 @@ export function make(input: {
    const admit = (socket: Socket) => {
      const address = peerAddress(socket)
      const open = (connections.get(address) ?? 0) + 1
@@ -3510,7 +3387,7 @@ index 03056c495b..a808b3b39c 100644
      connections.set(address, open)
      socket.once("close", () => {
        const left = (connections.get(address) ?? 1) - 1
-@@ -624,6 +877,10 @@ export function make(input: {
+@@ -624,6 +876,10 @@ export function make(input: {
  
    return {
      state: () => (bound ? state() : undefined),
@@ -3521,7 +3398,7 @@ index 03056c495b..a808b3b39c 100644
      /** Called whenever a device asks to pair or the device list changes. */
      onChange: (listener: () => void) => {
        changeListeners.add(listener)
-@@ -639,6 +896,13 @@ export function make(input: {
+@@ -639,6 +895,13 @@ export function make(input: {
          await stop()
          return state("no-tailscale-cli")
        }
@@ -3535,7 +3412,7 @@ index 03056c495b..a808b3b39c 100644
        const same =
          bound !== undefined &&
          listeners.length > 0 &&
-@@ -684,10 +948,16 @@ export function make(input: {
+@@ -684,10 +947,16 @@ export function make(input: {
        pending = pending.filter((item) => item.id !== id)
        changed()
      },
@@ -3552,7 +3429,7 @@ index 03056c495b..a808b3b39c 100644
      },
      stop,
    }
-@@ -713,71 +983,25 @@ export function addresses(): ReadonlyArray<Address> {
+@@ -713,71 +982,25 @@ export function addresses(): ReadonlyArray<Address> {
    return found.filter((item, index) => found.findIndex((other) => other.host === item.host) === index)
  }
  
@@ -3635,7 +3512,7 @@ index 03056c495b..a808b3b39c 100644
    return sameUser(status, peer)
  }
  
-@@ -864,10 +1088,11 @@ function page(title: string, body: string, check?: string) {
+@@ -864,10 +1087,11 @@ function page(title: string, body: string, check?: string) {
  body{margin:0;min-height:100dvh;background:var(--bg);color:var(--text);font:17px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",system-ui,sans-serif;display:flex;flex-direction:column;justify-content:center;padding:max(32px,env(safe-area-inset-top)) max(24px,env(safe-area-inset-right)) max(32px,env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-left))}
  main{max-width:420px;width:100%;margin:0 auto}
  .brand{display:flex;align-items:center;gap:12px;color:var(--text);margin-bottom:28px;font:600 20px/1 ui-monospace,"SF Mono",Menlo,monospace;letter-spacing:-.01em}
@@ -3648,7 +3525,7 @@ index 03056c495b..a808b3b39c 100644
  }
  
  // A notification on the Mac for every pairing request, so one the owner did not start is visible. The message is an
-@@ -890,6 +1115,44 @@ function notify(message: string) {
+@@ -890,6 +1114,44 @@ function notify(message: string) {
    )
  }
  
@@ -3693,7 +3570,7 @@ index 03056c495b..a808b3b39c 100644
  // A lock directory shared by every LocalCode process of this user; a lock older than 10 s is from a crashed process.
  function fileLock<T>(fn: () => T): T {
    const dir = path.join(os.homedir(), ".local", "share", "localcode-agent", "remote-devices.lock")
-@@ -931,7 +1194,7 @@ function deviceStore(): DeviceStore {
+@@ -931,7 +1193,7 @@ function deviceStore(): DeviceStore {
              Number.isFinite(item.created) &&
              Number.isFinite(item.lastSeen) &&
              typeof item.peer === "string" &&
@@ -3702,7 +3579,7 @@ index 03056c495b..a808b3b39c 100644
          )
          .map((item) => ({
            id: String(item.id).slice(0, 32),
-@@ -945,18 +1208,21 @@ function deviceStore(): DeviceStore {
+@@ -945,18 +1207,21 @@ function deviceStore(): DeviceStore {
        return []
      }
    }
@@ -3732,7 +3609,7 @@ index 03056c495b..a808b3b39c 100644
            )
          } catch (error: any) {
            // 44: no such item yet (nothing paired). Anything else (locked keychain, timeout) is "unknown".
-@@ -965,17 +1231,32 @@ function deviceStore(): DeviceStore {
+@@ -965,17 +1230,32 @@ function deviceStore(): DeviceStore {
        },
        // Synchronous so writes land in order. Only hashes and labels pass through argv; none of it signs anyone in.
        save: (list) => {
@@ -4107,7 +3984,7 @@ index 0000000000..c24f599940
 +  })
 +}
 diff --git a/packages/cli/test/remote-access.test.ts b/packages/cli/test/remote-access.test.ts
-index bd7be39e0b..f00402c305 100644
+index bd7be39e0b..981f631b3a 100644
 --- a/packages/cli/test/remote-access.test.ts
 +++ b/packages/cli/test/remote-access.test.ts
 @@ -2,8 +2,14 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
@@ -4239,7 +4116,7 @@ index bd7be39e0b..f00402c305 100644
    test("reads and normal writes still reach the server", async () => {
      const { cookie } = await pairDevice()
      const get = (path: string) => fetch(`${base}${path}`, { headers: { cookie } }).then((r) => r.status)
-@@ -495,3 +543,300 @@ describe("helpers", () => {
+@@ -495,3 +543,299 @@ describe("helpers", () => {
      expect(RemoteAccess.deviceName('"; do shell script "rm -rf ~" --')).toBe("browser")
    })
  })
@@ -4298,11 +4175,10 @@ index bd7be39e0b..f00402c305 100644
 +    expect(RemoteAccess.controlRoute("/localcode/select", "POST", "")).toBe("/select")
 +    expect(RemoteAccess.controlRoute("/localcode/vision/install", "POST", "")).toBe("/vision/install")
 +    expect(RemoteAccess.controlRoute("/localcode/bench/cancel", "POST", "")).toBe("/bench/cancel")
-+    expect(RemoteAccess.controlRoute("/localcode/marketplace", "GET", "")).toBe("/marketplace")
-+    expect(RemoteAccess.controlRoute("/localcode/marketplace/install", "POST", "")).toBe("/marketplace/install")
 +    expect(RemoteAccess.controlRoute("/localcode/import/detect", "GET", "")).toBe("/import/detect")
 +    expect(RemoteAccess.controlRoute("/localcode/import/apply", "POST", "")).toBe("/import/apply")
-+    expect(RemoteAccess.controlRoute("/localcode/marketplace", "POST", "")).toBeUndefined()
++    expect(RemoteAccess.controlRoute("/localcode/marketplace", "GET", "")).toBeUndefined()
++    expect(RemoteAccess.controlRoute("/localcode/marketplace/install", "POST", "")).toBeUndefined()
 +    expect(RemoteAccess.controlRoute("/localcode/voice/speak", "POST", "")).toBeUndefined()
 +    expect(RemoteAccess.controlRoute("/localcode/server", "GET", "")).toBe("/server")
 +    expect(RemoteAccess.controlRoute("/localcode/server/stop", "POST", "")).toBe("/server/stop")
@@ -4996,46 +4872,46 @@ index d61c8fbab7..ef1e2f1fff 100644
          }
          options={options()}
 diff --git a/packages/tui/src/component/dialog-mcp.tsx b/packages/tui/src/component/dialog-mcp.tsx
-index affdf4bc8a..a9c1d06a3a 100644
+index affdf4bc8a..4a15170727 100644
 --- a/packages/tui/src/component/dialog-mcp.tsx
 +++ b/packages/tui/src/component/dialog-mcp.tsx
-@@ -14,6 +14,7 @@ import { useLocation } from "../context/location"
+@@ -13,15 +13,13 @@ import { DialogIntegration } from "./dialog-integration"
+ import { useLocation } from "../context/location"
  import { setEnabled, userConfigFile } from "../util/mcp-config"
  import { DialogImport } from "./localcode-import"
- import { DialogMarketplace } from "./localcode-marketplace"
+-import { DialogMarketplace } from "./localcode-marketplace"
 +import { armStepBack, stepBack } from "../util/step-back"
  
  export const MCP_HINT = "Add your own: localcode mcp add <name> -- <command>"
  
-@@ -21,7 +22,7 @@ export const MCP_HINT = "Add your own: localcode mcp add <name> -- <command>"
+ /** The last row of /mcps: bring servers over from other agents (opens the /import dialog). */
  export const IMPORT_ROW = "__import__"
  export const IMPORT_TITLE = "+ Import from Claude Code, Codex or Cursor"
- export const BROWSE_ROW = "__browse__"
+-export const BROWSE_ROW = "__browse__"
 -export const BROWSE_TITLE = "+ Browse the marketplace"
-+export const BROWSE_TITLE = "+ Browse the LocalCode marketplace"
  
  function statusError(status: McpServer["status"]) {
    if (status.status === "failed" || status.status === "needs_auth") return status.error
-@@ -80,7 +81,8 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+@@ -80,7 +78,8 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
  
    const options = createMemo(() => {
      const loadingMcp = loading()
 -    const importRow = { value: IMPORT_ROW, title: IMPORT_TITLE, description: "", footer: <></>, footerColor: theme.text.muted }
-+    // The marketplace and import rows sit one line below the servers (a blank category heading).
++    // The import row sits one line below the servers (a blank category heading).
 +    const importRow = { value: IMPORT_ROW, title: IMPORT_TITLE, description: "", category: " ", footer: <></>, footerColor: theme.text.muted }
      return [...servers().map((server) => {
        const pending = loadingMcp.has(server.name) || server.status.status === "pending"
        return {
-@@ -90,7 +92,7 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+@@ -90,7 +89,7 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
          footer: <Status status={server.status} loading={pending} />,
          footerColor: pending ? theme.text.muted : statusColor(server.status),
        }
 -    }), { value: BROWSE_ROW, title: BROWSE_TITLE, description: "", footer: <></>, footerColor: theme.text.muted }, importRow]
-+    }), { value: BROWSE_ROW, title: BROWSE_TITLE, description: "", category: " ", footer: <></>, footerColor: theme.text.muted }, importRow]
++    }), importRow]
    })
  
    const focusedServer = createMemo(() => servers().find((server) => server.name === focused()))
-@@ -103,20 +105,15 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+@@ -103,20 +102,10 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
      return "connect"
    })
  
@@ -5047,12 +4923,10 @@ index affdf4bc8a..a9c1d06a3a 100644
 -  })
 -
    const select = (name: string | undefined) => {
-     if (name === BROWSE_ROW) {
+-    if (name === BROWSE_ROW) {
 -      dialog.replace(() => <DialogMarketplace />)
-+      armStepBack()
-+      dialog.replace(() => <DialogMarketplace />, stepBack(() => dialog.replace(() => <DialogMcp />), () => dialog.stack.length > 0))
-       return
-     }
+-      return
+-    }
      if (name === IMPORT_ROW) {
 -      dialog.replace(() => <DialogImport />)
 +      armStepBack()
@@ -5060,7 +4934,7 @@ index affdf4bc8a..a9c1d06a3a 100644
        return
      }
      const server = servers().find((entry) => entry.name === name)
-@@ -183,8 +180,10 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+@@ -183,8 +172,10 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
                focusTarget={props.initialServer}
                onMove={(option) => setFocused(option.value as string)}
                onSelect={(option) => select(option.value as string)}
@@ -5072,7 +4946,7 @@ index affdf4bc8a..a9c1d06a3a 100644
                    title: toggleTitle(),
                    command: "dialog.mcp.toggle",
                    onTrigger: (option) => {
-@@ -193,13 +192,9 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+@@ -193,13 +184,9 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
                    },
                  },
                ]}
@@ -5955,7 +5829,7 @@ index 741fc4b9eb..c6f5a613b6 100644
    ))
  }
 diff --git a/packages/tui/src/component/localcode-import.tsx b/packages/tui/src/component/localcode-import.tsx
-index b98ae7629a..c9fe878acb 100644
+index b98ae7629a..5ab44daf1a 100644
 --- a/packages/tui/src/component/localcode-import.tsx
 +++ b/packages/tui/src/component/localcode-import.tsx
 @@ -1,10 +1,17 @@
@@ -6043,7 +5917,7 @@ index b98ae7629a..c9fe878acb 100644
 +        message: res.servers.length
 +          ? `Imported ${res.servers.join(", ")}. Connecting now; see /mcps.`
 +          : res.skills.length
-+            ? `Imported ${res.skills.join(", ")}. Ready to use.`
++            ? `Imported ${res.skills.join(", ")}. Type @ and its name to use one.`
 +            : "Nothing new to add",
 +        duration: 6000,
        })
@@ -6091,7 +5965,8 @@ index b98ae7629a..c9fe878acb 100644
 -        return `${focused() ? what : truncateEnd(what, 44)} · starts off`
 +        return focused() ? what : truncateEnd(what, 52)
        }
-       return `${it.size} · about ${it.tokens} tokens in every request${it.has_scripts ? " · has scripts" : ""}`
+-      return `${it.size} · about ${it.tokens} tokens in every request${it.has_scripts ? " · has scripts" : ""}`
++      return `${it.size}${it.has_scripts ? " · has scripts" : ""}`
      }
      return (
 -      <box>
@@ -6208,47 +6083,125 @@ index b98ae7629a..c9fe878acb 100644
 +                  )}
 +                </For>
 +              </scrollbox>
-+              <Show when={servers}>
-+                <text fg={theme.text.muted} wrapMode="word">
-+                  Imported servers connect straight away. Switch one off in /mcps.
-+                </text>
-+              </Show>
++              <text fg={theme.text.muted} wrapMode="word">
++                {servers
++                  ? "Imported servers connect straight away. Switch one off in /mcps."
++                  : "Imported skills stay out of every request: type @ and a skill's name to use it."}
++              </text>
                <For each={notes()}>{(n) => <text fg={theme.text.muted} wrapMode="word">Note: {n}</text>}</For>
              </Show>
            </Show>
 diff --git a/packages/tui/src/component/localcode-marketplace.tsx b/packages/tui/src/component/localcode-marketplace.tsx
-index 0616899864..ff7957b215 100644
+deleted file mode 100644
+index 0616899864..0000000000
 --- a/packages/tui/src/component/localcode-marketplace.tsx
-+++ b/packages/tui/src/component/localcode-marketplace.tsx
-@@ -9,6 +9,7 @@ import { DialogConfirm } from "../ui/dialog-confirm"
- import { DialogPrompt } from "../ui/dialog-prompt"
- import { DialogAlert } from "../ui/dialog-alert"
- import { useDialog } from "../ui/dialog"
-+import { finishStepBack } from "../util/step-back"
- import { useToast } from "../ui/toast"
- import { getJSON, postJSON } from "../util/localcode"
- 
-@@ -44,6 +45,7 @@ export function DialogMarketplace() {
-     try {
-       const res = await postJSON<{ ok?: boolean; error?: string }>("/marketplace/install", { id: e.id, values })
-       if (res.error) throw new Error(res.error)
-+      finishStepBack()
-       dialog.clear()
-       toast.show({ variant: "success", title: e.name, message: "Added. Starts in your next session.", duration: 6000 })
-     } catch (err) {
-@@ -83,9 +85,10 @@ export function DialogMarketplace() {
-   }
- 
-   return (
++++ /dev/null
+@@ -1,105 +0,0 @@
+-/**
+- * Marketplace: a short catalog of MCP servers that work well with local models (the supervisor
+- * serves it from LocalCode's catalog). Installing asks first and shows the download size; the
+- * server's package is fetched the first time it starts. Nothing is downloaded from this dialog.
+- */
+-import { createResource, Show } from "solid-js"
+-import { DialogSelect } from "../ui/dialog-select"
+-import { DialogConfirm } from "../ui/dialog-confirm"
+-import { DialogPrompt } from "../ui/dialog-prompt"
+-import { DialogAlert } from "../ui/dialog-alert"
+-import { useDialog } from "../ui/dialog"
+-import { useToast } from "../ui/toast"
+-import { getJSON, postJSON } from "../util/localcode"
+-
+-export type MarketEntry = {
+-  id: string
+-  name: string
+-  description: string
+-  size_mb: number
+-  runtime: "node" | "python"
+-  runtime_ok: boolean
+-  needs: string[]
+-  installed: boolean
+-  tools?: number
+-}
+-
+-const RUNTIME_NAME = { node: "Node", python: "uv" } as const
+-
+-/** Right-hand state for a row: installed, a missing runtime, or the download size. */
+-export function marketState(e: Pick<MarketEntry, "installed" | "runtime_ok" | "runtime" | "size_mb" | "tools">) {
+-  if (e.installed) return "Installed"
+-  if (!e.runtime_ok) return `needs ${RUNTIME_NAME[e.runtime] ?? e.runtime}`
+-  const size = e.size_mb >= 1 ? `${Math.round(e.size_mb)} MB` : "<1 MB"
+-  // The tool count is what the model re-reads on every request; past ~15, small models choose worse.
+-  return e.tools ? `${size} · ${e.tools} tools` : size
+-}
+-
+-export function DialogMarketplace() {
+-  const dialog = useDialog()
+-  const toast = useToast()
+-  const [data, { refetch }] = createResource(() => getJSON<{ entries: MarketEntry[] }>("/marketplace"))
+-
+-  async function install(e: MarketEntry, values: Record<string, string> = {}) {
+-    try {
+-      const res = await postJSON<{ ok?: boolean; error?: string }>("/marketplace/install", { id: e.id, values })
+-      if (res.error) throw new Error(res.error)
+-      dialog.clear()
+-      toast.show({ variant: "success", title: e.name, message: "Added. Starts in your next session.", duration: 6000 })
+-    } catch (err) {
+-      dialog.replace(() => <DialogAlert title={e.name} message={err instanceof Error ? err.message : String(err)} />)
+-    }
+-  }
+-
+-  function confirm(e: MarketEntry, values: Record<string, string> = {}) {
+-    dialog.replace(() => (
+-      <DialogConfirm
+-        title={`Add ${e.name}?`}
+-        message={`Downloads ${marketState({ ...e, installed: false, runtime_ok: true, tools: undefined })} the first time it starts. Adds ${e.tools ?? "its"} tools to every request.`}
+-        label={{ confirm: "Add" }}
+-        onConfirm={() => void install(e, values)}
+-        onCancel={() => dialog.replace(() => <DialogMarketplace />)}
+-      />
+-    ))
+-  }
+-
+-  function choose(e: MarketEntry) {
+-    if (e.installed) {
+-      toast.show({ variant: "info", title: e.name, message: "Already added. Manage it in /mcps.", duration: 4000 })
+-      return
+-    }
+-    if (!e.runtime_ok) {
+-      const how = e.runtime === "node" ? "Install Node from nodejs.org, then restart LocalCode." : "Install uv (docs.astral.sh/uv), then restart LocalCode."
+-      dialog.replace(() => <DialogAlert title={`${e.name} needs ${RUNTIME_NAME[e.runtime] ?? e.runtime}`} message={how} />)
+-      return
+-    }
+-    if (e.needs.includes("folder")) {
+-      dialog.replace(() => (
+-        <DialogPrompt title={`${e.name}: which folder?`} placeholder="/path/to/folder" onConfirm={(v) => v.trim() && confirm(e, { folder: v.trim() })} />
+-      ))
+-      return
+-    }
+-    confirm(e)
+-  }
+-
+-  return (
 -    <Show when={!data.error} fallback={<DialogAlert title="Marketplace" message={String(data.error)} />}>
-+    <Show when={!data.error} fallback={<DialogAlert title="LocalCode marketplace" message={String(data.error)} />}>
-       <DialogSelect
+-      <DialogSelect
 -        title="Marketplace"
-+        title="LocalCode marketplace"
-+        description="MCP servers LocalCode picked for local models, with their download size and tool count"
-         searchInTitle
-         titlePlaceholder="Search connectors"
-         options={(data()?.entries ?? []).map((e) => ({
+-        searchInTitle
+-        titlePlaceholder="Search connectors"
+-        options={(data()?.entries ?? []).map((e) => ({
+-          value: e.id,
+-          title: e.name,
+-          description: e.description,
+-          footer: <>{marketState(e)}</>,
+-          onSelect: () => choose(e),
+-        }))}
+-        onSelect={(o) => {
+-          const e = data()?.entries.find((x) => x.id === o.value)
+-          if (e) choose(e)
+-        }}
+-      />
+-    </Show>
+-  )
+-}
 diff --git a/packages/tui/src/component/prompt/autocomplete.tsx b/packages/tui/src/component/prompt/autocomplete.tsx
 index 8c63547b69..cb26a100c8 100644
 --- a/packages/tui/src/component/prompt/autocomplete.tsx
@@ -6584,12 +6537,12 @@ index 51dcb6482d..9bb48475a9 100644
  }
 diff --git a/packages/tui/src/util/step-back.ts b/packages/tui/src/util/step-back.ts
 new file mode 100644
-index 0000000000..c1169d2ba7
+index 0000000000..08310ade02
 --- /dev/null
 +++ b/packages/tui/src/util/step-back.ts
 @@ -0,0 +1,25 @@
 +/**
-+ * Esc on a sub-screen (the MCP marketplace, import) returns to the screen that opened it, while finishing the sub-screen
++ * Esc on a sub-screen (import) returns to the screen that opened it, while finishing the sub-screen
 + * (an install, an import) closes everything. Opening a sub-screen arms the step back; finishing disarms it.
 + */
 +let armed = false
@@ -6628,6 +6581,22 @@ index c1cd1a73f0..b4bfdbce37 100644
      expect(headroomLabel({ fit: "too_big", comfortable: false, free_gb: 0 })).toBe("")
      expect(quantMarker({ recommended: true }, true)).toBe(" ★")
      expect(quantMarker({ recommended: false }, true)).toBe(" max")
+diff --git a/packages/tui/test/localcode-marketplace.test.ts b/packages/tui/test/localcode-marketplace.test.ts
+deleted file mode 100644
+index 29e3a12dc4..0000000000
+--- a/packages/tui/test/localcode-marketplace.test.ts
++++ /dev/null
+@@ -1,10 +0,0 @@
+-import { expect, test } from "bun:test"
+-import { marketState } from "../src/component/localcode-marketplace"
+-
+-test("marketplace rows say installed, what is missing, or the download size", () => {
+-  expect(marketState({ installed: true, runtime_ok: true, runtime: "node", size_mb: 0.2 })).toBe("Installed")
+-  expect(marketState({ installed: false, runtime_ok: false, runtime: "python", size_mb: 1 })).toBe("needs uv")
+-  expect(marketState({ installed: false, runtime_ok: true, runtime: "node", size_mb: 150.1 })).toBe("150 MB")
+-  expect(marketState({ installed: false, runtime_ok: true, runtime: "node", size_mb: 0.11 })).toBe("<1 MB")
+-  expect(marketState({ installed: false, runtime_ok: true, runtime: "python", size_mb: 1, tools: 14 })).toBe("1 MB · 14 tools")
+-})
 diff --git a/packages/tui/test/localcode-vision-label.test.ts b/packages/tui/test/localcode-vision-label.test.ts
 index 1a6ca458e4..619eca8da4 100644
 --- a/packages/tui/test/localcode-vision-label.test.ts

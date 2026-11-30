@@ -12,7 +12,7 @@ Type `/` in the prompt to open the command palette. Text that starts with `/` is
 | `/compact` | Summarise the chat so far to free context |
 | `/exit` | Quit LocalCode |
 | `/export` | Export the chat as Markdown or JSON |
-| `/mcps` | MCP servers: switch them on or off, browse the LocalCode marketplace, import from Claude Code, Codex or Cursor |
+| `/mcps` | MCP servers: switch them on or off, import from Claude Code, Codex or Cursor |
 | `/models` | Switch or download a model |
 | `/new` | Start a new chat |
 | `/rename` | Rename the chat (`/rename My title`, or empty to name it from the chat) |

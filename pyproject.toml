@@ -88,7 +88,6 @@ where = ["src"]
     "ui/UPSTREAM_COMMIT",
     "ui/templates/*.jinja",
     "skills/*.md",
-    "agent_skills/*/*",
     "catalog/*.json",
 ]
 

@@ -120,6 +120,21 @@ def test_skill_detect_and_copy(home):
     assert code == 0 and "CONTAINS SCRIPTS" in text
     assert (importer.skills_dir(home) / "risky" / "scripts" / "run.sh").is_file()
     assert (home / ".claude" / "skills" / "risky").is_dir()  # source untouched
+    # Imported skills are manual only: never listed in the system prompt, used by typing @name.
+    md = (importer.skills_dir(home) / "plain" / "SKILL.md").read_text()
+    assert md.startswith("---\n") and "disable-model-invocation: true" in md and "description: Does a thing" in md
+    assert "disable-model-invocation" not in (home / ".claude" / "skills" / "plain" / "SKILL.md").read_text()
+
+
+def test_manual_only_adds_frontmatter_and_overrides_a_false_value(tmp_path):
+    bare = tmp_path / "SKILL.md"
+    bare.write_text("Just steps.\n")
+    importer.manual_only(bare, "steps")
+    assert bare.read_text() == "---\nname: steps\ndisable-model-invocation: true\n---\n\nJust steps.\n"
+    md = tmp_path / "B.md"
+    md.write_text("---\nname: b\ndisable-model-invocation: false\ndescription: x\n---\nbody\n")
+    importer.manual_only(md, "b")
+    assert md.read_text() == "---\nname: b\ndescription: x\ndisable-model-invocation: true\n---\nbody\n"
 
 
 def test_dry_run_writes_nothing(home):
