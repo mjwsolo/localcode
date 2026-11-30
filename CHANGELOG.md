@@ -3,6 +3,12 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- A model that copies the project's own folder path with a character dropped can now create a new file there (it was refused as a folder outside the project, and the turn ended). The release gate also names a refused tool call instead of reporting that no tool ran.
+
 ## 0.5.44 - 2026-11-30
 
 ### Added

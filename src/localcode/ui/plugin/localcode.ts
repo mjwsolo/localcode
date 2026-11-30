@@ -350,6 +350,17 @@ function isInside(root: string, target: string): boolean {
 }
 function real(p: string): string { try { return realpathSync(p); } catch { return p; } }
 function isDir(p: string): boolean { try { return statSync(p).isDirectory(); } catch { return false; } }
+function editDistanceAtMost(a: string, b: string, max: number): boolean {
+  if (Math.abs(a.length - b.length) > max) return false;
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    if (Math.min(...cur) > max) return false;
+    prev = cur;
+  }
+  return prev[b.length] <= max;
+}
 function repairProjectPath(value: string, directory: string, mustExist: boolean): { path?: string; error?: string } {
   if (!isAbsolute(value)) return {};
   const root = resolve(directory), target = resolve(value);
@@ -359,6 +370,14 @@ function repairProjectPath(value: string, directory: string, mustExist: boolean)
   while (!existsSync(ancestor) && dirname(ancestor) !== ancestor) ancestor = dirname(ancestor);
   if (!isInside(real(ancestor), real(root))) return {};
   const rest = target.slice(ancestor.length).split(sep).filter(Boolean);     // rest[0] is the component that does not exist
+  // The project's own path with a character or two dropped or changed in a directory name:
+  // same depth, same project folder name. This places a new file (which no lookup below can
+  // find) where the model meant it, e.g. STATUS.txt at the project root.
+  const rootRest = relative(real(ancestor), real(root)).split(sep).filter(Boolean);
+  if (rootRest.length && rest.length > rootRest.length && rest[rootRest.length - 1] === rootRest[rootRest.length - 1]
+      && rootRest.every((c, i) => c === rest[i] || editDistanceAtMost(c, rest[i], 2))) {
+    return { path: join(root, ...rest.slice(rootRest.length)) };
+  }
   for (let k = 1; k < rest.length; k++) {
     const candidate = join(root, ...rest.slice(k));
     if (existsSync(candidate) || (!mustExist && rest.length - k > 1 && isDir(join(root, rest[k])))) return { path: candidate };

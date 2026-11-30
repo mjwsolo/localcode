@@ -261,7 +261,10 @@ def agent_turns(server):
         if result.returncode != 0:
             failures.append(f"{name}: client exited {result.returncode}")
         elif not tools:
-            failures.append(f"{name}: no tool ran")
+            # A call that ran and failed (a refused permission, a bad path) is not the same as no call.
+            failed = [((e.get("part") or {}).get("tool"), str(((e.get("part") or {}).get("state") or {}).get("error") or "")[:120])
+                      for e in events if e.get("type") == "tool_use"]
+            failures.append(f"{name}: " + (f"tool call failed: {failed[0][0]}: {failed[0][1]}" if failed else "no tool ran"))
         elif not check(text, work):
             failures.append(f"{name}: wrong result after {len(tools)} tool call(s): {text.strip()[:120]!r}")
         if failures and failures[-1].startswith(name):

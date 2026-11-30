@@ -47,6 +47,13 @@ test("a miscopied project path is corrected, a real outside path is left alone, 
     // a new file in an existing project directory is placed there
     expect(expected("app/new.py")).toContain(await before("write", path.join(parent, "cd6dvv2519-x", "T", "project", "app", "new.py")))
 
+    // a new file at the project root through the project's path with one character dropped (North, 0.5.44 gate)
+    expect(expected("STATUS.txt")).toContain(await before("write", path.join(parent, "cd6dv2519l0ts64fdxrrq180000gn", "T", "project", "STATUS.txt")))
+    expect(expected("app/b.py")).toContain(await before("write", path.join(parent, "cd6dvv2519l0ts64fdxrrq18000gn", "T", "project", "app", "b.py")))
+    // same shape but a different project folder name, or a name changed by more than two characters: left alone
+    expect(await before("write", path.join(parent, "cd6dv2519l0ts64fdxrrq180000gn", "T", "other", "STATUS.txt"))).toBe(path.join(parent, "cd6dv2519l0ts64fdxrrq180000gn", "T", "other", "STATUS.txt"))
+    expect(await before("write", path.join(parent, "zzzzz2519l0ts64fdxrrq180000gn", "T", "project", "STATUS.txt"))).toBe(path.join(parent, "zzzzz2519l0ts64fdxrrq180000gn", "T", "project", "STATUS.txt"))
+
     // untouched: relative paths, correct absolute paths, and real places outside the project
     expect(await before("read", "tests/test_calc.py")).toBe("tests/test_calc.py")
     expect(await before("read", path.join(directory, "tests", "test_calc.py"))).toBe(path.join(directory, "tests", "test_calc.py"))
