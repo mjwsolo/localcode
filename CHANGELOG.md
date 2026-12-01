@@ -3,7 +3,7 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## 0.5.46 - 2026-12-01
+## 0.5.47 - 2026-12-01
 
 ### Changed
 
@@ -15,6 +15,10 @@ All notable changes to LocalCode will be documented here. The format follows
 - /skills is laid out like /mcps: each skill's name and whether it is on.
 - Import from Claude Code, Codex and Cursor: each agent's name in its own colour, a dot for picked or already added, and no commands, paths or notes under the names.
 - The home screen no longer shows the connected MCP count; it shows a line only when a server fails.
+- The slash and @ menus are one flat panel, without the two side bars that looked like scrollbars.
+- The import list keeps each agent's name in view when you move back up to its first item, and has no note under the list for skills.
+- The chat no longer says "Switched variant to default" when the model did not change.
+- A quieter home screen: under the input only the model name, without "localcode ·", the "/ commands" hint or a "No model loaded" line (sending a message with no model opens /models).
 
 ## 0.5.45 - 2026-12-01
 

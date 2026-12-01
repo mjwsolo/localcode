@@ -8,20 +8,20 @@
 
 
 
-                         /bench      Benchmark the loaded model's speed
-                         /cd         Change working directory
-                         /exit       Exit the app
-                         /mcps       MCP servers
-                         /models     Switch model
-                         /new        New session
-                         /resume     Switch session
-                         /server     Model server connection and port
-                         /settings   Open settings
-                         /skills     Skills
+                        /bench      Benchmark the loaded model's speed
+                        /cd         Change working directory
+                        /exit       Exit the app
+                        /mcps       MCP servers
+                        /models     Switch model
+                        /new        New session
+                        /resume     Switch session
+                        /server     Model server connection and port
+                        /settings   Open settings
+                        /skills     Skills
 
                           /
 
-                        localcode · e2e-model                                           / commands
+                        e2e-model
                        /private/tmp/lce-ws-palette:main
 
 

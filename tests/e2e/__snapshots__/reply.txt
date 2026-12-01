@@ -31,5 +31,5 @@
 
 
 
-   localcode · e2e-model                                                                          108 (0%)  / commands
+   e2e-model                                                                                                  108 (0%)
   /private/tmp/lce-ws-reply:main

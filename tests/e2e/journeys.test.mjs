@@ -34,17 +34,17 @@ const snap = async (s, name) => {
 
 test("welcome screen with a model loaded", () =>
   journey("welcome", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("e2e-model")
     const screen = await s.settle()
     assert.match(screen, /Agentic coding\. Local models\. On your Mac\./)
     assert.match(screen, /Ask anything/)
-    assert.match(screen, /\/ commands/)
+    assert.doesNotMatch(screen, /\/ commands/)
     await snap(s, "welcome")
   }))
 
 test("welcome screen with no model loaded", () =>
   journey("welcome-nomodel", { model: false }, async (s) => {
-    await s.waitFor("/ commands")
+    await s.waitFor("Ask anything")
     const screen = await s.settle()
     assert.match(screen, /Agentic coding\. Local models\./)
     assert.doesNotMatch(screen, /e2e-model/)
@@ -53,7 +53,7 @@ test("welcome screen with no model loaded", () =>
 
 test("command palette opens on /", () =>
   journey("palette", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("e2e-model")
     await s.type("/")
     await s.waitFor("/cd")
     const screen = await s.settle()
@@ -66,7 +66,7 @@ test("command palette opens on /", () =>
 
 test("/models picker and quant list", () =>
   journey("models", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("e2e-model")
     await s.type("/models")
     await s.waitFor("/models")
     await s.key("Enter")
@@ -95,7 +95,7 @@ test("/models picker and quant list", () =>
 
 test("a prompt is sent and the reply streams in", () =>
   journey("reply", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("e2e-model")
     await s.type("hello there")
     await s.key("Enter")
     await s.waitFor("This reply is fixed so screenshots stay stable.")
@@ -107,7 +107,7 @@ test("a prompt is sent and the reply streams in", () =>
 
 test("a tool call asks permission and runs after approval", () =>
   journey("permission", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("e2e-model")
     await s.type("please read outside the project")
     await s.key("Enter")
     await s.waitFor("Permission required")
@@ -128,7 +128,7 @@ test("a tool call asks permission and runs after approval", () =>
 
 test("/mcps has an import row that opens the import from other agents", () =>
   journey("mcps", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("e2e-model")
     await s.type("/mcps")
     await s.waitFor("/mcps")
     await s.key("Enter")
@@ -146,7 +146,7 @@ test("/mcps has an import row that opens the import from other agents", () =>
 
 test("/skills lists each skill as on or off; space or enter turns one off, and it can import", () =>
   journey("skills-toggle", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("e2e-model")
     await s.type("/skills")
     await s.waitFor("/skills")
     await s.key("Enter")
@@ -164,7 +164,7 @@ test("/skills lists each skill as on or off; space or enter turns one off, and i
 
 test("sidebar shows the session context", () =>
   journey("sidebar", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("e2e-model")
     await s.type("hello there")
     await s.key("Enter")
     await s.waitFor(/Completed in/)
@@ -179,7 +179,7 @@ test("sidebar shows the session context", () =>
 
 test("the plan panel follows every plan update within a turn", () =>
   journey("plan", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("e2e-model")
     // The sidebar command exists inside a session, so start one first.
     await s.type("hello there")
     await s.key("Enter")
@@ -200,7 +200,7 @@ test("the plan panel follows every plan update within a turn", () =>
 
 test("a model downloads in the background while the chat keeps working", () =>
   journey("background-download", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("e2e-model")
     await s.type("/models")
     await s.waitFor("/models")
     await s.key("Enter")
@@ -224,7 +224,7 @@ test("a model downloads in the background while the chat keeps working", () =>
 
 test("the first download says what is happening and when chat can start", () =>
   journey("first-download", { model: false }, async (s) => {
-    await s.waitFor("No model loaded")
+    await s.waitFor("Ask anything")
     await s.type("/models")
     await s.waitFor("/models")
     // Let the command menu finish loading before Enter (a slow CI runner dropped an early keypress),
@@ -242,7 +242,7 @@ test("the first download says what is happening and when chat can start", () =>
     await s.waitFor(/Q3_K_M\s+5\.1 GB/)
     await s.key("Enter")
     await s.waitFor(/Downloading alpha-Q3_K_M \(5\.1 GB\)\. You can chat once it's loaded\./)
-    await s.waitFor(/localcode · Downloading \d+% · about 3 min left/)
+    await s.waitFor(/Downloading \d+% · about 3 min left/)
     // Sending now explains the wait instead of throwing the picker up again.
     await s.type("hello")
     await s.key("Enter")
@@ -252,7 +252,7 @@ test("the first download says what is happening and when chat can start", () =>
 
 test("commands LocalCode dropped are not offered in the / menu", () =>
   journey("dropped-commands", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("e2e-model")
     // A session, so session commands (/copy, /redo, copy transcript) are registered.
     await s.type("hello there")
     await s.key("Enter")
@@ -304,7 +304,7 @@ async function menuNames(s) {
 
 test("the / menu offers only LocalCode's allowlist", () =>
   journey("menu-allowlist", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("e2e-model")
     const home = await menuNames(s)
     await s.type("hello there")
     await s.key("Enter")
@@ -319,7 +319,7 @@ test("the / menu offers only LocalCode's allowlist", () =>
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGM4YWBAEmIY1TCqYfhqAAD1mygQumZKZwAAAABJRU5ErkJggg==", "base64")
 const imageFiles = { "README.md": "# demo\n", "shot.png": PNG }
 async function attachImage(s) {
-  await s.waitFor("localcode · e2e-model")
+  await s.waitFor("e2e-model")
   // A terminal paste of an image path becomes an attachment.
   await s.term.write(`\x1b[200~${s.ws}/shot.png\x1b[201~`)
   await s.waitFor(/\[Image/)
@@ -386,7 +386,7 @@ async function openImport(s, from = "mcps") {
 }
 
 async function openCommand(s, name) {
-  await s.waitFor("localcode · e2e-model")
+  await s.waitFor("e2e-model")
   await s.type(`/${name}`)
   await s.waitFor(`/${name}`)
   await s.key("Enter")
@@ -396,7 +396,7 @@ async function openCommand(s, name) {
 // install, and appears once Settings > Experimental features is on. /decide and /diff are hidden altogether.
 test("/remote is off until Experimental features is switched on in Settings", () =>
   journey("remote-experimental", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("e2e-model")
     await s.type("/rem")
     await new Promise((r) => setTimeout(r, 800))
     assert.doesNotMatch(await s.screen(), /\/remote\s{2,}Remote control/)
@@ -425,7 +425,7 @@ test("/remote is off until Experimental features is switched on in Settings", ()
 // Settings > Create a support report: asks the model manager for the report and says where it was saved.
 test("Settings creates a support report and says where it is", () =>
   journey("support-report", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("e2e-model")
     await openCommand(s, "settings")
     await s.waitFor("Settings")
     await s.type("support")
@@ -542,7 +542,7 @@ test("/bench shows step and elapsed time, esc cancels, and chat is held meanwhil
 
 test("chat is refused while a benchmark runs, and /bench reopens the run instead of starting another", () =>
   journey("bench-block", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("e2e-model")
     // Started elsewhere (the CLI): the UI only learns of it from the supervisor.
     await s.mockPost("/bench")
     await s.waitFor("Benchmark running (esc in /bench to cancel)")
@@ -619,7 +619,7 @@ async function protectedWrite(name, call, target, setup) {
     const file = target(s)
     if (setup) setup(s)
     const before = existsSync(file) ? readFileSync(file, "utf8") : null
-    await s.waitFor("localcode · auto e2e-model")
+    await s.waitFor("auto e2e-model")
     await s.type("e2e-tool: " + JSON.stringify(call(s)).replaceAll(s.ws, "WS"))
     await s.key("Enter")
     await s.waitFor("Permission required", 30_000)
@@ -652,7 +652,7 @@ test("auto-approve: write through a symlink that leaves the project asks", () =>
 
 test("auto-approve: an ordinary project write needs no prompt", () =>
   journey("edge-write-ok", { autoApprove: true }, async (s) => {
-    await s.waitFor("localcode · auto e2e-model")
+    await s.waitFor("auto e2e-model")
     await s.type('e2e-tool: {"tool": "write", "args": {"path": "WS/notes.txt", "content": "ok\\n"}}')
     await s.key("Enter")
     await s.waitFor("The command finished.", 30_000)
