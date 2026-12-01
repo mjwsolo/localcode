@@ -3,6 +3,19 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.46 - 2026-12-01
+
+### Changed
+
+- The mouse pointer is an arrow, as in Claude Code and Codex, and turns into a text cursor only over the input (in terminals that support pointer shapes, such as Ghostty, iTerm2, kitty and WezTerm).
+- A dialog's close button is a square that highlights on hover and shows a hand pointer.
+- Dialog lists have no scrollbar (it drew with gaps in some terminals); a hint shows when there is more below.
+- Replies end with how long they took and how many tokens they used, instead of speed figures (those are in /bench).
+- Every command screen (/mcps, /skills, /models, Settings and the rest) is the same width.
+- /skills is laid out like /mcps: each skill's name and whether it is on.
+- Import from Claude Code, Codex and Cursor: each agent's name in its own colour, a dot for picked or already added, and no commands, paths or notes under the names.
+- The home screen no longer shows the connected MCP count; it shows a line only when a server fails.
+
 ## 0.5.45 - 2026-12-01
 
 ### Fixed
