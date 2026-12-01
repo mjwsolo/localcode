@@ -1,5 +1,5 @@
 diff --git a/bun.lock b/bun.lock
-index 4ef427ee6d..2c9bce3d13 100644
+index b0b9b29cab..845a938d6e 100644
 --- a/bun.lock
 +++ b/bun.lock
 @@ -785,6 +785,7 @@
@@ -4710,10 +4710,10 @@ index 7bbccc0273..2bb05c6de1 100644
    "devDependencies": {
      "@tsconfig/bun": "catalog:",
 diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
-index c545d42596..70cbfeb6b8 100644
+index d7720738de..aea63058b8 100644
 --- a/packages/tui/src/app.tsx
 +++ b/packages/tui/src/app.tsx
-@@ -510,6 +510,7 @@ function App() {
+@@ -512,6 +512,7 @@ function App() {
    const startup = useTuiStartup()
    const config = useConfig()
    const devtools = createMemo(() => config.data.debug?.devtools ?? app.channel === "local")
@@ -4721,7 +4721,16 @@ index c545d42596..70cbfeb6b8 100644
    const route = useRoute()
    const dimensions = useTerminalDimensions()
    const renderer = useRenderer()
-@@ -543,6 +544,10 @@ function App() {
+@@ -553,6 +554,8 @@ function App() {
+     }, 50)
+   }
+   onMount(() => renderer.once(CliRenderEvents.FRAME, afterFrame))
++  // LocalCode: an arrow pointer by default, as in Claude Code and Codex; the input sets the text cursor itself.
++  onMount(() => renderer.setMousePointer("default"))
+   onCleanup(() => {
+     disposed = true
+     renderer.off(CliRenderEvents.FRAME, afterFrame)
+@@ -561,6 +564,10 @@ function App() {
    // A phone asking to pair opens /remote wherever the owner is, so the request is approved or denied, never missed.
    const remote = remoteHost()
    if (remote) {
@@ -4732,7 +4741,7 @@ index c545d42596..70cbfeb6b8 100644
      let seen = 0
      const off = remote.onChange(() => {
        const count = remote.state()?.requests.length ?? 0
-@@ -554,6 +559,8 @@ function App() {
+@@ -572,6 +579,8 @@ function App() {
        seen = count
      })
      onCleanup(off)
@@ -4741,7 +4750,7 @@ index c545d42596..70cbfeb6b8 100644
    }
    createEffect(() => {
      if (client.connection.status() !== "connected") return
-@@ -1116,8 +1123,10 @@ function App() {
+@@ -1134,8 +1143,10 @@ function App() {
        },
        {
          name: "server.pair",
@@ -5682,7 +5691,7 @@ index d0be2aab1c..9bc0310bcd 100644
        </Show>
      </DialogLayout>
 diff --git a/packages/tui/src/component/dialog-skill.tsx b/packages/tui/src/component/dialog-skill.tsx
-index 6b4bdd2d07..a336ecdfdc 100644
+index 6b4bdd2d07..671075f718 100644
 --- a/packages/tui/src/component/dialog-skill.tsx
 +++ b/packages/tui/src/component/dialog-skill.tsx
 @@ -8,6 +8,10 @@ import { useData } from "../context/data"
@@ -5704,7 +5713,7 @@ index 6b4bdd2d07..a336ecdfdc 100644
    if (dir.includes("/.localcode-agent/skills/")) return "project"
    if (dir.includes("/localcode-agent/skills/")) return "user"
    if (dir.includes("/.agents/skills/")) return "shared (~/.agents)"
-@@ -76,28 +81,38 @@ export function DialogSkill(props: DialogSkillProps) {
+@@ -76,28 +81,37 @@ export function DialogSkill(props: DialogSkillProps) {
    const showError = createMemo(() => Boolean(loadError()))
  
    const options = createMemo<DialogSelectOption<string>[]>(() => {
@@ -5714,16 +5723,19 @@ index 6b4bdd2d07..a336ecdfdc 100644
      const list = skills() ?? []
 -    const maxWidth = Math.max(0, ...list.map((s) => s.name.length))
 +    // The id, lowercase like every other skill, is what @ completes.
-+    const maxWidth = Math.max(0, ...list.map((s) => s.id.length))
      const off = disabled()
 -    return list.map((skill) => ({
 -      title: `${off.includes(skill.id) ? "[ ]" : "[x]"} ${skill.name.padEnd(maxWidth)}`,
+-      description: skill.description?.replace(/\s+/g, " ").trim(),
+-      footer: `${skillSource(skill.path)} · ~${skillTokens(skill.description)} tok${
+-        skill.autoinvoke === false ? " · manual only" : ""
+-      }${off.includes(skill.id) ? " · off" : ""}`,
 +    const rows: DialogSelectOption<string>[] = list.map((skill) => ({
-+      title: `${off.includes(skill.id) ? "[ ]" : "[x]"} ${skill.id.padEnd(maxWidth)}`,
-       description: skill.description?.replace(/\s+/g, " ").trim(),
-       footer: `${skillSource(skill.path)} · ~${skillTokens(skill.description)} tok${
-         skill.autoinvoke === false ? " · manual only" : ""
-       }${off.includes(skill.id) ? " · off" : ""}`,
++      // Laid out like /mcps: the name, and on or off in colour. Use one by typing @ and its name.
++      title: skill.id,
++      description: "",
++      footer: off.includes(skill.id) ? "○ off" : "● on",
++      footerColor: off.includes(skill.id) ? theme.text.muted : theme.text.feedback.success.base,
        value: skill.id,
 -      onSelect: () => {
 -        if (off.includes(skill.id)) {
@@ -5755,7 +5767,7 @@ index 6b4bdd2d07..a336ecdfdc 100644
    return (
      <DialogSelect
        title="Skills"
-@@ -105,11 +120,14 @@ export function DialogSkill(props: DialogSkillProps) {
+@@ -105,11 +119,14 @@ export function DialogSkill(props: DialogSkillProps) {
        titlePlaceholder="Search skills"
        options={options()}
        preserveSelection
@@ -5940,10 +5952,10 @@ index 741fc4b9eb..c6f5a613b6 100644
    ))
  }
 diff --git a/packages/tui/src/component/localcode-import.tsx b/packages/tui/src/component/localcode-import.tsx
-index b98ae7629a..5ab44daf1a 100644
+index b98ae7629a..f38cce5386 100644
 --- a/packages/tui/src/component/localcode-import.tsx
 +++ b/packages/tui/src/component/localcode-import.tsx
-@@ -1,10 +1,17 @@
+@@ -1,25 +1,36 @@
  /**
 - * /import: bring MCP servers and skills over from Claude Code, Codex and Cursor. The supervisor reads
 + * Import in /mcps or /skills: bring MCP servers (from /mcps) or skills (from /skills) over from Claude Code, Codex
@@ -5963,7 +5975,13 @@ index b98ae7629a..5ab44daf1a 100644
  import { useTheme } from "../context/theme"
  import { Keymap } from "../context/keymap"
  import { useToast } from "../ui/toast"
-@@ -14,7 +21,8 @@ import { groupImportItems, importSummary, truncateEnd, type ImportItem } from ".
+ import { getJSON, postJSON } from "../util/localcode"
+-import { groupImportItems, importSummary, truncateEnd, type ImportItem } from "./localcode-import-model"
++import { groupImportItems, importSummary, type ImportItem } from "./localcode-import-model"
++
++// Each agent's brand colour for its heading.
++const BRAND: Record<string, string> = { claude: "#D97757", codex: "#10A37F", cursor: "#9A9A9A" }
+ 
  type Detect = { items: ImportItem[]; notes: string[] }
  type Applied = { servers: string[]; skills: string[]; backup: string | null }
  
@@ -5973,7 +5991,13 @@ index b98ae7629a..5ab44daf1a 100644
    const dialog = useDialog()
    const toast = useToast()
    const theme = useTheme().surface("dialog")
-@@ -28,16 +36,32 @@ export function DialogImport() {
+   const [items, setItems] = createSignal<ImportItem[]>()
+-  const [notes, setNotes] = createSignal<string[]>([])
++  const [, setNotes] = createSignal<string[]>([])
+   const [error, setError] = createSignal<string>()
+   const [cursor, setCursor] = createSignal(0)
+   const [checked, setChecked] = createSignal<ReadonlySet<string>>(new Set())
+@@ -28,16 +39,32 @@ export function DialogImport() {
  
    getJSON<Detect>("/import/detect")
      .then((d) => {
@@ -6007,7 +6031,7 @@ index b98ae7629a..5ab44daf1a 100644
    }
    const toggle = () => {
      const it = flat()[cursor()]
-@@ -53,20 +77,18 @@ export function DialogImport() {
+@@ -53,20 +80,18 @@ export function DialogImport() {
      setBusy(true)
      try {
        const res = await postJSON<Applied>("/import/apply", { items: chosen().map((i) => i.id) })
@@ -6036,7 +6060,7 @@ index b98ae7629a..5ab44daf1a 100644
      } catch (e) {
        setBusy(false)
        setConfirming(false)
-@@ -79,22 +101,25 @@ export function DialogImport() {
+@@ -79,49 +104,54 @@ export function DialogImport() {
      commands: [
        { bind: "up", title: "Previous", group: "Dialog", run: () => move(-1) },
        { bind: "down", title: "Next", group: "Dialog", run: () => move(1) },
@@ -6069,16 +6093,18 @@ index b98ae7629a..5ab44daf1a 100644
    const row = (it: ImportItem) => {
      const idx = flat().findIndex((x) => x.id === it.id)
      const focused = () => idx === cursor()
-@@ -102,26 +127,38 @@ export function DialogImport() {
-     const detail = () => {
-       if (it.kind === "mcp") {
-         const what = it.command ?? it.url ?? ""
+-    const box = () => (it.status === "exists" ? "[=]" : checked().has(it.id) ? "[x]" : "[ ]")
+-    const detail = () => {
+-      if (it.kind === "mcp") {
+-        const what = it.command ?? it.url ?? ""
 -        return `${focused() ? what : truncateEnd(what, 44)} · starts off`
-+        return focused() ? what : truncateEnd(what, 52)
-       }
+-      }
 -      return `${it.size} · about ${it.tokens} tokens in every request${it.has_scripts ? " · has scripts" : ""}`
-+      return `${it.size}${it.has_scripts ? " · has scripts" : ""}`
-     }
+-    }
++    // A filled dot: picked (or already in LocalCode); a hollow one: not picked.
++    const dot = () => (it.status === "exists" || checked().has(it.id) ? "●" : "○")
++    const dotColor = () =>
++      it.status !== "exists" && checked().has(it.id) ? theme.text.feedback.success.base : theme.text.muted
      return (
 -      <box>
 +      <box
@@ -6091,24 +6117,20 @@ index b98ae7629a..5ab44daf1a 100644
 +      >
          <text fg={focused() ? theme.text.base : theme.text.muted} wrapMode={focused() ? "word" : "none"}>
            {focused() ? "> " : "  "}
-           {box()} {it.name}
-           {it.status === "clash" ? ` (name taken, will be ${it.suggestion})` : it.status === "exists" ? " (already there)" : ""}
-         </text>
+-          {box()} {it.name}
+-          {it.status === "clash" ? ` (name taken, will be ${it.suggestion})` : it.status === "exists" ? " (already there)" : ""}
+-        </text>
 -        <text fg={theme.text.muted} wrapMode={focused() ? "word" : "none"}>
 -          {"      "}
 -          {detail()}
--        </text>
--        <Show when={focused() && (it.env_names?.length || it.header_names?.length)}>
++          <span style={{ fg: dotColor() }}>{dot()}</span> {it.name}
++          {it.status === "clash" ? ` (name taken, will be ${it.suggestion})` : it.status === "exists" ? " (already added)" : ""}
+         </text>
+         <Show when={focused() && (it.env_names?.length || it.header_names?.length)}>
 -          <text fg={theme.text.muted} wrapMode="word">
 -            {"      "}
 -            {it.env_names?.length ? `environment: ${it.env_names.join(", ")} (values stay hidden)` : `headers: ${it.header_names!.join(", ")} (values stay hidden)`}
-+        {/* Indented as a block, so a long command wraps under itself instead of at the dialog's edge. */}
-+        <box paddingLeft={6}>
-+          <text fg={theme.text.muted} wrapMode={focused() ? "word" : "none"}>
-+            {detail()}
-           </text>
-+        </box>
-+        <Show when={focused() && (it.env_names?.length || it.header_names?.length)}>
+-          </text>
 +          <box paddingLeft={6}>
 +            <text fg={theme.text.muted} wrapMode="word">
 +              {it.env_names?.length
@@ -6119,7 +6141,7 @@ index b98ae7629a..5ab44daf1a 100644
          </Show>
        </box>
      )
-@@ -129,16 +166,22 @@ export function DialogImport() {
+@@ -129,16 +159,22 @@ export function DialogImport() {
  
    return (
      <DialogLayout
@@ -6148,7 +6170,7 @@ index b98ae7629a..5ab44daf1a 100644
      >
        <Show when={!error()} fallback={<text fg={theme.text.muted}>Could not read the import list: {error()}</text>}>
          <Show when={items()} fallback={<text fg={theme.text.muted}>Searching…</text>}>
-@@ -147,21 +190,41 @@ export function DialogImport() {
+@@ -147,22 +183,41 @@ export function DialogImport() {
              fallback={
                <box>
                  <For each={importSummary(chosen())}>{(l) => <text fg={theme.text.base}>{l}</text>}</For>
@@ -6172,6 +6194,7 @@ index b98ae7629a..5ab44daf1a 100644
 -                  </box>
 -                )}
 -              </For>
+-              <For each={notes()}>{(n) => <text fg={theme.text.muted} wrapMode="word">Note: {n}</text>}</For>
 +            <Show when={flat().length} fallback={
 +                <text fg={theme.text.muted}>
 +                  No {servers ? "MCP servers" : "skills"} found in Claude Code, Codex or Cursor.
@@ -6181,14 +6204,14 @@ index b98ae7629a..5ab44daf1a 100644
 +                ref={(r: ScrollBoxRenderable) => (scroll = r)}
 +                // An explicit height: the smaller of what fits on screen and what the rows need (a heading per agent,
 +                // two lines per item, one more for the highlighted item's environment line).
-+                height={Math.min(listHeight(), groupImportItems(items()!).length + flat().length * 2 + 1)}
++                height={Math.min(listHeight(), groupImportItems(items()!).length + flat().length + 1)}
 +                scrollAcceleration={getScrollAcceleration(config)}
 +                scrollbarOptions={{ visible: false }}
 +              >
 +                <For each={groupImportItems(items()!)}>
 +                  {(g) => (
 +                    <box>
-+                      <text fg={theme.text.base}>From {g.label}</text>
++                      <text fg={BRAND[g.source] ?? theme.text.base}>{g.label}</text>
 +                      <For each={g.items}>{(it) => row(it)}</For>
 +                    </box>
 +                  )}
@@ -6199,9 +6222,9 @@ index b98ae7629a..5ab44daf1a 100644
 +                  ? "Imported servers connect straight away. Switch one off in /mcps."
 +                  : "Imported skills stay out of every request: type @ and a skill's name to use it."}
 +              </text>
-               <For each={notes()}>{(n) => <text fg={theme.text.muted} wrapMode="word">Note: {n}</text>}</For>
              </Show>
            </Show>
+         </Show>
 diff --git a/packages/tui/src/component/localcode-marketplace.tsx b/packages/tui/src/component/localcode-marketplace.tsx
 deleted file mode 100644
 index 0616899864..0000000000
@@ -6314,10 +6337,10 @@ index 0616899864..0000000000
 -  )
 -}
 diff --git a/packages/tui/src/component/prompt/autocomplete.tsx b/packages/tui/src/component/prompt/autocomplete.tsx
-index 8c63547b69..cb26a100c8 100644
+index 4845a9159a..0686817439 100644
 --- a/packages/tui/src/component/prompt/autocomplete.tsx
 +++ b/packages/tui/src/component/prompt/autocomplete.tsx
-@@ -495,7 +495,7 @@ export function Autocomplete(props: {
+@@ -487,7 +487,7 @@ export function Autocomplete(props: {
        // and only the names on its allowlist (util/localcode-menu.ts).
        const slash = menuSlash(command)
        if (!slash?.name) return []
@@ -6326,6 +6349,20 @@ index 8c63547b69..cb26a100c8 100644
          display: `/${name}`,
          description: command.description ?? command.title,
          onSelect: slash.arguments ? () => insertSlash(name) : command.run,
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+index 7c66113bc9..7d88b084c5 100644
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -2034,6 +2034,9 @@ export function Prompt(props: PromptProps) {
+             </Show>
+             <textarea
+               width="100%"
++              // LocalCode: the text cursor only over the input; an arrow everywhere else (set in app.tsx).
++              onMouseOver={() => renderer.setMousePointer("text")}
++              onMouseOut={() => renderer.setMousePointer("default")}
+               placeholder={placeholderText()}
+               placeholderColor={theme.text.muted}
+               textColor={muted() ? theme.text.muted : theme.text.base}
 diff --git a/packages/tui/src/config/index.tsx b/packages/tui/src/config/index.tsx
 index 84534342dd..e8a4a0b403 100644
 --- a/packages/tui/src/config/index.tsx
@@ -6392,6 +6429,59 @@ index 42da8dbf8a..9921f2b787 100644
    )
  }
  
+diff --git a/packages/tui/src/feature-plugins/home/footer.tsx b/packages/tui/src/feature-plugins/home/footer.tsx
+index d31888c277..e5305ed9ca 100644
+--- a/packages/tui/src/feature-plugins/home/footer.tsx
++++ b/packages/tui/src/feature-plugins/home/footer.tsx
+@@ -1,5 +1,5 @@
+ import { Plugin } from "@opencode/plugin/tui"
+-import { createMemo, Match, Show, Switch } from "solid-js"
++import { createMemo, Show } from "solid-js"
+ import { useTerminalDimensions } from "@opentui/solid"
+ import { usePlugin } from "../../plugin/context"
+ import { Slot } from "../../plugin/render"
+@@ -13,37 +13,17 @@ export function homeFooterVisibility(width: number) {
+ }
+ 
+ function Mcp(props: { context: Plugin.Context }) {
+-  const dimensions = useTerminalDimensions()
+-  const visibility = createMemo(() => homeFooterVisibility(dimensions().width))
+   const list = createMemo(() => props.context.data.location.mcp.server.list(props.context.location) ?? [])
+   const failed = createMemo(() => list().filter((item) => item.status.status === "failed").length)
+-  const count = createMemo(() => list().filter((item) => item.status.status === "connected").length)
+ 
++  // LocalCode: the home screen stays quiet. Only a server that failed to start is worth a line; click it for /mcps.
+   return (
+-    <Show when={list().length}>
++    <Show when={failed()}>
+       <box gap={1} flexDirection="row" flexShrink={0} onMouseUp={() => props.context.keymap.dispatch("mcp.list")}>
+         <text fg={props.context.theme.text.base}>
+-          <Switch>
+-            <Match when={failed()}>
+-              <span style={{ fg: props.context.theme.text.feedback.error.base }}>⊙ </span>
+-              {failed()} MCP failed
+-            </Match>
+-            <Match when={true}>
+-              <span
+-                style={{
+-                  fg:
+-                    count() > 0 ? props.context.theme.text.feedback.success.base : props.context.theme.text.muted,
+-                }}
+-              >
+-                ⊙{" "}
+-              </span>
+-              {count()} MCP
+-            </Match>
+-          </Switch>
++          <span style={{ fg: props.context.theme.text.feedback.error.base }}>⊙ </span>
++          {failed()} MCP failed
+         </text>
+-        <Show when={visibility().mcpCommand}>
+-          <text fg={props.context.theme.text.muted}>/mcps</text>
+-        </Show>
+       </box>
+     </Show>
+   )
 diff --git a/packages/tui/src/feature-plugins/system/diff-viewer.tsx b/packages/tui/src/feature-plugins/system/diff-viewer.tsx
 index 716fa83923..f98a22cc75 100644
 --- a/packages/tui/src/feature-plugins/system/diff-viewer.tsx
@@ -6467,10 +6557,19 @@ index 893ac11470..818fbc6fb0 100644
  
  let host: RemoteHost | undefined
 diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
-index 404711fd47..7a775ad77d 100644
+index 5ba57a410f..154a0934dd 100644
 --- a/packages/tui/src/routes/session/index.tsx
 +++ b/packages/tui/src/routes/session/index.tsx
-@@ -242,6 +242,16 @@ export function Session(props: {
+@@ -107,8 +107,6 @@ import {
+   type SessionRow,
+ } from "./rows"
+ import { switchLabel } from "../../util/model"
+-import { controlUrl } from "../../util/localcode"
+-import { formatStepSpeed, stepSpeed } from "../../util/localcode-speed"
+ import { findMessageBoundary, messageNavigationSlack } from "./message-navigation"
+ import { stringWidth } from "../../util/string-width"
+ import { useArgs } from "../../context/args"
+@@ -242,6 +240,16 @@ export function Session(props: {
    const renderer = useRenderer()
    const dimensions = useTerminalDimensions()
    const thinkingMode = createMemo<ThinkingMode>(() => config.session?.thinking ?? "hide")
@@ -6487,7 +6586,7 @@ index 404711fd47..7a775ad77d 100644
    const showScrollbar = createMemo(() => config.session?.scrollbar ?? false)
    const markdownMode = createMemo(() => config.session?.markdown ?? "rendered")
    const diffWrapMode = createMemo(() => config.diffs?.wrap ?? "word")
-@@ -931,6 +941,7 @@ export function Session(props: {
+@@ -931,6 +939,7 @@ export function Session(props: {
    const baseCommands = createMemo(() => [
      {
        title: "Rename session",
@@ -6495,7 +6594,7 @@ index 404711fd47..7a775ad77d 100644
        id: "session.rename",
        group: "Session",
        slash: { name: "rename", arguments: true as const },
-@@ -1040,7 +1051,7 @@ export function Session(props: {
+@@ -1040,7 +1049,7 @@ export function Session(props: {
            setDisplay(on ? "hide" : "show")
            toast.show({
              variant: "info",
@@ -6504,6 +6603,24 @@ index 404711fd47..7a775ad77d 100644
              duration: 2500,
            })
            dialog.clear()
+@@ -1896,10 +1905,13 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
+     turnDuration(props.message, messages(), ctx.messageIndex(props.message.id), ctx.legacyTurns()),
+   )
+   const interrupted = createMemo(() => props.message.error?.message === "Step interrupted")
+-  // Local sessions only: the speed of this reply, from the step's own token counts and timestamps.
+-  const speed = createMemo(() =>
+-    controlUrl() && config.data.session?.tps !== false ? formatStepSpeed(stepSpeed(props.message)) : undefined,
+-  )
++  // How many tokens this reply used (prompt, cached prompt and output together). The speed details are in /bench.
++  const speed = createMemo(() => {
++    const t = props.message.tokens
++    if (!t || config.data.session?.tps === false) return undefined
++    const total = t.input + t.output + t.reasoning + t.cache.read + t.cache.write
++    return total > 0 ? `${total.toLocaleString("en-US")} tokens` : undefined
++  })
+   return (
+     <>
+       <Show when={props.message.error && !interrupted() && !props.message.retry}>
 diff --git a/packages/tui/src/ui/dialog-help.tsx b/packages/tui/src/ui/dialog-help.tsx
 index 905e5159b6..d91e66a52d 100644
 --- a/packages/tui/src/ui/dialog-help.tsx
@@ -6518,7 +6635,7 @@ index 905e5159b6..d91e66a52d 100644
        legacyFooter={
          <box flexDirection="row" justifyContent="flex-end">
 diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
-index f19b7ea0a9..5cde69f499 100644
+index e6ea310f5e..c7615c8877 100644
 --- a/packages/tui/src/ui/dialog-select.tsx
 +++ b/packages/tui/src/ui/dialog-select.tsx
 @@ -24,6 +24,8 @@ import { useConfig, useCursorStyle, useNewDesigns } from "../config"
@@ -6547,18 +6664,19 @@ index f19b7ea0a9..5cde69f499 100644
        .map((item) => ({ ...item, label: actionLabels().get(item.command) ?? "" }))
        .filter((item) => item.label),
      ...(props.footerHints ?? []),
-@@ -761,7 +766,9 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+@@ -761,7 +766,10 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
              // Under new designs rows run edge to edge: a 1-cell gutter holds the selection bar on the left.
              paddingLeft={newDesigns() ? 0 : 1}
              paddingRight={newDesigns() ? 0 : 1}
 -            scrollbarOptions={{ visible: false }}
-+            // LocalCode: a list longer than the dialog shows a vertical scrollbar (left on automatic, it appears only
-+            // when the rows overflow); never a horizontal one.
++            // LocalCode: no scrollbars. The thumb is drawn cell by cell and shows gaps between lines in some
++            // terminals; the "more below" hint says when rows overflow, as in every other LocalCode dialog.
 +            horizontalScrollbarOptions={{ visible: false }}
++            verticalScrollbarOptions={{ visible: false }}
              scrollAcceleration={scrollAcceleration()}
              ref={(r: ScrollBoxRenderable) => {
                scroll = r
-@@ -775,7 +782,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+@@ -775,7 +783,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
                {([category, options], index) => (
                  <>
                    <Show when={category}>
@@ -6567,7 +6685,7 @@ index f19b7ea0a9..5cde69f499 100644
                    </Show>
                    <For each={options}>
                      {(option) => {
-@@ -874,6 +881,8 @@ export function DialogSelectChoice(props: { value: string; active: boolean; open
+@@ -874,6 +882,8 @@ export function DialogSelectChoice(props: { value: string; active: boolean; open
  function DialogSelectCategory(props: { title: string; first: boolean }) {
    const theme = useTheme().surface("dialog")
    const newDesigns = useNewDesigns()
@@ -6577,20 +6695,65 @@ index f19b7ea0a9..5cde69f499 100644
      <box paddingTop={props.first ? 0 : 1} paddingLeft={DIALOG_LIST_INSET - (newDesigns() ? 0 : 1)}>
        <text fg={newDesigns() ? theme.text.muted : theme.hue.accent[200]} attributes={TextAttributes.BOLD}>
 diff --git a/packages/tui/src/ui/dialog.tsx b/packages/tui/src/ui/dialog.tsx
-index 30752572bb..b05350ba13 100644
+index 30752572bb..26a974d1f9 100644
 --- a/packages/tui/src/ui/dialog.tsx
 +++ b/packages/tui/src/ui/dialog.tsx
-@@ -117,8 +117,9 @@ export function DialogHeader(
+@@ -27,10 +27,11 @@ export const DIALOG_INSET = 3
+ // List rows reserve a 1-cell gutter for the ▌ bar / ● marker.
+ export const DIALOG_LIST_INSET = DIALOG_INSET + 1
+ 
++// LocalCode: every command screen is the same width (88 columns, less on a narrow terminal), so /mcps, /skills,
++// /models, Settings and the rest line up. Only file and diff views ask for the wider "xlarge".
+ export function dialogWidth(size: DialogSize) {
+   if (size === "xlarge") return 116
+-  if (size === "large") return 88
+-  return 60
++  return 88
+ }
+ 
+ export function Dialog(
+@@ -103,6 +104,8 @@ export function DialogHeader(
+   const dialog = useDialog()
+   const theme = useTheme().surface("dialog")
+   const newDesigns = useNewDesigns()
++  const renderer = useRenderer()
++  const [closeHover, setCloseHover] = createSignal(false)
+   const row = () => (
+     <box flexDirection="row" justifyContent="space-between" gap={props.gap}>
+       {props.titleView ?? (
+@@ -117,9 +120,29 @@ export function DialogHeader(
          </text>
        )}
        {props.children}
-+      {/* LocalCode: a clickable x in the corner instead of an "esc" label (Esc still closes). */}
-       <text fg={theme.text.muted} flexShrink={0} onMouseUp={() => (props.onClose ?? dialog.clear)()}>
+-      <text fg={theme.text.muted} flexShrink={0} onMouseUp={() => (props.onClose ?? dialog.clear)()}>
 -        {props.closeLabel ?? "esc"}
-+        {props.closeLabel ?? "x"}
-       </text>
+-      </text>
++      {/* LocalCode: a clickable close button in the corner instead of an "esc" label (Esc still closes):
++          three cells wide so it reads as a square, highlighted on hover, with a hand pointer. */}
++      <box
++        flexShrink={0}
++        width={3}
++        alignItems="center"
++        backgroundColor={closeHover() ? theme.border.base : undefined}
++        onMouseOver={() => {
++          setCloseHover(true)
++          renderer.setMousePointer("pointer")
++        }}
++        onMouseOut={() => {
++          setCloseHover(false)
++          renderer.setMousePointer("default")
++        }}
++        onMouseDown={() => setCloseHover(true)}
++        onMouseUp={() => {
++          renderer.setMousePointer("default")
++          ;(props.onClose ?? dialog.clear)()
++        }}
++      >
++        <text fg={closeHover() ? theme.text.base : theme.text.muted}>{props.closeLabel ?? "✕"}</text>
++      </box>
      </box>
    )
+   return (
 diff --git a/packages/tui/src/util/localcode-menu.ts b/packages/tui/src/util/localcode-menu.ts
 index 51dcb6482d..9bb48475a9 100644
 --- a/packages/tui/src/util/localcode-menu.ts
