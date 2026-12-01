@@ -9,7 +9,7 @@
      The command finished.
 
 
-     Completed in <time>
+     Completed in <time> · 108 tokens
 
 
 

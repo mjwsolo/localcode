@@ -8,7 +8,7 @@
 
 
 
-                    Select a model                                                                 x
+                    Select a model                                                                ✕
 
                     Search models…
 
