@@ -38,6 +38,8 @@ const href = (path: string) => `${base}/${path.replace(/^\//, '')}`;
 
     <nav class="lc-nav__links" aria-label="Primary">
       <a href={linkHref === '/' ? `${base}/` : href(linkHref)}>{linkLabel}</a>
+      <a href={`${base}/#models`}>Models</a>
+      <a href="https://github.com/mjwsolo/localcode/blob/main/CHANGELOG.md">Changelog</a>
     </nav>
 
     <div class="lc-nav__tools">
@@ -68,6 +70,8 @@ const href = (path: string) => `${base}/${path.replace(/^\//, '')}`;
           </svg>
         </span>
       </button>
+
+      <a class="lc-nav__cta" href={`${base}/#install`}>Install</a>
     </div>
   </div>
 </header>
