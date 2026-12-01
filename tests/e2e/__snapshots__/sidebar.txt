@@ -31,5 +31,5 @@
 
 
 
-   localcode · e2e-model
+   e2e-model
   /private/tmp/lce-ws-sidebar:main

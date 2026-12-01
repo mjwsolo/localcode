@@ -5952,7 +5952,7 @@ index 741fc4b9eb..c6f5a613b6 100644
    ))
  }
 diff --git a/packages/tui/src/component/localcode-import.tsx b/packages/tui/src/component/localcode-import.tsx
-index b98ae7629a..f38cce5386 100644
+index b98ae7629a..e32c70be2e 100644
 --- a/packages/tui/src/component/localcode-import.tsx
 +++ b/packages/tui/src/component/localcode-import.tsx
 @@ -1,25 +1,36 @@
@@ -5997,7 +5997,7 @@ index b98ae7629a..f38cce5386 100644
    const [error, setError] = createSignal<string>()
    const [cursor, setCursor] = createSignal(0)
    const [checked, setChecked] = createSignal<ReadonlySet<string>>(new Set())
-@@ -28,16 +39,32 @@ export function DialogImport() {
+@@ -28,16 +39,35 @@ export function DialogImport() {
  
    getJSON<Detect>("/import/detect")
      .then((d) => {
@@ -6021,8 +6021,11 @@ index b98ae7629a..f38cce5386 100644
 +    const target = rowRefs[cursor()]
 +    if (!scroll || !target) return
 +    const y = target.y - scroll.y
++    // The first row of an agent's group brings its heading (the line above) into view with it.
++    const list = flat()
++    const top = cursor() === 0 ? -scroll.scrollTop : list[cursor() - 1]?.source !== list[cursor()]?.source ? y - 1 : y
 +    if (y + target.height > scroll.height) scroll.scrollBy(y + target.height - scroll.height)
-+    else if (y < 0) scroll.scrollBy(y)
++    else if (top < 0) scroll.scrollBy(top)
 +  }
    const move = (d: number) => {
      const n = flat().length
@@ -6031,7 +6034,7 @@ index b98ae7629a..f38cce5386 100644
    }
    const toggle = () => {
      const it = flat()[cursor()]
-@@ -53,20 +80,18 @@ export function DialogImport() {
+@@ -53,20 +83,18 @@ export function DialogImport() {
      setBusy(true)
      try {
        const res = await postJSON<Applied>("/import/apply", { items: chosen().map((i) => i.id) })
@@ -6060,7 +6063,7 @@ index b98ae7629a..f38cce5386 100644
      } catch (e) {
        setBusy(false)
        setConfirming(false)
-@@ -79,49 +104,54 @@ export function DialogImport() {
+@@ -79,49 +107,54 @@ export function DialogImport() {
      commands: [
        { bind: "up", title: "Previous", group: "Dialog", run: () => move(-1) },
        { bind: "down", title: "Next", group: "Dialog", run: () => move(1) },
@@ -6141,7 +6144,7 @@ index b98ae7629a..f38cce5386 100644
          </Show>
        </box>
      )
-@@ -129,16 +159,22 @@ export function DialogImport() {
+@@ -129,16 +162,22 @@ export function DialogImport() {
  
    return (
      <DialogLayout
@@ -6170,7 +6173,7 @@ index b98ae7629a..f38cce5386 100644
      >
        <Show when={!error()} fallback={<text fg={theme.text.muted}>Could not read the import list: {error()}</text>}>
          <Show when={items()} fallback={<text fg={theme.text.muted}>Searching…</text>}>
-@@ -147,22 +183,41 @@ export function DialogImport() {
+@@ -147,22 +186,41 @@ export function DialogImport() {
              fallback={
                <box>
                  <For each={importSummary(chosen())}>{(l) => <text fg={theme.text.base}>{l}</text>}</For>
@@ -6217,11 +6220,11 @@ index b98ae7629a..f38cce5386 100644
 +                  )}
 +                </For>
 +              </scrollbox>
-+              <text fg={theme.text.muted} wrapMode="word">
-+                {servers
-+                  ? "Imported servers connect straight away. Switch one off in /mcps."
-+                  : "Imported skills stay out of every request: type @ and a skill's name to use it."}
-+              </text>
++              <Show when={servers}>
++                <text fg={theme.text.muted} wrapMode="word">
++                  Imported servers connect straight away. Switch one off in /mcps.
++                </text>
++              </Show>
              </Show>
            </Show>
          </Show>
@@ -6337,10 +6340,18 @@ index 0616899864..0000000000
 -  )
 -}
 diff --git a/packages/tui/src/component/prompt/autocomplete.tsx b/packages/tui/src/component/prompt/autocomplete.tsx
-index 4845a9159a..0686817439 100644
+index 4845a9159a..cf1c724433 100644
 --- a/packages/tui/src/component/prompt/autocomplete.tsx
 +++ b/packages/tui/src/component/prompt/autocomplete.tsx
-@@ -487,7 +487,7 @@ export function Autocomplete(props: {
+@@ -29,7 +29,6 @@ import { useTuiPaths } from "../../context/runtime"
+ import { useConfig, useNewDesigns } from "../../config"
+ import { useLocation } from "../../context/location"
+ import { useTheme } from "../../context/theme"
+-import { SplitBorder } from "../../ui/border"
+ import { useRenderer, useTerminalDimensions } from "@opentui/solid"
+ import { Locale } from "../../util/locale"
+ import type { ChipData, PromptInfo, PromptPartRef } from "../../prompt/history"
+@@ -487,7 +486,7 @@ export function Autocomplete(props: {
        // and only the names on its allowlist (util/localcode-menu.ts).
        const slash = menuSlash(command)
        if (!slash?.name) return []
@@ -6349,11 +6360,38 @@ index 4845a9159a..0686817439 100644
          display: `/${name}`,
          description: command.description ?? command.title,
          onSelect: slash.arguments ? () => insertSlash(name) : command.run,
+@@ -869,13 +868,9 @@ export function Autocomplete(props: {
+       left={position().x}
+       width={position().width}
+       zIndex={100}
+-      {...SplitBorder}
+-      // Painted bars: no gaps between rows in any terminal font.
+-      customBorderChars={{ ...SplitBorder.customBorderChars, vertical: " " }}
+-      // Under new designs each row draws its own left rail so the selected row can show the selection bar.
+-      border={newDesigns() ? ["right"] : SplitBorder.border}
+-      borderColor={theme.border.base}
+-      backgroundColor={theme.border.base}
++      // LocalCode: no side bars. Painted edge columns read as two scrollbars; the popup is one flat panel.
++      // Under new designs each row still draws its own left rail so the selected row can show the selection bar.
++      backgroundColor={theme.background.raised.high}
+     >
+       <scrollbox
+         ref={(r: ScrollBoxRenderable) => {
 diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
-index 7c66113bc9..7d88b084c5 100644
+index 7c66113bc9..0edc2443a2 100644
 --- a/packages/tui/src/component/prompt/index.tsx
 +++ b/packages/tui/src/component/prompt/index.tsx
-@@ -2034,6 +2034,9 @@ export function Prompt(props: PromptProps) {
+@@ -1832,7 +1832,8 @@ export function Prompt(props: PromptProps) {
+     if (modelLoaded()) return queued || downloading ? promptDisplay().modelLabel + queued + downloading : undefined
+     // First run: nothing to chat with yet. The footer is narrow; the input placeholder says the rest.
+     if (dl) return `Downloading ${downloadProgress(dl)}`
+-    return supervisorKnown() ? "No model loaded · /models" : "Model service not running · exit and run localcode again"
++    // LocalCode: no "No model loaded" hint; sending anything opens /models.
++    return supervisorKnown() ? "" : "Model service not running · exit and run localcode again"
+   })
+   const animateMetadata = !revealedPromptMetadata.has(local)
+   const metadataAnimationsEnabled = () => animationsEnabled() && animateMetadata
+@@ -2034,6 +2035,9 @@ export function Prompt(props: PromptProps) {
              </Show>
              <textarea
                width="100%"
@@ -6363,6 +6401,20 @@ index 7c66113bc9..7d88b084c5 100644
                placeholder={placeholderText()}
                placeholderColor={theme.text.muted}
                textColor={muted() ? theme.text.muted : theme.text.base}
+@@ -2188,12 +2192,7 @@ export function Prompt(props: PromptProps) {
+                   </Match>
+                   <Match when={true}>
+                     <box flexDirection="row" gap={1} flexShrink={1} minWidth={0} paddingLeft={1}>
+-                      <text fg={theme.hue.interactive[200]} flexShrink={0} attributes={TextAttributes.BOLD}>
+-                        localcode
+-                      </text>
+-                      <text fg={theme.text.muted} flexShrink={0}>
+-                        ·
+-                      </text>
++                      {/* LocalCode: no "localcode ·" brand here; the logo already says it. */}
+                       <PromptMetadataRow
+                       mode={store.mode}
+                       // A single agent (Build only) needs no label.
 diff --git a/packages/tui/src/config/index.tsx b/packages/tui/src/config/index.tsx
 index 84534342dd..e8a4a0b403 100644
 --- a/packages/tui/src/config/index.tsx
@@ -6429,6 +6481,19 @@ index 42da8dbf8a..9921f2b787 100644
    )
  }
  
+diff --git a/packages/tui/src/context/local.tsx b/packages/tui/src/context/local.tsx
+index 9f6fbd5c42..1e88551f5c 100644
+--- a/packages/tui/src/context/local.tsx
++++ b/packages/tui/src/context/local.tsx
+@@ -410,7 +410,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
+           if (!value) {
+             return {
+               provider: "",
+-              model: "No model loaded · /models",
++              model: "",
+               reasoning: false,
+             }
+           }
 diff --git a/packages/tui/src/feature-plugins/home/footer.tsx b/packages/tui/src/feature-plugins/home/footer.tsx
 index d31888c277..e5305ed9ca 100644
 --- a/packages/tui/src/feature-plugins/home/footer.tsx
@@ -6482,6 +6547,28 @@ index d31888c277..e5305ed9ca 100644
        </box>
      </Show>
    )
+diff --git a/packages/tui/src/feature-plugins/prompt/footer.tsx b/packages/tui/src/feature-plugins/prompt/footer.tsx
+index a0469142af..b5280ca5f0 100644
+--- a/packages/tui/src/feature-plugins/prompt/footer.tsx
++++ b/packages/tui/src/feature-plugins/prompt/footer.tsx
+@@ -109,17 +109,6 @@ export function PromptFooter(props: {
+             </text>
+           </Match>
+         </Switch>
+-        <Show when={props.showDetails && layout().shortcuts && idle()}>
+-          <text
+-            fg={interactive() ? props.context.theme.text.base : props.context.theme.text.action.primary.disabled}
+-            attributes={interactive() ? 0 : TextAttributes.DIM}
+-            wrapMode="none"
+-            flexShrink={0}
+-          >
+-            /{" "}
+-            <span style={interactive() ? { fg: props.context.theme.text.muted } : {}}>commands</span>
+-          </text>
+-        </Show>
+       </Match>
+       <Match when={props.mode === "shell"}>
+         <text fg={props.context.theme.text.base} flexShrink={0}>
 diff --git a/packages/tui/src/feature-plugins/system/diff-viewer.tsx b/packages/tui/src/feature-plugins/system/diff-viewer.tsx
 index 716fa83923..f98a22cc75 100644
 --- a/packages/tui/src/feature-plugins/system/diff-viewer.tsx
@@ -6557,7 +6644,7 @@ index 893ac11470..818fbc6fb0 100644
  
  let host: RemoteHost | undefined
 diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
-index 5ba57a410f..154a0934dd 100644
+index 5ba57a410f..0776143367 100644
 --- a/packages/tui/src/routes/session/index.tsx
 +++ b/packages/tui/src/routes/session/index.tsx
 @@ -107,8 +107,6 @@ import {
@@ -6621,6 +6708,15 @@ index 5ba57a410f..154a0934dd 100644
    return (
      <>
        <Show when={props.message.error && !interrupted() && !props.message.retry}>
+@@ -1945,7 +1957,7 @@ function SessionSwitchMessageV2(props: { message: SessionMessageInfo }) {
+     return ""
+   }
+   return (
+-    <box paddingLeft={3}>
++    <box paddingLeft={3} visible={text() !== ""}>
+       <text fg={theme.text.muted}>{text()}</text>
+     </box>
+   )
 diff --git a/packages/tui/src/ui/dialog-help.tsx b/packages/tui/src/ui/dialog-help.tsx
 index 905e5159b6..d91e66a52d 100644
 --- a/packages/tui/src/ui/dialog-help.tsx
@@ -6819,6 +6915,33 @@ index 51dcb6482d..9bb48475a9 100644
 +      LOCALCODE_MENU.has(name) && (!EXPERIMENTAL_COMMANDS.has(name) || experimental?.enabled === true),
 +  )
  }
+diff --git a/packages/tui/src/util/localcode.ts b/packages/tui/src/util/localcode.ts
+index 2d62844b79..45ed6d97e2 100644
+--- a/packages/tui/src/util/localcode.ts
++++ b/packages/tui/src/util/localcode.ts
+@@ -127,7 +127,6 @@ export function supervisorLine() {
+   if (st.state === "error") return `Model error: ${st.detail ?? "unknown"}`
+   const dl = backgroundDownload(st)
+   if (dl) return `Downloading ${dl.model} ${downloadProgress(dl)}${st.current ? " · you can keep working" : ""}`
+-  if (!st.current) return "No model loaded · /models"
+   return undefined
+ }
+ 
+diff --git a/packages/tui/src/util/model.ts b/packages/tui/src/util/model.ts
+index 215602845f..acdd384a65 100644
+--- a/packages/tui/src/util/model.ts
++++ b/packages/tui/src/util/model.ts
+@@ -12,8 +12,8 @@ export function switchLabel(
+   models?: readonly { providerID: string; id: string; name: string }[],
+   previous?: { providerID: string; id: string; variant?: string },
+ ) {
+-  if (previous?.providerID === model.providerID && previous.id === model.id)
+-    return `Switched variant to ${model.variant ?? "default"}`
++  // LocalCode: the same model again (only its variant changed) is not news, so nothing is shown.
++  if (previous?.providerID === model.providerID && previous.id === model.id) return ""
+   const display = models?.find((item) => item.providerID === model.providerID && item.id === model.id)?.name
+   if (display === undefined) return `Switched model to ${formatRef(model)}`
+   const variant = model.variant && model.variant !== "default" ? ` (${model.variant})` : ""
 diff --git a/packages/tui/src/util/step-back.ts b/packages/tui/src/util/step-back.ts
 new file mode 100644
 index 0000000000..08310ade02
@@ -6898,6 +7021,27 @@ index 1a6ca458e4..619eca8da4 100644
 +  expect(visionLabel({ vision: "download", vision_size_gb: 1.2 })).toBe("Text & Images +1.2 GB")
 +  expect(visionLabel({ vision: "none", vision_size_gb: 0 })).toBe("Text")
  })
+diff --git a/packages/tui/test/util/model.test.ts b/packages/tui/test/util/model.test.ts
+index 888b102013..5d6735553e 100644
+--- a/packages/tui/test/util/model.test.ts
++++ b/packages/tui/test/util/model.test.ts
+@@ -35,13 +35,11 @@ describe("util.model", () => {
+     )
+   })
+ 
+-  test("distinguishes variant-only switches from model switches", () => {
++  test("a variant-only switch shows nothing; a model switch is named", () => {
+     const previous = { providerID: "openai", id: "gpt-5.5", variant: "medium" }
+ 
+-    expect(switchLabel({ ...previous, variant: "high" }, undefined, previous)).toBe("Switched variant to high")
+-    expect(switchLabel({ providerID: "openai", id: "gpt-5.5" }, undefined, previous)).toBe(
+-      "Switched variant to default",
+-    )
++    expect(switchLabel({ ...previous, variant: "high" }, undefined, previous)).toBe("")
++    expect(switchLabel({ providerID: "openai", id: "gpt-5.5" }, undefined, previous)).toBe("")
+     expect(switchLabel({ providerID: "anthropic", id: "sonnet", variant: "high" }, undefined, previous)).toBe(
+       "Switched model to anthropic/sonnet/high",
+     )
 diff --git a/packages/ui/src/assets/favicon/site.webmanifest b/packages/ui/src/assets/favicon/site.webmanifest
 index 427c3adf42..d66f921d69 100644
 --- a/packages/ui/src/assets/favicon/site.webmanifest

@@ -21,7 +21,7 @@
 
                           Ask anything… "<placeholder>"
 
-                        localcode · No model loaded · /models                           / commands
+
                        /private/tmp/lce-ws-welcome_nomodel:main
 
 
