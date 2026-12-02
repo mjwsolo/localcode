@@ -1,12 +1,15 @@
 <p align="center">
-  <img alt="localcode" src="https://raw.githubusercontent.com/mjwsolo/localcode/main/docs/assets/logo/lockup-dark.svg" width="360">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/mjwsolo/localcode/main/docs/assets/logo/lockup-dark.svg">
+    <img alt="localcode" src="https://raw.githubusercontent.com/mjwsolo/localcode/main/docs/assets/logo/lockup-light.svg" width="360">
+  </picture>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/pypi/v/localcode?style=flat-square&labelColor=171A1D&color=8AB4FF" alt="PyPI">
-  <img src="https://img.shields.io/badge/license-Apache_2.0-8AB4FF?style=flat-square&labelColor=171A1D" alt="License">
-  <img src="https://img.shields.io/badge/python-3.10+-8AB4FF?style=flat-square&labelColor=171A1D" alt="Python">
-  <img src="https://img.shields.io/badge/platform-Apple%20Silicon-8AB4FF?style=flat-square&labelColor=171A1D" alt="Platform">
+  <img src="https://img.shields.io/pypi/v/localcode?style=flat-square&labelColor=0B0E11&color=5B86FF" alt="PyPI">
+  <img src="https://img.shields.io/badge/license-Apache_2.0-5B86FF?style=flat-square&labelColor=0B0E11" alt="License">
+  <img src="https://img.shields.io/badge/python-3.10+-5B86FF?style=flat-square&labelColor=0B0E11" alt="Python">
+  <img src="https://img.shields.io/badge/platform-Apple%20Silicon-5B86FF?style=flat-square&labelColor=0B0E11" alt="Platform">
 </p>
 
 <p align="center">
@@ -14,7 +17,7 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/mjwsolo/localcode/main/docs/assets/demo/first-change.gif" alt="A localcode turn: it reads the stub and test, edits the file, then pytest reports 1 passed" width="900">
+  <a href="https://mjwsolo.github.io/localcode/"><img src="https://raw.githubusercontent.com/mjwsolo/localcode/main/docs/assets/demo/localcode-demo.gif" alt="localcode: /models picks a model that fits the Mac, then the agent builds a pixel-art aquarium page, checks it, and the page runs with fish that eat the food you drop" width="900"></a>
 </p>
 
 ## Install
