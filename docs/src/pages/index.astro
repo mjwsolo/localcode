@@ -32,27 +32,84 @@ const families = new Set(tiers.flatMap((t) => t.models.map((m) => m.base))).size
 const makers = [...new Set(tiers.flatMap((t) => t.models.map((m) => m.maker)).filter(Boolean))];
 
 const facts = [
-  { k: 'Account', v: 'None' },
+  { k: 'Subscription', v: 'None' },
   { k: 'API key', v: 'None' },
   { k: 'Runs on', v: '127.0.0.1' },
   { k: 'Models', v: `${families} families` },
   { k: 'License', v: 'Apache 2.0' },
 ];
 
+const agent = [
+  { title: 'Reads and edits your code', body: 'Opens the files that matter, makes the change, and shows you exactly what it touched.' },
+  { title: 'Runs your checks', body: 'Tests, builds, Git and shell commands run inside your project, so it sees what passed and what broke.' },
+  { title: 'Searches the codebase', body: 'Finds code by name, content or structure, and answers with the place it read.' },
+  { title: 'Builds and launches apps', body: 'Scaffolds a project, starts it, and checks that it actually responds.' },
+  { title: 'Keeps a plan', body: 'A task list it updates as it goes, and it remembers the task across messages.' },
+  { title: 'Sees images', body: 'Paste a screenshot or a mockup. Models with image support download it with the model.' },
+];
+
+const stats = [
+  { n: 'About 2x', l: 'faster replies with each model maker\'s own drafter' },
+  { n: '3.5 to 4x', l: 'faster when it rewrites a file it already read' },
+  { n: 'Half', l: 'the cache memory, so longer context fits' },
+];
+
+const tuning = [
+  {
+    title: 'Speed',
+    items: [
+      'The prompt stays the same every turn, so only new text is read',
+      'Your first message is read while the model loads',
+      'GPU kernels ship precompiled, no wait on first start',
+    ],
+  },
+  {
+    title: 'Memory',
+    items: [
+      'Context sized from what the server reports',
+      'Long chats compact before they run out of room',
+      'The picker recommends the most capable model that fits',
+    ],
+  },
+  {
+    title: 'Reliability',
+    items: [
+      'Hidden thinking off by default, so answers come straight away',
+      'A model that gets stuck is nudged, then stopped with a report',
+      'Every release is tested live on every model before it ships',
+    ],
+  },
+];
+
 const more = [
   {
-    title: 'Measure your Mac',
-    body: 'Type /bench for load time, time to first token, prompt and generation speed and peak memory, with your earlier runs beside them.',
+    title: 'MCP servers and skills',
+    body: 'Add your own, or import them from Claude Code, Codex and Cursor in a couple of keys.',
+    link: { label: 'MCP guide', href: href('guides/mcp') },
+  },
+  {
+    title: 'A local API',
+    body: 'The running model speaks the OpenAI API on 127.0.0.1, so your other apps can use it too.',
+    link: { label: 'Local API guide', href: href('guides/local-api') },
+  },
+  {
+    title: 'Your editor',
+    body: 'Run it in the VS Code terminal or any editor you like, next to your code.',
+    link: { label: 'Editor guide', href: href('guides/vs-code') },
   },
   {
     title: 'Works offline',
-    body: 'Once a model is downloaded, nothing needs the internet. The model server listens on 127.0.0.1 and stops when you quit.',
+    body: 'Once a model is downloaded, nothing needs the internet. The server stops when you quit.',
     link: { label: 'Offline guide', href: href('guides/offline') },
   },
   {
-    title: 'Use it from your editor',
-    body: 'Run it in the VS Code terminal, or point any tool that speaks the OpenAI API at the local server.',
-    link: { label: 'Editor guide', href: href('guides/vs-code') },
+    title: 'Measure your Mac',
+    body: 'Type /bench for load time, first token, speeds and peak memory, with past runs beside them.',
+  },
+  {
+    title: 'Your iPhone',
+    badge: 'Experimental',
+    body: 'Pair once over your own Tailscale network and keep the same chat going from your phone.',
   },
 ];
 ---
@@ -153,6 +210,28 @@ const more = [
         </ul>
       </section>
 
+      <!-- What it does -->
+      <section class="lc-section lc-section--first">
+        <div class="lc-wrap">
+          <div class="lc-section__head" data-reveal>
+            <p class="lc-eyebrow">What it does</p>
+            <h2 class="lc-h2">A full coding agent.<br />No cloud in the loop.</h2>
+            <p class="lc-lede">
+              Give it a task in plain words. It works through your project the way you would,
+              and checks its own work before it says it is done.
+            </p>
+          </div>
+          <div class="lc-grid">
+            {agent.map((c) => (
+              <article class="lc-tile" data-reveal>
+                <h3 class="lc-tile__title">{c.title}</h3>
+                <p class="lc-tile__body">{c.body}</p>
+              </article>
+            ))}
+          </div>
+        </div>
+      </section>
+
       <!-- Feature: picker -->
       <section class="lc-feature">
         <div class="lc-wrap lc-feature__grid">
@@ -176,6 +255,38 @@ const more = [
               alt="The versions list for Qwen 3.6 35B-A3B: size and free memory for each quant, with the recommended one starred"
               width="1600" height="696" loading="lazy" decoding="async"
             />
+          </div>
+        </div>
+      </section>
+
+      <!-- Tuned for local models -->
+      <section class="lc-section">
+        <div class="lc-wrap">
+          <div class="lc-section__head" data-reveal>
+            <p class="lc-eyebrow">Built for local models</p>
+            <h2 class="lc-h2">Not a wrapper. Tuned for your Mac.</h2>
+            <p class="lc-lede">
+              localcode ships its own model server and sets it up for your machine. Then it
+              does the work that makes small models fast and reliable at coding.
+            </p>
+          </div>
+          <div class="lc-stats" data-reveal>
+            {stats.map((st) => (
+              <div class="lc-stat">
+                <span class="lc-stat__n">{st.n}</span>
+                <span class="lc-stat__l">{st.l}</span>
+              </div>
+            ))}
+          </div>
+          <div class="lc-cols">
+            {tuning.map((col) => (
+              <div class="lc-col" data-reveal>
+                <h3 class="lc-col__title">{col.title}</h3>
+                <ul class="lc-ticks">
+                  {col.items.map((it) => <li>{it}</li>)}
+                </ul>
+              </div>
+            ))}
           </div>
         </div>
       </section>
@@ -208,63 +319,41 @@ const more = [
         </div>
       </section>
 
-      <!-- Feature: import -->
-      <section class="lc-feature">
-        <div class="lc-wrap lc-feature__grid">
-          <div class="lc-feature__copy" data-reveal>
-            <p class="lc-eyebrow">Your setup</p>
-            <h2 class="lc-h2">Bring your MCP servers and skills.</h2>
-            <p class="lc-lede">
-              Already use Claude Code, Codex or Cursor? Import their MCP servers from
-              <code>/mcps</code> and their skills from <code>/skills</code>. Pick what you
-              want and it connects straight away.
-            </p>
-            <a class="lc-link" href={href('guides/mcp')}>MCP guide →</a>
-          </div>
-          <div class="lc-panel" data-reveal>
-            <img
-              src={href('shots/import-mcp.webp')}
-              alt="The Import MCP servers dialog listing servers from Claude Code and Codex"
-              width="1600" height="531" loading="lazy" decoding="async"
-            />
-          </div>
-        </div>
-      </section>
-
-      <!-- Feature: iPhone (experimental) -->
-      <section class="lc-feature lc-feature--flip">
-        <div class="lc-wrap lc-feature__grid">
-          <div class="lc-feature__copy" data-reveal>
-            <p class="lc-eyebrow">iPhone <span class="lc-badge">Experimental</span></p>
-            <h2 class="lc-h2">Keep coding from your phone.</h2>
-            <p class="lc-lede">
-              Turn it on in Settings, scan a code once, and the chat open on your Mac opens
-              on your iPhone, live on both. It runs over your own Tailscale network, and
-              pairing is approved on the Mac. Off by default.
-            </p>
-          </div>
-          <div class="lc-panel lc-panel--phone" data-reveal>
-            <img
-              src={href('shots/phone-commands.webp')}
-              alt="localcode on an iPhone, showing the command menu with models, MCP servers, skills and bench"
-              width="393" height="644" loading="lazy" decoding="async"
-            />
-          </div>
-        </div>
-      </section>
-
-      <!-- More -->
-      <section class="lc-more">
+      <!-- Fits how you work -->
+      <section class="lc-section">
         <div class="lc-wrap">
-          <div class="lc-more__grid">
+          <div class="lc-section__head" data-reveal>
+            <p class="lc-eyebrow">Fits how you work</p>
+            <h2 class="lc-h2">Bring your tools along.</h2>
+          </div>
+          <div class="lc-grid">
             {more.map((c) => (
-              <article class="lc-card" data-reveal>
-                <h3 class="lc-card__title">{c.title}</h3>
-                <p class="lc-card__body">{c.body}</p>
+              <article class="lc-tile" data-reveal>
+                <h3 class="lc-tile__title">
+                  {c.title}
+                  {c.badge && <span class="lc-badge">{c.badge}</span>}
+                </h3>
+                <p class="lc-tile__body">{c.body}</p>
                 {c.link && <a class="lc-link" href={c.link.href}>{c.link.label} →</a>}
               </article>
             ))}
           </div>
+          <figure class="lc-strip" data-reveal>
+            <div class="lc-panel">
+              <img
+                src={href('shots/import-mcp.webp')}
+                alt="The Import MCP servers dialog listing servers from Claude Code and Codex"
+                width="1600" height="531" loading="lazy" decoding="async"
+              />
+            </div>
+            <div class="lc-panel lc-panel--phone">
+              <img
+                src={href('shots/phone-commands.webp')}
+                alt="localcode on an iPhone, showing the command menu"
+                width="393" height="644" loading="lazy" decoding="async"
+              />
+            </div>
+          </figure>
         </div>
       </section>
 
