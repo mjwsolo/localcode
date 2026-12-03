@@ -17,7 +17,6 @@
 
 
 
-
    /bench      Benchmark the loaded model's speed
    /cd         Change working directory
    /exit       Exit the app

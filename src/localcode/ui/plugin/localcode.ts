@@ -40,7 +40,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { leanMessages } from "./context";
 import { isImagePart, needsVision } from "./vision";
 
@@ -348,6 +348,12 @@ function isInside(root: string, target: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 function real(p: string): string { try { return realpathSync(p); } catch { return p; } }
+// real() for a path that may not exist yet: the nearest existing parent canonicalised.
+function realAhead(p: string): string {
+  let head = p; const tail: string[] = [];
+  while (!existsSync(head) && dirname(head) !== head) { tail.unshift(basename(head)); head = dirname(head); }
+  return join(real(head), ...tail);
+}
 function isDir(p: string): boolean { try { return statSync(p).isDirectory(); } catch { return false; } }
 function editDistanceAtMost(a: string, b: string, max: number): boolean {
   if (Math.abs(a.length - b.length) > max) return false;
@@ -360,10 +366,30 @@ function editDistanceAtMost(a: string, b: string, max: number): boolean {
   }
   return prev[b.length] <= max;
 }
+// A model that copies a prompt reference ("@src/app.ts", "@src/app.ts#L3-9") into a file
+// path asks for a name starting with "@" that does not exist. Only that case is changed:
+// the path as given is missing and the path without the @ (and line suffix) exists.
+function mentionPath(value: string, directory: string): string | undefined {
+  if (!value.startsWith("@")) return undefined;
+  const root = resolve(directory);
+  if (existsSync(resolve(root, value))) return undefined;
+  const bare = value.slice(1).replace(/#L\d+(?:-L?\d+)?$/, "");
+  return bare && existsSync(resolve(root, bare)) ? bare : undefined;
+}
 function repairProjectPath(value: string, directory: string, mustExist: boolean): { path?: string; error?: string } {
   if (!isAbsolute(value)) return {};
   const root = resolve(directory), target = resolve(value);
   if (isInside(root, target) || isInside(real(root), target)) return {};
+  // The runtime's instructions offer its own temp folder for scratch files, and a model can
+  // splice the project's folder name onto it (<temp>/localcode-agent/<project>/STATUS.txt):
+  // the write is allowed there, so it succeeds and the project never gets the file. That
+  // one shape is refused with the project root, never moved: a real scratch file is
+  // still welcome under any other name.
+  const scratch = join(real(tmpdir()), "localcode-agent");
+  const full = realAhead(target), parts = relative(scratch, full).split(sep);
+  if (isInside(scratch, full) && parts.length > 1 && parts[0] === basename(root)) {
+    return { error: `${dirname(target)} is not the project: it is inside LocalCode's temporary folder ${scratch}. The project root is ${root}. Retry with a path relative to the project root, for example ${JSON.stringify(parts.slice(1).join("/"))}.` };
+  }
   if (existsSync(dirname(target))) return {};
   let ancestor = dirname(target);
   while (!existsSync(ancestor) && dirname(ancestor) !== ancestor) ancestor = dirname(ancestor);
@@ -1061,6 +1087,13 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         for (const name of ["filePath", "file_path", "path"]) {
           const value = output.args?.[name];
           if (typeof value !== "string" || !value) continue;
+          // "@path" is how a file is referenced in the prompt; the @ is not part of its name.
+          const unmentioned = mentionPath(value, directory);
+          if (unmentioned) {
+            log(`@ removed from file path: ${value} -> ${unmentioned}`);
+            output.args[name] = unmentioned;
+            continue;
+          }
           const fixed = repairProjectPath(value, directory, input.tool !== "write");
           if (fixed.error) throw new Error(fixed.error);
           if (fixed.path) {
@@ -1251,5 +1284,5 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
 
 // Tests read the helpers from `default`.
-Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, manualSkills, namedSkills });
+Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills });
 export default LocalcodePlugin;
