@@ -9,7 +9,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 - A model that writes a project file into LocalCode's own temporary folder by mistake (the temp folder's path with the project's folder name added, for example `.../localcode-agent/my-project/STATUS.txt`) is now told that is not the project and given the project root to retry with. Before, the write succeeded there, the model reported the task done, and the project never got the file.
 - A file reference copied with its @ into a tool call (`@src/app.ts`, as the VS Code extension and the @ menu write it) now reads the file instead of failing: the @ is dropped when the file exists without it.
-- On the home screen, a model that is loading is shown once, under the logo, instead of also in a notification drawn over it.
+- On the home screen, notifications (a model loading, loaded, a download) appear below the logo and model name instead of over them, which hid the header in narrow windows such as a VS Code panel.
 - A blank line between the input and the model and usage row under it.
 
 ## 0.5.48 - 2026-12-03
