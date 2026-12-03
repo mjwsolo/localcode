@@ -3,6 +3,16 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.48 - 2026-12-03
+
+### Changed
+
+- A new home screen: the LocalCode mascot (a small blue house that winks) at the top left, with "localcode" and the version, the model and the folder beside it, and the input at the bottom. Nothing else on screen until you start.
+- Models are named the way people say them: "Gemma 4 12B (Q5)" instead of "gemma-4-12b-it-UD-Q5_K_XL", on the home screen and under the input.
+- No folder line under the input in a chat (the home screen shows the folder).
+- Notifications are one quiet line in the top right corner with a small coloured mark (a tick when something is done, ! for a warning, a cross for an error), without the side bars or the x. Click one to dismiss it.
+- The home screen header shortens to fit narrow windows instead of wrapping.
+
 ## 0.5.47 - 2026-12-01
 
 ### Changed
