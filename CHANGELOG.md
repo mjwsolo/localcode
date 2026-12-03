@@ -5,6 +5,10 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## 0.5.48 - 2026-12-03
 
+### Added
+
+- Flint 1.1 40B-A2.5B, Recursive's December 2026 update of Flint: the same base model, architecture and chat template, newly post-trained for agentic coding and tool use (Recursive reports 64.5% on Terminal-Bench 2.1 against 54.9% for Flint, and far fewer malformed tool calls). Unsloth's UD-Q4_K_XL (25.1 GB) and Q8_0 (42.4 GB) are the curated picks, and the picker lists every Unsloth quant. Like Flint it reasons on every step, so it is never the default pick. It replaces Flint in /models; Flint still runs if it is the model you have loaded.
+
 ### Changed
 
 - A new home screen: the LocalCode mascot (a small blue house that winks) at the top left, with "localcode" and the version, the model and the folder beside it, and the input at the bottom. Nothing else on screen until you start.
@@ -12,6 +16,11 @@ All notable changes to LocalCode will be documented here. The format follows
 - No folder line under the input in a chat (the home screen shows the folder).
 - Notifications are one quiet line in the top right corner with a small coloured mark (a tick when something is done, ! for a warning, a cross for an error), without the side bars or the x. Click one to dismiss it.
 - The home screen header shortens to fit narrow windows instead of wrapping.
+
+### Fixed
+
+- Flint's memory use while running is now measured (about 2.5 GB beyond its files) instead of estimated at about 10 GB, so the 4-bit Flint fits 48 GB Macs and the 8-bit Flint fits 64 GB Macs.
+- The website's memory chooser no longer lists models hidden from /models (OpenJev, and Flint now that Flint 1.1 replaces it).
 
 ## 0.5.47 - 2026-12-01
 

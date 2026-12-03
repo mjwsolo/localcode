@@ -301,6 +301,18 @@ INKLING2_MINI_NOTES = (
 )
 
 
+# Flint 1.1 (Recursive, 2026-12-02): same base model, architecture, tokenizer and
+# chat template as Flint, newly post-trained. Pinned like every Unsloth upload.
+FLINT_1_1_REVISION = "3a53d35c54c9cc25c24d535df4d262e10ab04b33"
+FLINT_1_1_NOTES = (
+    "Recursive's coding-agent MoE, updated Dec 2026: 39.8B total, ~2.5B active "
+    "per token, sliding-window / full attention interleave, 256K context. Same "
+    "base as Flint, re-post-trained for agentic coding and tool use (Recursive "
+    "reports Terminal-Bench 2.1 64.5% vs 54.9%, and far fewer malformed tool "
+    "calls). Text-only. It reasons on every step and cannot be told not to, "
+    "so it is not the default pick."
+)
+
 CHOICES: list[ModelChoice] = [
     ModelChoice(
         key="gemma",
@@ -640,6 +652,47 @@ CHOICES: list[ModelChoice] = [
         mmproj_hf_filename="mmproj-OpenJev-Q8_0.gguf",
     ),
     ModelChoice(
+        key="flint-1.1",
+        revision=FLINT_1_1_REVISION,
+        sha256="22053cd4ac82aeb5b2cef4254e0d729635e0e9741796633788fbb9a06e577d59",
+        size_bytes=25105479424,
+        name="Flint 1.1 40B-A2.5B (Q4)",
+        hf_repo="unsloth/flint-v1.1-GGUF",
+        filename="flint-v1.1-UD-Q4_K_XL.gguf",
+        size_gb=25.1,
+        active_params="2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
+        architecture="flint",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=FLINT_1_1_NOTES + (
+            " UD-Q4_K_XL keeps sensitive layers above 4-bit. ~25 GB weights: "
+            "needs 48 GB unified memory, comfortable on 64 GB."
+        ),
+        # Same template as Flint: it reasons on every turn and has no off switch.
+        reasoning_control="always",
+        reasoning_budget_tokens=0,
+    ),
+    ModelChoice(
+        key="flint-1.1-q8",
+        revision=FLINT_1_1_REVISION,
+        sha256="32f914d5bc3c8762f4fa4b4c3565042350365db79d51e9e523b6fb509ae6684b",
+        size_bytes=42350360320,
+        name="Flint 1.1 40B-A2.5B (Q8)",
+        hf_repo="unsloth/flint-v1.1-GGUF",
+        filename="flint-v1.1-Q8_0.gguf",
+        size_gb=42.4,
+        active_params="2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
+        architecture="flint",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=FLINT_1_1_NOTES + (
+            " Near-lossless Q8_0, same decode-speed class as the Q4. ~42 GB "
+            "weights: fits 64 GB Macs, comfortable on 96 GB and up."
+        ),
+        reasoning_control="always",
+        reasoning_budget_tokens=0,
+    ),
+    ModelChoice(
         key="flint",
         revision="20468edfc38ab43d6914cc88b08cbecb05d0fc62",
         sha256="63c2ecc461ca545134b670c660e76fa20f47240f8d39b6510bfd21c4dd6e072f",
@@ -683,7 +736,7 @@ CHOICES: list[ModelChoice] = [
         notes=(
             "Same Flint MoE as the Q4 entry at near-lossless Q8_0. Same 2.5B "
             "active parameters, so decode speed stays in the same class. "
-            "~42 GB weights: the high-RAM pick, for 96-128 GB unified memory. "
+            "~42 GB weights: fits 64 GB Macs, comfortable on 96 GB and up. "
             "Text-only."
         ),
         reasoning_control="always",
@@ -780,7 +833,8 @@ _NO_AUTO_RECOMMEND_ARCHS = {"diffusion_gemma", "kolibri1"}
 # step (no off switch) and timed out where Qwen 3.6 finished on the 48 GB tier.
 # DeepSeek V4 Flash is a 97 GB first download that leaves a 128 GB Mac about
 # 30 GB for everything else, so it is a choice the user makes, never a default.
-_NO_AUTO_RECOMMEND_KEYS = {"openjev", "flint", "flint-q8", "deepseek-v4-flash",
+_NO_AUTO_RECOMMEND_KEYS = {"openjev", "flint", "flint-q8", "flint-1.1", "flint-1.1-q8",
+                           "deepseek-v4-flash",
                            "inkling-2-mini", "inkling-2-mini-q8"}
 
 
@@ -959,7 +1013,8 @@ class ModelGroup:
 
 # Groups kept in the catalog (verified, loadable) but not offered in /models: the owner hid them for now. A hidden group
 # still shows while it is the loaded model, so the picker never hides what is running.
-HIDDEN_GROUP_KEYS: frozenset[str] = frozenset({"openjev"})
+# Flint is superseded by Flint 1.1 (same base and template, re-post-trained); an install that has it loaded keeps it.
+HIDDEN_GROUP_KEYS: frozenset[str] = frozenset({"openjev", "flint"})
 
 MODEL_GROUPS: list[ModelGroup] = [
     ModelGroup(
@@ -1123,6 +1178,23 @@ MODEL_GROUPS: list[ModelGroup] = [
             "~3.5B active. Runs on a patch carried by the bundled server, from a "
             "community quant. Qwen-style reasoning tags and Hermes tool calls. "
             "Text-only."
+        ),
+    ),
+    # Before the Flint group: group_for_filename matches by repo-name prefix, and
+    # "flint-v1.1-..." also starts with "flint".
+    ModelGroup(
+        key="flint-1.1",
+        display_name="Flint 1.1 40B-A2.5B",
+        maker="Recursive",
+        hf_repo="unsloth/flint-v1.1-GGUF",
+        family="flint",
+        architecture="flint",
+        license="Apache 2.0",
+        notes=(
+            "Recursive's coding-agent sparse MoE, Dec 2026 update: 40B total, "
+            "~2.5B active. Same base as Flint, re-post-trained for agentic "
+            "coding and tool use. 256K context, always reasons. Unsloth Dynamic "
+            "quants. Text-only."
         ),
     ),
     ModelGroup(

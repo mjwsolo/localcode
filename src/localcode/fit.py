@@ -43,6 +43,10 @@ RUNTIME_OVERHEAD: tuple[tuple[str, float, float], ...] = (
     # Peaks measured 2026-11-25 with each window about 90% full: 4.3 GB at 80K
     # (Q4), 4.6 GB at 90K (Q4), 4.9 GB at 96K with 8 checkpoints (Q8).
     ("Inkling-2-Mini", 5.0, 0.0),
+    # Flint and Flint 1.1 (same architecture): 14 of 49 layers keep a full-length
+    # cache, the rest a 512-token window. Peaks measured 2026-12-02 with a 55K
+    # prompt: 1.9 GB in a 96K window, 2.4 GB in a 128K window, Q4 and Q8 alike.
+    ("flint", 2.5, 0.0),
 )
 RUNTIME_OVERHEAD_DEFAULT = (3.0, 0.3)
 
