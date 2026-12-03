@@ -31,5 +31,5 @@
 
 
 
-   e2e-model
-  /private/tmp/lce-ws-sidebar:main
+
+   E2e Model

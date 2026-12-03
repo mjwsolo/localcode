@@ -54,7 +54,8 @@ async function waitHttp(url, ms = 30_000) {
 
 // Text that changes between runs is replaced before comparing or snapshotting.
 const MASKS = [
-  [/\b\d+\.\d+\.\d+(?:a\d+|b\d+|rc\d+)?\b/g, "<version>"],
+  // Also the home header's "v0.5.48": no word boundary between the v and the digits.
+  [/(?<![\w.])v?\d+\.\d+\.\d+(?:a\d+|b\d+|rc\d+)?\b/g, "<version>"],
   [/Completed in \d+(?:\.\d+)?m?s/g, "Completed in <time>"],
   [/Ask anything… ".*?"/g, 'Ask anything… "<placeholder>"'],
   [/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/g, "<spin>"],
