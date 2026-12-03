@@ -2,7 +2,7 @@
   "name": "localcode",
   "displayName": "LocalCode",
   "description": "Open LocalCode, the coding agent that runs on your Mac, beside your code and send it files and selections.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "localcode",
   "license": "MIT",
   "private": true,

@@ -31,8 +31,37 @@ exports.run = async function () {
     editor.selection = new vscode.Selection(1, 0, 2, 5) // lines 2-3
 
     // Cmd+Esc with a selection: LocalCode opens and the reference arrives once it is up.
+    // Warm up: VS Code's first terminal in a new profile pays a one-off cost
+    // (spawning the pty host, resolving the shell environment). Time it, then
+    // time LocalCode in an already-running VS Code, as users run it.
+    const warmStart = Date.now()
+    const warm = vscode.window.createTerminal({ name: "warm-up" })
+    await new Promise((resolve) => {
+      const l = vscode.window.onDidEndTerminalShellExecution((e) => { if (e.terminal === warm) { l.dispose(); resolve() } })
+      warm.sendText("true")
+    })
+    report.firstTerminalColdMs = Date.now() - warmStart
+    warm.dispose()
+    const started = Date.now()
+    vscode.window.onDidChangeTerminalShellIntegration(() => (report.shellIntegrationMs ??= Date.now() - started))
+    const drawn = new Promise((resolve) => {
+      vscode.window.onDidStartTerminalShellExecution(async (event) => {
+        if (event.terminal.name !== "LocalCode") return
+        report.commandStartedMs ??= Date.now() - started
+        for await (const chunk of event.execution.read()) {
+          if (chunk.includes("\x1b[?1049h")) {
+            report.interfaceMs ??= Date.now() - started
+            resolve()
+          }
+        }
+      })
+    })
     await vscode.commands.executeCommand("localcode.open")
+    // Read the screen only once LocalCode is up: reading it focuses the terminal
+    // and selects its text, which a user does not do while it starts.
+    await Promise.race([drawn, sleep(120000)])
     let text = await waitFor((t) => t.includes("In @app.py#L2-3"), 120000)
+    report.referenceShownMs = Date.now() - started
     report.steps.push({ step: "open queues the selection", ok: text.includes("In @app.py#L2-3"), prompt: text.split("\n").filter((l) => l.includes("@app.py")).map((l) => l.trim()) })
     report.terminals = vscode.window.terminals.map((t) => t.name)
 

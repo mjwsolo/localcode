@@ -8,8 +8,8 @@ import { fileReference, paste, waitForInterface } from "./bridge"
 const TERMINAL_NAME = "LocalCode"
 const COMMAND = "localcode"
 const INSTALL_COMMAND = "uv tool install localcode"
-// After LocalCode switches to its screen it needs a moment before the prompt takes input.
-const SETTLE_MS = 1500
+// How long to wait for shell integration to report `localcode` starting.
+const NO_INTEGRATION_MS = 8000
 
 // starting: launched, interface not up yet; ready: interface up;
 // unknown: no shell integration, so we cannot tell; exited: LocalCode quit, the shell remains.
@@ -87,16 +87,33 @@ export function activate(context: vscode.ExtensionContext) {
     const tracked = sessions.get(terminal)
     if (!tracked) return
     tracked.state = "starting"
-    const integration = await shellIntegration(terminal)
-    if (!integration) {
+    // Typed, not run through shellIntegration.executeCommand: that waits for
+    // the shell to report idle and added about 5 s before LocalCode started.
+    // The shell takes the line as soon as it reads input; shell integration
+    // then reports the command starting, and its output is read from there.
+    const execution = await new Promise<vscode.TerminalShellExecution | undefined>((resolve) => {
+      const timer = setTimeout(() => {
+        listener.dispose()
+        resolve(undefined)
+      }, NO_INTEGRATION_MS)
+      const listener = vscode.window.onDidStartTerminalShellExecution((event) => {
+        if (event.terminal !== terminal || !event.execution.commandLine.value.trim().startsWith(COMMAND)) return
+        clearTimeout(timer)
+        listener.dispose()
+        resolve(event.execution)
+      })
+      terminal.sendText(COMMAND)
+    })
+    if (!execution) {
       // Without shell integration we cannot see when LocalCode is ready, so a
       // queued reference would land in the shell. Drop it; Ctrl+Cmd+K still works.
-      terminal.sendText(COMMAND)
-      tracked.state = "unknown"
-      tracked.queue = []
+      if (sessions.get(terminal) === tracked) {
+        tracked.state = "unknown"
+        tracked.queue = []
+      }
       return
     }
-    const execution = integration.executeCommand(COMMAND)
+    const output = execution.read()
     const ended = new Promise<void>((resolve) => {
       const listener = vscode.window.onDidEndTerminalShellExecution((event) => {
         if (event.execution !== execution) return
@@ -105,10 +122,8 @@ export function activate(context: vscode.ExtensionContext) {
       })
       context.subscriptions.push(listener)
     })
-    const up = await waitForInterface(execution.read())
-    if (up) {
-      await new Promise((resolve) => setTimeout(resolve, SETTLE_MS))
-      if (sessions.get(terminal) !== tracked) return
+    const up = await waitForInterface(output)
+    if (up && sessions.get(terminal) === tracked) {
       tracked.state = "ready"
       for (const reference of tracked.queue.splice(0)) terminal.sendText(paste(reference), false)
     }
@@ -156,23 +171,6 @@ export function activate(context: vscode.ExtensionContext) {
 }
 
 export function deactivate() {}
-
-/** The terminal's shell integration, waiting briefly for the shell to report in. */
-function shellIntegration(terminal: vscode.Terminal): Promise<vscode.TerminalShellIntegration | undefined> {
-  if (terminal.shellIntegration) return Promise.resolve(terminal.shellIntegration)
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      listener.dispose()
-      resolve(terminal.shellIntegration)
-    }, 4000)
-    const listener = vscode.window.onDidChangeTerminalShellIntegration((event) => {
-      if (event.terminal !== terminal) return
-      clearTimeout(timer)
-      listener.dispose()
-      resolve(event.shellIntegration)
-    })
-  })
-}
 
 /** Is `localcode` on the PATH the user's login shell sets up, or where uv/pipx put it? */
 async function localcodeInstalled(): Promise<boolean> {

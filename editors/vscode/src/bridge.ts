@@ -23,21 +23,44 @@ export function paste(text: string): string {
   return `\x1b[200~${clean} \x1b[201~`
 }
 
-/** LocalCode draws its interface on the terminal's alternate screen: seeing the switch means it is up. */
+/** LocalCode draws its interface on the terminal's alternate screen: seeing the switch means it is starting to draw. */
 export const ALTERNATE_SCREEN = "\x1b[?1049h"
 
 /**
- * Watch a stream of terminal output for LocalCode taking over the screen.
- * Resolves true once it has, false if the stream ends first (LocalCode exited
- * or never started).
+ * Watch a stream of terminal output until LocalCode's interface is drawn: it
+ * has switched to the alternate screen and then stopped writing for `quietMs`
+ * (the first frame is done, so the prompt takes input). Resolves false if the
+ * stream ends first (LocalCode exited or never started). Waits at most
+ * `maxSettleMs` for the quiet after the switch.
  */
-export async function waitForInterface(output: AsyncIterable<string>): Promise<boolean> {
+export async function waitForInterface(
+  output: AsyncIterable<string>,
+  options: { quietMs?: number; maxSettleMs?: number } = {},
+): Promise<boolean> {
+  const { quietMs = 300, maxSettleMs = 3000 } = options
+  const iterator = output[Symbol.asyncIterator]()
   let tail = ""
-  for await (const chunk of output) {
+  for (;;) {
+    const next = await iterator.next()
+    if (next.done) return false
     // Keep a short tail so a sequence split across two chunks is still seen.
-    const seen = tail + chunk
-    if (seen.includes(ALTERNATE_SCREEN)) return true
+    const seen = tail + next.value
+    if (seen.includes(ALTERNATE_SCREEN)) break
     tail = seen.slice(-ALTERNATE_SCREEN.length)
   }
-  return false
+  const deadline = Date.now() + maxSettleMs
+  let pending = iterator.next()
+  while (Date.now() < deadline) {
+    const timer = new Promise<"quiet">((resolve) => setTimeout(() => resolve("quiet"), quietMs))
+    const result = await Promise.race([pending, timer])
+    if (result === "quiet") break
+    if (result.done) return false
+    pending = iterator.next()
+  }
+  // Keep reading for the rest of the session: output nobody reads would be
+  // held in memory for as long as LocalCode runs.
+  void (async () => {
+    for (let result = await pending; !result.done; result = await iterator.next()) {}
+  })()
+  return true
 }

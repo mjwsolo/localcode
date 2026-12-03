@@ -1,6 +1,6 @@
 // End-to-end check in a real VS Code: open LocalCode from an editor selection,
 // add another reference, and read the LocalCode screen back.
-// Usage: VSCODE_PATH=<VS Code executable> node test/run.js
+// Usage: VSCODE_PATH=<VS Code executable> bun run test:e2e   (builds first; node test/run.js tests the last build)
 // Uses a throwaway VS Code profile, and a throwaway HOME for LocalCode, so it never
 // touches your own settings or sessions.
 const { runTests } = require("@vscode/test-electron")
