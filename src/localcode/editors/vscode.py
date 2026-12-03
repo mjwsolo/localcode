@@ -28,9 +28,9 @@ Adds the LocalCode extension to every installed editor it finds:
 VS Code, VS Code Insiders, Cursor, Windsurf and VSCodium.
 
 In the editor:
-  Cmd+Esc          open LocalCode beside your code (or go back to it)
-  Cmd+Shift+Esc    open another LocalCode session
-  Cmd+Alt+K        add the current file and selected lines to the prompt
+  Ctrl+Cmd+L          open LocalCode beside your code (or go back to it)
+  Ctrl+Shift+Cmd+L    open another LocalCode session
+  Ctrl+Cmd+K          add the current file and selected lines to the prompt
 """
 
 
@@ -86,5 +86,5 @@ def main(argv: list[str]) -> int:
             failed += 1
             print(f"localcode: could not add the extension to {name}: {output or 'no output'}", file=sys.stderr)
     if failed < len(editors):
-        print("Reload any open editor window, then press Cmd+Esc to open LocalCode beside your code.")
+        print("Reload any open editor window, then press Ctrl+Cmd+L to open LocalCode beside your code.")
     return 1 if failed else 0

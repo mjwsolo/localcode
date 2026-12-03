@@ -90,7 +90,7 @@ export function activate(context: vscode.ExtensionContext) {
     const integration = await shellIntegration(terminal)
     if (!integration) {
       // Without shell integration we cannot see when LocalCode is ready, so a
-      // queued reference would land in the shell. Drop it; Cmd+Alt+K still works.
+      // queued reference would land in the shell. Drop it; Ctrl+Cmd+K still works.
       terminal.sendText(COMMAND)
       tracked.state = "unknown"
       tracked.queue = []

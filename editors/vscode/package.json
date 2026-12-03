@@ -75,17 +75,17 @@
     "keybindings": [
       {
         "command": "localcode.open",
-        "mac": "cmd+escape",
-        "key": "ctrl+escape"
+        "mac": "ctrl+cmd+l",
+        "key": "ctrl+alt+l"
       },
       {
         "command": "localcode.openNew",
-        "mac": "cmd+shift+escape",
-        "key": "ctrl+shift+escape"
+        "mac": "ctrl+shift+cmd+l",
+        "key": "ctrl+shift+alt+l"
       },
       {
         "command": "localcode.addReference",
-        "mac": "cmd+alt+k",
+        "mac": "ctrl+cmd+k",
         "key": "ctrl+alt+k"
       }
     ]

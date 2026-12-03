@@ -42,8 +42,8 @@ localcode vscode
 ```
 
 Adds the LocalCode extension to VS Code, Cursor, Windsurf and VSCodium (whichever are installed).
-In the editor, `Cmd+Esc` opens LocalCode beside your code with the current file in the prompt, and
-`Cmd+Alt+K` adds the file and the selected lines, such as `@src/app.ts#L10-24`. The extension opens
+In the editor, `Ctrl+Cmd+L` opens LocalCode beside your code with the current file in the prompt, and
+`Ctrl+Cmd+K` adds the file and the selected lines, such as `@src/app.ts#L10-24`. The extension opens
 no network port: it runs `localcode` in a terminal and pastes references into it.
 
 ## Control it from your iPhone (experimental)

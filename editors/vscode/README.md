@@ -19,9 +19,9 @@ Works in VS Code, Cursor, Windsurf and VSCodium.
 
 | Keys | What it does |
 | --- | --- |
-| `Cmd+Esc` | Open LocalCode beside the editor, or go back to it |
-| `Cmd+Shift+Esc` | Open another LocalCode session |
-| `Cmd+Alt+K` | Add the current file and selected lines to the prompt, e.g. `@src/app.ts#L10-24` |
+| `Ctrl+Cmd+L` | Open LocalCode beside the editor, or go back to it |
+| `Ctrl+Shift+Cmd+L` | Open another LocalCode session |
+| `Ctrl+Cmd+K` | Add the current file and selected lines to the prompt, e.g. `@src/app.ts#L10-24` |
 
 The LocalCode button in the editor title bar and **Add File or Selection to
 Prompt** in the right-click menu do the same.
@@ -29,7 +29,7 @@ Prompt** in the right-click menu do the same.
 When LocalCode opens it already has `In @your/current/file` in the prompt.
 A reference you send while LocalCode is still starting is added as soon as it
 is ready. (This needs VS Code's terminal shell integration, which is on by
-default for zsh and bash; without it, press `Cmd+Alt+K` once LocalCode is up.)
+default for zsh and bash; without it, press `Ctrl+Cmd+K` once LocalCode is up.)
 
 ## Privacy and security
 
@@ -41,8 +41,8 @@ default for zsh and bash; without it, press `Cmd+Alt+K` once LocalCode is up.)
 
 ## Shortcuts already taken?
 
-`Cmd+Esc` is also used by some other AI extensions. Change it in
-**Preferences: Open Keyboard Shortcuts** by searching for `LocalCode`.
+None of these keys is used by VS Code or macOS. To change them, open
+**Preferences: Open Keyboard Shortcuts** and search for `LocalCode`.
 
 ## Credits
 

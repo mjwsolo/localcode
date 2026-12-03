@@ -38,7 +38,7 @@ def test_vscode_command_installs_bundled_extension_everywhere(monkeypatch, capsy
     assert editors.main([]) == 0
     assert runs == [[c, "--install-extension", str(editors.VSIX), "--force"] for c in ("/x/code", "/x/cursor")]
     out = capsys.readouterr().out
-    assert "Added LocalCode to VS Code." in out and "Cmd+Esc" in out
+    assert "Added LocalCode to VS Code." in out and "Ctrl+Cmd+L" in out
 
 
 def test_vscode_command_without_editors_explains(monkeypatch, capsys):
