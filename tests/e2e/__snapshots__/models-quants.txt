@@ -1,8 +1,8 @@
 
-
-
-
-
+    ▗▟█▙▖     localcode v0.5.48
+   ▐▛███▜▌    E2e Model
+  ▝▐█████▌▘   /private/tmp/lce-ws-models
+    ▘▘ ▝▝
 
 
 
@@ -22,14 +22,10 @@
 
                     ★ recommended · max = largest that fits · sizes include image support
 
-                       /private/tmp/lce-ws-models:main
 
 
 
 
 
 
-
-
-
-                                                                                                                <version>
+     Ask anything… "<placeholder>"

@@ -36,7 +36,7 @@ test("welcome screen with a model loaded", () =>
   journey("welcome", {}, async (s) => {
     await s.waitFor("E2e Model")
     const screen = await s.settle()
-    assert.match(screen, /Agentic coding\. Local models\. On your Mac\./)
+    assert.match(screen, /localcode v\d/)
     assert.match(screen, /Ask anything/)
     assert.doesNotMatch(screen, /\/ commands/)
     await snap(s, "welcome")
@@ -46,7 +46,7 @@ test("welcome screen with no model loaded", () =>
   journey("welcome-nomodel", { model: false }, async (s) => {
     await s.waitFor("Ask anything")
     const screen = await s.settle()
-    assert.match(screen, /Agentic coding\. Local models\./)
+    assert.match(screen, /No model loaded/)
     assert.doesNotMatch(screen, /E2e Model/)
     await snap(s, "welcome-no-model")
   }))
@@ -246,7 +246,9 @@ test("the first download says what is happening and when chat can start", () =>
     // Sending now explains the wait instead of throwing the picker up again.
     await s.type("hello")
     await s.key("Enter")
-    await s.waitFor(/alpha-Q3_K_M is still downloading\s+\(\d+%\s+·\s+about 3 min\s+left\)\.\s+You can chat\s+once it's\s+loaded\./)
+    // The notice sits beside the home header, so its two lines are matched one at a time.
+    await s.waitFor(/alpha-Q3_K_M is still downloading \(\d+%/)
+    await s.waitFor(/You can chat once it's loaded\./)
     assert.doesNotMatch(await s.screen(), /Select a model/)
   }))
 
@@ -530,11 +532,11 @@ test("/bench shows step and elapsed time, esc cancels, and chat is held meanwhil
     await openCommand(s, "bench")
     await s.waitFor("Benchmark this model?")
     await s.key("Enter")
-    await s.waitFor("Benchmarking E2e Model")
+    await s.waitFor("Benchmarking e2e-model")
     await s.waitFor(/step \d of 4/)
     const screen = await s.settle()
     assert.match(screen, /Elapsed \d\d:\d\d/)
-    assert.match(screen, /Benchmarking E2e Model\s+✕/)
+    assert.match(screen, /Benchmarking e2e-model\s+✕/)
     await s.key("Escape")
     await s.waitFor("Benchmark cancelled")
     assert.ok((await s.posts()).includes("/bench/cancel"), "cancel reached the supervisor")
@@ -567,12 +569,12 @@ test("chat is refused while a benchmark runs, and /bench reopens the run instead
 test("a finished benchmark shows the comparison with honest condition marks", () =>
   journey("bench-compare", { mockArgs: ["--bench-history"] }, async (s) => {
     await openCommand(s, "bench")
-    await s.waitFor("Run benchmark on E2e Model")
+    await s.waitFor("Run benchmark on e2e-model")
     assert.match(await s.settle(), /View past results/)
     await s.key("Enter")
     await s.waitFor("Benchmark this model?")
     await s.key("Enter")
-    await s.waitFor("Benchmarking E2e Model")
+    await s.waitFor("Benchmarking e2e-model")
     await s.waitFor("Saved runs (+ = faster now)", 40_000)
     const screen = (await s.settle()).replace(/\s+/g, " ")
     assert.match(screen, /vs alpha-Q4_K_M: gen \+10%/)

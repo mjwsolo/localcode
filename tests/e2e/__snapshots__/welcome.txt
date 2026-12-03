@@ -1,4 +1,8 @@
 
+    ▗▟█▙▖     localcode v0.5.48
+   ▐▛███▜▌    E2e Model
+  ▝▐█████▌▘   /private/tmp/lce-ws-welcome
+    ▘▘ ▝▝
 
 
 
@@ -10,19 +14,6 @@
 
 
 
-                                       █                 █               ▄       ✦
-                                       █  █▀▀█ █▀▀▀ ▀▀▀█ █  █▀▀▀ █▀▀█ █▀▀█ █▀▀█
-                                       █  █  █ █    █▀▀█ █  █    █  █ █  █ █▀▀▀
-                                       ▀  ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀  ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀
-
-                                       Agentic coding. Local models. On your Mac.
-
-
-
-                          Ask anything… "<placeholder>"
-
-                        e2e-model
-                       /private/tmp/lce-ws-welcome:main
 
 
 
@@ -32,4 +23,9 @@
 
 
 
-                                                                                                                <version>
+
+
+
+
+
+     Ask anything… "<placeholder>"
