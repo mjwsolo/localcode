@@ -360,20 +360,6 @@
         "experimental": false
       },
       {
-        "name": "OpenJev 27B (Q4, decision model)",
-        "base": "OpenJev 27B",
-        "quant": "Q4, decision model",
-        "total": "27B",
-        "active": "27B dense (Qwen 3.5 base, tuned for typed decisions)",
-        "kind": "Dense",
-        "detail": "Qwen 3.5 base, tuned for typed decisions",
-        "file": "OpenJev-Q4_K_M.gguf",
-        "size": 19.0,
-        "maker": "OpenJev",
-        "logo": "qwen",
-        "experimental": false
-      },
-      {
         "name": "Inkling 2 Mini 26B-A5B (Q8)",
         "base": "Inkling 2 Mini 26B-A5B",
         "quant": "Q8",
@@ -399,6 +385,20 @@
         "size": 23.8,
         "maker": "Google",
         "logo": "gemma",
+        "experimental": false
+      },
+      {
+        "name": "Flint 1.1 40B-A2.5B (Q4)",
+        "base": "Flint 1.1 40B-A2.5B",
+        "quant": "Q4",
+        "total": "40B",
+        "active": "2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "40B total MoE, top-6 of 256 experts + 1 shared",
+        "file": "flint-v1.1-UD-Q4_K_XL.gguf",
+        "size": 25.1,
+        "maker": "Recursive",
+        "logo": null,
         "experimental": false
       },
       {
@@ -536,20 +536,6 @@
         "experimental": false
       },
       {
-        "name": "OpenJev 27B (Q4, decision model)",
-        "base": "OpenJev 27B",
-        "quant": "Q4, decision model",
-        "total": "27B",
-        "active": "27B dense (Qwen 3.5 base, tuned for typed decisions)",
-        "kind": "Dense",
-        "detail": "Qwen 3.5 base, tuned for typed decisions",
-        "file": "OpenJev-Q4_K_M.gguf",
-        "size": 19.0,
-        "maker": "OpenJev",
-        "logo": "qwen",
-        "experimental": false
-      },
-      {
         "name": "Inkling 2 Mini 26B-A5B (Q8)",
         "base": "Inkling 2 Mini 26B-A5B",
         "quant": "Q8",
@@ -578,14 +564,14 @@
         "experimental": false
       },
       {
-        "name": "Flint 40B-A2.5B (Q4)",
-        "base": "Flint 40B-A2.5B",
+        "name": "Flint 1.1 40B-A2.5B (Q4)",
+        "base": "Flint 1.1 40B-A2.5B",
         "quant": "Q4",
         "total": "40B",
         "active": "2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
         "kind": "MoE",
         "detail": "40B total MoE, top-6 of 256 experts + 1 shared",
-        "file": "flint-UD-Q4_K_XL.gguf",
+        "file": "flint-v1.1-UD-Q4_K_XL.gguf",
         "size": 25.1,
         "maker": "Recursive",
         "logo": null,
@@ -631,6 +617,20 @@
         "size": 38.5,
         "maker": "Alibaba",
         "logo": "qwen",
+        "experimental": false
+      },
+      {
+        "name": "Flint 1.1 40B-A2.5B (Q8)",
+        "base": "Flint 1.1 40B-A2.5B",
+        "quant": "Q8",
+        "total": "40B",
+        "active": "2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "40B total MoE, top-6 of 256 experts + 1 shared",
+        "file": "flint-v1.1-Q8_0.gguf",
+        "size": 42.4,
+        "maker": "Recursive",
+        "logo": null,
         "experimental": false
       }
     ]
@@ -754,20 +754,6 @@
         "experimental": false
       },
       {
-        "name": "OpenJev 27B (Q4, decision model)",
-        "base": "OpenJev 27B",
-        "quant": "Q4, decision model",
-        "total": "27B",
-        "active": "27B dense (Qwen 3.5 base, tuned for typed decisions)",
-        "kind": "Dense",
-        "detail": "Qwen 3.5 base, tuned for typed decisions",
-        "file": "OpenJev-Q4_K_M.gguf",
-        "size": 19.0,
-        "maker": "OpenJev",
-        "logo": "qwen",
-        "experimental": false
-      },
-      {
         "name": "Inkling 2 Mini 26B-A5B (Q8)",
         "base": "Inkling 2 Mini 26B-A5B",
         "quant": "Q8",
@@ -796,14 +782,14 @@
         "experimental": false
       },
       {
-        "name": "Flint 40B-A2.5B (Q4)",
-        "base": "Flint 40B-A2.5B",
+        "name": "Flint 1.1 40B-A2.5B (Q4)",
+        "base": "Flint 1.1 40B-A2.5B",
         "quant": "Q4",
         "total": "40B",
         "active": "2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
         "kind": "MoE",
         "detail": "40B total MoE, top-6 of 256 experts + 1 shared",
-        "file": "flint-UD-Q4_K_XL.gguf",
+        "file": "flint-v1.1-UD-Q4_K_XL.gguf",
         "size": 25.1,
         "maker": "Recursive",
         "logo": null,
@@ -852,15 +838,15 @@
         "experimental": false
       },
       {
-        "name": "Flint 40B-A2.5B (Q8)",
-        "base": "Flint 40B-A2.5B",
+        "name": "Flint 1.1 40B-A2.5B (Q8)",
+        "base": "Flint 1.1 40B-A2.5B",
         "quant": "Q8",
         "total": "40B",
         "active": "2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
         "kind": "MoE",
         "detail": "40B total MoE, top-6 of 256 experts + 1 shared",
-        "file": "flint-Q8_0.gguf",
-        "size": 42.3,
+        "file": "flint-v1.1-Q8_0.gguf",
+        "size": 42.4,
         "maker": "Recursive",
         "logo": null,
         "experimental": false
@@ -1000,20 +986,6 @@
         "experimental": false
       },
       {
-        "name": "OpenJev 27B (Q4, decision model)",
-        "base": "OpenJev 27B",
-        "quant": "Q4, decision model",
-        "total": "27B",
-        "active": "27B dense (Qwen 3.5 base, tuned for typed decisions)",
-        "kind": "Dense",
-        "detail": "Qwen 3.5 base, tuned for typed decisions",
-        "file": "OpenJev-Q4_K_M.gguf",
-        "size": 19.0,
-        "maker": "OpenJev",
-        "logo": "qwen",
-        "experimental": false
-      },
-      {
         "name": "Inkling 2 Mini 26B-A5B (Q8)",
         "base": "Inkling 2 Mini 26B-A5B",
         "quant": "Q8",
@@ -1042,14 +1014,14 @@
         "experimental": false
       },
       {
-        "name": "Flint 40B-A2.5B (Q4)",
-        "base": "Flint 40B-A2.5B",
+        "name": "Flint 1.1 40B-A2.5B (Q4)",
+        "base": "Flint 1.1 40B-A2.5B",
         "quant": "Q4",
         "total": "40B",
         "active": "2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
         "kind": "MoE",
         "detail": "40B total MoE, top-6 of 256 experts + 1 shared",
-        "file": "flint-UD-Q4_K_XL.gguf",
+        "file": "flint-v1.1-UD-Q4_K_XL.gguf",
         "size": 25.1,
         "maker": "Recursive",
         "logo": null,
@@ -1098,15 +1070,15 @@
         "experimental": false
       },
       {
-        "name": "Flint 40B-A2.5B (Q8)",
-        "base": "Flint 40B-A2.5B",
+        "name": "Flint 1.1 40B-A2.5B (Q8)",
+        "base": "Flint 1.1 40B-A2.5B",
         "quant": "Q8",
         "total": "40B",
         "active": "2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
         "kind": "MoE",
         "detail": "40B total MoE, top-6 of 256 experts + 1 shared",
-        "file": "flint-Q8_0.gguf",
-        "size": 42.3,
+        "file": "flint-v1.1-Q8_0.gguf",
+        "size": 42.4,
         "maker": "Recursive",
         "logo": null,
         "experimental": false

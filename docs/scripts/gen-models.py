@@ -116,7 +116,9 @@ out = []
 for ram in TIERS:
     budget = round(F.gpu_budget_gb(ram), 1)
     rec = m.recommend(ram)
-    fits = sorted((c for c in m.CHOICES if F.fit(c.size_gb, ram, c.filename) == "fits"), key=lambda c: c.size_gb)
+    # Models hidden from /models (OpenJev, the superseded Flint) are not listed here either.
+    shown = [c for c in m.CHOICES if (group_of(c) is None or group_of(c).key not in m.HIDDEN_GROUP_KEYS)]
+    fits = sorted((c for c in shown if F.fit(c.size_gb, ram, c.filename) == "fits"), key=lambda c: c.size_gb)
     # The in-app quant picker also lists smaller files from the same repository.
     # Show its 13.6 GB option when neither curated Inkling choice fits.
     inkling = m.by_key("inkling-2-mini")
