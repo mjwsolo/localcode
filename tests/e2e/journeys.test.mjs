@@ -36,7 +36,8 @@ test("welcome screen with a model loaded", () =>
   journey("welcome", {}, async (s) => {
     await s.waitFor("E2e Model")
     const screen = await s.settle()
-    assert.match(screen, /Agentic coding\. Local models\. On your Mac\./)
+    // The home header: name and version, the model, the folder.
+    assert.match(screen, /localcode <version>/)
     assert.match(screen, /Ask anything/)
     assert.doesNotMatch(screen, /\/ commands/)
     await snap(s, "welcome")
@@ -46,7 +47,7 @@ test("welcome screen with no model loaded", () =>
   journey("welcome-nomodel", { model: false }, async (s) => {
     await s.waitFor("Ask anything")
     const screen = await s.settle()
-    assert.match(screen, /Agentic coding\. Local models\./)
+    assert.match(screen, /No model loaded · \/models/)
     assert.doesNotMatch(screen, /E2e Model/)
     await snap(s, "welcome-no-model")
   }))
@@ -242,7 +243,8 @@ test("the first download says what is happening and when chat can start", () =>
     await s.waitFor(/Q3_K_M\s+5\.1 GB/)
     await s.key("Enter")
     await s.waitFor(/Downloading alpha-Q3_K_M \(5\.1 GB\)\. You can chat once it's loaded\./)
-    await s.waitFor(/Downloading \d+% · about 3 min left/)
+    // The home header shows the download, not "No model loaded".
+    await s.waitFor(/Downloading alpha-Q3_K_M \d+% · about 3 min left/)
     // Sending now explains the wait instead of throwing the picker up again.
     await s.type("hello")
     await s.key("Enter")
@@ -619,7 +621,9 @@ async function protectedWrite(name, call, target, setup) {
     const file = target(s)
     if (setup) setup(s)
     const before = existsSync(file) ? readFileSync(file, "utf8") : null
-    await s.waitFor("auto E2e Model")
+    // Home shows no footer, so the prompt is the ready signal.
+    await s.waitFor("E2e Model")
+    await s.waitFor("Ask anything")
     await s.type("e2e-tool: " + JSON.stringify(call(s)).replaceAll(s.ws, "WS"))
     await s.key("Enter")
     await s.waitFor("Permission required", 30_000)
@@ -652,7 +656,9 @@ test("auto-approve: write through a symlink that leaves the project asks", () =>
 
 test("auto-approve: an ordinary project write needs no prompt", () =>
   journey("edge-write-ok", { autoApprove: true }, async (s) => {
-    await s.waitFor("auto E2e Model")
+    // Home shows no footer, so the prompt is the ready signal.
+    await s.waitFor("E2e Model")
+    await s.waitFor("Ask anything")
     await s.type('e2e-tool: {"tool": "write", "args": {"path": "WS/notes.txt", "content": "ok\\n"}}')
     await s.key("Enter")
     await s.waitFor("The command finished.", 30_000)

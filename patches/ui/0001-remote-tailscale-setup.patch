@@ -6382,7 +6382,7 @@ index 7c66113bc9..0edc2443a2 100644
 --- a/packages/tui/src/component/prompt/index.tsx
 +++ b/packages/tui/src/component/prompt/index.tsx
 @@ -1832,7 +1832,8 @@ export function Prompt(props: PromptProps) {
-     if (modelLoaded()) return queued || downloading ? promptDisplay().modelLabel + queued + downloading : undefined
+     if (modelLoaded()) return queued || downloading ? modelName(promptDisplay().modelLabel) + queued + downloading : undefined
      // First run: nothing to chat with yet. The footer is narrow; the input placeholder says the rest.
      if (dl) return `Downloading ${downloadProgress(dl)}`
 -    return supervisorKnown() ? "No model loaded · /models" : "Model service not running · exit and run localcode again"

@@ -11,6 +11,8 @@ All notable changes to LocalCode will be documented here. The format follows
 - A file reference copied with its @ into a tool call (`@src/app.ts`, as the VS Code extension and the @ menu write it) now reads the file instead of failing: the @ is dropped when the file exists without it.
 - On the home screen, notifications (a model loading, loaded, a download) appear below the logo and model name instead of over them, which hid the header in narrow windows such as a VS Code panel.
 - A blank line between the input and the model and usage row under it.
+- While the first model downloads, the home header shows its progress (how far along it is and about how long is left) instead of "No model loaded".
+- /bench and the footer during a background download show the model's readable name (`Qwen 3.8 27B`) instead of its file id.
 
 ## 0.5.48 - 2026-12-03
 
