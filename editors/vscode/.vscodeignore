@@ -1,0 +1,7 @@
+**
+!dist/extension.js
+!images/**
+!package.json
+!README.md
+!CHANGELOG.md
+!LICENSE

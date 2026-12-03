@@ -89,6 +89,7 @@ where = ["src"]
     "ui/templates/*.jinja",
     "skills/*.md",
     "catalog/*.json",
+    "editors/localcode.vsix",
 ]
 
 [tool.pytest.ini_options]

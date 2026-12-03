@@ -62,7 +62,7 @@ setup(
     },
     package_data={
         "localcode": ["bin/llama-server", "bin/localcode-ui", "bin/localcode-web.bin", "bin/*.dylib",
-                      "ui/plugin/*.ts", "ui/FORK_COMMIT"],
+                      "ui/plugin/*.ts", "ui/FORK_COMMIT", "editors/localcode.vsix"],
     },
     exclude_package_data={
         "localcode": ["*.c"],

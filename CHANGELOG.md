@@ -3,6 +3,12 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- `localcode vscode` adds the LocalCode extension to VS Code, Cursor, Windsurf and VSCodium. `Cmd+Esc` opens LocalCode beside the editor with the current file in the prompt, and `Cmd+Alt+K` (or the editor's right-click menu) adds the current file and selected lines, such as `@src/app.ts#L10-24`. References sent while LocalCode is starting are added once it is ready. The extension ships inside the package, so installing it downloads nothing.
+
 ## 0.5.47 - 2026-12-01
 
 ### Changed

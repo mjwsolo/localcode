@@ -395,6 +395,8 @@ PRINT_ALLOWLIST = {
     # CLI entry point (`localcode decide`): JSON results on stdout and errors
     # on stderr. Its inference helpers do not print into the TUI.
     "decision.py",
+    # CLI entry point (`localcode vscode`): says which editors got the extension.
+    "vscode.py",
 }
 
 

@@ -1,0 +1,109 @@
+{
+  "name": "localcode",
+  "displayName": "LocalCode",
+  "description": "Open LocalCode, the coding agent that runs on your Mac, beside your code and send it files and selections.",
+  "version": "0.1.0",
+  "publisher": "localcode",
+  "license": "MIT",
+  "private": true,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mjwsolo/localcode"
+  },
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#0F1113",
+    "theme": "dark"
+  },
+  "engines": {
+    "vscode": "^1.94.0"
+  },
+  "categories": [
+    "AI",
+    "Programming Languages",
+    "Other"
+  ],
+  "keywords": [
+    "local",
+    "llm",
+    "agent",
+    "offline",
+    "llama.cpp"
+  ],
+  "activationEvents": [],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "localcode.open",
+        "title": "Open LocalCode",
+        "category": "LocalCode",
+        "icon": {
+          "light": "images/button-light.svg",
+          "dark": "images/button-dark.svg"
+        }
+      },
+      {
+        "command": "localcode.openNew",
+        "title": "Open LocalCode in a New Tab",
+        "category": "LocalCode",
+        "icon": {
+          "light": "images/button-light.svg",
+          "dark": "images/button-dark.svg"
+        }
+      },
+      {
+        "command": "localcode.addReference",
+        "title": "Add File or Selection to Prompt",
+        "category": "LocalCode"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "localcode.open",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "localcode.addReference",
+          "group": "localcode"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "localcode.open",
+        "mac": "cmd+escape",
+        "key": "ctrl+escape"
+      },
+      {
+        "command": "localcode.openNew",
+        "mac": "cmd+shift+escape",
+        "key": "ctrl+shift+escape"
+      },
+      {
+        "command": "localcode.addReference",
+        "mac": "cmd+alt+k",
+        "key": "ctrl+alt+k"
+      }
+    ]
+  },
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "build": "bun run check-types && node esbuild.js --production",
+    "test": "bun test src",
+    "package": "bun run build && vsce package --no-dependencies --baseImagesUrl https://raw.githubusercontent.com/mjwsolo/localcode/main/editors/vscode --out localcode.vsix",
+    "test:e2e": "bun run build && node test/run.js"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0",
+    "@types/node": "20.x",
+    "@types/vscode": "1.94.0",
+    "@vscode/test-electron": "^2.5.2",
+    "@vscode/vsce": "^3.6.0",
+    "esbuild": "^0.25.3",
+    "typescript": "^5.8.3"
+  }
+}

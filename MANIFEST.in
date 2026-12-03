@@ -2,6 +2,7 @@ include src/localcode/bin/llama-server
 include src/localcode/bin/localcode-ui
 include src/localcode/bin/localcode-web.bin
 include src/localcode/ui/FORK_COMMIT
+include src/localcode/editors/localcode.vsix
 recursive-include src/localcode/ui/plugin *.ts
 recursive-include llama-cpp-turboquant/cmake *
 recursive-include llama-cpp-turboquant/common *.cpp *.h *.hpp

@@ -35,6 +35,17 @@ localcode
 To use the running model from another local app, open `/server` or run `localcode api` for its
 OpenAI compatible endpoint. See the [Local API guide](https://mjwsolo.github.io/localcode/guides/local-api/).
 
+## Use it in VS Code
+
+```bash
+localcode vscode
+```
+
+Adds the LocalCode extension to VS Code, Cursor, Windsurf and VSCodium (whichever are installed).
+In the editor, `Cmd+Esc` opens LocalCode beside your code with the current file in the prompt, and
+`Cmd+Alt+K` adds the file and the selected lines, such as `@src/app.ts#L10-24`. The extension opens
+no network port: it runs `localcode` in a terminal and pastes references into it.
+
 ## Control it from your iPhone (experimental)
 
 Turn it on in `/settings` → Experimental → "Remote control from your phone", then type `/remote` and
