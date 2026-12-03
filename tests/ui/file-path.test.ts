@@ -100,3 +100,27 @@ test("a write into LocalCode's temp folder under the project's name is refused w
     await fs.rm(parent, { recursive: true, force: true })
   }
 })
+
+test("a prompt reference copied into a file path loses its @ when the file exists", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "localcode-mention-"))
+  try {
+    await fs.mkdir(path.join(directory, "editors", "vscode", "src"), { recursive: true })
+    await fs.writeFile(path.join(directory, "editors", "vscode", "src", "extension.ts"), "")
+    await fs.mkdir(path.join(directory, "@scope"))
+    await fs.writeFile(path.join(directory, "@scope", "pkg.json"), "")
+    const hooks = await LocalcodePlugin({ client: {}, directory } as any)
+    const before = async (tool: string, filePath: string) => {
+      const output = { args: { filePath } }
+      await hooks["tool.execute.before"]!({ tool } as any, output)
+      return output.args.filePath
+    }
+    expect(await before("read", "@editors/vscode/src/extension.ts")).toBe("editors/vscode/src/extension.ts")
+    expect(await before("read", "@editors/vscode/src/extension.ts#L3-9")).toBe("editors/vscode/src/extension.ts")
+    expect(await before("edit", "@editors/vscode/src/extension.ts")).toBe("editors/vscode/src/extension.ts")
+    // a real name starting with @ is left alone, and so is one that matches nothing
+    expect(await before("read", "@scope/pkg.json")).toBe("@scope/pkg.json")
+    expect(await before("write", "@notes.md")).toBe("@notes.md")
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true })
+  }
+})

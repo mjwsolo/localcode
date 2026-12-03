@@ -366,6 +366,16 @@ function editDistanceAtMost(a: string, b: string, max: number): boolean {
   }
   return prev[b.length] <= max;
 }
+// A model that copies a prompt reference ("@src/app.ts", "@src/app.ts#L3-9") into a file
+// path asks for a name starting with "@" that does not exist. Only that case is changed:
+// the path as given is missing and the path without the @ (and line suffix) exists.
+function mentionPath(value: string, directory: string): string | undefined {
+  if (!value.startsWith("@")) return undefined;
+  const root = resolve(directory);
+  if (existsSync(resolve(root, value))) return undefined;
+  const bare = value.slice(1).replace(/#L\d+(?:-L?\d+)?$/, "");
+  return bare && existsSync(resolve(root, bare)) ? bare : undefined;
+}
 function repairProjectPath(value: string, directory: string, mustExist: boolean): { path?: string; error?: string } {
   if (!isAbsolute(value)) return {};
   const root = resolve(directory), target = resolve(value);
@@ -1077,6 +1087,13 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         for (const name of ["filePath", "file_path", "path"]) {
           const value = output.args?.[name];
           if (typeof value !== "string" || !value) continue;
+          // "@path" is how a file is referenced in the prompt; the @ is not part of its name.
+          const unmentioned = mentionPath(value, directory);
+          if (unmentioned) {
+            log(`@ removed from file path: ${value} -> ${unmentioned}`);
+            output.args[name] = unmentioned;
+            continue;
+          }
           const fixed = repairProjectPath(value, directory, input.tool !== "write");
           if (fixed.error) throw new Error(fixed.error);
           if (fixed.path) {
@@ -1267,5 +1284,5 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
 
 // Tests read the helpers from `default`.
-Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, manualSkills, namedSkills });
+Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills });
 export default LocalcodePlugin;
