@@ -74,3 +74,29 @@ test("a miscopied project path is corrected, a real outside path is left alone, 
     await fs.rm(parent, { recursive: true, force: true })
   }
 })
+
+test("a write into LocalCode's temp folder under the project's name is refused with the project root", async () => {
+  // Kolibri in the model gate: <temp>/localcode-agent/<project>/STATUS.txt instead of <project>/STATUS.txt
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), "localcode-gate-"))
+  const directory = path.join(parent, "agent-edit")
+  const scratch = path.join(os.tmpdir(), "localcode-agent")
+  try {
+    await fs.mkdir(directory)
+    const hooks = await LocalcodePlugin({ client: {}, directory } as any)
+    const before = async (tool: string, filePath: string) => {
+      const output = { args: { filePath } }
+      await hooks["tool.execute.before"]!({ tool } as any, output)
+      return output.args.filePath
+    }
+    for (const base of [scratch, await fs.realpath(os.tmpdir()).then((t) => path.join(t, "localcode-agent"))]) {
+      await expect(before("write", path.join(base, "agent-edit", "STATUS.txt"))).rejects.toThrow(`The project root is ${directory}`)
+      await expect(before("write", path.join(base, "agent-edit", "STATUS.txt"))).rejects.toThrow('"STATUS.txt"')
+    }
+    // an ordinary scratch file is untouched
+    const note = path.join(scratch, "notes", "plan.md")
+    expect(await before("write", note)).toBe(note)
+    expect(await before("write", path.join(scratch, "agent-edit.txt"))).toBe(path.join(scratch, "agent-edit.txt"))
+  } finally {
+    await fs.rm(parent, { recursive: true, force: true })
+  }
+})

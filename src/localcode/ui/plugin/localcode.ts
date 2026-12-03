@@ -40,7 +40,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { leanMessages } from "./context";
 import { isImagePart, needsVision } from "./vision";
 
@@ -348,6 +348,12 @@ function isInside(root: string, target: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 function real(p: string): string { try { return realpathSync(p); } catch { return p; } }
+// real() for a path that may not exist yet: the nearest existing parent canonicalised.
+function realAhead(p: string): string {
+  let head = p; const tail: string[] = [];
+  while (!existsSync(head) && dirname(head) !== head) { tail.unshift(basename(head)); head = dirname(head); }
+  return join(real(head), ...tail);
+}
 function isDir(p: string): boolean { try { return statSync(p).isDirectory(); } catch { return false; } }
 function editDistanceAtMost(a: string, b: string, max: number): boolean {
   if (Math.abs(a.length - b.length) > max) return false;
@@ -364,6 +370,16 @@ function repairProjectPath(value: string, directory: string, mustExist: boolean)
   if (!isAbsolute(value)) return {};
   const root = resolve(directory), target = resolve(value);
   if (isInside(root, target) || isInside(real(root), target)) return {};
+  // The runtime's instructions offer its own temp folder for scratch files, and a model can
+  // splice the project's folder name onto it (<temp>/localcode-agent/<project>/STATUS.txt):
+  // the write is allowed there, so it succeeds and the project never gets the file. That
+  // one shape is refused with the project root, never moved: a real scratch file is
+  // still welcome under any other name.
+  const scratch = join(real(tmpdir()), "localcode-agent");
+  const full = realAhead(target), parts = relative(scratch, full).split(sep);
+  if (isInside(scratch, full) && parts.length > 1 && parts[0] === basename(root)) {
+    return { error: `${dirname(target)} is not the project: it is inside LocalCode's temporary folder ${scratch}. The project root is ${root}. Retry with a path relative to the project root, for example ${JSON.stringify(parts.slice(1).join("/"))}.` };
+  }
   if (existsSync(dirname(target))) return {};
   let ancestor = dirname(target);
   while (!existsSync(ancestor) && dirname(ancestor) !== ancestor) ancestor = dirname(ancestor);
