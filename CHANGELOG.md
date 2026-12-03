@@ -16,6 +16,7 @@ All notable changes to LocalCode will be documented here. The format follows
 - No folder line under the input in a chat (the home screen shows the folder).
 - Notifications are one quiet line in the top right corner with a small coloured mark (a tick when something is done, ! for a warning, a cross for an error), without the side bars or the x. Click one to dismiss it.
 - The home screen header shortens to fit narrow windows instead of wrapping.
+- On the home screen the line under the input comes back only when it has news: a download in progress, a queued model, or auto-approve.
 
 ### Fixed
 

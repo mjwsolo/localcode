@@ -1,4 +1,8 @@
 
+    ▗▟█▙▖     localcode v0.5.48
+   ▐▛███▜▌    E2e Model
+  ▝▐█████▌▘   /private/tmp/lce-ws-palette
+    ▘▘ ▝▝
 
 
 
@@ -8,28 +12,21 @@
 
 
 
-                        /bench      Benchmark the loaded model's speed
-                        /cd         Change working directory
-                        /exit       Exit the app
-                        /mcps       MCP servers
-                        /models     Switch model
-                        /new        New session
-                        /resume     Switch session
-                        /server     Model server connection and port
-                        /settings   Open settings
-                        /skills     Skills
-
-                          /
-
-                        e2e-model
-                       /private/tmp/lce-ws-palette:main
 
 
 
 
 
 
+   /bench      Benchmark the loaded model's speed
+   /cd         Change working directory
+   /exit       Exit the app
+   /mcps       MCP servers
+   /models     Switch model
+   /new        New session
+   /resume     Switch session
+   /server     Model server connection and port
+   /settings   Open settings
+   /skills     Skills
 
-
-
-                                                                                                                <version>
+     /

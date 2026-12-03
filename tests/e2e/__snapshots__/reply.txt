@@ -31,5 +31,5 @@
 
 
 
-   e2e-model                                                                                                  108 (0%)
-  /private/tmp/lce-ws-reply:main
+
+   E2e Model                                                                                                  108 (0%)

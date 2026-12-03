@@ -1,4 +1,8 @@
 
+    ▗▟█▙▖     localcode v0.5.48
+   ▐▛███▜▌    No model loaded · /models
+  ▝▐█████▌▘   /private/tmp/lce-ws-welcome_nomodel
+    ▘▘ ▝▝
 
 
 
@@ -10,19 +14,6 @@
 
 
 
-                                       █                 █               ▄       ✦
-                                       █  █▀▀█ █▀▀▀ ▀▀▀█ █  █▀▀▀ █▀▀█ █▀▀█ █▀▀█
-                                       █  █  █ █    █▀▀█ █  █    █  █ █  █ █▀▀▀
-                                       ▀  ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀  ▀▀▀▀ ▀▀▀▀ ▀▀▀▀ ▀▀▀▀
-
-                                       Agentic coding. Local models. On your Mac.
-
-
-
-                          Ask anything… "<placeholder>"
-
-
-                       /private/tmp/lce-ws-welcome_nomodel:main
 
 
 
@@ -32,4 +23,10 @@
 
 
 
-                                                                                                                <version>
+
+
+
+
+
+
+     Ask anything… "<placeholder>"
