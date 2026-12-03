@@ -76,16 +76,18 @@ so it works from anywhere, encrypted end to end, with no relay or LocalCode acco
 
 ## Models
 
-Choose from **11 models**, each in several quant sizes, for coding and image input. Models download from Hugging Face. Downloads run in parallel and can resume if interrupted. Switch with `/models`. LocalCode recommends the most capable one that fits your Mac's memory and marks it with a star.
+Choose from **13 models**, each in several quant sizes, for coding and image input. Models download from Hugging Face. Downloads run in parallel and can resume if interrupted. Switch with `/models`. LocalCode recommends the most capable one that fits your Mac's memory and marks it with a star.
 
 Speed: Gemma 4, Qwen 3.6, Muse Glimmer and Qwen 3.8 draft tokens with the vendor's own speculative drafter, which downloads with the model. The model server's GPU kernels ship precompiled, so the first start after an install is quicker.
 
 | Model | Smallest download | Largest download |
 | --- | ---: | ---: |
+| [MedGemma 2 4B](https://huggingface.co/unsloth/medgemma-2-E4B-it-GGUF) | 3.6 GB | 15.1 GB |
 | [Gemma 4 12B](https://huggingface.co/unsloth/gemma-4-12b-it-GGUF) | 4.7 GB | 24.3 GB |
 | [Qwen 3.8 27B](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF) | 6.2 GB | 54.7 GB |
 | [Inkling 2 Mini 26B-A5B](https://huggingface.co/unsloth/Inkling-2-Mini-GGUF) | 7.8 GB | 22.9 GB |
 | [North-Mini-Code 30B-A3B](https://huggingface.co/unsloth/North-Mini-Code-1.0-GGUF) | 9.4 GB | 61.0 GB |
+| [MedGemma 2 26B-A4B](https://huggingface.co/unsloth/medgemma-2-26B-A4B-it-GGUF) | 9.9 GB | 50.5 GB |
 | [Gemma 4 26B-A4B](https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF) | 10.4 GB | 51.0 GB |
 | [Qwen 3.6 35B-A3B](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-GGUF) | 10.5 GB | 69.8 GB |
 | [Flint 1.1 40B-A2.5B](https://huggingface.co/unsloth/flint-v1.1-GGUF) | 11.4 GB | 79.6 GB |

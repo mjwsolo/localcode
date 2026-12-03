@@ -88,6 +88,8 @@ _EXPECTED_VISION = {
     "flint-q8": False,
     "flint-1.1": False,
     "flint-1.1-q8": False,
+    "medgemma-2-26b": True,
+    "medgemma-2-e4b": True,
     "deepseek-v4-flash": True,
     "inkling-2-mini": True,
     "inkling-2-mini-q8": True,
@@ -382,3 +384,17 @@ def test_flint_1_1_files_map_to_their_own_group() -> None:
         choice = next(c for c in CHOICES if c.key == key)
         assert choice.reasoning_control == "always"
         assert choice.architecture == "flint"
+
+
+def test_medgemma_2_is_catalogued_but_never_a_default() -> None:
+    from localcode.models_catalog import by_filename, group_for_filename, recommend
+    assert group_for_filename("medgemma-2-26B-A4B-it-UD-IQ2_M.gguf").key == "medgemma-2-26b-a4b"
+    assert group_for_filename("medgemma-2-E4B-it-UD-Q8_K_XL.gguf").key == "medgemma-2-e4b"
+    assert by_filename("medgemma-2-26B-A4B-it-UD-Q4_K_XL.gguf").key == "medgemma-2-26b"
+    assert by_filename("medgemma-2-E4B-it-UD-Q4_K_XL.gguf").key == "medgemma-2-e4b"
+    for ram in (16, 24, 32, 48, 64, 96, 128):
+        assert not recommend(ram).key.startswith("medgemma")
+    for key in ("medgemma-2-26b", "medgemma-2-e4b"):
+        choice = next(c for c in CHOICES if c.key == key)
+        assert choice.drafter is None  # Gemma 4's drafters were trained on the base model, not this fine-tune
+        assert choice.sha256 and choice.size_bytes and choice.revision != "main"

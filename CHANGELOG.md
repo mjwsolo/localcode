@@ -5,6 +5,10 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- MedGemma 2, Google's medical Gemma 4, in two sizes: 4B (UD-Q4_K_XL, 5.1 GB, 16 GB Macs and up) and 26B-A4B (UD-Q4_K_XL, 17.0 GB, 32 GB Macs and up), each with image input, and the picker lists every Unsloth quant. It is a medical model, not a coding model, so it is never the default pick. Its answers are a starting point to be checked by a qualified professional, under Google's Health AI Developer Foundations terms.
+
 ### Fixed
 
 - A model that writes a project file into LocalCode's own temporary folder by mistake (the temp folder's path with the project's folder name added, for example `.../localcode-agent/my-project/STATUS.txt`) is now told that is not the project and given the project root to retry with. Before, the write succeeded there, the model reported the task done, and the project never got the file.

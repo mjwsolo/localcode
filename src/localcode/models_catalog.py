@@ -313,6 +313,20 @@ FLINT_1_1_NOTES = (
     "so it is not the default pick."
 )
 
+# MedGemma 2 (Google, 2026-12-03): Gemma 4 26B-A4B and E4B post-trained for medical text, images and
+# clinical tool use. Health AI Developer Foundations terms; not for clinical use. Pinned like every Unsloth upload.
+MEDGEMMA_2_26B_REVISION = "355d36e82e0e1758b3c956f283d9352ea75d6d15"
+MEDGEMMA_2_E4B_REVISION = "2b6419abdd5464520b48c3e62415c9f18e5dd2c2"
+MEDGEMMA_2_LICENSE = "Health AI Developer Foundations terms (Google)"
+MEDGEMMA_2_NOTES = (
+    "Google's medical Gemma, Dec 2026: Gemma 4 post-trained for medical text, "
+    "images (X-rays, pathology, dermatology) and clinical tool use (FHIR, SQL). "
+    "A medical model, not a coding model: never the default pick. Outputs are "
+    "preliminary and must be checked by a qualified professional; Google's "
+    "terms rule out using it to directly inform diagnosis or treatment. "
+    "Validated by Google to 128K context."
+)
+
 CHOICES: list[ModelChoice] = [
     ModelChoice(
         key="gemma",
@@ -652,6 +666,46 @@ CHOICES: list[ModelChoice] = [
         mmproj_hf_filename="mmproj-OpenJev-Q8_0.gguf",
     ),
     ModelChoice(
+        key="medgemma-2-26b",
+        revision=MEDGEMMA_2_26B_REVISION,
+        sha256="9744ed7f62c5e371355a0ffebb990e23d21c2736faa0ee7a5affa9de50c63956",
+        size_bytes=17010980672,
+        name="MedGemma 2 26B-A4B (Q4)",
+        hf_repo="unsloth/medgemma-2-26B-A4B-it-GGUF",
+        filename="medgemma-2-26B-A4B-it-UD-Q4_K_XL.gguf",
+        size_gb=17.0,
+        active_params="3.8B (top-8 of 128 experts)",
+        architecture="gemma4-iswa",
+        license=MEDGEMMA_2_LICENSE,
+        humaneval_pass_at_1=None,
+        notes=MEDGEMMA_2_NOTES + (
+            " Text and images. ~17 GB weights: needs 32 GB unified memory."
+        ),
+        mmproj_filename="mmproj-medgemma-2-26B-A4B-F16.gguf",
+        mmproj_size_gb=1.19,
+        mmproj_hf_filename="mmproj-F16.gguf",
+    ),
+    ModelChoice(
+        key="medgemma-2-e4b",
+        revision=MEDGEMMA_2_E4B_REVISION,
+        sha256="a197e29718b3195847f858c85063a519758ecaf4a1e4ecf549843c05c2b4e551",
+        size_bytes=5126245600,
+        name="MedGemma 2 4B (Q4)",
+        hf_repo="unsloth/medgemma-2-E4B-it-GGUF",
+        filename="medgemma-2-E4B-it-UD-Q4_K_XL.gguf",
+        size_gb=5.13,
+        active_params="4.5B effective (8B with per-layer embeddings)",
+        architecture="gemma4-iswa",
+        license=MEDGEMMA_2_LICENSE,
+        humaneval_pass_at_1=None,
+        notes=MEDGEMMA_2_NOTES + (
+            " Text and images. ~5 GB weights: fits 16 GB Macs."
+        ),
+        mmproj_filename="mmproj-medgemma-2-E4B-F16.gguf",
+        mmproj_size_gb=0.99,
+        mmproj_hf_filename="mmproj-F16.gguf",
+    ),
+    ModelChoice(
         key="flint-1.1",
         revision=FLINT_1_1_REVISION,
         sha256="22053cd4ac82aeb5b2cef4254e0d729635e0e9741796633788fbb9a06e577d59",
@@ -831,11 +885,13 @@ _NO_AUTO_RECOMMEND_ARCHS = {"diffusion_gemma", "kolibri1"}
 # recommended one: OpenJev is a qwen35 like Qwen 3.8, but it is a decision
 # model and must never be a first-run coding default. Flint reasons on every
 # step (no off switch) and timed out where Qwen 3.6 finished on the 48 GB tier.
+# MedGemma 2 is a medical model, not a coding one.
 # DeepSeek V4 Flash is a 97 GB first download that leaves a 128 GB Mac about
 # 30 GB for everything else, so it is a choice the user makes, never a default.
 _NO_AUTO_RECOMMEND_KEYS = {"openjev", "flint", "flint-q8", "flint-1.1", "flint-1.1-q8",
                            "deepseek-v4-flash",
-                           "inkling-2-mini", "inkling-2-mini-q8"}
+                           "inkling-2-mini", "inkling-2-mini-q8",
+                           "medgemma-2-26b", "medgemma-2-e4b"}
 
 
 def _auto_recommendable(c: "ModelChoice") -> bool:
@@ -1052,6 +1108,32 @@ MODEL_GROUPS: list[ModelGroup] = [
         mmproj_size_gb=0.18,  # 175 MB on HF as of 2026-09 (repo re-exported the projector)
         mmproj_hf_filename="mmproj-F16.gguf",
         drafter=DRAFTER_GEMMA_12B,
+    ),
+    ModelGroup(
+        key="medgemma-2-26b-a4b",
+        display_name="MedGemma 2 26B-A4B",
+        maker="Google",
+        hf_repo="unsloth/medgemma-2-26B-A4B-it-GGUF",
+        family="gemma4",
+        architecture="gemma4-iswa",
+        license=MEDGEMMA_2_LICENSE,
+        notes=MEDGEMMA_2_NOTES,
+        mmproj_filename="mmproj-medgemma-2-26B-A4B-F16.gguf",
+        mmproj_size_gb=1.19,
+        mmproj_hf_filename="mmproj-F16.gguf",
+    ),
+    ModelGroup(
+        key="medgemma-2-e4b",
+        display_name="MedGemma 2 4B",
+        maker="Google",
+        hf_repo="unsloth/medgemma-2-E4B-it-GGUF",
+        family="gemma4",
+        architecture="gemma4-iswa",
+        license=MEDGEMMA_2_LICENSE,
+        notes=MEDGEMMA_2_NOTES,
+        mmproj_filename="mmproj-medgemma-2-E4B-F16.gguf",
+        mmproj_size_gb=0.99,
+        mmproj_hf_filename="mmproj-F16.gguf",
     ),
     ModelGroup(
         key="diffusiongemma-26b-a4b",

@@ -42,7 +42,8 @@ def test_recommendation_is_monotonic_in_ram():
 def test_small_ram_gets_smallest_model():
     """An 8 GB machine can't fit any catalog model in budget → it must be
     offered the smallest one, never something it can't load."""
-    smallest = min(catalog.CHOICES, key=lambda c: c.size_gb)
+    # Among models that can be recommended: MedGemma and the other opt-in models never are.
+    smallest = min((c for c in catalog.CHOICES if catalog._auto_recommendable(c)), key=lambda c: c.size_gb)
     assert catalog.recommend(8) is smallest
 
 
@@ -65,7 +66,7 @@ def test_large_ram_gets_a_large_model():
 def test_recommended_model_fits_budget_or_is_smallest(ram):
     from localcode.fit import fit
     choice = catalog.recommend(ram)
-    smallest = min(catalog.CHOICES, key=lambda c: c.size_gb)
+    smallest = min((c for c in catalog.CHOICES if catalog._auto_recommendable(c)), key=lambda c: c.size_gb)
     assert fit(choice.size_gb, ram, choice.filename) == "fits" or choice is smallest
 
 
