@@ -86,6 +86,8 @@ _EXPECTED_VISION = {
     "kolibri": False,
     "flint": False,
     "flint-q8": False,
+    "flint-1.1": False,
+    "flint-1.1-q8": False,
     "deepseek-v4-flash": True,
     "inkling-2-mini": True,
     "inkling-2-mini-q8": True,
@@ -367,3 +369,16 @@ def test_ram_probe_honours_the_eval_knob(monkeypatch):
     assert mc._system_ram_gb() >= 1 and mc._forced_ram_gb() is None   # ignored, real probe used
     monkeypatch.delenv("LOCALCODE_RAM_GB")
     assert mc._forced_ram_gb() is None
+
+
+def test_flint_1_1_files_map_to_their_own_group() -> None:
+    # "flint-v1.1-..." also starts with "flint": the 1.1 group must win.
+    from localcode.models_catalog import by_filename, group_for_filename
+    assert group_for_filename("flint-v1.1-UD-IQ2_XXS.gguf").key == "flint-1.1"
+    assert group_for_filename("flint-UD-IQ2_XXS.gguf").key == "flint"
+    assert by_filename("flint-v1.1-UD-Q4_K_XL.gguf").key == "flint-1.1"
+    assert by_filename("flint-v1.1-Q8_0.gguf").key == "flint-1.1-q8"
+    for key in ("flint-1.1", "flint-1.1-q8"):
+        choice = next(c for c in CHOICES if c.key == key)
+        assert choice.reasoning_control == "always"
+        assert choice.architecture == "flint"
