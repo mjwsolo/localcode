@@ -1,8 +1,8 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 4f27b0df0..a25db1a4e 100644
+index f8d093815..d7f820e66 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -97,6 +97,7 @@ void ggml_metal_pipeline_free(ggml_metal_pipeline_t pipeline) {
+@@ -100,6 +100,7 @@ void ggml_metal_pipeline_free(ggml_metal_pipeline_t pipeline) {
  }
  
  int ggml_metal_pipeline_max_theads_per_threadgroup(struct ggml_metal_pipeline_with_params pipeline) {
@@ -11,10 +11,10 @@ index 4f27b0df0..a25db1a4e 100644
  }
  
 diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-index 4e4463d00..6104d6581 100644
+index cb2b4d96f..b76e020af 100644
 --- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
-@@ -4168,9 +4168,10 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+@@ -4286,9 +4286,10 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
          // sparse: the index lists are per query row, so a threadgroup can share KV with Q == 1 only
          auto cfg = use_sparse
                  ? ggml_metal_tuning::fa_vec_baseline_cfg((int) ne00, (int) ne20)

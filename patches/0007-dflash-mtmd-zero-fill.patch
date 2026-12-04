@@ -1,5 +1,5 @@
 diff --git a/common/speculative.cpp b/common/speculative.cpp
-index b40eb5535..a767563a3 100644
+index db54aef53..82f107abb 100644
 --- a/common/speculative.cpp
 +++ b/common/speculative.cpp
 @@ -1213,6 +1213,44 @@ public:

@@ -48,6 +48,7 @@ enum llm_arch {
     LLM_ARCH_QWEN35,
     LLM_ARCH_QWEN35MOE,
     LLM_ARCH_CLEF,
+    LLM_ARCH_CLEF_OMNI,
     LLM_ARCH_VLLM_DECISION2,
     LLM_ARCH_CLOVER_MOE,
     LLM_ARCH_QWEN4EXP,
@@ -131,6 +132,7 @@ enum llm_arch {
     LLM_ARCH_DOTS3NOTE,
     LLM_ARCH_ARCEE,
     LLM_ARCH_AFMOE,
+    LLM_ARCH_MINICPM5_MOE,
     LLM_ARCH_LAGUNA,
     LLM_ARCH_ERNIE4_5,
     LLM_ARCH_ERNIE4_5_MOE,
@@ -139,6 +141,7 @@ enum llm_arch {
     LLM_ARCH_HUNYUAN_VL,
     LLM_ARCH_HY_V3,
     LLM_ARCH_HY_V4,
+    LLM_ARCH_HY_V4_FLASH,
     LLM_ARCH_SMOLLM3,
     LLM_ARCH_OPENAI_MOE,
     LLM_ARCH_LFM2,
@@ -169,6 +172,7 @@ enum llm_arch {
     LLM_ARCH_KIMI_LINEAR,
     LLM_ARCH_KIMI_K3,
     LLM_ARCH_KIMI_K31,
+    LLM_ARCH_RAON1_MINI,
     LLM_ARCH_GLM5_NEXT,
     LLM_ARCH_TALKIE,
     LLM_ARCH_MELLUM,
@@ -176,9 +180,9 @@ enum llm_arch {
     LLM_ARCH_MINIMAX_M3,
     LLM_ARCH_DFLASH,
     LLM_ARCH_NANBEIGE,
-    LLM_ARCH_INKLING,
     LLM_ARCH_QWEN3TTS,
     LLM_ARCH_POCKETTTS,
+    LLM_ARCH_MOSHI,
     LLM_ARCH_ZONOS3,
     LLM_ARCH_KOKORO,
     LLM_ARCH_TINY_VOCA,
@@ -186,6 +190,7 @@ enum llm_arch {
     LLM_ARCH_HRM_TEXT,
     LLM_ARCH_K2_HORIZON,
     LLM_ARCH_BEAM,
+    LLM_ARCH_ERGO,
     LLM_ARCH_KOLIBRI1,
     LLM_ARCH_LIMITE,
     LLM_ARCH_RICURSIVE,
@@ -225,6 +230,7 @@ enum llm_kv {
     LLM_KV_GENERAL_TENSOR_EXTRA_PREC_A4,
 
     LLM_KV_VOCAB_SIZE,
+    LLM_KV_VOCAB_SIZE_OUT,
     LLM_KV_VOCAB_SIZE_UNPADDED,
     LLM_KV_CONTEXT_LENGTH,
     LLM_KV_EMBEDDING_LENGTH,
@@ -315,6 +321,7 @@ enum llm_kv {
     LLM_KV_ATTENTION_VALUE_LENGTH,
     LLM_KV_ATTENTION_LAYERNORM_EPS,
     LLM_KV_ATTENTION_LAYERNORM_RMS_EPS,
+    LLM_KV_ATTENTION_LATENT_NORM_RMS_EPS,
     LLM_KV_ATTENTION_GROUPNORM_EPS,
     LLM_KV_ATTENTION_GROUPNORM_GROUPS,
     LLM_KV_ATTENTION_CAUSAL,
@@ -499,6 +506,8 @@ enum llm_kv {
     LLM_KV_DFLASH_CONV_GROUP_SIZE,
     LLM_KV_DFLASH_SELECTOR_RANK,
     LLM_KV_DFLASH_SELECTOR_TOP_K,
+    LLM_KV_DFLASH_SELECTOR_SOFTCAP_AFTER_CORRECTION,
+    LLM_KV_DFLASH_HAS_MARKOV_CONTEXT,
     LLM_KV_LILICORR_HIDDEN_SIZE,
     LLM_KV_LILICORR_CANDIDATE_TOPK,
     LLM_KV_LILICORR_NUM_HEADS,
@@ -511,17 +520,6 @@ enum llm_kv {
     LLM_KV_NORM_BEFORE_FC,
 
     LLM_KV_SHORTCONV_L_CACHE,
-
-    // inkling (private arch)
-    LLM_KV_INKLING_D_REL,
-    LLM_KV_INKLING_REL_EXTENT,
-    LLM_KV_INKLING_REL_EXTENT_SWA,
-    LLM_KV_INKLING_SHORTCONV_KERNEL,
-    LLM_KV_INKLING_DENSE_BLOCK_COUNT,
-    LLM_KV_INKLING_LOGIT_SCALE_DENOM,
-    LLM_KV_INKLING_LOG_SCALING_N_FLOOR,
-    LLM_KV_INKLING_LOG_SCALING_ALPHA,
-    LLM_KV_INKLING_UNPADDED_VOCAB_SIZE,
 
     LLM_KV_XIELU_ALPHA_N,
     LLM_KV_XIELU_ALPHA_P,
@@ -623,10 +621,6 @@ enum llm_tensor {
     LLM_TENSOR_FFN_DOWN_CHEXPS,
     LLM_TENSOR_FFN_GATE_CHEXPS,
     LLM_TENSOR_FFN_UP_CHEXPS,
-    // Inkling: same GGUF names as *_SHEXP but registered as MUL_MAT_ID (3D shared-expert bank via ggml_mul_mat_id)
-    LLM_TENSOR_FFN_DOWN_SHEXPS,
-    LLM_TENSOR_FFN_GATE_SHEXPS,
-    LLM_TENSOR_FFN_UP_SHEXPS,
     LLM_TENSOR_FFN_EXP_PROBS_B,
     LLM_TENSOR_FFN_EXP_PROBS_B_VL,
     LLM_TENSOR_FFN_LATENT_DOWN,
@@ -678,6 +672,7 @@ enum llm_tensor {
     LLM_TENSOR_FFN_EXP_EMBD,
     LLM_TENSOR_FFN_PRE_EXP_NORM,
     LLM_TENSOR_FFN_POST_EXP_NORM,
+    LLM_TENSOR_FFN_POST_SHEXP_NORM,
     LLM_TENSOR_FFN_RESID_ALPHA,
     LLM_TENSOR_FFN_RESID_BETA,
     LLM_TENSOR_ATTN_Q_NORM,
@@ -690,8 +685,6 @@ enum llm_tensor {
     LLM_TENSOR_SC_GATE,             // diffusion-gemma self-conditioning
     LLM_TENSOR_SC_UP,               // diffusion-gemma self-conditioning
     LLM_TENSOR_SC_DOWN,             // diffusion-gemma self-conditioning
-    LLM_TENSOR_POST_ATTN_NORM,
-    LLM_TENSOR_POST_MLP_NORM,
     LLM_TENSOR_PER_LAYER_TOKEN_EMBD, // gemma3n
     LLM_TENSOR_PER_LAYER_MODEL_PROJ, // gemma3n
     LLM_TENSOR_PER_LAYER_INP_GATE,   // gemma3n
@@ -729,6 +722,7 @@ enum llm_tensor {
     LLM_TENSOR_SSM_F_A,             // kimi: forget gate projection A
     LLM_TENSOR_SSM_F_B,             // kimi: forget gate projection B
     LLM_TENSOR_SSM_BETA,            // kimi: beta mixing coefficient and qwen3.5
+    LLM_TENSOR_SSM_RDA,             // raon1_mini: write gate offset
     LLM_TENSOR_SSM_G_A,             // kimi: output gate projection A
     LLM_TENSOR_SSM_G_B,             // kimi: output gate projection B
     LLM_TENSOR_SSM_G,               // kimi-k3: full-rank KDA gate
@@ -898,14 +892,6 @@ enum llm_tensor {
     LLM_TENSOR_SHORTCONV_CONV,
     LLM_TENSOR_SHORTCONV_INPROJ,
     LLM_TENSOR_SHORTCONV_OUTPROJ,
-    // inkling (private arch)
-    LLM_TENSOR_ATTN_R,
-    LLM_TENSOR_ATTN_REL_PROJ,
-    LLM_TENSOR_SHORTCONV_K,
-    LLM_TENSOR_SHORTCONV_V,
-    LLM_TENSOR_SHORTCONV_ATTN,
-    LLM_TENSOR_SHORTCONV_MLP,
-    LLM_TENSOR_FFN_GSCALE,
     LLM_TENSOR_VISEXP_ATTN_QKV,
     LLM_TENSOR_VISEXP_ATTN_OUT,
     LLM_TENSOR_VISEXP_FFN_GATE,
@@ -925,6 +911,7 @@ enum llm_tensor {
     LLM_TENSOR_INDEXER_COMPRESSOR_NORM,
     LLM_TENSOR_INDEXER_KPOOL_GATE,   // glm5-next: k-pool gate scores
     LLM_TENSOR_INDEXER_KPOOL_APE,    // glm5-next: k-pool position bias
+    LLM_TENSOR_INDEXER_KPOOL_VALUE,  // hy_v4_flash: what the k-pool actually pools
     LLM_TENSOR_FFN_GATE_TID2EID,
     LLM_TENSOR_NEXTN_PROJ_PRE,
     LLM_TENSOR_NEXTN_PROJ_POST,
@@ -947,8 +934,14 @@ enum llm_tensor {
     LLM_TENSOR_DSPARK_CONF_PROJ,
     LLM_TENSOR_DSPARK_JOINT_PROJ,
     LLM_TENSOR_DSPARK_MASK_EMBD,
+    LLM_TENSOR_DSPARK_MARKOV_CTX_MIX,
+    LLM_TENSOR_DSPARK_MARKOV_CTX_NORM,
     LLM_TENSOR_ENGRAM_KV,
     LLM_TENSOR_ENGRAM_GATE,
+    LLM_TENSOR_ENGRAM_KV_B,          // hy_v4_flash: bias on the fused key/value projections
+    LLM_TENSOR_ENGRAM_LOOKUP_NORM,   // hy_v4_flash: per-head RMSNorm of the looked-up rows
+    LLM_TENSOR_ENGRAM_PRE_GAMMA,     // hy_v4_flash: scales the normed value before the gate
+    LLM_TENSOR_ENGRAM_HC_SCALE,      // hy_v4_flash: per-hc per-channel additive gate offset
     LLM_TENSOR_DFLASH_ATTN_CONV_BASE,
     LLM_TENSOR_DFLASH_ATTN_CONV_PROJ,
     LLM_TENSOR_DFLASH_FFN_CONV_BASE,
@@ -956,6 +949,11 @@ enum llm_tensor {
     LLM_TENSOR_DFLASH_SELECTOR_PREV,
     LLM_TENSOR_DFLASH_SELECTOR_NEXT,
     LLM_TENSOR_DFLASH_SELECTOR_HIDDEN,
+    LLM_TENSOR_DFLASH_CTX_MIX,
+    LLM_TENSOR_DFLASH_CTX_NORM,
+    LLM_TENSOR_DFLASH_ATTN_K_CTX,
+    LLM_TENSOR_DFLASH_ATTN_V_CTX,
+    LLM_TENSOR_DFLASH_ATTN_K_CTX_NORM,
     LLM_TENSOR_LILICORR_TOKEN_PROJ,
     LLM_TENSOR_LILICORR_PASS_HIDDEN_PROJ,
     LLM_TENSOR_LILICORR_SLOT_EMBD,
@@ -981,6 +979,7 @@ enum llm_tensor {
     LLM_TENSOR_ROUTER_OUT,
     LLM_TENSOR_ATTN_V_GATE,
     LLM_TENSOR_ATTN_V_EXPS,
+    LLM_TENSOR_OUTPUT_LEXICAL, // Clef: Maps to the same tensor as LLM_TENSOR_OUTPUT but uses GET_ROWS operation
 };
 
 
@@ -1066,3 +1065,4 @@ bool llm_arch_is_diffusion      (const llm_arch & arch);
 bool llm_arch_supports_sm_tensor(const llm_arch & arch);
 bool llm_arch_supports_rs_rollback(const llm_arch & arch);
 bool llm_arch_supports_mixed_batch(const llm_arch & arch);
+bool llm_arch_mmid_down_bf16(const llm_arch & arch);

@@ -35,6 +35,10 @@ RUNTIME_OVERHEAD: tuple[tuple[str, float, float], ...] = (
     ("gemma-4-12b", 2.2, 0.0),
     ("gemma-4-26B-A4B", 2.9, 0.0),
     ("Qwen3.6-35B-A3B", 2.35, 0.0),
+    # Qwen4: 4.0 GB at a 32K prompt in a 128K window (measured 2026-12-04, q8_0 cache, mmproj
+    # loaded), rising about 0.3 GB per 30K tokens; 4.5 covers a full 64K window. The 11 GB per-layer
+    # embedding table is a file and stays CPU-mapped, so it counts in the files, not here.
+    ("Qwen4-35B-A3B", 4.5, 0.0),
     ("Qwen3.8-27B", 0.0, 0.47),
     ("North-Mini-Code", 2.8, 0.0),
     # 2.0 GB at an 80K prompt in a 128K window (compressed attention keeps KV small).

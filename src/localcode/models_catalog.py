@@ -313,6 +313,18 @@ FLINT_1_1_NOTES = (
     "so it is not the default pick."
 )
 
+# Qwen4 35B-A3B (Alibaba, 2026-12-03): new qwen4exp architecture (hybrid attention + SSM,
+# hyper-connections, a sparse-attention indexer, per-layer n-gram embeddings). Unsloth ships every
+# quant as two files; the second is the same 11.5 GB per-layer embedding table for every quant.
+QWEN4_REVISION = "85a51187d937d87d799be9a10fa30732ee31432c"
+QWEN4_NOTES = (
+    "Alibaba's Qwen4, Dec 2026: a 35B MoE with about 3B active per token "
+    "(top-8 of 256 experts + 1 shared), hybrid attention and SSM layers, a "
+    "sparse-attention indexer and 1M native context. Image input with the "
+    "F16 mmproj. Every quant includes an 11.5 GB per-layer embedding table, "
+    "so even the smallest is a 21 GB download. Apache 2.0."
+)
+
 CHOICES: list[ModelChoice] = [
     ModelChoice(
         key="gemma",
@@ -554,6 +566,52 @@ CHOICES: list[ModelChoice] = [
         mmproj_size_gb=0.9,
         mmproj_hf_filename="mmproj-F16.gguf",
         drafter=DRAFTER_QWEN36,
+    ),
+    ModelChoice(
+        key="qwen4",
+        revision=QWEN4_REVISION,
+        # sha256 is the first shard (the header llama-server reads); every shard is size-checked.
+        sha256="c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",
+        size_bytes=36239364384,
+        name="Qwen4 35B-A3B (Q4)",
+        hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
+        filename="Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        size_gb=36.2,
+        active_params="3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        architecture="qwen4exp",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=QWEN4_NOTES + " UD-Q4_K_XL: Unsloth's recommended quant.",
+        mmproj_filename="mmproj-Qwen4-35B-A3B-F16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        shards=(
+            ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 24719106144),
+            ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", 11520258240),
+        ),
+        # The server's --reasoning off sets enable_thinking=false, which the template maps to effort "off".
+    ),
+    ModelChoice(
+        key="qwen4-q2",
+        revision=QWEN4_REVISION,
+        sha256="01099c649b59bf60a5560403b198c0b95267fa631393d108e8ad2580b130be38",
+        size_bytes=26612994336,
+        name="Qwen4 35B-A3B (Q2)",
+        hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
+        filename="Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+        size_gb=26.6,
+        active_params="3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        architecture="qwen4exp",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=QWEN4_NOTES + " UD-IQ2_M: the smaller pick.",
+        mmproj_filename="mmproj-Qwen4-35B-A3B-F16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        shards=(
+            ("UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf", 15092736096),
+            ("UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00002-of-00002.gguf", 11520258240),
+        ),
     ),
     ModelChoice(
         key="qwen38",
@@ -831,11 +889,13 @@ _NO_AUTO_RECOMMEND_ARCHS = {"diffusion_gemma", "kolibri1"}
 # recommended one: OpenJev is a qwen35 like Qwen 3.8, but it is a decision
 # model and must never be a first-run coding default. Flint reasons on every
 # step (no off switch) and timed out where Qwen 3.6 finished on the 48 GB tier.
+# Qwen4 is new: it becomes a default only after the release eval measures it.
 # DeepSeek V4 Flash is a 97 GB first download that leaves a 128 GB Mac about
 # 30 GB for everything else, so it is a choice the user makes, never a default.
 _NO_AUTO_RECOMMEND_KEYS = {"openjev", "flint", "flint-q8", "flint-1.1", "flint-1.1-q8",
                            "deepseek-v4-flash",
-                           "inkling-2-mini", "inkling-2-mini-q8"}
+                           "inkling-2-mini", "inkling-2-mini-q8",
+                           "qwen4", "qwen4-q2"}
 
 
 def _auto_recommendable(c: "ModelChoice") -> bool:
@@ -1073,6 +1133,19 @@ MODEL_GROUPS: list[ModelGroup] = [
             "Text-only."
         ),
         # Text-only: no vision sidecar.
+    ),
+    ModelGroup(
+        key="qwen-4-35b-a3b",
+        display_name="Qwen4 35B-A3B",
+        maker="Alibaba",
+        hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
+        family="qwen",
+        architecture="qwen4exp",
+        license="Apache 2.0",
+        notes=QWEN4_NOTES,
+        mmproj_filename="mmproj-Qwen4-35B-A3B-F16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-F16.gguf",
     ),
     ModelGroup(
         key="qwen-3.6-35b-a3b",

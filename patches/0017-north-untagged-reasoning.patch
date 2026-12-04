@@ -44,10 +44,10 @@ index 40e851a04..6e67cf262 100644
  
          auto text_content = has_response_format
 diff --git a/tests/test-chat.cpp b/tests/test-chat.cpp
-index 6139fc112..f15e5ab42 100644
+index fcd9bde5e..f7dcd0087 100644
 --- a/tests/test-chat.cpp
 +++ b/tests/test-chat.cpp
-@@ -3106,6 +3106,85 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
+@@ -3355,6 +3355,85 @@ static void test_template_output_peg_parsers(bool detailed_debug) {
              .is_partial(true)
              .expect(message_assist_thoughts_partial_call)
              .run();
