@@ -2167,7 +2167,14 @@ private:
         const std::string token_str = result.text_to_send;
         slot.sampled = result.tok;
 
-        slot.generated.append(token_str, result.tok);
+        if (diffusion.enabled && token_str.size() > 1) {
+            // fork-local (PATCHES.md 0005): a diffusion block commits many tokens as one string. The chat
+            // parser finds special tokens (<|tool_call>, <|channel>) by token id, so tokenize the block
+            // instead of tagging all of it with one id; otherwise no tool call or thought is parsed.
+            slot.generated.append(common_chat_input_tokenize(vocab, token_str));
+        } else {
+            slot.generated.append(token_str, result.tok);
+        }
         if (slot.task->params.return_tokens) {
             slot.generated_tokens.push_back(result.tok);
         }

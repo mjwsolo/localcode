@@ -38,6 +38,14 @@ the `qwen4exp` architecture with the `qwen4` pre-tokenizer). Rebased with the
   `json_schema` fields; `gemma4-common.h` drops the per-tensor `*_s` scales
   and DiffusionGemma's `build_attn` calls drop the `wo_s` argument, mirroring
   upstream's gemma4 (#28898).
+  Two more found by the model gate on this pin: the router weight
+  `ffn_gate_inp` is loaded with `TENSOR_NO_SCALE` like upstream's gemma4 (its
+  `.scale` is the router's input scale, which the new automatic weight-scale
+  check rejected, so the model did not load); and `process_token` tokenizes a
+  committed diffusion block (`common_chat_input_tokenize`) instead of tagging
+  the whole block with one token id. Upstream's chat parser now finds
+  `<|tool_call>` and `<|channel>` by token id, so without it no tool call or
+  thought was parsed from a DiffusionGemma reply.
 - 0016: upstream now has its own `test_situ` (a fused-chain test), so ours is
   `test_situ_glu`.
 - `0013-inkling2-loop-scales.patch` **deleted**: upstream #32704 is in the pin.
