@@ -7,7 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Added
 
-- Qwen4 35B-A3B, Alibaba's December 2026 model: a MoE with about 3B active parameters, image input and 1M native context, on a new architecture. Unsloth's UD-Q4_K_XL (36.2 GB) and UD-IQ2_M (26.6 GB) are the curated picks, and the picker lists every Unsloth quant (each includes an 11.5 GB per-layer embedding table, so downloads start at 21 GB). It is not yet a default pick. The bundled model server is updated to a newer llama.cpp to run it.
+- Qwen4 35B-A3B, Alibaba's December 2026 model: a MoE with about 3B active parameters, image input and 1M native context, on a new architecture. Unsloth's UD-Q4_K_XL (36.2 GB, 64 GB Macs and up) and UD-IQ2_M (26.6 GB, 48 GB and up) are the curated picks, and the picker lists every Unsloth quant (each includes an 11.5 GB per-layer embedding table, so downloads start at 21 GB). It runs at about 95 tokens a second on a short prompt and 74 at 32K tokens. It is not yet a default pick. The bundled model server is updated to a newer llama.cpp to run it.
 - Flint 1.1 40B-A2.5B, Recursive's December 2026 update of Flint: the same base model, architecture and chat template, newly post-trained for agentic coding and tool use (Recursive reports 64.5% on Terminal-Bench 2.1 against 54.9% for Flint, and far fewer malformed tool calls). Unsloth's UD-Q4_K_XL (25.1 GB) and Q8_0 (42.4 GB) are the curated picks, and the picker lists every Unsloth quant. Like Flint it reasons on every step, so it is never the default pick. It replaces Flint in /models; Flint still runs if it is the model you have loaded.
 
 ### Changed
