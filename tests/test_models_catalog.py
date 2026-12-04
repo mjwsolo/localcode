@@ -88,6 +88,8 @@ _EXPECTED_VISION = {
     "flint-q8": False,
     "flint-1.1": False,
     "flint-1.1-q8": False,
+    "qwen4": True,
+    "qwen4-q2": True,
     "deepseek-v4-flash": True,
     "inkling-2-mini": True,
     "inkling-2-mini-q8": True,
@@ -382,3 +384,19 @@ def test_flint_1_1_files_map_to_their_own_group() -> None:
         choice = next(c for c in CHOICES if c.key == key)
         assert choice.reasoning_control == "always"
         assert choice.architecture == "flint"
+
+
+def test_qwen4_is_sharded_and_not_yet_a_default() -> None:
+    from localcode.models_catalog import by_filename, group_for_filename, recommend
+    assert group_for_filename("Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf").key == "qwen-4-35b-a3b"
+    assert group_for_filename("Qwen3.6-35B-A3B-UD-IQ2_M.gguf").key == "qwen-3.6-35b-a3b"
+    for key, fname in (("qwen4", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"),
+                       ("qwen4-q2", "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf")):
+        choice = by_filename(fname)
+        assert choice.key == key
+        assert choice.architecture == "qwen4exp"
+        assert len(choice.shards) == 2 and sum(b for _, b in choice.shards) == choice.size_bytes
+        # Thinking goes off through the server switch, which the template maps to effort "off".
+        assert choice.reasoning_control in ("chat_template", "server")
+    for ram in (16, 24, 32, 48, 64, 96, 128):
+        assert not recommend(ram).key.startswith("qwen4")

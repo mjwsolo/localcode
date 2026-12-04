@@ -12,44 +12,83 @@ The machine-readable form of this inventory lives at the repo root:
 | `patches/PINNED_UPSTREAM` | the upstream commit the series applies to |
 | `patches/000N-*.patch` | numbered patches, applied in order with `git apply` |
 
-**Pinned upstream:** `6792507b7f611a6fc68bfae3eeae85e88017fc60` (2026-11-21,
-master, 244 commits after `v1.0.0`; brings `inkling2_loop`, #32694). Rebased with
-the 3-way recipe below: 0001 resolved three conflicts (HIP shuffle macros kept
-on the TurboQuant side, the CUDA MUL_MAT_ID few-row MMQ path and BF16 set_rows
-kept beside the TurboQuant checks, the ISWA Q pre-rotation now calls
-`gctx.build_attn_mha`) and the op count is 101; 0005 keeps upstream's
-`vendor::hash` link; 0011 adds `kolibri1` beside upstream's `domyn-edge`.
-New `0013-inkling2-loop-scales.patch` is upstream #32704 (open at the bump):
-the loop slots are re-shared after the scale pass, so NVFP4-scaled quants keep
-their per-expert scales on the 2nd and 3rd pass. **Delete it** once #32704
-is merged upstream and the pin moves past it.
-New `0014-metal-nvfp4-kernels.patch` adds Metal kernels for NVFP4 in
-MUL_MAT, MUL_MAT_ID and GET_ROWS (unslothai/llama.cpp#348, a mirror of #330 by
-Lyxot; ggml-org #20456 is the open upstream equivalent). Without it the Metal
-backend rejects NVFP4, so every NVFP4 expert weight (Unsloth's Inkling quants
-keep the experts in NVFP4, about 11 GB) stayed on the CPU while the log still
-said every layer was offloaded: 90 graph splits, prompts about 5x slower.
-Two hunks were hand-placed beside the MXFP4 lines our kernels move. **Delete it**
-once upstream has Metal NVFP4 kernels.
-New `0015-inkling-banded-attention.patch` is Unsloth's Inkling attention stack:
-unslothai/llama.cpp #378 (Inkling 1 and `GGML_OP_FLASH_ATTN_EXT_BANDED`), #385
-(relative-bias attention chunked over query rows), #386 (banded flash attention
-for the Inkling 2 relative bias, shared masks, fewer repeated graph nodes) and
-#404 (the banded op in both Metal attention kernels, half8x8 and the M5 tensor
-kernel), as one diff against their upstream base. With the TurboQuant op it
-makes the op count 102. Measured on Inkling 2 Mini UD-Q4_K_XL at 128K context:
-the Metal compute buffer drops from 13.1 to 6.2 GB and output is token-identical
-to the build without it. It supersedes ggml-org #32752 (mask in chunks), which
-fixes the same buffer growth differently. **Delete it** once upstream has banded
-attention for Inkling.
-New `0016-situ-glu-op.patch` takes the SiTU GLU op from unslothai #403
-(`GGML_GLU_OP_SITU`, CPU/CUDA/Vulkan) and adds the Metal kernel it lacked
-(`kernel_situ_f32/f16`; test-backend-ops SITU passes 8/8 on Metal), so the MoE
-SiTU chain is one op: 384 fewer graph nodes per Inkling step. #403's graph
-rewrite is not taken; 0015 already carries Unsloth's own graph slimming for the
-same code. The DSpark drafter (ggml-org #32218/#32773) is not taken either: it
-changed greedy output on Inkling (longer hidden reasoning, different answers).
+**Pinned upstream:** `74e7f44650e264c311e777cd894e24f9847dc050` (2026-12-03,
+master `b12969`, `model: qwen4 (#33626)`, 366 commits after `6792507b7`; brings
+the `qwen4exp` architecture with the `qwen4` pre-tokenizer). Rebased with the
+3-way recipe below. Resolutions:
 
+- 0001: `llama-bench` KV-type parsing moved to `common_parse_kv_cache_type` in
+  `common/arg.cpp` (#32831), whose list already carries `turbo2/3/4`, so the
+  bench hunk is dropped. TQ3_1S/TQ4_1S sit in the relocated
+  `llama_ftype_get_default_type`. Metal: the TurboQuant tables follow
+  upstream's new `value_type_4/value_type_2` templates in `common.h`, the TQ
+  `mul_mm`/`mul_mm_id` instances use the new 7-argument template (after the
+  BF16 `#endif`), and `fa_turbo.metal`/`fa_vec_turbo.metal` take upstream's new
+  `FA_TYPES` lists (#32677 changed their arity; with the old lists the whole
+  Metal library failed to compile, which `--version` and the script's asserts
+  do not notice, so load a model after every bump). The ISWA Q pre-rotation
+  calls the new `build_attn_mha(..., kq_b, nullptr, sinks, ...)`. CUDA: the
+  mmvq fuse guard moved to `fusion.cu`, the TQ fused path returns false, the
+  turbo D%64 guard sits next to upstream's indexed-bias block in `fattn.cu`,
+  and the D=640 template instances are gone with upstream's. HIP keeps
+  upstream `CU_CHECK` plus the shuffle macros. **`GGML_OP_COUNT` is 102**
+  (upstream reached 101 on its own, so the TurboQuant bump to 101 merged as a
+  no-op; the two static_asserts in `ggml.c` were fixed by hand).
+- 0005: `no_forced_thinking` follows upstream's new `tokenize` and
+  `json_schema` fields; `gemma4-common.h` drops the per-tensor `*_s` scales
+  and DiffusionGemma's `build_attn` calls drop the `wo_s` argument, mirroring
+  upstream's gemma4 (#28898).
+- 0016: upstream now has its own `test_situ` (a fused-chain test), so ours is
+  `test_situ_glu`.
+- `0013-inkling2-loop-scales.patch` **deleted**: upstream #32704 is in the pin.
+- `0014-metal-nvfp4-kernels.patch` **deleted**: upstream #32825 adds Metal
+  NVFP4 for mul_mv, mul_mm, mul_mm_id, get_rows and cpy and enables it in
+  `supports_op`.
+- `0015-inkling-banded-attention.patch` **rewritten**, see below.
+
+`0015-inkling-banded-attention.patch` is now a Metal port of upstream's
+indexed flash-attention bias (#33063, CUDA/HIP only): `ggml_flash_attn_ext_set_bias`
+puts the bias in `src[6]` and the bin indices in `src[7]`, and the score gets
+`bias[bias_idxs[kv, q], head, q]` after scale and softcap. Upstream's Inkling 2
+graph (#32948, #33186) already builds exactly that bias from the relative
+positions, so the Unsloth stack (Inkling 1, the `FLASH_ATTN_EXT_BANDED` op, its
+CUDA kernels and graph slimming) is no longer needed and is not carried. Without
+this patch Metal rejects the biased op, so attention either leaves the GPU or
+runs without flash attention: at 128K that is a 19.2 GB Metal compute buffer.
+The patch adds the bias to the half8x8 kernel (`fa_common.metal`, function
+constant `FC_FLASH_ATTN_EXT + 5`) and the M5 tensor kernel (`fa_tensor.metal`,
+`FC_FLASH_ATTN_EXT_TENSOR + 4`), keeps biased attention off the vec and sparse
+paths, and allows it in `supports_op` only for an indexed F32 bias with I32
+indices, no K/V row lists and no turbo K/V. test-backend-ops: all 38 indexed-bias
+cases Metal supports pass (row lists and F8 K/V report not supported), and the
+bias adds no error over plain FA (NMSE about 4.5e-8 against 4.8e-8 without it at
+the Inkling shape). Inkling 2 Mini UD-Q4_K_XL at 128K, `-ub 512`, f16 KV: Metal
+compute buffer 1086 MiB (the previous 0015 on `6792507b7`: 892 MiB; the bin
+indices are an I32 input of n_kv x n_ubatch, about 256 MiB at 128K), 2 graph
+splits, no CPU-resident weights beyond the usual 469 MiB, flash attention on.
+Greedy output is token-identical to the previous build on a short prompt; on a
+5K-token prompt the paths drift apart within a few tokens, as do CPU flash
+attention and non-flash attention on the same build, because this model is
+sensitive to f16 rounding. **Delete it** once upstream Metal supports the
+indexed bias.
+
+`0016-situ-glu-op.patch` takes the SiTU GLU op from unslothai #403
+(`GGML_GLU_OP_SITU`, CPU/CUDA/Vulkan) and adds the Metal kernel it lacked
+(`kernel_situ_f32/f16`), so the MoE SiTU chain is one op: 384 fewer graph
+nodes per Inkling step. #403's graph rewrite is not taken; upstream's own
+slimming (#32948) covers the same code. The DSpark drafter (ggml-org
+#32218/#32773) is not taken either: it changed greedy output on Inkling
+(longer hidden reasoning, different answers).
+
+The upstream test `test_flash_attn_ext_kv_rows(..., kv=257, ...)` asserts on
+Metal (`ne11_attn % OP_FLASH_ATTN_EXT_NCPSG == 0`): upstream's `supports_op`
+accepts row lists that are not a multiple of the chunk size. The KV cache pads
+row lists to 256, so inference never hits it; it is upstream's, not ours.
+
+**Pin before that:** `6792507b7f611a6fc68bfae3eeae85e88017fc60` (2026-11-21,
+master, 244 commits after `v1.0.0`; brings `inkling2_loop`, #32694), with
+0013 (upstream #32704), 0014 (Metal NVFP4 from unslothai #348) and the Unsloth
+version of 0015 (unslothai #378/#385/#386/#404).
 **Pin before that:** `b1b770d90d94cad9e9ea5b993bdbc383a522fb28` (2026-11-13,
 tag `v1.0.0`, 148 commits after `7d7f02875`). Rebased with the 3-way recipe below:
 0001 kept upstream's new `GGML_TYPE_F8_E4M3` CUDA paths beside the TurboQuant

@@ -578,6 +578,20 @@
         "experimental": false
       },
       {
+        "name": "Qwen4 35B-A3B (Q2)",
+        "base": "Qwen4 35B-A3B",
+        "quant": "Q2",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+        "size": 26.6,
+        "maker": "Alibaba",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
         "name": "Gemma 4 26B-A4B (Q8)",
         "base": "Gemma 4 26B-A4B",
         "quant": "Q8",
@@ -796,6 +810,20 @@
         "experimental": false
       },
       {
+        "name": "Qwen4 35B-A3B (Q2)",
+        "base": "Qwen4 35B-A3B",
+        "quant": "Q2",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+        "size": 26.6,
+        "maker": "Alibaba",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
         "name": "Gemma 4 26B-A4B (Q8)",
         "base": "Gemma 4 26B-A4B",
         "quant": "Q8",
@@ -819,6 +847,20 @@
         "detail": "hybrid attention + Mamba-2 SSM, 1 MTP layer",
         "file": "Qwen3.8-27B-UD-Q8_K_XL.gguf",
         "size": 31.5,
+        "maker": "Alibaba",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
+        "name": "Qwen4 35B-A3B (Q4)",
+        "base": "Qwen4 35B-A3B",
+        "quant": "Q4",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        "size": 36.2,
         "maker": "Alibaba",
         "logo": "qwen",
         "experimental": false
@@ -1028,6 +1070,20 @@
         "experimental": false
       },
       {
+        "name": "Qwen4 35B-A3B (Q2)",
+        "base": "Qwen4 35B-A3B",
+        "quant": "Q2",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+        "size": 26.6,
+        "maker": "Alibaba",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
         "name": "Gemma 4 26B-A4B (Q8)",
         "base": "Gemma 4 26B-A4B",
         "quant": "Q8",
@@ -1051,6 +1107,20 @@
         "detail": "hybrid attention + Mamba-2 SSM, 1 MTP layer",
         "file": "Qwen3.8-27B-UD-Q8_K_XL.gguf",
         "size": 31.5,
+        "maker": "Alibaba",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
+        "name": "Qwen4 35B-A3B (Q4)",
+        "base": "Qwen4 35B-A3B",
+        "quant": "Q4",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        "size": 36.2,
         "maker": "Alibaba",
         "logo": "qwen",
         "experimental": false

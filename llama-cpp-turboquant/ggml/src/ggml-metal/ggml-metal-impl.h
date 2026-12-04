@@ -15,6 +15,7 @@
 #define N_MM_SIMD_GROUP_Y 2
 
 #define N_ARGMAX_NPART_MAX 256
+#define N_SHORT_ROW_NCOLS 8
 #define N_ARGMAX_CHUNK 4096
 
 #define N_SG_CONV_2D 4
@@ -297,6 +298,20 @@ typedef struct {
 } ggml_metal_kargs_add_id;
 
 typedef struct {
+    int64_t  ne0;
+    int64_t  ne2;
+    uint64_t nb1;
+    uint64_t nb2;
+    uint64_t nb3;
+    uint64_t s_nb0;
+    uint64_t s_nb1;
+    uint64_t ids_nb0;
+    uint64_t ids_nb1;
+    int32_t  use_ids;
+    int32_t  has_ids;
+} ggml_metal_kargs_mul_mat_scale;
+
+typedef struct {
     int32_t  ne00;
     int32_t  ne01;
     int32_t  ne02;
@@ -472,13 +487,10 @@ typedef struct {
     float    m1;
     int32_t  n_head_log2;
     float    logit_softcap;
-    int32_t  ne_r0;   // rel extent (banded)
-    int32_t  q_off;   // ne11 - ne01
-    uint64_t nb_r1;
-    uint64_t nb_r2;
-    uint64_t nb_r3;   // 0 when rel is broadcast over ne03
-    uint64_t nb_s1;   // 0 when sinks are per head only
-    uint64_t nb_s2;
+    // indexed bias (src[6] bias [n_bins, n_head, n_q_total], src[7] bias_idxs [n_kv, n_q_total]), fork-local 0015
+    uint64_t nb_b1;   // bias stride over heads
+    uint64_t nb_b2;   // bias stride over queries (all streams flattened)
+    uint64_t nb_i1;   // bias_idxs stride over queries
 } ggml_metal_kargs_flash_attn_ext;
 
 typedef struct {
@@ -1050,6 +1062,17 @@ typedef struct {
     uint64_t nb2;
     uint64_t nb3;
     uint64_t nb_out; // 0 => snapshots are appended after the attn scores (unfused)
+    int32_t  n_pend; // replay: pending tokens per seq in pend_k, pend_v and pend_gb
+    int32_t  keep;   // replay: write the state after the replay, not the final one
+    uint64_t nb61;   // pend_k
+    uint64_t nb62;
+    uint64_t nb63;
+    uint64_t nb71;   // pend_v
+    uint64_t nb72;
+    uint64_t nb73;
+    uint64_t nb81;   // pend_gb
+    uint64_t nb82;
+    uint64_t nb83;
 } ggml_metal_kargs_gated_delta_net;
 
 typedef struct {

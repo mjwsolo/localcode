@@ -48,7 +48,7 @@ if INSTALLED:
 else:
     assert BIN == (ROOT / "src/localcode/bin").resolve(), "the checkout's package was not the one imported"
 
-REQUIRED_KEYS = {"gemma-12b", "qwen", "qwen38", "diffusiongemma", "north-mini-code", "muse-glimmer", "kolibri", "openjev", "flint", "flint-1.1", "inkling-2-mini"}
+REQUIRED_KEYS = {"gemma-12b", "qwen", "qwen38", "diffusiongemma", "north-mini-code", "muse-glimmer", "kolibri", "openjev", "flint", "flint-1.1", "inkling-2-mini", "qwen4"}
 # Models too large to share the Mac with anything else (DeepSeek V4 Flash needs about
 # 97 GB of a 128 GB Mac). The release gate leaves them out, so it can run while the
 # owner's localcode has a model loaded; check them on their own on an idle Mac:

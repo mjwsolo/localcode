@@ -1047,8 +1047,8 @@ class tensor_traits_common : public tensor_traits_base {
                         return true;
                 }
             case GGML_OP_FLASH_ATTN_EXT:
-                // K/V row lists are handled by the generic CPU path
-                if (op->src[5] != nullptr) {
+                // K/V row lists and bias are handled by the generic CPU path
+                if (op->src[5] != nullptr || ggml_flash_attn_ext_has_bias(op)) {
                     return false;
                 }
                 forward_flash_attn_ext_f16(params, op);
@@ -1156,7 +1156,8 @@ class tensor_traits_common : public tensor_traits_base {
                 }
                 return true;
             case GGML_OP_GATED_DELTA_NET:
-                if (params->use_ref) {
+                // the generic kernel does the replay of pending tokens (op param 1)
+                if (params->use_ref || ggml_get_op_params_i32(op, 1) != 0) {
                     return false;
                 }
                 switch (op->src[0]->type) {
@@ -1189,7 +1190,7 @@ class tensor_traits_common : public tensor_traits_base {
         const int64_t DK = nek0;
         const int64_t DV = nev0;
 
-        const bool supported_prec  = (ggml_prec_get_acc(dst) == GGML_PREC_F32 || ggml_prec_get_acc(dst) == GGML_PREC_F32_PEDANTIC || ggml_prec_get_acc(dst) == GGML_PREC_BF16 || ggml_prec_get_acc(dst) == GGML_PREC_UNDEFINED);
+        const bool supported_prec  = (ggml_prec_get_acc(dst) == GGML_PREC_F32 || ggml_prec_get_acc(dst) == GGML_PREC_BF16 || ggml_prec_get_acc(dst) == GGML_PREC_UNDEFINED);
         const bool supported_types = (q->type == GGML_TYPE_F32 && k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16);
         const bool supported_shape = (DK > 0 && DK <= 128 && DV > 0 && DV <= 128);
         const bool supported_vlen  = (__riscv_vlenb() == 128);
