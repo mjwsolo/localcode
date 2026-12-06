@@ -75,11 +75,11 @@ test("/models picker and quant list", () =>
     await s.waitFor("Gamma 2 30B", PICKER_WAIT)
     let screen = await s.settle()
     assert.match(screen, /Alpha 4 12B ★/)
-    // Models on this Mac first, then the ones to download; a tag says which read images and what
-    // image support still costs to download. A text-only model has no tag.
-    assert.match(screen, /On this Mac[\s│]+❯ Alpha 4 12B ★\s+images\s/)
-    assert.match(screen, /Available to download[\s│]+Beta 3 8B\s+images \+1\.2 GB/)
-    assert.match(screen, /Gamma 2 30B\s+│/)
+    // Models on this Mac first, then the ones to download; a column says what each reads (Text or Text & Images) and what
+    // image support still costs to download.
+    assert.match(screen, /On this Mac[\s│]+❯ Alpha 4 12B ★\s+Text & Images\s/)
+    assert.match(screen, /Available to download[\s│]+Beta 3 8B\s+Text & Images \+1\.2 GB/)
+    assert.match(screen, /Gamma 2 30B\s+Text\s/)
     assert.match(screen, /★ best fit for your \d+ GB Mac/)
     await snap(s, "models-picker")
 
