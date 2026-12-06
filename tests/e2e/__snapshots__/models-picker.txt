@@ -12,11 +12,11 @@
                 │    Search models…                                                                    │
                 │                                                                                      │
                 │    On this Mac                                                                       │
-                │  ❯ Alpha 4 12B ★             images                                                  │
+                │  ❯ Alpha 4 12B ★             Text & Images                                           │
                 │                                                                                      │
                 │    Available to download                                                             │
-                │    Beta 3 8B                 images +1.2 GB                                          │
-                │    Gamma 2 30B                                                                       │
+                │    Beta 3 8B                 Text & Images +1.2 GB                                   │
+                │    Gamma 2 30B               Text                                                    │
                 │                                                                                      │
                 │    Settings                                                                          │
                 │    Models folder ~/models                                                            │

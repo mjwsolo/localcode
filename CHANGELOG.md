@@ -12,7 +12,7 @@ All notable changes to LocalCode will be documented here. The format follows
 ### Changed
 
 - Quieter menus: a thin rounded outline instead of a solid panel (when the window is at least 90 columns wide), the selected row marked with a ❯ pointer and blue text instead of a filled bar, dim section headers, and no dimmed screen behind an outlined menu.
-- /models lists the models on this Mac first, then the ones available to download. An "images" tag marks models that read images (with the extra download when image support is not on disk yet); the maker column is gone (makers are still searchable), and the footer reads "★ best fit for your N GB Mac".
+- /models lists the models on this Mac first, then the ones available to download. A column says whether each model reads Text or Text & Images (with the extra download when image support is not on disk yet); the maker column is gone (makers are still searchable), and the footer reads "★ best fit for your N GB Mac". Menus draw a single outline in every theme, with no filled box behind the search line.
 
 ### Fixed
 
