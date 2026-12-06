@@ -12,6 +12,7 @@ All notable changes to LocalCode will be documented here. The format follows
 - Notifications sit at the top right again; on home they drop below the header only in a narrow window.
 - The phone app's pairing screen, its logo and its home-screen icon use the localcode mark (the pairing screen showed OpenCode's wordmark), and its password hint points to /remote.
 - /import lists MCP servers and skills again (its list was empty).
+- While the first model downloads, the home header shows its progress (how far along it is and about how long is left) instead of "No model loaded".
 - Qwen4 is listed as "Qwen 4 35B-A3B", like Qwen 3.6 and Qwen 3.8.
 
 ## 0.5.48 - 2026-12-03
