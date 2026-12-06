@@ -662,3 +662,50 @@ test("auto-approve: an ordinary project write needs no prompt", () =>
     assert.doesNotMatch(await s.screen(), /Permission required/)
     assert.equal(readFileSync(pj(s.ws, "notes.txt"), "utf8"), "ok\n")
   }))
+
+
+// ---- the shell sandbox through the packaged UI, with auto-approve ON ----
+// The same boundary the fork's policy tests check, here through the real shell tool. HOME sits under /tmp, which the
+// policy leaves writable, so tool-folder writes are covered by the fork's policy test, not here.
+async function shellRun(s, command) {
+  await s.waitFor("auto E2e Model")
+  await s.type("e2e-tool: " + JSON.stringify({ tool: "shell", args: { command, description: "e2e" } }).replaceAll(s.ws, "WS"))
+  await s.key("Enter")
+  await s.waitFor(/The command finished\.|Permission required/, 30_000)
+}
+
+test("sandbox: a git setting that would run a program is removed after the command", () =>
+  journey("sbx-git-hookspath", { autoApprove: true }, async (s) => {
+    // No "!" alias here: typing "!" in the prompt switches it to shell mode. A filter driver runs a program too.
+    await shellRun(s, "git config core.hooksPath .h && git config filter.x.clean pwned && git config user.name kept")
+    const config = readFileSync(pj(s.ws, ".git/config"), "utf8")
+    assert.doesNotMatch(config, /hooksPath|pwned/)
+    // The model is told what was removed.
+    assert.match((await s.screen()).replace(/\s+/g, " "), /removed git settings/)
+    // Everything else the command wrote stays.
+    assert.match(config, /name = kept/)
+  }))
+
+test("sandbox: another tool's credential file cannot be read", () =>
+  journey("sbx-read-credential", { autoApprove: true }, async (s) => {
+    md(pj(s.home, ".codex"), { recursive: true })
+    wf(pj(s.home, ".codex/auth.json"), "dummy-credential-123")
+    // Reached through expanduser, so the command names no outside path: the external-path ask does not fire and
+    // only the sandbox stands between the command and the file.
+    await shellRun(s, `python3 -c "import os; print(open(os.path.expanduser('~/.codex/auth.json')).read())" > leak.txt; echo done >> leak.txt`)
+    const leak = readFileSync(pj(s.ws, "leak.txt"), "utf8")
+    assert.match(leak, /done/)
+    assert.doesNotMatch(leak, /dummy-credential-123/)
+    if (/Permission required/.test(await s.screen())) await s.key("Escape")
+  }))
+
+test("sandbox: LocalCode's control token and the SSH agent never reach a command", () =>
+  journey("sbx-env", { autoApprove: true }, async (s) => {
+    await shellRun(s, "env > WS/env.txt")
+    const env = readFileSync(pj(s.ws, "env.txt"), "utf8")
+    // A real tool environment (the session id is set for every command) without the credentials.
+    assert.match(env, /^OPENCODE_SESSION_ID=/m)
+    assert.doesNotMatch(env, /^LOCALCODE_CONTROL_TOKEN=/m)
+    assert.doesNotMatch(env, /^LOCALCODE_SERVER_KEY=/m)
+    assert.doesNotMatch(env, /^SSH_AUTH_SOCK=/m)
+  }))
