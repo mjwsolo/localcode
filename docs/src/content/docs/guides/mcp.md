@@ -43,7 +43,7 @@ localcode mcp import --from codex     # only one source
 
 It reads only user-level files, and only when you run this command: `~/.claude.json` (its `mcpServers` entry), `~/.codex/config.toml` and `~/.cursor/mcp.json`. Project `.mcp.json` files are never read. You pick the servers by number, then see a summary that shows each local server's exact command line and the names (never the values) of its environment variables and headers. The values are copied into your localcode config, so those secrets then exist in two places.
 
-Nothing runs at import. Every imported server is written with `"enabled": false`; turn it on in `/mcps` once you have checked its command. Your config is backed up to `localcode.json.bak-<timestamp>` before it is changed, a server whose name is already taken by a different one is skipped with a suggested new name, and running the import again changes nothing. The same command also offers your Claude Code skills; see [Skills](/localcode/guides/skills-and-hooks).
+The servers you pick are switched on and connect straight away, in a running session too, so check each command line in the summary before you confirm. MCP servers run outside the shell sandbox, with your own permissions. A server you do not want running can be turned off in `/mcps`, or left out by not picking it. Your config is backed up to `localcode.json.bak-<timestamp>` before it is changed, a server whose name is already taken by a different one is skipped with a suggested new name, and running the import again changes nothing. The same command also offers your Claude Code skills; see [Skills](/localcode/guides/skills-and-hooks).
 
 ## Manage servers in a session
 
