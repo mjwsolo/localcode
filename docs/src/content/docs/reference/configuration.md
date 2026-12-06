@@ -3,7 +3,7 @@ title: Configuration
 description: Environment variables, the run directory, localcode.json, and LOCALCODE.md.
 ---
 
-There is nothing to configure before the first run. Most day-to-day settings live in the interface: `/models`, `/settings`, `/themes`, `/permissions`, `/mcps`. This page covers what lives outside it.
+There is nothing to configure before the first run. Most day-to-day settings live in the interface: `/models`, `/settings` (theme, permissions, thinking, the shell sandbox, project context), `/mcps` and `/skills`. This page covers what lives outside it.
 
 ## Context
 

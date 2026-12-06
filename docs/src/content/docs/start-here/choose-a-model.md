@@ -14,9 +14,9 @@ A model fits when its files plus the memory it uses while running (KV cache, con
 | Unified memory | Recommended | Quant | Weights |
 | ---: | --- | --- | ---: |
 | 16 GB | Gemma 4 12B | UD-Q4_K_XL | 7.37 GB |
-| 24–48 GB | Qwen 3.6 35B-A3B | Q2 | 10.7 GB |
-| 64 GB | Gemma 4 26B-A4B | Q8 | 28.0 GB |
-| 96 GB+ | Qwen 3.6 35B-A3B | UD-Q8_K_XL | 38.5 GB |
+| 24 to 36 GB | Qwen 3.6 35B-A3B | UD-IQ2_M | 10.7 GB |
+| 48 GB | Gemma 4 26B-A4B | UD-Q8_K_XL | 28.0 GB |
+| 64 GB and up | Qwen 3.6 35B-A3B | UD-Q8_K_XL | 38.5 GB |
 
 Other models in the picker are choices you make yourself:
 
@@ -32,17 +32,16 @@ Other models in the picker are choices you make yourself:
 
 With no model loaded, the picker opens when you send your first message. Type `/models` to open it at any time. Esc goes back one level.
 
-**Level 1: models.** Every model in the catalog, shown as display name and maker. A count such as "2 on disk" tells you how many of its quants are already downloaded. The star marks the model recommended for this Mac's memory. Press Enter to open a model.
+**Level 1: models.** Every model in the catalog, shown as display name and maker, with **Text & Images** or **Text** for what it can read. The loaded model says **Loaded**, a count such as "2 on disk" tells you how many of a model's quants are already downloaded, and **Download** marks the rest. The star marks the model recommended for this Mac's memory. Press Enter to open a model.
 
 **Level 2: quants.** Every quant the model's Hugging Face repo ships, split into **Downloaded** and **Available to download**. Each row shows:
 
 | Column | Meaning |
 | --- | --- |
-| Size | The GGUF file size in GB |
-| Memory fit | `✓ fits`, `~ tight`, or `✗ too big` for this Mac |
-| State | `Ready` on disk, or `Download` |
+| Size | What you download: the GGUF plus the drafter and image support that come with it |
+| Free RAM | About how much memory is left for your other apps once it is loaded. `tight` means very little; `too big` rows cannot be chosen |
 
-The list opens on a quant that is already downloaded, or on the recommended quant when none is. Press Enter on a `Ready` row to load it. The model server reloads on the same port and the session continues. Press Enter on a `Download` row to start the download; the row shows a live percentage (`⇣ 42%`). Press Enter on a downloading row to cancel it.
+A star marks the recommended quant and `max` the largest that fits. The list opens on a quant that is already downloaded, or on the recommended quant when none is. Press Enter on a downloaded row to load it. The model server reloads on the same port and the session continues. Press Enter on a row under **Available to download** to start the download; the row shows a live percentage (`⇣ 42%`). Press Enter on a downloading row to cancel it.
 
 Downloads use parallel requests and save verified chunks. After cancelling, losing your connection, or restarting LocalCode, select the same quant again to resume. Resume needs range support and a stable server ETag; otherwise LocalCode starts a fresh transfer. Completed chunks are checked before reuse, and the finished file is verified against its catalog checksum when one is available.
 
@@ -72,11 +71,11 @@ localcode does not publish throughput figures, because real speed depends on you
 
 ## Hidden reasoning
 
-Hidden reasoning ("thinking") is off by default for every model, except models such as Flint that cannot turn it off (their thinking is hidden). `/thinking` changes how thinking is displayed when a model produces it.
+Hidden reasoning ("thinking") is off by default for every model, except models such as Flint that cannot turn it off (their thinking is hidden). In `/settings`, **Thinking** turns it on for models that have a thinking mode, and **Reasoning shown** sets whether the reasoning is shown collapsed.
 
 ## Vision
 
-After a vision-capable model loads, a hint says its image projector is available. `/vision` shows the projector's size and downloads it after you confirm. From then on that model can see images: drag or paste one into the prompt, or let the `read` tool open a PNG. The projector is per model.
+Image support (the model's image projector) downloads with a vision model, and the size the picker shows includes it. For a model you downloaded without it, pasting or attaching an image offers to add it, with its size, before anything downloads. From then on that model can see images: drag or paste one into the prompt, or let the `read` tool open a PNG. The projector is per model.
 
 ## Next
 

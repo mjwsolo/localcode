@@ -33,7 +33,7 @@ The server is in your config from then on. In a session, `/mcps` lists the confi
 
 ## Import from other agents
 
-If you already use MCP servers in Claude Code, Codex or Cursor, copy them over:
+If you already use MCP servers in Claude Code, Codex or Cursor, bring them over. In a session, open `/mcps` and choose **+ Import from Claude Code, Codex or Cursor**: pick servers with Enter or a click, then press `i` to import them. Imported servers connect straight away; switch one off in `/mcps`. From the terminal:
 
 ```
 localcode mcp import                  # asks which ones
@@ -43,11 +43,11 @@ localcode mcp import --from codex     # only one source
 
 It reads only user-level files, and only when you run this command: `~/.claude.json` (its `mcpServers` entry), `~/.codex/config.toml` and `~/.cursor/mcp.json`. Project `.mcp.json` files are never read. You pick the servers by number, then see a summary that shows each local server's exact command line and the names (never the values) of its environment variables and headers. The values are copied into your localcode config, so those secrets then exist in two places.
 
-The servers you pick are switched on and connect straight away, in a running session too, so check each command line in the summary before you confirm. MCP servers run outside the shell sandbox, with your own permissions. A server you do not want running can be turned off in `/mcps`, or left out by not picking it. Your config is backed up to `localcode.json.bak-<timestamp>` before it is changed, a server whose name is already taken by a different one is skipped with a suggested new name, and running the import again changes nothing. The same command also offers your Claude Code skills; see [Skills](/localcode/guides/skills-and-hooks).
+The servers you pick are switched on and connect straight away, in a running session too, so check each command line in the summary before you confirm. MCP servers run outside the shell sandbox, with your own permissions. A server you do not want running can be turned off in `/mcps`, or left out by not picking it. Servers switched off where they come from, or whose program cannot be found, are left out with a note. Your config is backed up to `localcode.json.bak-<timestamp>` before it is changed, a server whose name is already taken by a different one is skipped with a suggested new name, and running the import again changes nothing. The same command also offers your skills; in a session, skills are imported from `/skills`. See [Skills](/localcode/guides/skills-and-hooks).
 
 ## Manage servers in a session
 
-`/mcps` is a plain list: each server's name, whether it is on or off, and its status (connected, failed, or needs sign-in). Space turns the highlighted server on or off, and the choice is saved to your config. Enter opens sign-in for a server that needs it, or shows the error for one that failed. Adding and removing servers happens in the terminal with `localcode mcp add` and `localcode mcp remove`; the list shows that reminder at the bottom.
+`/mcps` is a plain list: each server's name, whether it is on or off, and its status (connected, failed, or needs sign-in). Space turns the highlighted server on or off, and the choice is saved to your config. Enter opens sign-in for a server that needs it, or shows the error for one that failed. Adding and removing servers happens in the terminal with `localcode mcp add` and `localcode mcp remove`; the import row at the bottom brings servers over from other agents.
 
 ## Project or user scope
 
