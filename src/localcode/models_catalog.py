@@ -573,7 +573,7 @@ CHOICES: list[ModelChoice] = [
         # sha256 is the first shard (the header llama-server reads); every shard is size-checked.
         sha256="c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",
         size_bytes=36239364384,
-        name="Qwen4 35B-A3B (Q4)",
+        name="Qwen 4 35B-A3B (Q4)",
         hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
         filename="Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
         size_gb=36.2,
@@ -596,7 +596,7 @@ CHOICES: list[ModelChoice] = [
         revision=QWEN4_REVISION,
         sha256="01099c649b59bf60a5560403b198c0b95267fa631393d108e8ad2580b130be38",
         size_bytes=26612994336,
-        name="Qwen4 35B-A3B (Q2)",
+        name="Qwen 4 35B-A3B (Q2)",
         hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
         filename="Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
         size_gb=26.6,
@@ -1136,7 +1136,7 @@ MODEL_GROUPS: list[ModelGroup] = [
     ),
     ModelGroup(
         key="qwen-4-35b-a3b",
-        display_name="Qwen4 35B-A3B",
+        display_name="Qwen 4 35B-A3B",
         maker="Alibaba",
         hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
         family="qwen",

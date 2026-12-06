@@ -373,3 +373,11 @@ def test_cli_history_and_saved_compare(results, capsys):
     rep = bench.ModelReport("now", sizes={1024: {"gen_tps": 40.0}})
     text = bench.render_saved_compare([rep])
     assert "other-Q4_K_M (2026-01-01" in text and "-18% gen" in text
+
+
+def test_short_name_uses_the_catalog_name_and_shortens_unknown_quants():
+    # The /bench dialog shows these instead of GGUF file names.
+    assert bench.short_name("Qwen4-35B-A3B-UD-Q4_K_XL") == "Qwen 4 35B-A3B (Q4)"
+    assert bench.short_name("Inkling-2-Mini-UD-Q8_K_XL") == "Inkling 2 Mini 26B-A5B (Q8)"
+    assert bench.short_name("Foo-7B-UD-IQ2_M") == "Foo-7B (Q2)"
+    assert bench.short_name("plain-model") == "plain-model"

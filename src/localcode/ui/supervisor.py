@@ -267,7 +267,8 @@ class Supervisor:
                                           if self._bench_token is token else None,
                                           cancel=token, on_step=on_step, load_s=load_s)
                 power = bench.power_warning()
-                final = {"state": "done", "model": alias, "report": rep.to_json(), "power": power}
+                final = {"state": "done", "model": alias, "report": dict(rep.to_json(), label=bench.short_name(rep.name)),
+                         "power": power}
                 if rep.status == "ok" and not token.cancelled:
                     data = bench.build_json([rep], runs, [power] if power else [])
                     path = bench.save_results(data)
@@ -303,7 +304,11 @@ class Supervisor:
         return {"ok": True}
 
     def bench_status(self) -> dict:
+        from localcode import bench
         st = dict(self._bench) or {"state": "idle"}
+        # The /models name of the loaded model, for the /bench dialog's text.
+        if getattr(self, "current", None):
+            st.setdefault("label", bench.short_name(self.current))
         if st.get("state") == "running" and st.get("started_at"):
             st["elapsed_s"] = round(time.time() - st["started_at"], 1)
         return st

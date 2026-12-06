@@ -402,8 +402,8 @@
         "experimental": false
       },
       {
-        "name": "Qwen4 35B-A3B (Q2)",
-        "base": "Qwen4 35B-A3B",
+        "name": "Qwen 4 35B-A3B (Q2)",
+        "base": "Qwen 4 35B-A3B",
         "quant": "Q2",
         "total": "35B",
         "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
@@ -592,8 +592,8 @@
         "experimental": false
       },
       {
-        "name": "Qwen4 35B-A3B (Q2)",
-        "base": "Qwen4 35B-A3B",
+        "name": "Qwen 4 35B-A3B (Q2)",
+        "base": "Qwen 4 35B-A3B",
         "quant": "Q2",
         "total": "35B",
         "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
@@ -634,8 +634,8 @@
         "experimental": false
       },
       {
-        "name": "Qwen4 35B-A3B (Q4)",
-        "base": "Qwen4 35B-A3B",
+        "name": "Qwen 4 35B-A3B (Q4)",
+        "base": "Qwen 4 35B-A3B",
         "quant": "Q4",
         "total": "35B",
         "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
@@ -838,8 +838,8 @@
         "experimental": false
       },
       {
-        "name": "Qwen4 35B-A3B (Q2)",
-        "base": "Qwen4 35B-A3B",
+        "name": "Qwen 4 35B-A3B (Q2)",
+        "base": "Qwen 4 35B-A3B",
         "quant": "Q2",
         "total": "35B",
         "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
@@ -880,8 +880,8 @@
         "experimental": false
       },
       {
-        "name": "Qwen4 35B-A3B (Q4)",
-        "base": "Qwen4 35B-A3B",
+        "name": "Qwen 4 35B-A3B (Q4)",
+        "base": "Qwen 4 35B-A3B",
         "quant": "Q4",
         "total": "35B",
         "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
@@ -1098,8 +1098,8 @@
         "experimental": false
       },
       {
-        "name": "Qwen4 35B-A3B (Q2)",
-        "base": "Qwen4 35B-A3B",
+        "name": "Qwen 4 35B-A3B (Q2)",
+        "base": "Qwen 4 35B-A3B",
         "quant": "Q2",
         "total": "35B",
         "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
@@ -1140,8 +1140,8 @@
         "experimental": false
       },
       {
-        "name": "Qwen4 35B-A3B (Q4)",
-        "base": "Qwen4 35B-A3B",
+        "name": "Qwen 4 35B-A3B (Q4)",
+        "base": "Qwen 4 35B-A3B",
         "quant": "Q4",
         "total": "35B",
         "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",

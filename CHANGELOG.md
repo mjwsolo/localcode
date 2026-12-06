@@ -3,6 +3,17 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- /bench is titled Benchmark and names models as /models does ("Qwen 4 35B-A3B (Q4)"), not by their file names, in the result, its charts, the saved-run comparison and the history.
+- A dialog taller than the space below its usual position (the /bench result) moves up so its bottom is no longer cut off.
+- Notifications sit at the top right again; on home they drop below the header only in a narrow window.
+- The phone app's pairing screen, its logo and its home-screen icon use the localcode mark (the pairing screen showed OpenCode's wordmark), and its password hint points to /remote.
+- /import lists MCP servers and skills again (its list was empty).
+- Qwen4 is listed as "Qwen 4 35B-A3B", like Qwen 3.6 and Qwen 3.8.
+
 ## 0.5.48 - 2026-12-03
 
 ### Added
