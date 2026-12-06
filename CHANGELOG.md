@@ -3,10 +3,15 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
+## 0.5.49 - 2026-12-06
+
+### Security
+
+- The shell sandbox closes four ways a command could reach outside it. Git settings that make git run a program (`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `!` aliases, filter drivers and similar) that a command adds or changes are removed when it ends, and the command's output says what was removed; everything else it wrote stays, so `git init`, `git remote add` and commits still work. Tool folders (cargo, rustup, go, bun, uv and pnpm program folders) can no longer be written, while caches and registries stay writable so builds work. Other tools' credential files (Codex, Claude, PyPI, Hugging Face, cargo, gem, vault, pgpass, hub, 1Password, Copilot, Terraform) can no longer be read. LocalCode's own control token, model-server key and password, and the SSH agent, no longer reach commands.
 
 ### Fixed
 
+- Your latest message wins over an open todo. When you ask for part of a plan ("do step 2 only, not step 3"), LocalCode no longer pushes the model on to the rest: it is reminded of your words, may leave the remaining todos pending, and says which are still open. Ordinary unfinished work is still pushed on as before.
 - /bench is titled Benchmark and names models as /models does ("Qwen 4 35B-A3B (Q4)"), not by their file names, in the result, its charts, the saved-run comparison and the history.
 - A dialog taller than the space below its usual position (the /bench result) moves up so its bottom is no longer cut off.
 - Notifications sit at the top right again; on home they drop below the header only in a narrow window.
