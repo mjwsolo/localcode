@@ -572,7 +572,7 @@ test("chat is refused while a benchmark runs, and /bench reopens the run instead
 test("a finished benchmark shows the comparison with honest condition marks", () =>
   journey("bench-compare", { mockArgs: ["--bench-history"] }, async (s) => {
     await openCommand(s, "bench")
-    await s.waitFor("Run benchmark on e2e-model")
+    await s.waitFor("Run benchmark on E2e Model")
     assert.match(await s.settle(), /View past results/)
     await s.key("Enter")
     await s.waitFor("Benchmark this model?")
