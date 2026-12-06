@@ -34,9 +34,9 @@ Choose a project with a runnable test suite. localcode uses your repo's own chec
 
 ## Choose a model
 
-With no model loaded, the model picker opens when you send your first message, or when you type `/models`. The first level lists every model in the catalog with its maker, how many of its quants are already on disk, and a star on the model recommended for your Mac's unified memory. Each model also says whether it reads **Text & Images** or only **Text**. Press Enter on a model to see every quant its Hugging Face repo ships, with its size and the memory left free once it is loaded. Enter on a quant under **Available to download** starts the download and shows a live percentage. Nothing downloads until you choose it and see its size.
+With no model loaded, the model picker opens when you send your first message, or when you type `/models`. The first level lists the models already **On this Mac**, then the ones **Available to download**, with a star on the best fit for your Mac's unified memory. Models that can read images carry an **images** tag. Press Enter on a model to see every quant its Hugging Face repo ships, with its size and the memory left free once it is loaded. Enter on a quant under **Available to download** starts the download and shows a live percentage. Nothing downloads until you choose it and see its size.
 
-![The localcode model picker: the model list and the quant options for one model](/localcode/demo/step-2-choose-model.gif?v=0b3be736)
+![The localcode model picker: the model list and the quant options for one model](/localcode/demo/step-2-choose-model.gif?v=865d9449)
 
 When the download finishes, the included `llama-server` loads the model on a localhost port and the interface connects to it. Type `/models` at any time to open the picker again. Esc goes back one level.
 

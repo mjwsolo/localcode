@@ -44,8 +44,8 @@ checks that Apple has notarized it and that it is signed by Tailscale Inc.), ask
 password once. Sign in with the QR code, scan the next code to get Tailscale on the iPhone, then scan
 the pairing code and type the six digits the iPhone shows into LocalCode. The phone opens the chat
 that is open on the Mac and stays live on both screens. Everything you do in LocalCode works there
-too: prompts, permission answers, `/models` (switch and download), `/vision`, `/bench`, `/mcps`
-(and import), `/skills`, `/permissions`, `/server`, `/status`, `/thinking`, `/cd`, and
+too: prompts, permission answers, `/models` (switch and download, with image support), `/bench`,
+`/mcps` (and import), `/skills`, `/server`, `/settings` (including project context), `/cd`, and
 light and dark. In Safari, Share, then Add to Home Screen keeps it one tap away.
 
 It runs over [Tailscale](https://tailscale.com) (free, on the Mac and the iPhone with the same account),

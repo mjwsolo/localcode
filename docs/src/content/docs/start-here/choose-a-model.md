@@ -32,7 +32,7 @@ Other models in the picker are choices you make yourself:
 
 With no model loaded, the picker opens when you send your first message. Type `/models` to open it at any time. Esc goes back one level.
 
-**Level 1: models.** Every model in the catalog, shown as display name and maker, with **Text & Images** or **Text** for what it can read. The loaded model says **Loaded**, a count such as "2 on disk" tells you how many of a model's quants are already downloaded, and **Download** marks the rest. The star marks the model recommended for this Mac's memory. Press Enter to open a model.
+**Level 1: models.** Every model in the catalog, in two groups: **On this Mac** (downloaded) and **Available to download**. A model that can read images has an **images** tag, or **images +1.2 GB** (for example) when its image support still has to be downloaded; text-only models have no tag. The loaded model is marked **loaded**. The star marks the best fit for this Mac's memory, as the footer says ("★ best fit for your 64 GB Mac"). Press Enter to choose a size: that opens the model's quants.
 
 **Level 2: quants.** Every quant the model's Hugging Face repo ships, split into **Downloaded** and **Available to download**. Each row shows:
 
