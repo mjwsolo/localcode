@@ -36,7 +36,8 @@ test("welcome screen with a model loaded", () =>
   journey("welcome", {}, async (s) => {
     await s.waitFor("E2e Model")
     const screen = await s.settle()
-    assert.match(screen, /localcode v\d/)
+    // The home header: name and version, the model, the folder.
+    assert.match(screen, /localcode <version>/)
     assert.match(screen, /Ask anything/)
     assert.doesNotMatch(screen, /\/ commands/)
     await snap(s, "welcome")
@@ -46,7 +47,7 @@ test("welcome screen with no model loaded", () =>
   journey("welcome-nomodel", { model: false }, async (s) => {
     await s.waitFor("Ask anything")
     const screen = await s.settle()
-    assert.match(screen, /No model loaded/)
+    assert.match(screen, /No model loaded · \/models/)
     assert.doesNotMatch(screen, /E2e Model/)
     await snap(s, "welcome-no-model")
   }))
@@ -74,11 +75,12 @@ test("/models picker and quant list", () =>
     await s.waitFor("Gamma 2 30B", PICKER_WAIT)
     let screen = await s.settle()
     assert.match(screen, /Alpha 4 12B ★/)
-    // The maker column fits the longest maker: "Thinking Machines" must not run into the state.
-    assert.match(screen, /Beta 3 8B\s+Thinking Machines {2,}Download\s+Text & Images \+1\.2 GB/)
-    // Which models read images, and whether their vision file is already on disk.
-    assert.match(screen, /Alpha 4 12B ★\s+Acme\s+1 on disk\s+Text & Images\s/)
-    assert.match(screen, /Gamma 2 30B\s+Initech\s+Download\s+Text\b/)
+    // Models on this Mac first, then the ones to download; a tag says which read images and what
+    // image support still costs to download. A text-only model has no tag.
+    assert.match(screen, /On this Mac[\s│]+❯ Alpha 4 12B ★\s+images\s/)
+    assert.match(screen, /Available to download[\s│]+Beta 3 8B\s+images \+1\.2 GB/)
+    assert.match(screen, /Gamma 2 30B\s+│/)
+    assert.match(screen, /★ best fit for your \d+ GB Mac/)
     await snap(s, "models-picker")
 
     await s.key("Enter")
@@ -242,7 +244,8 @@ test("the first download says what is happening and when chat can start", () =>
     await s.waitFor(/Q3_K_M\s+5\.1 GB/)
     await s.key("Enter")
     await s.waitFor(/Downloading alpha-Q3_K_M \(5\.1 GB\)\. You can chat once it's loaded\./)
-    await s.waitFor(/Downloading \d+% · about 3 min left/)
+    // The home header shows the download, not "No model loaded".
+    await s.waitFor(/Downloading alpha-Q3_K_M \d+% · about 3 min left/)
     // Sending now explains the wait instead of throwing the picker up again.
     await s.type("hello")
     await s.key("Enter")
@@ -337,7 +340,7 @@ test("an image without vision support is not sent; the model can download it", (
     const screen = await s.settle()
     assert.match(screen, /Download vision support \(0\.9 GB\)/)
     assert.match(screen, /reads images with a separate 0\.9 GB/)
-    assert.match(screen, /Same as running \/\s*vision/)
+    assert.match(screen, /Same as running \/[\s│]*vision/)
     assert.match(screen, /Switch model/)
     assert.doesNotMatch(screen, /Send without image/)
     assert.deepEqual(await chatPosts(s), [], "no chat request while blocked")
@@ -381,7 +384,7 @@ async function openImport(s, from = "mcps") {
     // Typed keys reach the search only once the skills have loaded.
     await s.waitFor(/● on/)
     await s.type("import")
-    await s.waitFor(/^\s+import\s*$/m)
+    await s.waitFor(/^[\s│]+import[\s│]*$/m)
     await s.waitFor("+ Import skills from Claude Code, Codex or Cursor")
   }
   await s.key("Enter")
@@ -532,11 +535,12 @@ test("/bench shows step and elapsed time, esc cancels, and chat is held meanwhil
     await openCommand(s, "bench")
     await s.waitFor("Benchmark this model?")
     await s.key("Enter")
-    await s.waitFor("Benchmarking e2e-model")
     await s.waitFor(/step \d of 4/)
     const screen = await s.settle()
     assert.match(screen, /Elapsed \d\d:\d\d/)
-    assert.match(screen, /Benchmarking e2e-model\s+✕/)
+    // Titled "Benchmark"; the model's name is the first line of the body.
+    assert.match(screen, /Benchmark\s+✕/)
+    assert.match(screen, /e2e-model/)
     await s.key("Escape")
     await s.waitFor("Benchmark cancelled")
     assert.ok((await s.posts()).includes("/bench/cancel"), "cancel reached the supervisor")
@@ -569,12 +573,12 @@ test("chat is refused while a benchmark runs, and /bench reopens the run instead
 test("a finished benchmark shows the comparison with honest condition marks", () =>
   journey("bench-compare", { mockArgs: ["--bench-history"] }, async (s) => {
     await openCommand(s, "bench")
-    await s.waitFor("Run benchmark on e2e-model")
+    await s.waitFor("Run benchmark on E2e Model")
     assert.match(await s.settle(), /View past results/)
     await s.key("Enter")
     await s.waitFor("Benchmark this model?")
     await s.key("Enter")
-    await s.waitFor("Benchmarking e2e-model")
+    await s.waitFor(/step \d of 4/)
     await s.waitFor("Saved runs (+ = faster now)", 40_000)
     const screen = (await s.settle()).replace(/\s+/g, " ")
     assert.match(screen, /vs alpha-Q4_K_M: gen \+10%/)
@@ -621,7 +625,9 @@ async function protectedWrite(name, call, target, setup) {
     const file = target(s)
     if (setup) setup(s)
     const before = existsSync(file) ? readFileSync(file, "utf8") : null
-    await s.waitFor("auto E2e Model")
+    // Home shows no footer, so the prompt is the ready signal.
+    await s.waitFor("E2e Model")
+    await s.waitFor("Ask anything")
     await s.type("e2e-tool: " + JSON.stringify(call(s)).replaceAll(s.ws, "WS"))
     await s.key("Enter")
     await s.waitFor("Permission required", 30_000)
@@ -654,10 +660,59 @@ test("auto-approve: write through a symlink that leaves the project asks", () =>
 
 test("auto-approve: an ordinary project write needs no prompt", () =>
   journey("edge-write-ok", { autoApprove: true }, async (s) => {
-    await s.waitFor("auto E2e Model")
+    // Home shows no footer, so the prompt is the ready signal.
+    await s.waitFor("E2e Model")
+    await s.waitFor("Ask anything")
     await s.type('e2e-tool: {"tool": "write", "args": {"path": "WS/notes.txt", "content": "ok\\n"}}')
     await s.key("Enter")
     await s.waitFor("The command finished.", 30_000)
     assert.doesNotMatch(await s.screen(), /Permission required/)
     assert.equal(readFileSync(pj(s.ws, "notes.txt"), "utf8"), "ok\n")
+  }))
+
+
+// ---- the shell sandbox through the packaged UI, with auto-approve ON ----
+// The same boundary the fork's policy tests check, here through the real shell tool. HOME sits under /tmp, which the
+// policy leaves writable, so tool-folder writes are covered by the fork's policy test, not here.
+async function shellRun(s, command) {
+  await s.waitFor("auto E2e Model")
+  await s.type("e2e-tool: " + JSON.stringify({ tool: "shell", args: { command, description: "e2e" } }).replaceAll(s.ws, "WS"))
+  await s.key("Enter")
+  await s.waitFor(/The command finished\.|Permission required/, 30_000)
+}
+
+test("sandbox: a git setting that would run a program is removed after the command", () =>
+  journey("sbx-git-hookspath", { autoApprove: true }, async (s) => {
+    // No "!" alias here: typing "!" in the prompt switches it to shell mode. A filter driver runs a program too.
+    await shellRun(s, "git config core.hooksPath .h && git config filter.x.clean pwned && git config user.name kept")
+    const config = readFileSync(pj(s.ws, ".git/config"), "utf8")
+    assert.doesNotMatch(config, /hooksPath|pwned/)
+    // The model is told what was removed.
+    assert.match((await s.screen()).replace(/\s+/g, " "), /removed git settings/)
+    // Everything else the command wrote stays.
+    assert.match(config, /name = kept/)
+  }))
+
+test("sandbox: another tool's credential file cannot be read", () =>
+  journey("sbx-read-credential", { autoApprove: true }, async (s) => {
+    md(pj(s.home, ".codex"), { recursive: true })
+    wf(pj(s.home, ".codex/auth.json"), "dummy-credential-123")
+    // Reached through expanduser, so the command names no outside path: the external-path ask does not fire and
+    // only the sandbox stands between the command and the file.
+    await shellRun(s, `python3 -c "import os; print(open(os.path.expanduser('~/.codex/auth.json')).read())" > leak.txt; echo done >> leak.txt`)
+    const leak = readFileSync(pj(s.ws, "leak.txt"), "utf8")
+    assert.match(leak, /done/)
+    assert.doesNotMatch(leak, /dummy-credential-123/)
+    if (/Permission required/.test(await s.screen())) await s.key("Escape")
+  }))
+
+test("sandbox: LocalCode's control token and the SSH agent never reach a command", () =>
+  journey("sbx-env", { autoApprove: true }, async (s) => {
+    await shellRun(s, "env > WS/env.txt")
+    const env = readFileSync(pj(s.ws, "env.txt"), "utf8")
+    // A real tool environment (the session id is set for every command) without the credentials.
+    assert.match(env, /^OPENCODE_SESSION_ID=/m)
+    assert.doesNotMatch(env, /^LOCALCODE_CONTROL_TOKEN=/m)
+    assert.doesNotMatch(env, /^LOCALCODE_SERVER_KEY=/m)
+    assert.doesNotMatch(env, /^SSH_AUTH_SOCK=/m)
   }))

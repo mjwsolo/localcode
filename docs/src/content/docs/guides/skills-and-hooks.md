@@ -20,15 +20,17 @@ In the interface:
 /skills     # list the skills that were found and where each came from; space turns one on or off
 ```
 
-In `/skills` each row shows `[x]` (on) or `[ ]` (off), where the skill came from and roughly how many tokens its description adds to every request. A skill that is off is not offered to the model and cannot be loaded, until you turn it on again. A skill with `disable-model-invocation: true` in its frontmatter is never offered to the model on its own, but you can still use it by name.
+In `/skills` each row shows the skill's name and whether it is on (`●`) or off (`○`). A skill that is off is not offered to the model and cannot be loaded, until you turn it on again. A skill with `disable-model-invocation: true` in its frontmatter is never offered to the model on its own, but you can still use it by name.
 
 ### Bring skills from Claude Code
 
-localcode does not read Claude Code's skill folders on its own: they are written for Claude, and a long list of skills costs tokens in every request. To reuse some, copy the ones you want:
+localcode does not read Claude Code's skill folders on its own: they are written for Claude, and a long list of skills costs tokens in every request. To reuse some, open `/skills` and choose **+ Import skills from Claude Code, Codex or Cursor**, or copy them from the terminal:
 
 ```text
 localcode mcp import --from claude
 ```
+
+Imported skills never sit in every request: use one by typing `@` and its name, or name it in your message ("use my changelog-style skill").
 
 You choose from a list that shows each skill's size, roughly how many tokens its description adds to every request, and whether the folder contains scripts. Chosen skills are copied (not linked) into `~/.config/localcode-agent/skills/<name>/`; your Claude Code folders are left alone. Review a skill that contains scripts before you rely on it, since the model may run them. Removing a copied skill is deleting its folder.
 

@@ -1,5 +1,5 @@
 
-    ▗▟█▙▖     localcode v0.5.48
+    ▗▟█▙▖     localcode <version>
    ▐▛███▜▌    No model loaded · /models
   ▝▐█████▌▘   /private/tmp/lce-ws-welcome_nomodel
     ▘▘ ▝▝

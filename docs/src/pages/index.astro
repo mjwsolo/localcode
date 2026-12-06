@@ -19,7 +19,9 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const href = (path: string) => `${base}/${path.replace(/^\//, '')}`;
 
 const install = 'uv pip install localcode';
-const version = '0.5.47';
+const version = '0.5.49';
+// The release video below was recorded for this version.
+const videoVersion = '0.5.47';
 const changelog = 'https://github.com/mjwsolo/localcode/blob/main/CHANGELOG.md';
 const github = 'https://github.com/mjwsolo/localcode';
 
@@ -44,7 +46,7 @@ const agent = [
   { title: 'Runs your checks', body: 'Tests, builds, Git and shell commands run inside your project, so it sees what passed and what broke.' },
   { title: 'Searches the codebase', body: 'Finds code by name, content or structure, and answers with the place it read.' },
   { title: 'Builds and launches apps', body: 'Scaffolds a project, starts it, and checks that it actually responds.' },
-  { title: 'Keeps a plan', body: 'A task list it updates as it goes, and it remembers the task across messages.' },
+  { title: 'Keeps a plan', body: 'A task list it updates as it goes. Your latest message wins over it: ask for one step and it stops there.' },
   { title: 'Sees images', body: 'Paste a screenshot or a mockup. Models with image support download it with the model.' },
 ];
 
@@ -164,7 +166,7 @@ const more = [
         <div class="lc-wrap lc-hero__copy lc-center">
           <a class="lc-pill" href={changelog}>
             <span class="lc-pill__tag">New in {version}</span>
-            <span>iPhone, sandbox and import</span>
+            <span>Qwen 4, Flint 1.1 and a tighter sandbox</span>
             <span aria-hidden="true">→</span>
           </a>
           <h1 class="lc-h1">Agentic coding.<br />Local models.<br />On your Mac.</h1>
@@ -252,8 +254,8 @@ const more = [
           <div class="lc-panel" data-reveal>
             <img
               src={href('shots/picker-versions.webp')}
-              alt="The versions list for Qwen 3.6 35B-A3B: size and free memory for each quant, with the recommended one starred"
-              width="1600" height="696" loading="lazy" decoding="async"
+              alt="The versions list for Qwen 3.6 35B-A3B: size and free memory for each quant, the recommended one starred and the loaded one marked"
+              width="1600" height="537" loading="lazy" decoding="async"
             />
           </div>
         </div>
@@ -299,12 +301,13 @@ const more = [
             <h2 class="lc-h2">Sandboxed by default.</h2>
             <p class="lc-lede">
               Shell commands run inside Seatbelt, the sandbox built into macOS. They can
-              change your project and nothing else. Anything outside it stops and asks you
-              first, and auto-approve never answers for you.
+              change your project, temporary folders and build caches, and nothing else.
+              Anything outside it stops and asks you first, and auto-approve never answers for you.
             </p>
             <ul class="lc-ticks">
-              <li>No access to ~/.ssh, ~/.aws or the keychain</li>
-              <li>Tokens and keys removed from commands</li>
+              <li>No access to ~/.ssh, ~/.aws, the keychain or other tools' logins</li>
+              <li>Tokens and keys removed from commands, LocalCode's own included</li>
+              <li>Git settings that would run a program later are removed</li>
               <li>Allow once, or reject</li>
             </ul>
             <a class="lc-link" href={href('start-here/permissions')}>How permissions work →</a>
@@ -342,15 +345,15 @@ const more = [
             <div class="lc-panel">
               <img
                 src={href('shots/import-mcp.webp')}
-                alt="The Import MCP servers dialog listing servers from Claude Code and Codex"
-                width="1600" height="531" loading="lazy" decoding="async"
+                alt="The Import MCP servers dialog listing servers from Claude Code, Codex and Cursor, with two picked"
+                width="1600" height="503" loading="lazy" decoding="async"
               />
             </div>
             <div class="lc-panel lc-panel--phone">
               <img
                 src={href('shots/phone-commands.webp')}
-                alt="localcode on an iPhone, showing the command menu"
-                width="393" height="644" loading="lazy" decoding="async"
+                alt="localcode on an iPhone, ready for a new chat in a project"
+                width="393" height="852" loading="lazy" decoding="async"
               />
             </div>
           </figure>
@@ -398,8 +401,8 @@ const more = [
       <section class="lc-section">
         <div class="lc-wrap">
           <div class="lc-section__head lc-center" data-reveal>
-            <p class="lc-eyebrow">What's new in {version}</p>
-            <h2 class="lc-h2">See the release.</h2>
+            <p class="lc-eyebrow">Release video, {videoVersion}</p>
+            <h2 class="lc-h2">See it in action.</h2>
           </div>
           <figure class="lc-stage lc-stage--plain" data-reveal>
             <div class="lc-window">

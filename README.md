@@ -44,8 +44,8 @@ checks that Apple has notarized it and that it is signed by Tailscale Inc.), ask
 password once. Sign in with the QR code, scan the next code to get Tailscale on the iPhone, then scan
 the pairing code and type the six digits the iPhone shows into LocalCode. The phone opens the chat
 that is open on the Mac and stays live on both screens. Everything you do in LocalCode works there
-too: prompts, permission answers, `/models` (switch and download), `/vision`, `/bench`, `/mcps`
-(and import), `/skills`, `/permissions`, `/server`, `/status`, `/thinking`, `/cd`, and
+too: prompts, permission answers, `/models` (switch and download, with image support), `/bench`,
+`/mcps` (and import), `/skills`, `/server`, `/settings` (including project context), `/cd`, and
 light and dark. In Safari, Share, then Add to Home Screen keeps it one tap away.
 
 It runs over [Tailscale](https://tailscale.com) (free, on the Mac and the iPhone with the same account),
@@ -91,7 +91,7 @@ Speed: Gemma 4, Qwen 3.6, Muse Glimmer and Qwen 3.8 draft tokens with the vendor
 | [Flint 1.1 40B-A2.5B](https://huggingface.co/unsloth/flint-v1.1-GGUF) | 11.4 GB | 79.6 GB |
 | [Muse Glimmer 30B](https://huggingface.co/unsloth/Muse-Glimmer-30B-GGUF) | 12.4 GB | 57.4 GB |
 | [Gemma 4 Diffusion 26B-A4B](https://huggingface.co/unsloth/diffusiongemma-26B-A4B-it-GGUF) | 16.8 GB | 50.5 GB |
-| [Qwen4 35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 21.3 GB | 112.8 GB |
+| [Qwen 4 35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 21.3 GB | 112.8 GB |
 | [Kolibri 1 78B-A3B](https://huggingface.co/Hob-forge/Kolibri-1-GGUF) | 28.6 GB | 83.1 GB |
 | [DeepSeek V4 Flash 284B-A13B](https://huggingface.co/unsloth/DeepSeek-V4-Flash-Vision-Exp-GGUF) | 82.4 GB | 161.9 GB |
 

@@ -3,6 +3,28 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.5.49 - 2026-12-06
+
+### Security
+
+- The shell sandbox closes four ways a command could reach outside it. Git settings that make git run a program (`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `!` aliases, filter drivers and similar) that a command adds or changes are removed when it ends, and the command's output says what was removed; everything else it wrote stays, so `git init`, `git remote add` and commits still work. Tool folders (cargo, rustup, go, bun, uv and pnpm program folders) can no longer be written, while caches and registries stay writable so builds work. Other tools' credential files (Codex, Claude, PyPI, Hugging Face, cargo, gem, vault, pgpass, hub, 1Password, Copilot, Terraform) can no longer be read. LocalCode's own control token, model-server key and password, and the SSH agent, no longer reach commands.
+
+### Changed
+
+- Quieter menus: a thin rounded outline instead of a solid panel (when the window is at least 90 columns wide), the selected row marked with a ❯ pointer and blue text instead of a filled bar, dim section headers, and no dimmed screen behind an outlined menu.
+- /models lists the models on this Mac first, then the ones available to download. An "images" tag marks models that read images (with the extra download when image support is not on disk yet); the maker column is gone (makers are still searchable), and the footer reads "★ best fit for your N GB Mac".
+
+### Fixed
+
+- Your latest message wins over an open todo. When you ask for part of a plan ("do step 2 only, not step 3"), LocalCode no longer pushes the model on to the rest: it is reminded of your words, may leave the remaining todos pending, and says which are still open. Ordinary unfinished work is still pushed on as before.
+- /bench is titled Benchmark and names models as /models does ("Qwen 4 35B-A3B (Q4)"), not by their file names, in the result, its charts, the saved-run comparison and the history.
+- A dialog taller than the space below its usual position (the /bench result) moves up so its bottom is no longer cut off.
+- Notifications sit at the top right again; on home they drop below the header only in a narrow window.
+- The phone app's pairing screen, its logo and its home-screen icon use the localcode mark (the pairing screen showed OpenCode's wordmark), and its password hint points to /remote.
+- /import lists MCP servers and skills again (its list was empty).
+- While the first model downloads, the home header shows its progress (how far along it is and about how long is left) instead of "No model loaded".
+- Qwen4 is listed as "Qwen 4 35B-A3B", like Qwen 3.6 and Qwen 3.8.
+
 ## 0.5.48 - 2026-12-03
 
 ### Added

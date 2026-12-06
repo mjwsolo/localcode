@@ -14,9 +14,9 @@ A model fits when its files plus the memory it uses while running (KV cache, con
 | Unified memory | Recommended | Quant | Weights |
 | ---: | --- | --- | ---: |
 | 16 GB | Gemma 4 12B | UD-Q4_K_XL | 7.37 GB |
-| 24–48 GB | Qwen 3.6 35B-A3B | Q2 | 10.7 GB |
-| 64 GB | Gemma 4 26B-A4B | Q8 | 28.0 GB |
-| 96 GB+ | Qwen 3.6 35B-A3B | UD-Q8_K_XL | 38.5 GB |
+| 24 to 36 GB | Qwen 3.6 35B-A3B | UD-IQ2_M | 10.7 GB |
+| 48 GB | Gemma 4 26B-A4B | UD-Q8_K_XL | 28.0 GB |
+| 64 GB and up | Qwen 3.6 35B-A3B | UD-Q8_K_XL | 38.5 GB |
 
 Other models in the picker are choices you make yourself:
 
@@ -25,24 +25,23 @@ Other models in the picker are choices you make yourself:
 - **Flint 1.1 40B-A2.5B** - Recursive's coding-agent MoE with about 2.5B active parameters, the December 2026 update of Flint (same base, better agentic coding and tool calls): 25 GB at Q4 (48 GB Macs and up) and 42 GB at Q8 (64 GB and up), with smaller quants from 11 GB. It reasons on every step and has no off switch, so its thinking stays hidden and agent tasks run slower than on Qwen 3.6.
 - **DeepSeek V4 Flash 284B-A13B** - DeepSeek's large MoE with about 13B active parameters and image input (the Vision-Exp release). Every quant is a multi-part download of 82 GB or more, so it runs on 128 GB Macs only: UD-Q2_K_XL (96.8 GB) is the curated pick; the IQ1, IQ2 and UD-IQ3_XXS (103 GB) quants also fit. It leaves little memory for other apps, so it is never the default pick.
 - **North-Mini-Code, Muse Glimmer, Gemma 4 Diffusion (DiffusionGemma), Kolibri** - more models in the picker, each verified to load, chat and call tools on every release.
-- **Qwen4 35B-A3B** - Alibaba's Qwen4, released in December 2026: a MoE with about 3B active parameters, image input and 1M native context. Every quant includes an 11.5 GB per-layer embedding table, so downloads start at 21 GB. UD-Q4_K_XL (36.2 GB, 64 GB Macs and up) and UD-IQ2_M (26.6 GB, 48 GB and up) are the curated picks, and the picker lists every Unsloth quant. It is new, so it is not recommended for you until it has been measured against the current picks.
+- **Qwen 4 35B-A3B** - Alibaba's Qwen4, released in December 2026: a MoE with about 3B active parameters, image input and 1M native context. Every quant includes an 11.5 GB per-layer embedding table, so downloads start at 21 GB. UD-Q4_K_XL (36.2 GB, 64 GB Macs and up) and UD-IQ2_M (26.6 GB, 48 GB and up) are the curated picks, and the picker lists every Unsloth quant. It is new, so it is not recommended for you until it has been measured against the current picks.
 - **Inkling 2 Mini 26B-A5B** - Thinking Machines' looped MoE: 26B weights, about 5B active per token, and image input. UD-Q4_K_XL (17.6 GB, 36 GB Macs and up) and UD-Q8_K_XL (22.9 GB, 48 GB and up) are the curated picks; the picker lists every Unsloth quant from 7.8 GB up, and on a 32 GB Mac it offers quants up to UD-Q3_K_XL (13.6 GB). Beyond its files it needs about 5 GB while running (its 16-bit cache and loop state), which is why the 4-bit file does not fit the GPU memory a 32 GB Mac allows. Its thinking is off by default like every model here. It is new on this stack, so it is never the default pick yet.
 
 ## The model picker
 
 With no model loaded, the picker opens when you send your first message. Type `/models` to open it at any time. Esc goes back one level.
 
-**Level 1: models.** Every model in the catalog, shown as display name and maker. A count such as "2 on disk" tells you how many of its quants are already downloaded. The star marks the model recommended for this Mac's memory. Press Enter to open a model.
+**Level 1: models.** Every model in the catalog, in two groups: **On this Mac** (downloaded) and **Available to download**. A model that can read images has an **images** tag, or **images +1.2 GB** (for example) when its image support still has to be downloaded; text-only models have no tag. The loaded model is marked **loaded**. The star marks the best fit for this Mac's memory, as the footer says ("★ best fit for your 64 GB Mac"). Press Enter to choose a size: that opens the model's quants.
 
 **Level 2: quants.** Every quant the model's Hugging Face repo ships, split into **Downloaded** and **Available to download**. Each row shows:
 
 | Column | Meaning |
 | --- | --- |
-| Size | The GGUF file size in GB |
-| Memory fit | `✓ fits`, `~ tight`, or `✗ too big` for this Mac |
-| State | `Ready` on disk, or `Download` |
+| Size | What you download: the GGUF plus the drafter and image support that come with it |
+| Free RAM | About how much memory is left for your other apps once it is loaded. `tight` means very little; `too big` rows cannot be chosen |
 
-The list opens on a quant that is already downloaded, or on the recommended quant when none is. Press Enter on a `Ready` row to load it. The model server reloads on the same port and the session continues. Press Enter on a `Download` row to start the download; the row shows a live percentage (`⇣ 42%`). Press Enter on a downloading row to cancel it.
+A star marks the recommended quant and `max` the largest that fits. The list opens on a quant that is already downloaded, or on the recommended quant when none is. Press Enter on a downloaded row to load it. The model server reloads on the same port and the session continues. Press Enter on a row under **Available to download** to start the download; the row shows a live percentage (`⇣ 42%`). Press Enter on a downloading row to cancel it.
 
 Downloads use parallel requests and save verified chunks. After cancelling, losing your connection, or restarting LocalCode, select the same quant again to resume. Resume needs range support and a stable server ETag; otherwise LocalCode starts a fresh transfer. Completed chunks are checked before reuse, and the finished file is verified against its catalog checksum when one is available.
 
@@ -72,11 +71,11 @@ localcode does not publish throughput figures, because real speed depends on you
 
 ## Hidden reasoning
 
-Hidden reasoning ("thinking") is off by default for every model, except models such as Flint that cannot turn it off (their thinking is hidden). `/thinking` changes how thinking is displayed when a model produces it.
+Hidden reasoning ("thinking") is off by default for every model, except models such as Flint that cannot turn it off (their thinking is hidden). In `/settings`, **Thinking** turns it on for models that have a thinking mode, and **Reasoning shown** sets whether the reasoning is shown collapsed.
 
 ## Vision
 
-After a vision-capable model loads, a hint says its image projector is available. `/vision` shows the projector's size and downloads it after you confirm. From then on that model can see images: drag or paste one into the prompt, or let the `read` tool open a PNG. The projector is per model.
+Image support (the model's image projector) downloads with a vision model, and the size the picker shows includes it. For a model you downloaded without it, pasting or attaching an image offers to add it, with its size, before anything downloads. From then on that model can see images: drag or paste one into the prompt, or let the `read` tool open a PNG. The projector is per model.
 
 ## Next
 

@@ -678,6 +678,22 @@ def split_quant(name: str) -> tuple[str, str]:
     return name[:m.start()].rstrip("-_ ") or name, m.group(1)
 
 
+def short_name(name: str) -> str:
+    """The name /models shows for a benchmarked model ("Qwen 4 35B-A3B (Q4)"), from its GGUF
+    name; a model outside the catalog keeps its name with the quant shortened ("Foo-7B (Q4)")."""
+    try:
+        from localcode import models_catalog
+        for c in models_catalog.CHOICES:
+            stem = re.sub(r"-\d{5}-of-\d{5}$", "", c.filename.removesuffix(".gguf"))
+            if stem == name:
+                return c.name
+    except Exception:
+        pass
+    display, quant = split_quant(name)
+    q = re.match(r"(?:UD-)?I?(Q\d)", quant, re.I)
+    return f"{display} ({q.group(1).upper() if q else quant})" if quant else display
+
+
 def _size_stat(sizes: dict, size: int, key: str):
     s = sizes.get(str(size)) or sizes.get(size) or {}
     return s.get(key)
@@ -702,7 +718,7 @@ def load_history() -> list[dict]:
             warnings = list(m.get("warnings") or []) + [n for n in (data.get("notes") or []) if n not in (m.get("warnings") or [])]
             rows.append({
                 "id": f"{f.name}#{i}", "date": str(data.get("created", "")), "version": str(data.get("localcode_version", "")),
-                "model": name, "display": display, "quant": quant, "machine": str(data.get("machine", "")),
+                "model": name, "label": short_name(name), "display": display, "quant": quant, "machine": str(data.get("machine", "")),
                 "context": m.get("context"),
                 "ttft_s": _size_stat(sizes, 1024, "ttft_s"),
                 "prefill_1k": _size_stat(sizes, 1024, "prefill_tps"), "prefill_8k": _size_stat(sizes, 8192, "prefill_tps"),
@@ -787,7 +803,7 @@ def current_row(report: ModelReport, data: dict, run_id: str = "") -> dict:
     sizes = {str(k): v for k, v in report.sizes.items()}
     warnings = list(report.warnings) + list(data.get("notes") or [])
     return {"id": run_id, "date": data.get("created", ""), "version": data.get("localcode_version", ""), "model": name,
-            "display": display, "quant": quant, "machine": data.get("machine", ""), "context": report.ctx,
+            "label": short_name(name), "display": display, "quant": quant, "machine": data.get("machine", ""), "context": report.ctx,
             "ttft_s": _size_stat(sizes, 1024, "ttft_s"),
             "prefill_1k": _size_stat(sizes, 1024, "prefill_tps"), "prefill_8k": _size_stat(sizes, 8192, "prefill_tps"),
             "gen_1k": _size_stat(sizes, 1024, "gen_tps"), "gen_8k": _size_stat(sizes, 8192, "gen_tps"),
