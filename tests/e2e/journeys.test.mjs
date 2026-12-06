@@ -75,11 +75,12 @@ test("/models picker and quant list", () =>
     await s.waitFor("Gamma 2 30B", PICKER_WAIT)
     let screen = await s.settle()
     assert.match(screen, /Alpha 4 12B ★/)
-    // The maker column fits the longest maker: "Thinking Machines" must not run into the state.
-    assert.match(screen, /Beta 3 8B\s+Thinking Machines {2,}Download\s+Text & Images \+1\.2 GB/)
-    // Which models read images, and whether their vision file is already on disk.
-    assert.match(screen, /Alpha 4 12B ★\s+Acme\s+1 on disk\s+Text & Images\s/)
-    assert.match(screen, /Gamma 2 30B\s+Initech\s+Download\s+Text\b/)
+    // Models on this Mac first, then the ones to download; a tag says which read images and what
+    // image support still costs to download. A text-only model has no tag.
+    assert.match(screen, /On this Mac[\s│]+❯ Alpha 4 12B ★\s+images\s/)
+    assert.match(screen, /Available to download[\s│]+Beta 3 8B\s+images \+1\.2 GB/)
+    assert.match(screen, /Gamma 2 30B\s+│/)
+    assert.match(screen, /★ best fit for your \d+ GB Mac/)
     await snap(s, "models-picker")
 
     await s.key("Enter")
@@ -339,7 +340,7 @@ test("an image without vision support is not sent; the model can download it", (
     const screen = await s.settle()
     assert.match(screen, /Download vision support \(0\.9 GB\)/)
     assert.match(screen, /reads images with a separate 0\.9 GB/)
-    assert.match(screen, /Same as running \/\s*vision/)
+    assert.match(screen, /Same as running \/[\s│]*vision/)
     assert.match(screen, /Switch model/)
     assert.doesNotMatch(screen, /Send without image/)
     assert.deepEqual(await chatPosts(s), [], "no chat request while blocked")
@@ -383,7 +384,7 @@ async function openImport(s, from = "mcps") {
     // Typed keys reach the search only once the skills have loaded.
     await s.waitFor(/● on/)
     await s.type("import")
-    await s.waitFor(/^\s+import\s*$/m)
+    await s.waitFor(/^[\s│]+import[\s│]*$/m)
     await s.waitFor("+ Import skills from Claude Code, Codex or Cursor")
   }
   await s.key("Enter")

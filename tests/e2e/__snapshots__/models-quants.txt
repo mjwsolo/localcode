@@ -7,20 +7,20 @@
 
 
 
-
-                    Alpha 4 12B                                                                   ✕
-
-                    Search versions…
-
-                    Downloaded              Size      Free RAM
-                  ● Q4_K_M ★                6.9 GB    ~19.6 GB
-
-                    Available to download   Size      Free RAM
-                    Q3_K_M                  5.1 GB    ~21.4 GB
-                    Q6_K                    9.8 GB    ~16.7 GB
-                    Q8_0 max                12.7 GB   ~6.8 GB tight
-
-                    ★ recommended · max = largest that fits · sizes include image support
+                ╭──────────────────────────────────────────────────────────────────────────────────────╮
+                │    Alpha 4 12B                                                                 ✕     │
+                │    Search versions…                                                                  │
+                │                                                                                      │
+                │    Downloaded              Size      Free RAM                                        │
+                │  ● Q4_K_M ★                6.9 GB    ~19.6 GB                                        │
+                │                                                                                      │
+                │    Available to download   Size      Free RAM                                        │
+                │    Q3_K_M                  5.1 GB    ~21.4 GB                                        │
+                │    Q6_K                    9.8 GB    ~16.7 GB                                        │
+                │    Q8_0 max                12.7 GB   ~6.8 GB tight                                   │
+                │                                                                                      │
+                │    ★ recommended · max = largest that fits · sizes include image support             │
+                ╰──────────────────────────────────────────────────────────────────────────────────────╯
 
 
 
