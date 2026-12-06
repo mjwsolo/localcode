@@ -794,6 +794,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   let loopSteered = false;
   let continueCount = 0;
   let stuckCount = 0;
+  // The todo nudge asks the model to honour a limit in the user's latest message. A model that then stops
+  // without running a tool has chosen to stop: the open todos stay pending and it is not pushed again.
+  let todoNudged = false;
+  let toolsSinceTodoNudge = false;
   let lastRemaining = Number.MAX_SAFE_INTEGER;
   let buildVerifyNudges = 0;
   let stubNudgeDone = false;
@@ -1007,6 +1011,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         activeSession = input.sessionID;
         interrupted.delete(input.sessionID);
         continueCount = 0; stuckCount = 0; lastRemaining = Number.MAX_SAFE_INTEGER;
+        todoNudged = false; toolsSinceTodoNudge = false;
         buildVerifyNudges = 0; stubNudgeDone = false; verificationRequested = false;
         outputLimited = false; lengthContinuations = 0;
         answerSinceTool = true; emptyAnswerNudged = false; lastAnswer = ""; citationsNudged = false; userText = text.trim();
@@ -1041,6 +1046,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     "tool.execute.after": async (input: { tool: string; args: any; sessionID?: string }, output: { output?: string; metadata?: any }) => {
       if (activeSession && input.sessionID !== activeSession) return;
       toolsUsed = true;
+      toolsSinceTodoNudge = true;
       if (["read", "glob", "grep", "bash", "write", "edit", "multiedit", "apply_patch"].includes(input.tool)) workspaceActive = true;
       plateau.observe({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata });
       if (input.tool === "todowrite") callsSincePlan = 0;
@@ -1220,7 +1226,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       if (planMode()) return;
 
       const open = openTodos();
-      if (open.length && continueCount < MAX_TODO_CONTINUATIONS && stuckCount < MAX_TODO_STUCK) {
+      // Stopped again right after the todo nudge, without a tool call: the user's limit wins.
+      const keptPending = todoNudged && !toolsSinceTodoNudge;
+      if (keptPending) log(`${open.length} todo(s) left pending: the model stopped after re-reading the user's message`);
+      if (open.length && !keptPending && continueCount < MAX_TODO_CONTINUATIONS && stuckCount < MAX_TODO_STUCK) {
         if (open.length >= lastRemaining) stuckCount += 1; else stuckCount = 0;
         lastRemaining = open.length;
         if (stuckCount < MAX_TODO_STUCK) {
@@ -1229,7 +1238,11 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           log(`${open.length} todo(s) still open — continuing with: ${next.content}`);
           plateau.freshInstruction();
           try { void client.tui?.showToast?.({ body: { title: "Continuing", message: `${open.length} todo(s) still open — next: ${next.content.slice(0, 60)}`, variant: "info", duration: 6000 } })?.catch?.(() => {}); } catch {}
-          await nudge(sessionID, `${NUDGE_PREFIX} You still have ${open.length} unfinished todo(s). The task is NOT complete — do not stop. Continue now with: ${next.content}. Mark a todo completed via todowrite only when it is genuinely done, and keep going until every item is completed.`);
+          todoNudged = true;
+          toolsSinceTodoNudge = false;
+          // The user's latest message decides: "do only step 2" makes an open step 3 the right state.
+          const asked = userText.length > 400 ? `${userText.slice(0, 400)}…` : userText;
+          await nudge(sessionID, `${NUDGE_PREFIX} You still have ${open.length} unfinished todo(s). Re-read the user's latest message: "${asked}". If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: ${next.content}. Mark a todo completed via todowrite only when it is genuinely done.`);
           return;
         }
       }
