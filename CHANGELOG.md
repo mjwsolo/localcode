@@ -9,6 +9,11 @@ All notable changes to LocalCode will be documented here. The format follows
 
 - The shell sandbox closes four ways a command could reach outside it. Git settings that make git run a program (`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `!` aliases, filter drivers and similar) that a command adds or changes are removed when it ends, and the command's output says what was removed; everything else it wrote stays, so `git init`, `git remote add` and commits still work. Tool folders (cargo, rustup, go, bun, uv and pnpm program folders) can no longer be written, while caches and registries stay writable so builds work. Other tools' credential files (Codex, Claude, PyPI, Hugging Face, cargo, gem, vault, pgpass, hub, 1Password, Copilot, Terraform) can no longer be read. LocalCode's own control token, model-server key and password, and the SSH agent, no longer reach commands.
 
+### Changed
+
+- Quieter menus: a thin rounded outline instead of a solid panel (when the window is at least 90 columns wide), the selected row marked with a ❯ pointer and blue text instead of a filled bar, dim section headers, and no dimmed screen behind an outlined menu.
+- /models lists the models on this Mac first, then the ones available to download. An "images" tag marks models that read images (with the extra download when image support is not on disk yet); the maker column is gone (makers are still searchable), and the footer reads "★ best fit for your N GB Mac".
+
 ### Fixed
 
 - Your latest message wins over an open todo. When you ask for part of a plan ("do step 2 only, not step 3"), LocalCode no longer pushes the model on to the rest: it is reminded of your words, may leave the remaining todos pending, and says which are still open. Ordinary unfinished work is still pushed on as before.
