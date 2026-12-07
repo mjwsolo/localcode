@@ -82,6 +82,17 @@ describe("checkPassed", () => {
   });
 });
 
+test("recognizes the release trial's prefixed unittest command and its actual outcome", () => {
+  const mem = newProgressMemory();
+  const command = "cd repo && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python -m unittest discover -s tests -v";
+  progressOf(check("ModuleNotFoundError", 1, command), mem);
+  expect(mem.lastCheckPassed).toBe(false);
+  progressOf(check("Ran 2 tests. OK", 0, command), mem);
+  expect(mem.lastCheckPassed).toBe(true);
+  expect(checkPassed({ tool: "bash", args: { command }, output: "Permission denied", metadata: { error: true } })).toBe(false);
+  expect(isCheckCommand("echo PYTHONPATH=src python -m unittest")).toBe(false);
+});
+
 describe("progressOf", () => {
   test("new edit revisions are progress, repeated revisions and temp paths are not", () => {
     const mem = newProgressMemory();

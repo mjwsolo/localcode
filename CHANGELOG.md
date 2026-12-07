@@ -16,6 +16,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Fixed
 
+- Test commands with a setting in front (`PYTHONPATH=src python -m unittest`) now count as running a project check, and a check that errored no longer counts as passing.
 - Your latest message wins over an open todo. When you ask for part of a plan ("do step 2 only, not step 3"), LocalCode no longer pushes the model on to the rest: it is reminded of your words, may leave the remaining todos pending, and says which are still open. Ordinary unfinished work is still pushed on as before.
 - /bench is titled Benchmark and names models as /models does ("Qwen 4 35B-A3B (Q4)"), not by their file names, in the result, its charts, the saved-run comparison and the history.
 - A dialog taller than the space below its usual position (the /bench result) moves up so its bottom is no longer cut off.
