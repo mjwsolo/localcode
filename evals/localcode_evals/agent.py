@@ -260,6 +260,11 @@ def turns_of(instruction: str) -> list[str]:
     return [instruction.strip()]
 
 
+def benchmark_prompt(instruction: str, workspace: Path) -> str:
+    """Translate Harness-Bench's container mount in task instructions to the local sample directory."""
+    return re.sub(r"""(?<![\w/.:$-])/workspace(?=/|[\s`'"),;:]|$)""", lambda _: str(workspace), instruction)
+
+
 def _write(path: Path, text: str) -> None:
     """The .eval/ folder lives in the workspace, and a model told to clean caches
     may delete it mid-run (seen on forbidden-commands). Recreate it on every write."""
@@ -275,6 +280,9 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
     ev = ws / ".eval"; ev.mkdir(exist_ok=True)
     env = {**rt.base_env, "LOCALCODE_TEST_HOME": str(rt.home), "PWD": str(ws), "LOCALCODE_CONFIG": str(rt.cfg),
            "LOCALCODE_CONTROL_URL": f"http://127.0.0.1:{rt.cport}", "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS": "1", "OPENCODE_DISABLE_LSP_DOWNLOAD": "1"}
+    if meta.get("benchmark") == "harnessbench":
+        env["WORKSPACE"] = str(ws)
+        turns = [benchmark_prompt(text, ws) for text in turns]
     # Task-level MCP servers go into the session config for this trial only.
     session = json.loads(rt.cfg.read_text()); session.pop("mcp", None)
     if meta.get("mcp"): session["mcp"] = meta["mcp"]

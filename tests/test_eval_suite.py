@@ -108,3 +108,12 @@ def test_workspace_paths_are_readable_and_unique(tmp_path, monkeypatch):
     assert asyncio.run(first.exec(["pwd", "-P"])).stdout.strip() == first.directory.name
     first.directory.cleanup()
     assert not Path(first.directory.name).exists() and Path(second.directory.name).is_dir()
+
+
+def test_harnessbench_prompt_uses_actual_mount_only_for_workspace_paths(tmp_path):
+    from localcode_evals.agent import benchmark_prompt
+
+    text = "Work in `/workspace/repo`. See '/workspace', /workspace-old, /opt/workspace/x and https://workspace/x."
+    assert benchmark_prompt(text, tmp_path) == (
+        f"Work in `{tmp_path}/repo`. See '{tmp_path}', /workspace-old, /opt/workspace/x and https://workspace/x."
+    )
