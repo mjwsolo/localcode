@@ -78,8 +78,8 @@ const PLANNING_RULE = `WORKSPACE TASK COMPLETION:
 - Answer greetings, general questions and advice directly. Do not inspect project files, create todos or run checks unless the user requests project work.
 - A question about this project's code (where something is, what it does, why) is project work: search before answering and cite only locations you have read. Never guess a path or line.
 - For requested project work, use the supplied working directory and inspect only the relevant files.
-- Complete every requested deliverable and verify it. For three or more steps, make a concise todo list and update it as steps finish. Do not stop at a scaffold or a plan.
-- Match existing project conventions and dependencies. Combine edits to the same file. Run the relevant project check after changes; do not repeat passing checks without new changes. Report failures accurately.
+- Complete every requested deliverable. Verify the stated requirements, including edge cases the existing tests miss. For three or more steps, make a concise todo list and update it as steps finish. Do not stop at a scaffold or a plan.
+- Match existing project conventions and dependencies. Combine edits to the same file. Run the relevant project check after changes; do not repeat passing checks without new changes. Report the command and observed result, including any change needed to make the check run.
 - Preserve the user's changes. Do not run destructive git commands or commit without permission. Never expose secrets. Background persistent servers and verify their endpoint.
 - Old tool results may be abbreviated in history. Reread a specific file only when needed; never scan the whole project to answer an unrelated question.
 - Use measured limits and timings; do not invent token counts or inference speed. If blocked, state the specific blocker.`;
@@ -306,8 +306,10 @@ function newProgressMemory(): ProgressMemory {
 }
 
 // Same program-position idea as SERVER_CMD: a check is a PROGRAM being run.
+// Common test invocations set one or more variables inline (e.g. PYTHONPATH=src).
+const CHECK_ENV = String.raw`(?:[A-Za-z_][A-Za-z0-9_]*=(?:[^\s;&|()'"]+|'[^']*'|"[^"]*")?\s+)*`;
 const CHECK_CMD = new RegExp(
-  PROG + String.raw`(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build|typecheck|type-check|lint|check)\b` +
+  PROG + CHECK_ENV + String.raw`(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build|typecheck|type-check|lint|check)\b` +
   String.raw`|(?:npx\s+|bunx\s+)?(?:tsc|vitest|jest|pytest|pyright|mypy|eslint)\b|vite\s+build\b` +
   String.raw`|python3?\s+-m\s+(?:pytest|mypy|pyright|unittest)\b` +
   String.raw`|cargo\s+(?:test|build|check|clippy)\b|go\s+(?:test|build|vet)\b)`,
@@ -499,6 +501,7 @@ function failureSignatures(output: string): string[] {
 
 /** Pass/fail of a check from the bash tool result: metadata.exit when present, else output heuristics. */
 function checkPassed(ev: ToolEvent): boolean {
+  if (ev.metadata?.error === true) return false;
   const out = String(ev.output ?? "");
   // Pipelines can return tail/head's zero while the compiler failed upstream.
   // An explicit diagnostic always overrides a successful shell exit.
@@ -584,7 +587,7 @@ class RepeatedCheckTracker {
     const command = String(ev.args?.command ?? "");
     if (ev.tool !== "bash" || !isCheckCommand(command)) return "none";
     const root = commandRoot(command, directory, ev.args?.workdir);
-    const kind = /\bbuild\b/.test(command) ? "build" : /\b(?:test|pytest|vitest|jest)\b/.test(command) ? "test" : /\b(?:lint|eslint)\b/.test(command) ? "lint" : "typecheck";
+    const kind = /\bbuild\b/.test(command) ? "build" : /\b(?:test|pytest|vitest|jest|unittest)\b/.test(command) ? "test" : /\b(?:lint|eslint)\b/.test(command) ? "lint" : "typecheck";
     const key = `${root}:${kind}`;
     if (checkPassed(ev)) { this.checks.delete(key); return "none"; }
     const signatures = failureSignatures(ev.output ?? "");
