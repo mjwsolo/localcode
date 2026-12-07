@@ -110,7 +110,7 @@
 		"bits-ui": "2.18.1",
 		"clsx": "2.1.1",
 		"dexie": "4.4.3",
-		"dompurify": "3.4.17",
+		"dompurify": "3.5.1",
 		"eslint": "10.14.0",
 		"eslint-config-prettier": "10.1.8",
 		"eslint-plugin-perfectionist": "5.13.0",
@@ -165,7 +165,8 @@
 			"html-encoding-sniffer": "6.0.0"
 		},
 		"katex": "0.19.0",
-		"minimatch": "11.0.5",
+		"minimatch": "11.0.8",
+		"cross-spawn": "7.1.2",
 		"postcss-selector-parser": "7.1.6",
 		"sharp": "0.35.5",
 		"valibot": "1.4.2"
