@@ -39,7 +39,7 @@ describe('Button', () => {
 			props: { href: 'https://example.com', children: textSnippet('link') }
 		});
 
-		expect(screen.getByRole('link', { name: 'link' })).toBeInTheDocument();
+		await expect.element(screen.getByRole('link', { name: 'link' })).toBeInTheDocument();
 	});
 
 	it('disables the button when disabled is set', async () => {
@@ -47,6 +47,6 @@ describe('Button', () => {
 			props: { disabled: true, children: textSnippet('nope') }
 		});
 
-		expect(screen.getByRole('button', { name: 'nope' })).toBeDisabled();
+		await expect.element(screen.getByRole('button', { name: 'nope' })).toBeDisabled();
 	});
 });
