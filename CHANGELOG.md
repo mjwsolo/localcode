@@ -3,6 +3,16 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Changed
+
+- Qwen 4 35B-A3B downloads now include the retrained multi-token-prediction drafter Unsloth published on 2026-12-07 (2 GB, part of the download size shown), which drafts better than the older head inside the model file. Measured on a Mac: 105 vs 95 tok/s writing code and 86 vs 74 answering over a long file. A Qwen 4 already on this Mac keeps using the older head; nothing extra is fetched without asking.
+
+### Fixed
+
+- The bundled llama.cpp includes upstream's input-norm fix for Qwen 4's drafting head (#33778), which the new drafter needs.
+
 ## 0.5.49 - 2026-12-06
 
 ### Security
