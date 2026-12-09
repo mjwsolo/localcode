@@ -333,11 +333,15 @@ def test_drafters_are_pinned_and_attached_to_every_quant_of_their_model():
         "gemma-12b": "mtp-gemma-4-12b-it-Q8_0.gguf", "gemma-12b-bf16": "mtp-gemma-4-12b-it-Q8_0.gguf",
         "qwen": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf", "qwen-q8": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf",
         "muse-glimmer": "dflash2-Muse-Glimmer-30B-Q4_K_M.gguf",
+        "qwen4": "mtp-Qwen4-35B-A3B-Q8_0.gguf", "qwen4-q2": "mtp-Qwen4-35B-A3B-Q8_0.gguf",
     }
     # Qwen 3.8 carries its head in the GGUF; the others have no vendor drafter.
     assert all(c.drafter is None for c in CHOICES if c.key in {"qwen38", "qwen38-q8", "kolibri", "openjev", "north-mini-code", "diffusiongemma"})
     g = next(g for g in MODEL_GROUPS if g.key == "gemma-4-12b")
     assert choice_for_quant(g, "gemma-4-12b-it-UD-IQ2_M.gguf", 4.2).drafter is g.drafter
+    # Qwen4's quants also carry an older MTP layer; the separate retrained head wins on every quant.
+    g = next(g for g in MODEL_GROUPS if g.key == "qwen-4-35b-a3b")
+    assert g.drafter is not None and g.drafter.filename == "mtp-Qwen4-35B-A3B-Q8_0.gguf"
 
 
 def test_retired_sidecars_are_names_nothing_current_uses(tmp_path):

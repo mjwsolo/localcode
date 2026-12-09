@@ -708,6 +708,15 @@ when it is complete instead of token by token. Both the extracted-reasoning and
 the `reasoning_format=none` branches. **Delete it** if upstream handles the
 misplaced block itself.
 
+### `0018-qwen4exp-mtp-hnorm.patch` - Qwen4 MTP drafts accepted more often
+
+`src/models/qwen4exp.cpp`. A backport of upstream `0a069810e6` (#33778), which
+landed two days after the pinned commit. The MTP head's hidden-input norm was
+applied per hyper-connection stream; the reference (vLLM, SGLang) applies one
+RMSNorm over the whole `hc*n_embd` residual and splits afterwards. The target's
+output is unchanged (MTP drafts are always verified); only draft acceptance
+changes. **Delete it** at the next upstream bump: it is in upstream master.
+
 ## Retired at the 2026-10-27 bump
 
 **Do not resurrect these.**
