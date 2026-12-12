@@ -23,8 +23,6 @@
 uv pip install localcode
 ```
 
-Upgrade with `uv pip install -U localcode`.
-
 ## Run
 
 ```bash
