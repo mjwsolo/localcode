@@ -33,30 +33,6 @@ localcode
 To use the running model from another local app, open `/server` or run `localcode api` for its
 OpenAI compatible endpoint. See the [Local API guide](https://mjwsolo.github.io/localcode/guides/local-api/).
 
-## Control it from your iPhone (experimental)
-
-Turn it on in `/settings` → Experimental → "Remote control from your phone", then type `/remote` and
-follow the steps on screen; everything is set up from inside LocalCode. If the Mac has no Tailscale
-yet, LocalCode shows the download size and, when you agree, installs Tailscale's official app (it
-checks that Apple has notarized it and that it is signed by Tailscale Inc.), asking for your Mac
-password once. Sign in with the QR code, scan the next code to get Tailscale on the iPhone, then scan
-the pairing code and type the six digits the iPhone shows into LocalCode. The phone opens the chat
-that is open on the Mac and stays live on both screens. Everything you do in LocalCode works there
-too: prompts, permission answers, `/models` (switch and download, with image support), `/bench`,
-`/mcps` (and import), `/skills`, `/server`, `/settings` (including project context), `/cd`, and
-light and dark. In Safari, Share, then Add to Home Screen keeps it one tap away.
-
-It runs over [Tailscale](https://tailscale.com) (free, on the Mac and the iPhone with the same account),
-so it works from anywhere, encrypted end to end, with no relay or LocalCode account.
-
-- Only devices signed in to your own Tailscale account can connect. Each QR code works once, for 5
-  minutes, and a scan only asks: nothing gets in until you type its six digits on the Mac.
-- A paired phone can do anything you can do in LocalCode, including running commands on the Mac.
-  Pairing new devices is only ever approved on the Mac.
-- `/remote` lists paired devices, `r` signs them all out (signing out ends access; it does not undo
-  what was done), and unused ones expire after 30 days. Nothing is reachable until you run `/remote`,
-  and sharing stops when you press `s`, switch the setting off, or quit.
-
 ## What it does
 
 - Reads and edits files in your project
