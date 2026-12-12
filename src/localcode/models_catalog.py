@@ -94,7 +94,23 @@ DRAFTER_MUSE = Drafter(
     sha256="93dbfb6f88e4645dec1347cf93f9d6fc80b90d413038722385b2a8e53565c949",
     revision="880882627431093d99d3b2368efb4a6fcf12d4cb",
 )
-DRAFTERS: list[Drafter] = [DRAFTER_GEMMA_12B, DRAFTER_GEMMA_26B, DRAFTER_QWEN36, DRAFTER_MUSE]
+# Qwen4's quants carry an MTP layer, but Unsloth retrained it on 2026-12-07 and ships the new head
+# as a separate file (their B200 test: mean accepted length 2.51 -> 3.07; 1.31x -> 1.63x decode).
+# The file beats the layer inside the quants we pin, and it saves re-downloading a 25 GB shard.
+# Needs patches/0018 (upstream #33778) for the head's input norm. Measured on Apple Silicon,
+# UD-Q4_K_XL, greedy, fresh server per prompt (code / file edit / long-context answer):
+# no drafter 69 / 72 / 71 tok/s; in-GGUF layer at 4 tokens 95 / 73 / 74 (34-52% accepted);
+# this file at 4 tokens 105 / 78 / 86 (49-78% accepted). 3 tokens was ~4% faster, within
+# noise of the shared default, so it keeps llama_cpp_mtp_draft. Output differs from no-drafter
+# only at near-tie tokens, the same places the in-GGUF layer already differs.
+DRAFTER_QWEN4 = Drafter(
+    filename="mtp-Qwen4-35B-A3B-Q8_0.gguf", hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
+    hf_filename="MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf", spec_type="draft-mtp",
+    size_gb=2.01, size_bytes=2006805984,
+    sha256="09ee7bbed8eb6e8108c4d5eadbfb34f24e899a74ebae65a6675e7b0d660d7cf6",
+    revision="252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c",
+)
+DRAFTERS: list[Drafter] = [DRAFTER_GEMMA_12B, DRAFTER_GEMMA_26B, DRAFTER_QWEN36, DRAFTER_MUSE, DRAFTER_QWEN4]
 # Sidecar files earlier releases downloaded on the user's behalf (the user never
 # picked them) that a newer Drafter record has replaced. The supervisor deletes
 # them from the models directory; nothing else ever references these names.
@@ -590,6 +606,7 @@ CHOICES: list[ModelChoice] = [
             ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", 11520258240),
         ),
         # The server's --reasoning off sets enable_thinking=false, which the template maps to effort "off".
+        drafter=DRAFTER_QWEN4,
     ),
     ModelChoice(
         key="qwen4-q2",
@@ -612,6 +629,7 @@ CHOICES: list[ModelChoice] = [
             ("UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf", 15092736096),
             ("UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00002-of-00002.gguf", 11520258240),
         ),
+        drafter=DRAFTER_QWEN4,
     ),
     ModelChoice(
         key="qwen38",
@@ -1146,6 +1164,7 @@ MODEL_GROUPS: list[ModelGroup] = [
         mmproj_filename="mmproj-Qwen4-35B-A3B-F16.gguf",
         mmproj_size_gb=0.9,
         mmproj_hf_filename="mmproj-F16.gguf",
+        drafter=DRAFTER_QWEN4,
     ),
     ModelGroup(
         key="qwen-3.6-35b-a3b",
