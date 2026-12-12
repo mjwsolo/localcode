@@ -978,14 +978,28 @@ def by_filename(filename: str) -> ModelChoice | None:
     # downstream consumers (status bar, fit checks, and CRITICALLY the
     # runtime's architecture dispatch for diffusion models) see correct
     # metadata instead of None.
-    return _minted_for_filename(filename)
+    minted = _minted_for_filename(filename)
+    if minted is not None:
+        return minted
+    # A community download (Experimental features). Not cached: the registry
+    # gains the file when its download starts, after earlier lookups said None.
+    try:
+        from .hf_community import group_for_filename as community_group
+        g = community_group(filename)
+    except Exception:  # noqa: BLE001
+        g = None
+    return _choice_with_cached_size(g, filename) if g is not None else None
 
 
 @lru_cache(maxsize=64)
 def _minted_for_filename(filename: str) -> ModelChoice | None:
-    g = group_for_filename(filename)
+    g = _catalog_group_for_filename(filename)
     if g is None:
         return None
+    return _choice_with_cached_size(g, filename)
+
+
+def _choice_with_cached_size(g, filename: str) -> ModelChoice:
     # Fill the real size from the picker's 24h quant-listing cache when
     # available (cache-only — by_filename runs on the status bar's 2 s
     # tick, so NO network here). With a real size, completeness checks
@@ -1006,8 +1020,7 @@ def _minted_for_filename(filename: str) -> ModelChoice | None:
     return choice_for_quant(g, filename, size_gb, shards)
 
 
-def group_for_filename(filename: str) -> ModelGroup | None:
-    """Match a GGUF filename to the MODEL_GROUPS repo it came from."""
+def _catalog_group_for_filename(filename: str) -> ModelGroup | None:
     for g in MODEL_GROUPS:
         stem = g.hf_repo.rsplit("/", 1)[-1]
         if stem.endswith("-GGUF"):
@@ -1015,6 +1028,28 @@ def group_for_filename(filename: str) -> ModelGroup | None:
         if stem and filename.startswith(stem):
             return g
     return None
+
+
+def group_for_filename(filename: str) -> ModelGroup | None:
+    """Match a GGUF filename to the MODEL_GROUPS repo it came from, else to the
+    community repo it was downloaded from (hf_community's local registry)."""
+    g = _catalog_group_for_filename(filename)
+    if g is not None:
+        return g
+    try:
+        from .hf_community import group_for_filename as community_group
+        return community_group(filename)
+    except Exception:  # noqa: BLE001 - a broken registry must never break the catalog
+        return None
+
+
+def group_by_key(key: str) -> ModelGroup | None:
+    """A catalog group by key, or a community repo (``hf:<owner>/<repo>``)."""
+    g = next((g for g in MODEL_GROUPS if g.key == key), None)
+    if g is not None or not key.startswith("hf:"):
+        return g
+    from .hf_community import group as community_group
+    return community_group(key)
 
 
 def current(config) -> ModelChoice | None:
@@ -1065,6 +1100,10 @@ class ModelGroup:
     supports_systemone: bool = False
     # Vendor-trained speculative drafter, same file for every quant of the model.
     drafter: Drafter | None = None
+    # Community repos (hf_community, Experimental features): downloads are pinned to the commit
+    # seen when the repo was opened, and the picker labels the model as not verified.
+    revision: str = "main"
+    community: bool = False
 
     @property
     def supports_vision(self) -> bool:
@@ -1359,7 +1398,7 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
     canonical = next((c for c in CHOICES if c.hf_repo == group.hf_repo), None)
     return ModelChoice(
         key=f"{group.key}:{label}",
-        revision=canonical.revision if canonical and canonical.filename == filename else "main",
+        revision=canonical.revision if canonical and canonical.filename == filename else group.revision,
         sha256=canonical.sha256 if canonical and canonical.filename == filename else None,
         size_bytes=canonical.size_bytes if canonical and canonical.filename == filename else None,
         name=f"{group.display_name} ({label})",
