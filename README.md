@@ -52,8 +52,6 @@ OpenAI compatible endpoint. See the [Local API guide](https://mjwsolo.github.io/
 
 Choose from **12 models**, each in several quant sizes, for coding and image input. Models download from Hugging Face. Downloads run in parallel and can resume if interrupted. Switch with `/models`. LocalCode recommends the most capable one that fits your Mac's memory and marks it with a star.
 
-Speed: Gemma 4, Qwen 3.6, Muse Glimmer and Qwen 3.8 draft tokens with the vendor's own speculative drafter, which downloads with the model. The model server's GPU kernels ship precompiled, so the first start after an install is quicker.
-
 | Model | Smallest download | Largest download |
 | --- | ---: | ---: |
 | [Gemma 4 12B](https://huggingface.co/unsloth/gemma-4-12b-it-GGUF) | 4.7 GB | 24.3 GB |
