@@ -74,9 +74,9 @@ const more = [
     body: 'Type /bench for load time, first token, speeds and peak memory, with past runs beside them.',
   },
   {
-    title: 'Your iPhone',
-    badge: 'Experimental',
-    body: 'Pair once over your own Tailscale network and keep the same chat going from your phone.',
+    title: 'Everything from the prompt',
+    body: 'Switch models, resume a chat, compact it or export it with a slash command. No config files to edit.',
+    link: { label: 'Slash commands', href: href('reference/slash-commands') },
   },
 ];
 ---
@@ -278,13 +278,6 @@ const more = [
                 src={href('shots/import-mcp.webp')}
                 alt="The Import MCP servers dialog listing servers from Claude Code, Codex and Cursor, with two picked"
                 width="1600" height="503" loading="lazy" decoding="async"
-              />
-            </div>
-            <div class="lc-panel lc-panel--phone">
-              <img
-                src={href('shots/phone-commands.webp')}
-                alt="localcode on an iPhone, ready for a new chat in a project"
-                width="393" height="852" loading="lazy" decoding="async"
               />
             </div>
           </figure>

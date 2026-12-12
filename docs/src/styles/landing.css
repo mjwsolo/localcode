@@ -519,17 +519,6 @@ video {
   border: 1px solid #1f262d;
   box-shadow: var(--lc-shadow);
 }
-.lc-panel--phone {
-  display: grid;
-  place-items: center;
-  padding-block: clamp(28px, 4vw, 48px);
-}
-.lc-panel--phone img {
-  width: min(300px, 70%);
-  border: 0;
-  border-radius: 46px;
-  box-shadow: 0 40px 80px -30px rgb(0 0 0 / 0.7);
-}
 
 /* ── More ─────────────────────────────────────────────── */
 
@@ -654,7 +643,7 @@ video {
 
 .lc-strip {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 16px;
   margin: 16px 0 0;
   align-items: stretch;
@@ -662,9 +651,6 @@ video {
 .lc-strip .lc-panel:first-child {
   display: grid;
   align-items: center;
-}
-.lc-strip .lc-panel--phone img {
-  width: min(220px, 80%);
 }
 
 /* ── Sections ─────────────────────────────────────────── */
