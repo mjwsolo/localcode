@@ -5,6 +5,10 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- Experimental: run any GGUF model from Hugging Face. With Experimental features on in /settings, /models has Search Hugging Face. Results say which models are already in LocalCode's list, which should run here (community, not verified) and which will not, with the reason (an architecture the model server does not support, no tool calling in the chat template, an embedding model, or a gated repo). Before downloading, LocalCode reads the chosen file's header and refuses one whose weights would run on the CPU. Sizes, memory fit and downloads work as for catalog models, and the download is pinned to the version of the repo you opened.
+
 ### Changed
 
 - Qwen 4 35B-A3B downloads now include the retrained multi-token-prediction drafter Unsloth published on 2026-12-07 (2 GB, part of the download size shown), which drafts better than the older head inside the model file. Measured on a Mac: 105 vs 95 tok/s writing code and 86 vs 74 answering over a long file. A Qwen 4 already on this Mac keeps using the older head; nothing extra is fetched without asking.
