@@ -772,6 +772,11 @@ video {
   list-style: none;
   margin: 0;
   padding: 0;
+  /* Up to about six rows show; the rest scroll inside the card. */
+  max-height: 480px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
 }
 .lc-mem__head,
 .lc-mdl {
