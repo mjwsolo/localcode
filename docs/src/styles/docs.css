@@ -144,7 +144,7 @@
    nav run to the same edges on docs pages only, so the lockup sits above the
    sidebar and the tools sit above the TOC. Prose stays at a readable measure. */
 :root {
-  --sl-content-width: 42rem;
+  --sl-content-width: 52rem;
 }
 
 
@@ -161,7 +161,7 @@
   :root {
     --lc-gutter: max(1.5rem, calc((100vw - var(--lc-maxw, 1120px)) / 2));
     --sl-sidebar-width: 15rem;
-    --sl-content-width: 38rem;
+    --sl-content-width: 52rem;
     --sl-sidebar-pad-x: 0rem;
   }
 
@@ -172,5 +172,33 @@
   .main-frame {
     padding-inline-start: calc(var(--lc-gutter) + 24px + var(--sl-sidebar-width));
     padding-inline-end: calc(var(--lc-gutter) + 24px);
+  }
+}
+
+/* ── Wider docs on large screens ───────────────────────────────────────────
+   The 1120px landing column left the prose about 540px wide between the
+   sidebar and the TOC. Docs pages use a wider frame so the text column gets
+   room for tables and code. */
+@media (min-width: 72rem) {
+  :root {
+    --lc-maxw: 1440px;
+  }
+}
+
+/* The current page reads as a quiet accent, not a filled button. */
+.sidebar-content a[aria-current='page'],
+.sidebar-content a[aria-current='page']:hover,
+.sidebar-content a[aria-current='page']:focus {
+  background: color-mix(in srgb, var(--sl-color-text-accent) 12%, transparent);
+  color: var(--sl-color-text-accent);
+  font-weight: 600;
+}
+
+/* The nav spans the same wider frame, so the lockup sits over the sidebar
+   and the tools over the TOC. */
+@media (min-width: 72rem) {
+  .page > .header > .lc-nav .lc-nav__inner {
+    max-width: none;
+    padding-inline: calc(var(--lc-gutter) + 24px);
   }
 }
