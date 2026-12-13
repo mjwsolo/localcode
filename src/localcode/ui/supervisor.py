@@ -655,7 +655,7 @@ class Supervisor:
                 except OSError:
                     pass
             samples = table.samples if table is not None else []
-            reserve = cb.step_reserve(self.ctx, min(8192, max(1, self.ctx // 4)), 50 * 1024)
+            reserve = cb.step_reserve(self.ctx, cb.output_limit(self.ctx), 50 * 1024)
             # LOCALCODE_CONTEXT_BUDGET=off publishes no budget (the runtime then
             # compacts at ctx - output as before); LOCALCODE_REREAD_MAX_S tunes
             # the one latency constant. Both are escape hatches, not settings.

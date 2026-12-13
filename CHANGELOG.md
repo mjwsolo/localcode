@@ -5,6 +5,10 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+### Fixed
+
+- A model can now write a large file in one step. Replies were capped at 8,192 tokens for every model, so asking for a whole page (about 20,000 characters) often cut the file off mid-write and nothing was saved. The cap is now a quarter of the model's context window, up to 32,768 tokens. Measured with Qwen 3.6 and Gemma 4 12B writing a full page, 4 runs each way: the old cap cut off 2 writes; with the change the only cut-off was Gemma repeating itself into an 86,000-character write that no cap would fit. On 96K-128K windows compaction starts somewhat earlier so a full reply still fits.
+
 ### Added
 
 - Experimental: run any GGUF model from Hugging Face. With Experimental features on in /settings, /models has Search Hugging Face. Results say which models are already in LocalCode's list, which should run here (community, not verified) and which will not, with the reason (an architecture the model server does not support, no tool calling in the chat template, an embedding model, or a gated repo). Before downloading, LocalCode reads the chosen file's header and refuses one whose weights would run on the CPU. Sizes, memory fit and downloads work as for catalog models, and the download is pinned to the version of the repo you opened.

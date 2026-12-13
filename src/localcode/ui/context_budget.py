@@ -184,6 +184,17 @@ def _snap(c: int, step: int, floor: int, cap: int) -> int:
     return min(cap, max(floor, c))
 
 
+# Longest single reply: a quarter of the context, up to this ceiling. A fixed 8192 cut off whole-file
+# writes (a ~22K-character page is ~8K tokens once JSON-escaped), so the Write call never ran.
+OUTPUT_CEILING = 32768
+
+
+def output_limit(n_ctx: int) -> int:
+    """Tokens one reply may use: a quarter of the context window, at most OUTPUT_CEILING. The runtime
+    applies the same quarter rule to the ceiling the launcher configures (provider/localcode.ts)."""
+    return min(OUTPUT_CEILING, max(1, n_ctx // 4))
+
+
 def step_reserve(n_ctx: int, output: int, tool_output_bytes: int) -> int:
     """Tokens one model step can add: its reply plus a couple of large tool
     results. Bounded to half the context so tiny contexts keep room to work."""

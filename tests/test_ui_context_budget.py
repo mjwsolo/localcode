@@ -135,3 +135,14 @@ def test_supervisor_status_reports_per_slot_context_and_budget(tmp_path, monkeyp
             f.write(f"x task {i} | prompt eval time = 10000.00 ms / 2000 tokens (x)\nx task {i} |        eval time = 1000.00 ms / 100 tokens (x)\nx task {i} | stop processing: n_tokens = 40000, truncated = 0\n".encode())
     info2 = sup.context_info()
     assert info2["budget"] < info["budget"] and info2["budget_info"]["limit"] == "reread"
+
+
+def test_output_limit_is_a_quarter_of_the_context_up_to_the_ceiling():
+    from localcode.ui import context_budget as cb
+    assert cb.output_limit(16384) == 4096
+    assert cb.output_limit(65536) == 16384
+    assert cb.output_limit(131072) == 32768
+    assert cb.output_limit(262144) == cb.OUTPUT_CEILING == 32768
+    assert cb.output_limit(0) == 1
+    # A whole-file write of ~22K characters (~8K tokens escaped) fits on a 64K window.
+    assert cb.output_limit(65536) > 8192
