@@ -5,6 +5,11 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## 0.5.50 - 2026-12-13
 
+### Fixed
+
+- Settings > Thinking now works, with levels. Turning it on did nothing on Gemma 4, Qwen 3.6, Qwen 3.8 and Qwen 4: the request switched thinking on but the server's thinking budget stayed at zero, so no thought was written. Thinking is now off, low, medium, high or highest, and each model uses its nearest level: models with their own effort levels (Qwen 4 low/high/xhigh, Qwen 3.8 low/medium/xhigh, Inkling 2 minimal to max) use those, and on/off models (Gemma 4, Qwen 3.6) get thinking budgets sized from the reply limit. Levels come from what the loaded model's server reports, so Hugging Face models get them too. Checked on all 27 installed model files: the highest level thinks on every model that can, and Off does not. The level also applies from a new session's first message (it used to start with the second). ctrl+t still cycles a model's levels.
+- Inkling 2 no longer thinks with thinking off. It opened a second thought after the empty one LocalCode adds (about 700 characters on a math prompt, as much as at its highest level). Its thought marker is now banned while thinking is off, which leaves answers and tool calls intact; requests with a picture keep the old behaviour, where it thinks briefly out of sight.
+
 ### Added
 
 - Experimental: run any GGUF model from Hugging Face. With Experimental features on in /settings, /models has Search Hugging Face. Results say which models are already in LocalCode's list, which should run here (community, not verified) and which will not, with the reason (an architecture the model server does not support, no tool calling in the chat template, an embedding model, or a gated repo). Before downloading, LocalCode reads the chosen file's header and refuses one whose weights would run on the CPU. Sizes, memory fit and downloads work as for catalog models, and the download is pinned to the version of the repo you opened.

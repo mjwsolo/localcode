@@ -500,8 +500,11 @@ class Supervisor:
                 return False
             if self.healthy():
                 self.load_s = round(time.monotonic() - t_launch, 1)
+                # Read the model's context and thinking levels before publishing it as loaded:
+                # the UI builds the model's entry when the alias first appears in /status and
+                # does not rebuild it for a later change to the levels alone.
+                self._probe_props(alias)
                 self.current = alias
-                self._probe_props()
                 self._start_warmup(alias)
                 return True
             time.sleep(0.25)
@@ -619,7 +622,7 @@ class Supervisor:
                 owner_pipe.close()
             self.proc = None
 
-    def _probe_props(self) -> None:
+    def _probe_props(self, alias: str | None = None) -> None:
         """The context the server really gives each request. With --parallel N the
         flag's --ctx-size is split N ways; /props reports the per-slot figure."""
         try:
@@ -629,7 +632,8 @@ class Supervisor:
             n_ctx = int((props.get("default_generation_settings") or {}).get("n_ctx") or 0)
             slots = int(props.get("total_slots") or 0)
         except Exception:  # noqa: BLE001
-            n_ctx, slots = 0, 0
+            props, n_ctx, slots = {}, 0, 0
+        self.thinking = self._thinking_from_props(props, alias or getattr(self, "current", None))
         if slots > 0:
             self.slots = slots
         if n_ctx > 0:
@@ -637,6 +641,28 @@ class Supervisor:
         elif self.slots > 1:
             self.ctx = max(1, self.ctx_total // self.slots)
         log(f"supervisor: context per slot {self.ctx} (total {self.ctx_total}, slots {self.slots})")
+
+    def _thinking_from_props(self, props: dict, alias: str | None) -> dict:
+        """The loaded model's thinking levels (ui/thinking_levels.py), for the UI's Settings > Thinking and /effort."""
+        from localcode.ui.server_cmd import catalog_choice
+        from localcode.ui.thinking_levels import thinking_levels
+        control = ""
+        try:
+            path = str(self._model_path(alias)) if alias else ""
+            choice = catalog_choice(path) if path else None
+            if choice is not None:
+                control = choice.reasoning_control or "server"
+            from localcode.reasoning_capabilities import ReasoningControl, reasoning_capabilities
+            if path and reasoning_capabilities(Path(path).name).control is ReasoningControl.NONE:
+                control = "none"
+        except Exception:  # noqa: BLE001
+            pass
+        return thinking_levels(props.get("chat_template_caps"), control, str(props.get("chat_template") or ""))
+
+    def thinking_info(self) -> dict:
+        if not self.current:
+            return {}
+        return {"thinking": getattr(self, "thinking", None) or {"control": "none", "levels": [], "off": True}}
 
     def context_info(self) -> dict:
         """ctx (per slot), the speed-derived budget, and the measurements behind it.
@@ -1668,7 +1694,7 @@ def make_handler(sup: Supervisor):
                                        supports_systemone=supported(sup.current),
                                        import_hint=sup.import_hint() if "hint=1" in u.query else None,
                                        bench_running=sup.bench_status().get("state") == "running",
-                                       **sup.context_info(), **sup.vision_info()))
+                                       **sup.context_info(), **sup.vision_info(), **sup.thinking_info()))
             if u.path == "/server":
                 from localcode.ui.ports import preferred_port
                 from localcode.ui.diagnostics import machine_observations, timing_summary
