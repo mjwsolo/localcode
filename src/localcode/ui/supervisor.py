@@ -829,6 +829,7 @@ class Supervisor:
         from localcode.models_catalog import group_for_filename
         installed: dict[str, int] = {}
         dirs: dict[str, set[Path]] = {}
+        community: dict[str, object] = {}
         for file in self._installed_models().values():
             if not file.is_file() or file.name.lower().startswith("mmproj"):
                 continue
@@ -836,15 +837,23 @@ class Supervisor:
             if group:
                 installed[group.key] = installed.get(group.key, 0) + 1
                 dirs.setdefault(group.key, set()).add(file.parent)
+                if getattr(group, "community", False):
+                    community[group.key] = group
         rec, cur = self._rec_repo(), self._current_repo()
         process = getattr(self, "proc", None)
         loaded = process is not None and process.poll() is None and self.state["state"] == "ready"
         groups = []
+        from localcode import hf_community
         from localcode.models_catalog import HIDDEN_GROUP_KEYS
-        for g in MODEL_GROUPS:
+        experimental = hf_community.enabled()
+        # Community models already downloaded: listed while Experimental features is on,
+        # and always while one is loaded (the picker never hides what is running).
+        shown = [g for g in community.values() if experimental or g.hf_repo == cur]
+        for g in [*MODEL_GROUPS, *sorted(shown, key=lambda g: g.display_name.lower())]:
             if g.key in HIDDEN_GROUP_KEYS and g.hf_repo != cur:
                 continue
             groups.append({
+                "community": bool(getattr(g, "community", False)),
                 "key": g.key, "display_name": g.display_name, "maker": g.maker,
                 "license": g.license, "hf_repo": g.hf_repo,
                 "recommended": g.hf_repo == rec, "current": g.hf_repo == cur,
@@ -858,7 +867,7 @@ class Supervisor:
                 "pct": self.download.get("pct") if self.downloading() and self.download.get("group") == g.key else None,
             })
         return {"ram_gb": self.ram_gb, "current": self.current, "groups": groups,
-                "models_dir": str(self.models_dir)}
+                "models_dir": str(self.models_dir), "experimental": experimental}
 
     def _group_vision(self, g, weight_dirs: set[Path]) -> dict:
         """Picker column: can this model read images, and is its vision file
@@ -916,8 +925,32 @@ class Supervisor:
                 known.setdefault(choice.filename, Quant(choice.filename, choice.size_gb, label, False, choice.shards))
         return list(known.values())
 
-    def quants(self, key: str) -> dict:
+    def _group(self, key: str):
+        """A catalog group, or a Hugging Face community repo (``hf:owner/repo``) when
+        Experimental features is on (or it is the model already loaded)."""
         g = next((g for g in MODEL_GROUPS if g.key == key), None)
+        from localcode import hf_community
+        if g is not None or not key.startswith(hf_community.KEY_PREFIX):
+            return g
+        current = self._current_group()
+        if current is not None and current.key == key:
+            return current
+        return hf_community.group(key) if hf_community.enabled() else None
+
+    def _current_group(self):
+        if not self.current:
+            return None
+        from localcode.models_catalog import group_for_filename
+        return group_for_filename(self.current + ".gguf")
+
+    def hf_search(self, query: str) -> dict:
+        from localcode import hf_community
+        if not hf_community.enabled():
+            return {"error": "Searching Hugging Face is an experimental feature. Switch on Experimental features in /settings."}
+        return hf_community.search(query)
+
+    def quants(self, key: str) -> dict:
+        g = self._group(key)
         if g is None:
             return {"error": f"unknown group {key}"}
         from localcode.hf_quants import _read_cache
@@ -971,6 +1004,7 @@ class Supervisor:
             })
         return {"group": g.key, "display_name": g.display_name, "maker": g.maker,
                 "license": g.license, "ram_gb": self.ram_gb, "quants": out,
+                "community": bool(getattr(g, "community", False)),
                 "largest_fit_idx": max_idx,
                 "listing": g.hf_repo in getattr(self, "_quant_pending", set()),
                 "drafter_size_gb": round(draft_gb, 2),
@@ -1004,7 +1038,7 @@ class Supervisor:
 
     # ---- select (download + switch), runs on its own thread ------------------
     def select(self, key: str, filename: str) -> dict:
-        g = next((g for g in MODEL_GROUPS if g.key == key), None)
+        g = self._group(key)
         if g is None:
             return {"error": f"unknown group {key}"}
         if not _safe_filename(filename):
@@ -1037,6 +1071,10 @@ class Supervisor:
                 listed = {q.filename for q in self._quant_rows(g)}
                 if filename not in listed:
                     return {"error": f"{filename} is not a file of {g.hf_repo}"}
+                if getattr(g, "community", False):
+                    problem = self._check_community_file(g, filename)
+                    if problem:
+                        return {"error": problem}
                 # Not on disk: download in the background; the loaded model keeps serving.
                 return self._start_download(g, filename, alias)
             if self.downloading(filename):
@@ -1065,6 +1103,24 @@ class Supervisor:
     def downloading(self, filename: str | None = None) -> bool:
         dl = getattr(self, "download", None)
         return bool(dl and dl.get("state") == "downloading" and (filename is None or dl.get("filename") == filename))
+
+    def _check_community_file(self, g, filename: str) -> str | None:
+        """Read the chosen file's header from Hugging Face before downloading it:
+        the architecture must load here and every weight type needs a Metal kernel.
+        Returns the reason to refuse, or None (and records the file as community)."""
+        from localcode import hf_community
+        quant = self._quant_for(g, filename)
+        shards = getattr(quant, "shards", None) or ()
+        # Listing sizes of single files are rounded, so only a shard's exact size bounds the header.
+        repo_path, size = (shards[0][0], int(shards[0][1])) if shards else (filename, None)
+        verdict = hf_community.check_file(g.hf_repo, g.revision, repo_path, size)
+        if not verdict["ok"]:
+            return f"{g.display_name} cannot run here: {verdict['reason']}."
+        if verdict["cpu_types"]:
+            return (f"{g.display_name} {filename} would run partly on the CPU ({', '.join(verdict['cpu_types'])} "
+                    "weights have no GPU kernel), which is much slower. Pick another size.")
+        hf_community.remember(g, filename)
+        return None
 
     def _start_download(self, g, filename: str, alias: str) -> dict:
         if self.downloading():
@@ -1600,6 +1656,8 @@ def make_handler(sup: Supervisor):
             if u.path == "/quants":
                 key = parse_qs(u.query).get("group", [""])[0]
                 return self._json(sup.quants(key))
+            if u.path == "/hf/search":
+                return self._json(sup.hf_search(parse_qs(u.query).get("q", [""])[0]))
             if u.path == "/status":
                 from localcode.decision import supported
                 return self._json(dict(sup.server_status(), current=sup.current,

@@ -1,0 +1,279 @@
+"""Community models (Hugging Face repos outside the catalog), behind Experimental features.
+
+Covers the GGUF header reader (bounds on untrusted bytes), the repo verdicts,
+the per-file Metal check, the experimental switch, the offline registry, and
+the supervisor refusing community repos while the switch is off.
+"""
+import json
+import struct
+import subprocess
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from localcode import gguf_header, hf_community
+from localcode.gguf_header import GGUFError, NeedMore, parse, read_header
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+# ---------------------------------------------------------------- synthetic GGUF
+
+def _s(text: str) -> bytes:
+    raw = text.encode()
+    return struct.pack("<Q", len(raw)) + raw
+
+
+def _kv_str(key: str, value: str) -> bytes:
+    return _s(key) + struct.pack("<I", 8) + _s(value)
+
+
+def _kv_u32(key: str, value: int) -> bytes:
+    return _s(key) + struct.pack("<I", 4) + struct.pack("<I", value)
+
+
+def _kv_str_array(key: str, items: list[str]) -> bytes:
+    return _s(key) + struct.pack("<I", 9) + struct.pack("<IQ", 8, len(items)) + b"".join(_s(i) for i in items)
+
+
+def _tensor(name: str, dims: tuple[int, ...], type_id: int, offset: int) -> bytes:
+    return _s(name) + struct.pack("<I", len(dims)) + b"".join(struct.pack("<Q", d) for d in dims) + struct.pack("<IQ", type_id, offset)
+
+
+def gguf(arch="llama", template="{% if tools %}{{ tool_call }}{% endif %}", tensors=None, vocab=0, extra=b"", n_kv=None):
+    tensors = tensors if tensors is not None else [("blk.0.attn_q.weight", (64, 64), 12, 0), ("output_norm.weight", (64,), 0, 4096)]
+    kvs = [_kv_str("general.architecture", arch), _kv_u32(f"{arch}.block_count", 2),
+           _kv_str("tokenizer.chat_template", template)]
+    if vocab:
+        kvs.append(_kv_str_array("tokenizer.ggml.tokens", [f"t{i}" for i in range(vocab)]))
+    body = b"".join(kvs) + extra + b"".join(_tensor(*t) for t in tensors)
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), n_kv if n_kv is not None else len(kvs))
+    return head + body
+
+
+def test_parses_metadata_tensors_and_skips_long_arrays():
+    raw = gguf(vocab=5000)
+    h = parse(raw + b"\0" * 64)
+    assert h.arch == "llama" and h.get("block_count") == 2
+    assert "tool_call" in h.chat_template
+    assert h.metadata["tokenizer.ggml.tokens"] == {"array_len": 5000}   # counted, not kept
+    assert [t.type_id for t in h.tensors] == [12, 0]
+    assert h.data_start % 32 == 0 and h.data_start >= len(raw)
+
+
+def test_read_header_fetches_more_until_the_header_ends():
+    raw = gguf(vocab=20000)
+    calls = []
+
+    def fetch(a, b):
+        calls.append((a, b))
+        return raw[a:b]
+    h = read_header(fetch, first=1024)
+    assert h.arch == "llama" and len(calls) > 1 and calls[0] == (0, 1024)
+
+
+@pytest.mark.parametrize("raw, message", [
+    (b"GGML" + b"\0" * 64, "not a GGUF"),
+    (b"GGUF" + struct.pack("<IQQ", 9, 0, 0), "version"),
+    (b"GGUF" + struct.pack("<IQQ", 3, 0, 10 ** 9), "keys"),
+    (b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + struct.pack("<Q", 1 << 40), "string of"),
+    (b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + _s("k") + struct.pack("<I", 9) + struct.pack("<IQ", 4, 1 << 40), "array of"),
+    (b"GGUF" + struct.pack("<IQQ", 3, 0, 1) + _s("k") + struct.pack("<I", 99), "value type"),
+])
+def test_malformed_headers_are_refused_without_allocating(raw, message):
+    with pytest.raises(GGUFError, match=message):
+        parse(raw + b"\0" * 4096)
+
+
+def test_tensor_claims_are_bounded():
+    with pytest.raises(GGUFError, match="dims"):
+        parse(gguf(tensors=[("x", (0, 4), 0, 0)]))
+    with pytest.raises(GGUFError, match="past the end"):
+        parse(gguf(tensors=[("x", (4, 4), 0, 10 ** 12)]), file_size=10 ** 6)
+
+
+def test_a_truncated_file_is_an_error_not_a_loop():
+    raw = gguf(vocab=3000)
+    with pytest.raises(GGUFError):
+        read_header(lambda a, b: raw[a:min(b, 2000)], first=1000)
+
+
+def test_need_more_reports_the_byte_count():
+    raw = gguf()
+    with pytest.raises(NeedMore) as e:
+        parse(raw[:40])
+    assert e.value.need > 40
+
+
+# ---------------------------------------------------------------- llama.cpp support file
+
+def test_support_file_matches_the_vendored_llama_cpp():
+    r = subprocess.run([sys.executable, str(ROOT / "scripts/gen_llama_support.py"), "--check"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_support_covers_the_catalog_architectures_and_common_quants():
+    s = hf_community.support()
+    # Names as GGUF headers spell them (general.architecture), read from files on the catalog's models.
+    assert {"llama", "qwen3", "qwen3moe", "qwen35moe", "qwen4exp", "gemma3", "gemma4", "granite", "mistral3"} <= s["archs"]
+    assert {"Q4_K", "Q5_K", "Q6_K", "Q8_0", "IQ4_XS", "F16", "BF16"} <= s["metal"]
+
+
+# ---------------------------------------------------------------- verdicts
+
+TOOLS = "{% for t in tools %}{{ t }}{% endfor %}<tool_call>"
+
+
+def test_catalog_repos_are_verified():
+    from localcode.models_catalog import MODEL_GROUPS, HIDDEN_GROUP_KEYS
+    g = next(g for g in MODEL_GROUPS if g.key not in HIDDEN_GROUP_KEYS)
+    v = hf_community.verdict(g.hf_repo, {})
+    assert v.status == "verified" and v.catalog_key == g.key
+
+
+@pytest.mark.parametrize("meta, status, reason", [
+    ({"gguf": {"architecture": "llama", "chat_template": TOOLS}}, "community", ""),
+    ({"gated": "auto", "gguf": {"architecture": "llama", "chat_template": TOOLS}}, "blocked", "login"),
+    ({"gguf": {"architecture": "not-an-arch", "chat_template": TOOLS}}, "blocked", "not supported"),
+    ({"gguf": {"architecture": "llama", "chat_template": "{{ messages }}"}}, "blocked", "tool calling"),
+    ({}, "blocked", "No GGUF"),
+    ({"pipeline_tag": "feature-extraction", "gguf": {"architecture": "qwen2", "chat_template": TOOLS}}, "blocked", "embedding"),
+    ({"gguf": {"architecture": "llama", "tools": True}}, "community", ""),   # registry entry: template already checked
+])
+def test_repo_verdicts(meta, status, reason):
+    v = hf_community.verdict("someone/Some-Model-GGUF", meta)
+    assert v.status == status and reason in v.reason
+
+
+@pytest.mark.parametrize("repo", ["a/b", "Org-1/model.v2_GGUF"])
+def test_valid_repo_ids(repo):
+    assert hf_community.valid_repo(repo)
+
+
+@pytest.mark.parametrize("repo", ["", "a", "a/b/c", "../x", "a/..", "a/b?x=1", "-a/b", "a /b"])
+def test_invalid_repo_ids(repo):
+    assert not hf_community.valid_repo(repo)
+
+
+def test_judge_header_flags_cpu_only_and_unknown_tensor_types():
+    ok = hf_community.judge_header(parse(gguf()))
+    assert ok == {"ok": True, "reason": "", "cpu_types": [], "arch": "llama"}
+    # TQ1_0 (34) has no Metal matmul kernel: the file would run partly on the CPU.
+    cpu = hf_community.judge_header(parse(gguf(tensors=[("w", (64, 64), 34, 0)])))
+    assert cpu["ok"] and cpu["cpu_types"] == ["TQ1_0"]
+    unknown = hf_community.judge_header(parse(gguf(tensors=[("w", (64, 64), 63, 0)])))
+    assert not unknown["ok"] and "tensor types" in unknown["reason"]
+    arch = hf_community.judge_header(parse(gguf(arch="mystery")))
+    assert not arch["ok"] and "mystery" in arch["reason"]
+
+
+def test_safe_repo_file_names():
+    assert hf_community._safe_repo_file("mmproj-F16.gguf")
+    for bad in ("../mmproj.gguf", "sub/mmproj.gguf", "mmproj.bin", ".hidden.gguf"):
+        assert not hf_community._safe_repo_file(bad)
+
+
+# ---------------------------------------------------------------- switch and registry
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("LOCALCODE_HOME", str(tmp_path / "lc"))
+    hf_community._groups.clear()
+    hf_community._meta.clear()
+    yield tmp_path
+    hf_community._groups.clear()
+    hf_community._meta.clear()
+
+
+def _experimental(home, on: bool):
+    d = home / "config" / "localcode-agent"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "cli.json").write_text(json.dumps({"experimental": {"enabled": on}}))
+
+
+def test_switch_reads_cli_json(home):
+    assert not hf_community.enabled()
+    _experimental(home, True)
+    assert hf_community.enabled()
+    _experimental(home, False)
+    assert not hf_community.enabled()
+
+
+META = {"sha": "a" * 40, "gguf": {"architecture": "llama", "chat_template": TOOLS}, "cardData": {"license": "mit"}}
+
+
+def test_downloaded_community_file_is_recognised_offline(home, monkeypatch):
+    from localcode import models_catalog
+    monkeypatch.setattr(hf_community, "repo_meta", lambda repo, refresh=False: META)
+    monkeypatch.setattr(hf_community, "_tree", lambda repo, rev: [{"path": "mmproj-F16.gguf", "size": 800_000_000}])
+    g = hf_community.group("hf:someone/Tiny-Coder-GGUF")
+    assert g.community and g.revision == "a" * 40 and g.mmproj_hf_filename == "mmproj-F16.gguf"
+    assert models_catalog.by_filename("Tiny-Coder-Q4_K_M.gguf") is None
+    hf_community.remember(g, "Tiny-Coder-Q4_K_M.gguf")
+
+    # A new process: no cached groups, no network.
+    hf_community._groups.clear()
+    monkeypatch.setattr(hf_community, "_tree", lambda *a: pytest.fail("network used offline"))
+    monkeypatch.setattr(hf_community, "repo_meta", lambda *a, **k: pytest.fail("network used offline"))
+    choice = models_catalog.by_filename("Tiny-Coder-Q4_K_M.gguf")
+    assert choice is not None and choice.hf_repo == "someone/Tiny-Coder-GGUF"
+    assert choice.revision == "a" * 40 and choice.mmproj_hf_filename == "mmproj-F16.gguf"
+    assert choice.mmproj_size_gb == 0.8 and choice.mmproj_filename.startswith("mmproj-community-")
+    assert models_catalog.group_for_filename("Tiny-Coder-Q4_K_M.gguf").key == "hf:someone/Tiny-Coder-GGUF"
+
+
+def test_blocked_repos_do_not_become_groups(home, monkeypatch):
+    monkeypatch.setattr(hf_community, "repo_meta", lambda repo, refresh=False: {**META, "gated": "manual"})
+    assert hf_community.group("hf:someone/Gated-GGUF") is None
+    assert hf_community.group("hf:../etc") is None
+    assert hf_community.group("gemma") is None
+
+
+# ---------------------------------------------------------------- supervisor
+
+@pytest.fixture
+def sup(home):
+    from localcode.ui.supervisor import Supervisor
+    s = Supervisor.__new__(Supervisor)
+    s.lock = threading.Lock()
+    s.current = None
+    s.models_dir = home / "models"
+    s.state = {"state": "idle"}
+    return s
+
+
+def test_supervisor_hides_community_repos_while_experimental_is_off(sup, home, monkeypatch):
+    monkeypatch.setattr(hf_community, "repo_meta", lambda repo, refresh=False: META)
+    monkeypatch.setattr(hf_community, "_tree", lambda repo, rev: [])
+    monkeypatch.setattr(hf_community, "search", lambda q: {"results": [{"repo": "x/y"}]})
+    assert "Experimental features" in sup.hf_search("coder")["error"]
+    assert sup._group("hf:someone/Tiny-Coder-GGUF") is None
+    assert sup.select("hf:someone/Tiny-Coder-GGUF", "Tiny-Coder-Q4_K_M.gguf") == {"error": "unknown group hf:someone/Tiny-Coder-GGUF"}
+    _experimental(home, True)
+    assert sup.hf_search("coder") == {"results": [{"repo": "x/y"}]}
+    assert sup._group("hf:someone/Tiny-Coder-GGUF").community
+
+
+def test_supervisor_refuses_a_file_that_would_run_on_the_cpu(sup, home, monkeypatch):
+    monkeypatch.setattr(hf_community, "repo_meta", lambda repo, refresh=False: META)
+    monkeypatch.setattr(hf_community, "_tree", lambda repo, rev: [])
+    _experimental(home, True)
+    g = sup._group("hf:someone/Tiny-Coder-GGUF")
+    sup._quant_for = lambda g, f: SimpleNamespace(filename=f, size_gb=1.0, shards=())
+    seen = {}
+
+    def check(repo, rev, path, size):
+        seen.update(repo=repo, rev=rev, path=path)
+        return {"ok": True, "reason": "", "cpu_types": ["TQ1_0"], "arch": "llama"}
+    monkeypatch.setattr(hf_community, "check_file", check)
+    assert "CPU" in sup._check_community_file(g, "Tiny-Coder-TQ1_0.gguf")
+    assert seen == {"repo": "someone/Tiny-Coder-GGUF", "rev": "a" * 40, "path": "Tiny-Coder-TQ1_0.gguf"}
+    assert hf_community.repo_for_file("Tiny-Coder-TQ1_0.gguf") is None   # refused files are not recorded
+
+    monkeypatch.setattr(hf_community, "check_file", lambda *a: {"ok": True, "reason": "", "cpu_types": [], "arch": "llama"})
+    assert sup._check_community_file(g, "Tiny-Coder-Q4_K_M.gguf") is None
+    assert hf_community.repo_for_file("Tiny-Coder-Q4_K_M.gguf") == "someone/Tiny-Coder-GGUF"
