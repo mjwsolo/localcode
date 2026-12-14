@@ -1,15 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 import os
-import platform
-import shutil
-import subprocess
-import sys
 import threading
 import time
-from typing import Callable, TypeVar
+from typing import Callable
 
 # Legacy hub helpers must not emit progress bars into the terminal UI.
 # Model downloads use our resumable range transport; hub versions differ in
@@ -48,119 +43,6 @@ class DownloadCancelled(Exception):
 # Max concurrent ACTIVE downloads (status == "downloading"). The rest sit
 # in _DOWNLOAD_QUEUE with status "queued" until a slot frees.
 _MAX_ACTIVE_DOWNLOADS = 2
-
-from rich.console import Console
-from rich.live import Live
-from rich.panel import Panel
-from rich.table import Table
-
-# .browser import removed during T0.9 purge.
-from .config import AppConfig, get_config_path, init_config_file, save_config
-from .models import ALIASES, GEMMA_PROFILES, get_runtime_model, resolve_profile
-from .performance import MachineProfile, PerformancePreset, apply_preset, benchmark_report, should_promote_legacy_default_to_laptop_26b
-from .runtime import LocalCodeRuntimeGateway
-
-
-@dataclass(frozen=True)
-class SetupStep:
-    key: str
-    phase: str
-    detail: str
-
-
-PROFILE_HINTS = {
-    "gemma4-e2b": "faster for small machines",
-    "gemma4-e4b": "balanced default for most laptops",
-    "gemma4-26b-laptop": "best local quality/speed tradeoff on Apple Silicon laptops",
-    "gemma4-26b-moe": "stronger coding on bigger local rigs",
-    "gemma4-31b": "best quality for large local workstations",
-}
-
-
-
-def _reason(text: str) -> str:
-    parts = [chunk.strip() for chunk in text.split(".") if chunk.strip()]
-    return "\n".join(f"- {part}" for part in parts[:2]) or f"- {text.strip()}"
-
-
-def _progress_lines(steps: list[SetupStep], current_key: str) -> str:
-    current_index = next((idx for idx, step in enumerate(steps) if step.key == current_key), 0)
-    rows: list[str] = []
-    for idx, step in enumerate(steps, start=1):
-        if idx - 1 < current_index:
-            marker = "[green]done [/green]"
-        elif idx - 1 == current_index:
-            marker = "[bold bright_green]now  [/bold bright_green]"
-        else:
-            marker = "[dim]next [/dim]"
-        rows.append(f"{marker} {idx}/{len(steps)} {step.phase}")
-    return "\n".join(rows)
-
-
-MINER_FRAMES = [
-    "  [green]/[/]\n [green]/[/]\n[green]/[/]\n",
-    " [green]/[/]\n[green]/[/]\n[green]*[/]\n",
-    "[green]/[/]\n[green]*[/]\n \n",
-    " [green]/[/]\n[green]/[/]\n[green]*[/]\n",
-]
-
-
-def _runner_panel(label: str, detail: str, tick: int, steps: list[SetupStep], current_key: str) -> Panel:
-    miner = MINER_FRAMES[tick % len(MINER_FRAMES)]
-    current_index = next((idx for idx, step in enumerate(steps) if step.key == current_key), 0)
-    brand = None  # no branding in bootstrap — app banner handles it
-    status = Panel.fit(
-        f"{miner}\n"
-        f"[bold]phase[/bold]: {label}\n"
-        f"[bold]step[/bold]:  {current_index + 1}/{len(steps)}\n"
-        f"[bold]now[/bold]:   {detail}\n\n"
-        f"{_progress_lines(steps, current_key)}\n\n"
-        f"[dim]LocalCode is active. Press Ctrl-C to cancel.[/dim]",
-        title="[green]Status[/green]",
-        border_style="bright_green",
-    )
-    return Panel.fit(status, border_style="green")
-
-
-_progress_status: dict[str, str] = {}
-
-# Generic return type for run_with_runner (the TypeVar was imported but never
-# bound — ruff F821, and it broke the E9/F82 lint gate in CI).
-T = TypeVar("T")
-
-
-def run_with_runner(console: Console, step: SetupStep, steps: list[SetupStep], fn: Callable[[], T]) -> T:
-    result: dict[str, T] = {}
-    error: dict[str, BaseException] = {}
-    _progress_status["line"] = ""
-
-    def worker() -> None:
-        try:
-            result["value"] = fn()
-        except BaseException as exc:  # pragma: no cover
-            error["value"] = exc
-
-    thread = threading.Thread(target=worker, daemon=True)
-    thread.start()
-    tick = 0
-    with Live(_runner_panel(step.phase, step.detail, tick, steps, step.key), console=console, refresh_per_second=6) as live:
-        while thread.is_alive():
-            tick += 1
-            detail = step.detail
-            progress_line = _progress_status.get("line", "")
-            if progress_line:
-                detail = f"{step.detail}\n[dim]{progress_line}[/dim]"
-            live.update(_runner_panel(step.phase, detail, tick, steps, step.key))
-            time.sleep(0.16)
-    _progress_status["line"] = ""
-    if "value" in error:
-        raise error["value"]
-    return result["value"]
-
-
-def _set_progress(line: str) -> None:
-    """Callback for streaming progress into the runner panel."""
-    _progress_status["line"] = line.strip()[-80:]  # keep last 80 chars
 
 
 def _find_turboquant_source() -> Path | None:
@@ -206,55 +88,6 @@ def _bundled_binary_path(name: str) -> Path | None:
 def _turboquant_binary_path() -> Path | None:
     """Return path to the bundled llama-server binary."""
     return _bundled_binary_path("llama-server")
-
-
-_BINARY_RELEASE_URL = "https://github.com/mjwsolo/localcode/releases/download/v{version}/llama-server-{platform}"
-
-def download_turboquant_binary(on_progress: Callable[[str], None] | None = None) -> tuple[bool, str]:
-    """Download pre-built llama-server binary from GitHub Releases."""
-    import ssl
-    import urllib.request
-    system = platform.system().lower()
-    machine = platform.machine().lower()
-    if system == "darwin" and machine == "arm64":
-        plat = "macos-arm64"
-    elif system == "linux" and machine in ("x86_64", "amd64"):
-        plat = "linux-x86_64"
-    else:
-        return False, f"No pre-built binary for {system}-{machine}. Clone the repo and build from source."
-
-    version = "0.1.8"
-    url = _BINARY_RELEASE_URL.format(version=version, platform=plat)
-    data_dir = Path.home() / ".local" / "share" / "localcode"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    binary = data_dir / "llama-server"
-
-    if on_progress:
-        on_progress(f"downloading llama-server for {plat}...")
-    try:
-        try:
-            import certifi
-            ssl_ctx = ssl.create_default_context(cafile=certifi.where())
-        except ImportError:
-            ssl_ctx = ssl.create_default_context()
-        opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=ssl_ctx))
-        urllib.request.install_opener(opener)
-        urllib.request.urlretrieve(url, str(binary))
-        binary.chmod(0o755)
-        return True, str(binary)
-    except ssl.SSLCertVerificationError:
-        # SECURITY: never fetch an EXECUTABLE over an unverified connection — a
-        # network attacker could swap in a malicious binary. If cert
-        # verification fails, the fix is to repair the trust store, not to
-        # accept any cert.
-        return False, (
-            "Download failed: TLS certificate verification failed. Update your "
-            "certificates (`pip install -U certifi`), or build llama-cpp-"
-            "turboquant from source. LocalCode will not download an executable "
-            "over an unverified connection."
-        )
-    except Exception as e:
-        return False, f"Download failed: {e}\nReinstall localcode; the server ships inside the package."
 
 
 def _is_complete_download(p: Path, catalog_entry) -> bool:
@@ -1191,24 +1024,3 @@ def _try_hub_download(choice, dest: Path, on_progress: Callable[[str], None] | N
             import shutil as _sh
             _sh.copyfile(dp, dest)
     return dest.is_file()
-
-
-def detect_llama_cpp_server_command() -> str | None:
-    for candidate in ("llama-server", "llama_cpp.server"):
-        if shutil.which(candidate):
-            return candidate
-    return None
-
-
-
-
-def install_python_packages(packages: list[str]) -> tuple[bool, str]:
-    result = subprocess.run(
-        [sys.executable, "-m", "pip", "install", *packages],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    output = (result.stdout + "\n" + result.stderr).strip()
-    return result.returncode == 0, output or f"Installed {' '.join(packages)}."
-
