@@ -7,6 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Fixed
 
+- A test or command that hung past its time limit kept running in the background forever: the agent stopped and reported success while it still ran, and `localcode run` never exited. Such a command is now stopped after 10 minutes (or 5 times its time limit, if longer), and the agent is told it timed out and can rerun it with a larger limit.
 - Searching Hugging Face in /models crashed LocalCode with "socket connection was closed unexpectedly" when the search failed. A failed search now says "Hugging Face search is not available right now" and the app keeps running. httpx is held below 1.0: an install that allowed pre-releases pulled httpx 1.0.dev6, which removed the call the search uses.
 - Installing a new LocalCode while it was open made the running app reload LocalCode's own files mid-install, failing with a "Plugin failed" toast showing a file path and a "1 plugin failed /plugins" footer. LocalCode no longer reloads its own files while running, and says "LocalCode was updated. Restart LocalCode to use 0.5.x." when a new version is installed under it. Any other failure says to restart LocalCode, and to use Settings > Create a support report if it keeps happening, with no file paths or commands.
 - Qwen 4's per-layer embedding table (11.5 GB, read from disk as needed) no longer counts as memory the model needs, so Qwen 4 Q4 fits 48 GB Macs (it was marked too big below 64 GB) and gets the context size those Macs can hold.
