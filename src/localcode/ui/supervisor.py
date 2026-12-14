@@ -98,6 +98,8 @@ class Supervisor:
         self.proc: subprocess.Popen | None = None
         from localcode.ui.turbo import Turbo
         self.turbo = Turbo(self)
+        from localcode.addons import Manager
+        self.plugins = Manager()
         self.current: str | None = None           # alias of the loaded model
         self.lock = threading.Lock()
         self._process_lock = threading.RLock()
@@ -1753,6 +1755,8 @@ def make_handler(sup: Supervisor):
                                        **sup.context_info(), **sup.vision_info(), **sup.thinking_info()))
             if u.path == "/turbo":
                 return self._json(sup.turbo.status())
+            if u.path == "/plugins":
+                return self._json(sup.plugins.listing())
             if u.path == "/server":
                 from localcode.ui.ports import preferred_port
                 from localcode.ui.diagnostics import machine_observations, timing_summary
@@ -1802,6 +1806,15 @@ def make_handler(sup: Supervisor):
             if u.path == "/turbo":
                 result = sup.turbo.change(body)
                 return self._json(result, 409 if "error" in result else 200)
+            if u.path in ("/plugins/install", "/plugins/remove"):
+                result = sup.plugins.start(body, u.path.rsplit("/", 1)[1])
+                return self._json(result, 409 if "error" in result else 200)
+            if u.path == "/plugins/permissions":
+                from localcode.addons import open_permission_guide
+                return self._json({"ok": True} if open_permission_guide() else {"error": "Install Computer use first."})
+            if u.path == "/plugins/cancel":
+                sup.plugins.cancel.set()
+                return self._json({"ok": True})
             if u.path == "/turbo/cancel":
                 if sup.turbo.operation[0] == "download" and isinstance(body, dict) and body.get("model") == sup.current:
                     sup.turbo.cancel.set()

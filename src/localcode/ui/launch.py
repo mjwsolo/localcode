@@ -243,10 +243,27 @@ def write_config(path: Path, *, port: int, ctx: int, alias: str | None) -> None:
     }
     if alias:
         cfg["model"] = {"providerID": "localcode", "model": alias}
+    _add_plugins(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(cfg, indent=2))
     os.replace(tmp, path)
+
+
+def _add_plugins(cfg: dict) -> None:
+    """Installed LocalCode plugins (Settings > Plugins) join the agent: computer use is an
+    MCP server whose actions each ask first. Its rules go before edit.protected so that
+    rule stays last."""
+    from localcode import addons
+    try:
+        server = addons.mcp_server()
+    except Exception:  # noqa: BLE001 - a broken plugin must never stop LocalCode starting
+        server = None
+    if server is None:
+        return
+    cfg.setdefault("mcp", {}).setdefault("servers", {})[addons.SERVER] = server
+    rules = cfg["permissions"]
+    rules[-1:-1] = addons.permission_rules()
 
 
 def _resume_args(resume: str | None) -> list[str]:
