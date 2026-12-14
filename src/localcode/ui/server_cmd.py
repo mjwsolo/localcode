@@ -15,7 +15,7 @@ from localcode.config import load_config
 from localcode.runtime import LocalCodeRuntimeGateway
 
 
-def server_command(gguf: str, port: int, alias: str | None = None) -> list[str]:
+def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draft: Path | None = None) -> list[str]:
     cfg = load_config()
     g = LocalCodeRuntimeGateway(cfg.runtime)
     placement = launch_plan(gguf, g._system_ram_gb())
@@ -123,6 +123,9 @@ def server_command(gguf: str, port: int, alias: str | None = None) -> list[str]:
     mm = mmproj_for(gguf)
     if mm is not None and "--mmproj" not in cmd:
         cmd += ["--mmproj", str(mm)]
+    if turbo_draft is not None:
+        from localcode.ui.turbo import prepare
+        prepare(cmd, turbo_draft, g._gguf_kv_meta(gguf) or {}, Path(gguf))
     # Budget every weight file actually passed to the server, including an
     # explicit user drafter. A 2048-token floor must not override lack of RAM.
     loaded_paths = {Path(gguf)}

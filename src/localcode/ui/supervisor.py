@@ -96,6 +96,8 @@ class Supervisor:
     def __init__(self, server_bin: str, port: int, models_dir: Path, ctx: int) -> None:
         self.server_bin, self.port, self.models_dir, self.ctx = server_bin, port, models_dir, ctx
         self.proc: subprocess.Popen | None = None
+        from localcode.ui.turbo import Turbo
+        self.turbo = Turbo(self)
         self.current: str | None = None           # alias of the loaded model
         self.lock = threading.Lock()
         self._process_lock = threading.RLock()
@@ -465,14 +467,14 @@ class Supervisor:
         sizes = {local_name(p): n for p, n in (getattr(quant, "shards", None) or ())}
         return split_complete(target, sizes)
 
-    def start(self, alias: str, wait_s: int = 240) -> bool:
+    def start(self, alias: str, wait_s: int = 240, *, prepared: list[str] | None = None) -> bool:
         if self._closing.is_set():
             return False
         gguf = self._model_path(alias)
         # localcode's own per-machine server command (RAM-tier context, KV
         # compression, flash-attn, checkpoints) — nothing hardcoded here.
         from localcode.ui.server_cmd import server_command
-        cmd = server_command(str(gguf), self.port, alias)
+        cmd = prepared or server_command(str(gguf), self.port, alias)
         with self._process_lock:
             if self._closing.is_set():
                 return False
@@ -600,6 +602,8 @@ class Supervisor:
     def shutdown(self) -> None:
         """Permanently forbid new model workers before stopping the current one."""
         self._closing.set()
+        if hasattr(self, "turbo"):
+            self.turbo.cancel.set()
         self.cancel.set()
         if getattr(self, "download_cancel", None) is not None:
             self.download_cancel.set()
@@ -621,6 +625,10 @@ class Supervisor:
             if owner_pipe is not None:
                 owner_pipe.close()
             self.proc = None
+            if hasattr(self, "turbo"):
+                self.turbo.enabled = False
+                if not self.turbo.operation[0]:
+                    self.turbo.operation = ("", "")
 
     def _probe_props(self, alias: str | None = None) -> None:
         """The context the server really gives each request. With --parallel N the
@@ -1743,6 +1751,8 @@ def make_handler(sup: Supervisor):
                                        import_hint=sup.import_hint() if "hint=1" in u.query else None,
                                        bench_running=sup.bench_status().get("state") == "running",
                                        **sup.context_info(), **sup.vision_info(), **sup.thinking_info()))
+            if u.path == "/turbo":
+                return self._json(sup.turbo.status())
             if u.path == "/server":
                 from localcode.ui.ports import preferred_port
                 from localcode.ui.diagnostics import machine_observations, timing_summary
@@ -1789,6 +1799,14 @@ def make_handler(sup: Supervisor):
                 body = json.loads(self.rfile.read(n) or b"{}")
             except json.JSONDecodeError:
                 return self._json({"error": "bad json"}, 400)
+            if u.path == "/turbo":
+                result = sup.turbo.change(body)
+                return self._json(result, 409 if "error" in result else 200)
+            if u.path == "/turbo/cancel":
+                if sup.turbo.operation[0] == "download" and isinstance(body, dict) and body.get("model") == sup.current:
+                    sup.turbo.cancel.set()
+                    return self._json({"ok": True})
+                return self._json({"error": "No matching Turbo download."}, 409)
             if u.path in ("/server/start", "/server/stop"):
                 if not isinstance(body, dict):
                     return self._json({"error": "Expected a JSON object"}, 400)

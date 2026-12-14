@@ -9,15 +9,28 @@ between releases.
 
 ## Switch them on
 
-Type `/settings`, search for "experimental" and turn **Experimental features** on. One switch turns on every
-experimental feature; turning it off turns them all off again (and ends anything they were doing, such as sharing
-with a phone).
+Open `/settings` and search for **Turbo** to try faster generation. For phone control,
+switch on **Experimental features**. Each has its own control.
 
 ## What is experimental now
 
 | Feature | What it does |
 | --- | --- |
 | Remote control from your phone (`/remote`) | Use LocalCode on your Mac from your iPhone over Tailscale. See [Control it from your iPhone](/localcode/#control-it-from-your-iphone-experimental). |
+| [Turbo mode](#turbo-mode) | A small helper proposes tokens and the loaded model checks them. |
+
+## Turbo mode
+
+1. Open `/settings` and select **Turbo mode (experimental)**. If no compatible model is loaded,
+   select **Choose a model**, load **Qwen4 35B A3B** or **Qwen3.8 27B**, then return to Turbo.
+2. Review the download size and select **Turn on Turbo**. The first use downloads a DFlash2
+   helper from Hugging Face (about 241 MB for Qwen4 or 1.14 GB for Qwen3.8). LocalCode
+   verifies and reuses the helper. Your original model stays on disk unchanged.
+3. Wait for the shared model to reload. This affects all open LocalCode windows. Use the same
+   menu to turn Turbo off. A fresh model load starts with Turbo off.
+
+Turbo needs extra memory. Speed varies by Mac, quantization and task. If generation slows
+down, switch it off and compare the same prompt.
 
 ## Tell us how it goes
 
