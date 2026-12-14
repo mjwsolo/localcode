@@ -1,0 +1,71 @@
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index 1cbbd92bf1..06eb122a48 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -52,6 +52,8 @@ type Group = {
+   vision_size_gb?: number
+   /** A Hugging Face repo outside the catalog (Experimental features): runs, but is not verified. */
+   community?: boolean
++  /** "official" (the makers' own models) or "community"; sent by the supervisor. */
++  section?: "official" | "community"
+ }
+ 
+ /** Picker column: what the model reads (text, or text and images), and what image support still costs to download. */
+@@ -162,6 +164,7 @@ export function DialogLocalcodeModel() {
+   const onDisk = (g: Group) => !!(g.installed_count || g.current)
+   // What is true of the model right now: loaded, downloading, or picked but not loaded yet.
+   // Whether it is on disk is said by its section, not per row.
++  // Sections say whose model it is (official or community), so the row says whether it is on this Mac.
+   const state = (g: Group) =>
+     g.downloading
+       ? `⇣ ${pctLabel(g.pct)}`
+@@ -169,13 +172,14 @@ export function DialogLocalcodeModel() {
+         ? "loaded"
+         : g.current
+           ? "selected"
+-          : g.community
+-            ? "community"
++          : onDisk(g)
++            ? "on this Mac"
+             : ""
++  const section = (g: Group) => (g.section === "community" || (!g.section && g.community) ? 1 : 0)
+ 
+   const options = () => [
+     ...[...(catalog()?.groups ?? [])]
+-      .sort((a, b) => Number(onDisk(b)) - Number(onDisk(a)))
++      .sort((a, b) => section(a) - section(b) || Number(onDisk(b)) - Number(onDisk(a)))
+       .map((g) => ({
+         value: g.key,
+         title: `${g.display_name}${g.recommended ? " ★" : ""}`,
+@@ -189,21 +193,18 @@ export function DialogLocalcodeModel() {
+             </span>
+           </span>
+         ),
+-        category: onDisk(g) ? "On this Mac" : "Available to download",
++        // Official models: the makers' own releases. Community models: other makers and versions of the
++        // official ones, each checked before it is listed. Any model: everything else on Hugging Face.
++        category: section(g) ? "Community models" : "Official models",
+         onSelect: () => openQuants(dialog, g, () => dialog.replace(() => <DialogLocalcodeModel />)),
+       })),
+-    // Experimental: any GGUF repo on Hugging Face. Hidden until Experimental features is on in /settings.
+-    ...(catalog()?.experimental
+-      ? [
+-          {
+-            value: "__hf_search__",
+-            title: "Search Hugging Face…",
+-            description: "Any GGUF model. Community models are not verified.",
+-            category: "Experimental",
+-            onSelect: () => dialog.replace(() => <DialogHfSearch />),
+-          },
+-        ]
+-      : []),
++    {
++      value: "__hf_search__",
++      title: "Search Hugging Face…",
++      description: "Any GGUF model. Not checked by LocalCode.",
++      category: "Any model",
++      onSelect: () => dialog.replace(() => <DialogHfSearch />),
++    },
+     {
+       value: "__models_dir__",
+       title: "Models folder",

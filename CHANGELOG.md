@@ -11,6 +11,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Changed
 
+- /models has three sections: Official models (the makers' own releases), Community models (other makers' models and versions of the official ones, each checked before it is listed: Underdog Saluki 27B, Mellum 2.1, Laguna XS 2.1, Ripple 65B Preview) and Any model (search Hugging Face). Searching Hugging Face no longer needs Experimental features.
 - Qwen 4 35B-A3B downloads now include the retrained multi-token-prediction drafter Unsloth published on 2026-12-07 (2 GB, part of the download size shown), which drafts better than the older head inside the model file. Measured on a Mac: 105 vs 95 tok/s writing code and 86 vs 74 answering over a long file. A Qwen 4 already on this Mac keeps using the older head; nothing extra is fetched without asking.
 
 ### Fixed
