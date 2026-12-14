@@ -15,6 +15,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Fixed
 
+- On a Mac with less memory than a model needs (Qwen 4 or Inkling 2 on 16 GB), /models showed an empty size list for it. Every size is listed again, marked too big, and choosing one says why it cannot run instead of doing nothing.
 - The bundled llama.cpp includes upstream's input-norm fix for Qwen 4's drafting head (#33778), which the new drafter needs.
 
 ## 0.5.49 - 2026-12-06
