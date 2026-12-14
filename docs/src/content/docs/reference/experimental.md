@@ -30,7 +30,7 @@ expected and what happened.
 New features first ship in release candidates. To install the newest one:
 
 ```
-uv tool install --force --refresh --prerelease allow localcode
+uv tool install --force --refresh --prerelease explicit "localcode>=0.5.0rc1"
 ```
 
 To go back to the latest full release: `uv tool install --force --reinstall localcode`.
