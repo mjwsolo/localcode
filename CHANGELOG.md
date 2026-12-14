@@ -62,6 +62,7 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc23 below have t
 - A command that hangs is stopped, and dev servers the agent starts can run in the background.
 - When the code changed since your last message, it reads the current code instead of answering from memory. When nothing changed, nothing extra is sent.
 - Subagents no longer take over the main chat's plan.
+- Qwen and Gemma 4 now run with their makers' recommended sampling for the mode they are in. Before, the server fell back to the sampling stored in the model file, which for Qwen is its thinking-mode setting even with thinking off. On 80 Harness-Bench tasks with Qwen 3.6, tasks fully solved went from 6% to 23%.
 - The todo list is one list sent in full again, as in Codex and opencode. Updating items by number let a model reopen finished items and go round in circles until the time limit.
 - A call repeated with the same result is pointed out, then stopped, for every tool. Todo list calls were left out before.
 - Answers stick to what you asked, and point to code as `path:line` and to web pages by their address.
