@@ -16,11 +16,14 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Changed
 
+- /models has three sections: Official models (the makers' own releases), Community models (other makers' models and versions of the official ones, each checked before it is listed: Underdog Saluki 27B, Mellum 2.1, Laguna XS 2.1, Ripple 65B Preview) and Any model (search Hugging Face). Searching Hugging Face no longer needs Experimental features.
 - Qwen 4 35B-A3B downloads now include the retrained multi-token-prediction drafter Unsloth published on 2026-12-07 (2 GB, part of the download size shown), which drafts better than the older head inside the model file. Measured on a Mac: 105 vs 95 tok/s writing code and 86 vs 74 answering over a long file. A Qwen 4 already on this Mac keeps using the older head; nothing extra is fetched without asking.
 
 ### Fixed
 
 - A model could start with a context too small for LocalCode's own instructions (3,072 tokens): every message compacted at once and then failed with "exceeds the available context size". Any setting below the usable minimum (16K tokens), whether an old config value, the smallest preset, a saved tuning profile or an override, now falls back to the Mac's own size, and a model whose memory cannot hold 16K tokens is refused with a pointer to a smaller size instead of starting a session that cannot work. Checked for every model on every Mac size from 16 to 128 GB.
+- On a Mac with less memory than a model needs (Qwen 4 or Inkling 2 on 16 GB), /models showed an empty size list for it. Every size is listed again, marked too big; choosing one asks before downloading it (it will not load on that Mac), and a downloaded one says why it cannot load.
+- Download progress is shown once, in the footer, with the model's name (it said only "Downloading"). The header no longer repeats it, and the note shown when you send a message during a download no longer carries its own percentage and time, which went stale and disagreed with the footer.
 - The bundled llama.cpp includes upstream's input-norm fix for Qwen 4's drafting head (#33778), which the new drafter needs.
 
 ## 0.5.49 - 2026-12-06
