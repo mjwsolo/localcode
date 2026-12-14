@@ -1,0 +1,91 @@
+diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
+index d2e897edd4..68d7346260 100644
+--- a/packages/core/src/tool/plugin/shell.ts
++++ b/packages/core/src/tool/plugin/shell.ts
+@@ -26,6 +26,13 @@ import { toolFailure } from "../runtime.js"
+ 
+ export const name = "shell"
+ export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
++// LocalCode: a foreground command still running at its timeout moves to the background, where it used to
++// run with no limit. A hung test then never ended: the model, told it would be woken when the command
++// finished, stopped and reported success, and a headless run waited on the job forever. It is now stopped
++// once it has run this long in total, and the session is told it timed out.
++// Mutable only so tests need not wait ten minutes.
++export const backgrounded = { minimumMs: 10 * 60 * 1_000 }
++export const backgroundedLimit = (timeout: number) => Math.max(backgrounded.minimumMs, 5 * timeout)
+ // How long a call the user interrupted waits for its stopped command to exit before settling with the output so far.
+ const INTERRUPT_WAIT = "500 millis"
+ 
+@@ -47,7 +54,7 @@ const description = (shell?: string) =>
+     "Prefer dedicated tools over shell commands when possible.",
+     "When output is large, the full result is saved to a file and a truncated preview is returned.",
+     "Rely on automatic truncation unless filtering the output is more useful.",
+-    "Commands still running after their timeout move to the background.",
++    "Commands still running after their timeout move to the background, and are stopped if still running at 5 times their timeout (at least 10 minutes).",
+     "Background commands return immediately, and you will be notified when they complete.",
+     "The current session ID is available in the OPENCODE_SESSION_ID environment variable.",
+   ].join(" ")
+@@ -59,7 +66,7 @@ export const Input = Schema.Struct({
+       "Working directory to execute the command in. Defaults to the current working directory. When possible, avoid changing directories in the command and set the working directory here instead.",
+   }),
+   timeout: Schema.optionalKey(NonNegativeInt).annotate({
+-    description: `Optional timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}). When it expires, a foreground command moves to the background and a background command is stopped.`,
++    description: `Optional timeout in milliseconds (default ${DEFAULT_TIMEOUT_MS}). When it expires, a foreground command moves to the background (stopped at 5 times the timeout, at least 10 minutes) and a background command is stopped.`,
+   }),
+   background: Schema.optionalKey(Schema.Boolean).annotate({
+     description:
+@@ -503,8 +510,10 @@ export const Plugin = {
+                       if (outcome.type === "cancelled") return yield* cancelled(info, job.id)
+                       const result = outcome.result
+                       if (result?.type === "backgrounded") {
+-                        yield* shell.timeout(info.id, 0)
+                         const elapsed = "timedOut" in result ? finalTimeout : undefined
++                        // A command moved for outliving its timeout is stopped at the backgrounded limit; one the user
++                        // sent to the background keeps running until it ends.
++                        yield* shell.timeout(info.id, elapsed ? backgroundedLimit(elapsed) - elapsed : 0)
+                         finalTimeout = 0
+                         handedOff = true
+                         yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled, guard)
+diff --git a/packages/core/test/tool-shell.test.ts b/packages/core/test/tool-shell.test.ts
+index 5d603ea20e..8abe025447 100644
+--- a/packages/core/test/tool-shell.test.ts
++++ b/packages/core/test/tool-shell.test.ts
+@@ -1521,6 +1521,38 @@ describe("ShellTool", () => {
+     }),
+   )
+ 
++  it.live("stops a hung command once it has run its backgrounded limit, and tells the session it timed out", () =>
++    withTempDir((tmp) => {
++      reset()
++      const minimum = ShellTool.backgrounded.minimumMs
++      ShellTool.backgrounded.minimumMs = 300
++      return withSession(tmp.path, (registry) =>
++        Effect.gen(function* () {
++          const bus = yield* Bus.Service
++          const notices = yield* Queue.unbounded<any>()
++          yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
++            Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
++            Stream.runForEach((event) => Queue.offer(notices, event.data.item.payload)),
++            Effect.forkScoped({ startImmediately: true }),
++          )
++          // Never released: a test suite that hangs.
++          const result = yield* executeTool(
++            registry,
++            call({ command: progressOverflowCommand(6, "never"), timeout: 10 }, "call-hung"),
++          )
++          expect(result.metadata).toMatchObject({ status: "running" })
++          const id = ID.make(String(result.metadata?.shellID))
++          const finished = yield* (yield* Shell.Service).wait(id)
++          expect(finished.status).toBe("timeout")
++          expect(yield* Queue.take(notices)).toMatchObject({
++            text: expect.stringContaining("timed out"),
++            metadata: { source: "shell", shellID: id },
++          })
++        }),
++      ).pipe(Effect.ensuring(Effect.sync(() => (ShellTool.backgrounded.minimumMs = minimum))))
++    }),
++  )
++
+   it.live("returns a fast foreground result directly", () =>
+     withTempDir((tmp) => {
+       reset()
