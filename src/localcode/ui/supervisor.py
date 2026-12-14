@@ -1403,7 +1403,7 @@ class Supervisor:
         if not py.exists():
             return None
         try:
-            subprocess.run([str(py), "-c", "import pywhispercpp"], check=True, capture_output=True, timeout=60)
+            subprocess.run([str(py), "-c", "from pywhispercpp.model import Model; import numpy"], check=True, capture_output=True, timeout=60)
             return py
         except Exception:  # noqa: BLE001
             return None
@@ -1443,7 +1443,8 @@ class Supervisor:
                 venv = self._voice_venv()
                 try:
                     subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True, timeout=300)
-                    subprocess.run([str(venv / "bin" / "pip"), "install", "-q", "pywhispercpp", "sounddevice"], check=True, capture_output=True, timeout=900)
+                    subprocess.run([str(venv / "bin" / "pip"), "install", "-q",
+                                    "pywhispercpp>=1.2.0", "sounddevice>=0.4.6", "numpy>=1.26.0"], check=True, capture_output=True, timeout=900)
                 except Exception as e:  # noqa: BLE001
                     self.voice_detail = f"whisper install failed: {e}"
                     return False, self.voice_detail
