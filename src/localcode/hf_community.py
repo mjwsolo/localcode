@@ -175,8 +175,8 @@ def search(query: str, limit: int = SEARCH_LIMIT) -> dict:
               ("expand[]", "gated"), ("expand[]", "private"), ("expand[]", "pipeline_tag")]
     try:
         rows = _get(_API, params)
-    except (httpx.HTTPError, ValueError) as exc:
-        return {"query": q, "results": [], "error": f"Could not reach Hugging Face ({type(exc).__name__})"}
+    except Exception:  # noqa: BLE001 - any failure here is "search unavailable", never a dropped connection
+        return {"query": q, "results": [], "error": "Hugging Face search is not available right now. Try again in a moment."}
     results = []
     for m in rows if isinstance(rows, list) else []:
         repo = str(m.get("id") or "")

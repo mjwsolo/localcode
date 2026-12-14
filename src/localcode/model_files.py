@@ -46,7 +46,7 @@ def model_files(models_dir: Path) -> dict[str, Path]:
             depth = len(Path(directory).relative_to(root).parts)
             children[:] = sorted(name for name in children if name not in _SKIP) if depth < 6 else []
             for name in sorted(files):
-                if not name.lower().endswith('.gguf') or name.lower().startswith(('mmproj', 'mtp-', 'mtp_', 'dflash')):
+                if not name.lower().endswith('.gguf') or name.lower().startswith(('mmproj', 'mtp-', 'mtp_', 'dflash', 'ngram-')):
                     continue
                 # Later shards are not models; a split is listed by its first shard
                 # and only when every shard sits beside it.

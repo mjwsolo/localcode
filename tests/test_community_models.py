@@ -286,3 +286,21 @@ def test_supervisor_refuses_a_file_that_would_run_on_the_cpu(sup, home, monkeypa
     monkeypatch.setattr(hf_community, "check_file", lambda *a: {"ok": True, "reason": "", "cpu_types": [], "arch": "llama"})
     assert sup._check_community_file(g, "Tiny-Coder-Q4_K_M.gguf") is None
     assert hf_community.repo_for_file("Tiny-Coder-Q4_K_M.gguf") == "someone/Tiny-Coder-GGUF"
+
+
+def test_search_failure_is_an_answer_not_a_dropped_connection(monkeypatch):
+    """0.5.50rc2: httpx 1.0.dev6 has no httpx.get, the search raised AttributeError, the supervisor
+    closed the socket and the UI crashed. Any failure must come back as a readable error."""
+    from localcode import hf_community
+    from localcode.ui.supervisor import Supervisor
+
+    def broken(*_a, **_k):
+        raise AttributeError("module 'httpx' has no attribute 'get'")
+    monkeypatch.setattr(hf_community, "_get", broken)
+    out = hf_community.search("qwen")
+    assert out["results"] == [] and "not available right now" in out["error"]
+
+    monkeypatch.setattr(hf_community, "search", lambda q: (_ for _ in ()).throw(RuntimeError("boom")))
+    sup = Supervisor.__new__(Supervisor)
+    out = sup.hf_search("qwen")
+    assert out == {"query": "qwen", "results": [], "error": "Hugging Face search is not available right now. Try again in a moment."}

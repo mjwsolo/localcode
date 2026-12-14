@@ -58,7 +58,7 @@ def test_first_candidate_is_rc1_and_files_are_bumped_but_nothing_is_tagged_or_co
     assert git(repo, "tag", "-l") == ""
     assert git(repo, "rev-list", "--count", "HEAD") == "1"
     assert "git push origin v0.5.41rc1" in r.stdout and "git tag -a v0.5.41rc1" in r.stdout
-    assert "uv tool install --prerelease allow" in r.stdout
+    assert "uv tool install --prerelease explicit" in r.stdout
 
 
 def test_next_free_rc_comes_from_existing_tags(repo):

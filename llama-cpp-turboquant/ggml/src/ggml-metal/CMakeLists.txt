@@ -16,6 +16,7 @@ ggml_add_backend_library(ggml-metal
                         )
 
 target_link_libraries(ggml-metal PRIVATE
+                      compression
                       ${FOUNDATION_LIBRARY}
                       ${METAL_FRAMEWORK}
                       ${METALKIT_FRAMEWORK}

@@ -78,12 +78,14 @@ candidate and runs the hosted checks, but never promotes: only the dispatch that
 ## Using a candidate yourself
 
 ```
-uv tool install --prerelease allow "localcode==0.5.41rc1"
+uv tool install --prerelease explicit "localcode==0.5.41rc1"
 pip install "localcode==0.5.41rc1"
 ```
 
 An exact pin selects a pre-release without any flag in pip; uv needs
-`--prerelease allow`. To go back to the stable release:
+`--prerelease explicit`. Not `--prerelease allow`: that lets every dependency
+resolve to a pre-release too, and it installed httpx 1.0.dev6 under 0.5.50rc2,
+which broke Hugging Face search. To go back to the stable release:
 `uv tool install --reinstall localcode` (or `pip install --upgrade localcode`).
 
 ## The release eval

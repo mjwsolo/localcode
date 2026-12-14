@@ -7,6 +7,8 @@
 #import "ggml-metal-common.h"
 
 #include <Foundation/Foundation.h>
+#include <CommonCrypto/CommonDigest.h>
+#include <compression.h>
 
 #include <Metal/Metal.h>
 
@@ -453,6 +455,39 @@ static NSString * ggml_metal_find_metallib(NSBundle * bundle, NSString * name) {
     return path_lib;
 }
 
+#if GGML_METAL_EMBED_LIBRARY
+// LCMETAL2 wraps an LCMETAL1 bundle with its little-endian length and SHA-256.
+// Return owned data, or nil to let the caller compile its embedded sources.
+static NSData * ggml_metal_read_bundle(NSString * path) {
+    NSData * file = [[NSData alloc] initWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil];
+    const uint8_t * src = file.bytes;
+    const size_t header = 16 + CC_SHA256_DIGEST_LENGTH;
+    if (file.length < 8 || memcmp(src, "LCMETAL2", 8) != 0) {
+        return file; // uncompressed bundles are still supported
+    }
+    uint64_t size = 0;
+    if (file.length > header) { memcpy(&size, src + 8, 8); }
+    if (size < 12 || size > 128 * 1024 * 1024) {
+        [file release];
+        return nil;
+    }
+    // A full destination can mean truncation. Leave one byte to detect overrun.
+    NSMutableData * raw = [[NSMutableData alloc] initWithLength:size + 1];
+    size_t decoded = raw ? compression_decode_buffer(raw.mutableBytes, size + 1,
+            src + header, file.length - header, NULL, COMPRESSION_LZFSE) : 0;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    if (decoded != size || !CC_SHA256(raw.bytes, (CC_LONG) size, digest) ||
+            memcmp(digest, src + 16, sizeof(digest)) != 0) {
+        [raw release];
+        raw = nil;
+    } else {
+        [raw setLength:size];
+    }
+    [file release];
+    return raw;
+}
+#endif
+
 ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
     id<MTLDevice> device = ggml_metal_device_get_obj(dev);
 
@@ -547,9 +582,9 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
         // Bundle layout (scripts/build_metallibs.py): "LCMETAL1", u32 count, then per
         // kind: u32 name length, name, u64 size, metallib bytes. One library per kind,
         // exactly like the runtime compile, so kernels are routed the same way.
-        NSData * bundle = path ? [[NSData alloc] initWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil] : nil;
+        const int64_t t0 = ggml_time_us();
+        NSData * bundle = path ? ggml_metal_read_bundle(path) : nil;
         if (bundle) {
-            const int64_t t0 = ggml_time_us();
             const uint8_t * b = bundle.bytes;
             const size_t n = bundle.length;
             size_t off = 8;
@@ -565,7 +600,7 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
                 NSString * kname = [[NSString alloc] initWithBytes:b + off length:len encoding:NSUTF8StringEncoding];
                 off += len;
                 memcpy(&size, b + off, 8); off += 8;
-                if (off + size > n) { [kname release]; good = false; break; }
+                if (size > n - off) { [kname release]; good = false; break; }
                 int kind = -1;
                 for (int k = 0; k < GGML_METAL_LIB_COUNT; ++k) {
                     if ([kname isEqualToString:@(k_lib_names[k])]) { kind = k; break; }

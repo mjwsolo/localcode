@@ -15,15 +15,18 @@ from localcode.config import load_config
 from localcode.runtime import LocalCodeRuntimeGateway
 
 
-def server_command(gguf: str, port: int, alias: str | None = None) -> list[str]:
+def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draft: Path | None = None) -> list[str]:
     cfg = load_config()
     g = LocalCodeRuntimeGateway(cfg.runtime)
-    validate_model_memory(gguf, g._system_ram_gb())
+    placement = launch_plan(gguf, g._system_ram_gb())
+    validate_model_memory(gguf, g._system_ram_gb(), placement)
     cmd = g.llama_server_command(gguf, port)
+    if placement.where == "split":
+        cmd = split_experts(cmd, placement.n_cpu_moe)
     validate_kv_cache_settings(cmd)
     # Validate AFTER stored tuning and environment overrides have rewritten flags.
     ram_gb = g._system_ram_gb()
-    ceiling = min(g._ram_ctx_ceiling(ram_gb), g._kv_aware_ctx_ceiling(gguf, ram_gb), g._model_max_ctx(gguf))
+    ceiling = min(g._ram_ctx_ceiling(ram_gb), g._kv_aware_ctx_ceiling(gguf, ram_gb, placement.cpu_bytes), g._model_max_ctx(gguf))
     if g._is_cohere_gguf(gguf):
         ceiling = min(ceiling, g._cohere_ctx_ceiling(ram_gb))
     try:
@@ -32,6 +35,12 @@ def server_command(gguf: str, port: int, alias: str | None = None) -> list[str]:
         raise ValueError("Invalid model context setting; choose a smaller context or clear the tuning override.") from exc
     if requested_ctx <= 0:
         raise ValueError("Model context must be a positive token count.")
+    if placement.cpu_bytes:
+        # The runtime sized the window as if every expert were in memory. When that is what limited
+        # it (not a saved setting), size it again without the experts left on the CPU.
+        raw = g._target_num_ctx_uncapped(None, gguf)
+        if requested_ctx == min(raw, g._ram_ctx_ceiling(ram_gb), g._kv_aware_ctx_ceiling(gguf, ram_gb)):
+            requested_ctx = min(raw, ceiling)
     # Old presets/tuning should recover automatically on the current machine.
     # Weight-fit validation still refuses models that cannot leave OS headroom.
     cmd[cmd.index("--ctx-size") + 1] = str(min(requested_ctx, ceiling))
@@ -114,13 +123,25 @@ def server_command(gguf: str, port: int, alias: str | None = None) -> list[str]:
     mm = mmproj_for(gguf)
     if mm is not None and "--mmproj" not in cmd:
         cmd += ["--mmproj", str(mm)]
+    if turbo_draft is not None:
+        from localcode.ui.turbo import prepare
+        prepare(cmd, turbo_draft, g._gguf_kv_meta(gguf) or {}, Path(gguf))
     # Budget every weight file actually passed to the server, including an
     # explicit user drafter. A 2048-token floor must not override lack of RAM.
     loaded_paths = {Path(gguf)}
     for flag in ("--mmproj", "--model-draft"):
         if flag in cmd:
             loaded_paths.add(Path(cmd[cmd.index(flag) + 1]))
+    # Tables read from disk on demand never load, and experts left on the CPU page in from the file.
+    from localcode.placement import layout_for_file
+    model_layout = layout_for_file(Path(gguf))
+    loaded_paths.discard(Path(gguf))
     loaded_weights = sum(p.stat().st_size for p in loaded_paths if p.is_file())
+    if model_layout is not None:
+        loaded_weights += model_layout.resident
+    elif Path(gguf).is_file():
+        loaded_weights += Path(gguf).stat().st_size
+    loaded_weights -= placement.cpu_bytes
     bpt = g._kv_bytes_per_token(gguf)
     draft = cmd[cmd.index("--model-draft") + 1] if "--model-draft" in cmd else None
     spec = cmd[cmd.index("--spec-type") + 1].split(",")[0] if "--spec-type" in cmd else ""
@@ -223,22 +244,71 @@ def validate_kv_cache_settings(cmd: list[str]) -> None:
         )
 
 
-def validate_model_memory(gguf: str, ram_gb: float) -> None:
+def _drafter_file(gguf: str) -> Path | None:
+    drafter = getattr(catalog_choice(gguf), "drafter", None)
+    path = Path(drafter.local_path) if drafter else None
+    return path if path is not None and path.is_file() else None
+
+
+def launch_plan(gguf: str, ram_gb: float):
+    """Where this model's weights go on this Mac (localcode.placement): all on the GPU, or the
+    experts of some layers on the CPU. Unreadable headers keep today's behaviour (all on the GPU)."""
+    from localcode.placement import Plan, layout_for_file, plan
+    layout = layout_for_file(Path(gguf))
+    if layout is None:
+        return Plan("gpu", fit="fits")
+    projector = mmproj_for(gguf)
+    drafter = _drafter_file(gguf)
+    return plan(layout, ram_gb, Path(gguf).name,
+                extras_gb=projector.stat().st_size / 1e9 if projector else 0.0,
+                drafter_gb=drafter.stat().st_size / 1e9 if drafter else 0.0)
+
+
+# Flags that turn on speculative drafting. With experts on the CPU every drafted token makes the CPU
+# run more experts: the Qwen 4 MTP drafter took that setup from 51 to 26-33 tok/s (localcode.placement).
+_DRAFT_FLAGS = ("--model-draft", "--spec-type", "--spec-draft-n-max", "--lookup-cache-dynamic")
+
+
+def split_experts(cmd: list[str], n_cpu_moe: int) -> list[str]:
+    """Keep the experts of the first ``n_cpu_moe`` layers on the CPU, memory-mapped from the file
+    (``--no-repack``: a repacked copy is ordinary memory macOS can only swap), and leave drafting out."""
+    out: list[str] = []
+    skip = False
+    for arg in cmd:
+        if skip:
+            skip = False
+            continue
+        if arg in _DRAFT_FLAGS:
+            skip = True
+            continue
+        out.append(arg)
+    return out + ["--n-cpu-moe", str(n_cpu_moe), "--no-repack"]
+
+
+def validate_model_memory(gguf: str, ram_gb: float, placement=None) -> None:
     """Reject definite over-capacity loads; passing is not a fit guarantee.
 
     Include installed projector/drafter weights and OS reserve. Actual KV and
-    Metal workspace peaks are measured by the local hardware gate.
+    Metal workspace peaks are measured by the local hardware gate. Tables read
+    from disk on demand are not counted; with experts on the CPU, neither are
+    those experts nor the drafter (left out of that setup).
     """
-    paths = {Path(gguf)}
+    from localcode.placement import layout_for_file
+    paths = set()
     projector = mmproj_for(gguf)
     if projector:
         paths.add(projector)
-    choice = catalog_choice(gguf)
-    drafter = getattr(choice, "drafter", None)
-    if drafter:
-        paths.add(Path(drafter.local_path))
+    split = placement is not None and placement.where == "split"
+    drafter = _drafter_file(gguf)
+    if drafter and not split:
+        paths.add(drafter)
     from localcode.split_gguf import shard_paths
     weights = sum(q.stat().st_size for p in paths for q in shard_paths(p) if q.is_file())
+    layout = layout_for_file(Path(gguf))
+    if layout is not None:
+        weights += layout.resident - (placement.cpu_bytes if split else 0)
+    else:
+        weights += sum(q.stat().st_size for q in shard_paths(Path(gguf)) if q.is_file())
     total = int(ram_gb * 1024 ** 3)
     if total <= 0:
         raise ValueError("Could not determine RAM; run `localcode doctor` before loading a model.")
