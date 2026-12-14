@@ -146,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
 
     driver = addons.driver_binary()
     if not driver.is_file():
-        print("Computer use is not installed.", file=sys.stderr)
+        sys.stderr.write("Computer use is not installed.\n")
         return 1
     proc = subprocess.Popen([str(driver), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             env=addons.driver_env(), text=True, bufsize=1)
