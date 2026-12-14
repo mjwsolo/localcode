@@ -115,7 +115,12 @@ def test_hidden_groups_stay_out_of_the_picker_unless_loaded(tmp_path, monkeypatc
     keys = [g["key"] for g in groups]
     assert "openjev" not in keys
     official = [g for g in groups if g["section"] == "official"]
-    assert len(official) == len(MODEL_GROUPS) - len(HIDDEN_GROUP_KEYS)
+    shown = [g for g in MODEL_GROUPS if g.key not in HIDDEN_GROUP_KEYS]
+    assert len(official) == len([g for g in shown if g.section == "official"])
+    # A catalog group can be someone else's version of a model (ISTA's Qwen 4): Community section,
+    # still a verified catalog entry, not one marked unverified.
+    ista = next(g for g in groups if g["key"] == "qwen-4-35b-a3b-ista")
+    assert ista["section"] == "community" and ista["community"] is False
     openjev = next(g for g in MODEL_GROUPS if g.key == "openjev")
     sup._current_repo = lambda: openjev.hf_repo
     assert "openjev" in [g["key"] for g in sup.catalog()["groups"]]
