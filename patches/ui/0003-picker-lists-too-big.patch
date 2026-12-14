@@ -1,0 +1,112 @@
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index 1e953f7f08..1cbbd92bf1 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -8,6 +8,7 @@
+  * port; progress is shown as toasts and the session's model is switched once the server reports
+  * ready and the runtime lists the alias.
+  */
++import { DialogConfirm } from "../ui/dialog-confirm"
+ import { createMemo, createResource, createSignal, onCleanup, onMount, Show } from "solid-js"
+ import { useTerminalDimensions } from "@opentui/solid"
+ import { DialogSelect } from "../ui/dialog-select"
+@@ -503,11 +504,36 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+           </span>
+         </span>
+       ),
+-      disabled: tooBig(q.fit) && !q.downloading,
++      // A size too big for this Mac stays listed (the list control hides disabled rows, which left
++      // models like Qwen 4 on a 16 GB Mac with an empty list); choosing it says why instead of
++      // downloading weights that cannot load.
+       category: q.downloaded || q.current ? "Downloaded" : "Available to download",
+-      onSelect: () => void (q.downloading ? cancel(q) : select(q)),
++      onSelect: () => void (q.downloading ? cancel(q) : tooBig(q.fit) ? explainTooBig(q) : select(q)),
+     }))
+ 
++  // Too big to run here: still the user's call to download it (for another Mac, or more memory later).
++  function explainTooBig(q: Quant) {
++    const ram = quants()?.ram_gb ?? ""
++    if (q.downloaded) {
++      toast.show({
++        variant: "warning",
++        title: `${props.group.display_name} · ${q.label}`,
++        message: `${q.size_gb.toFixed(1)} GB needs more memory than this ${ram} GB Mac has, so it cannot load here. Pick a smaller size or another model.`,
++      })
++      return
++    }
++    // Moving on to a confirmation step, not leaving: do not reopen the model list.
++    escapeStepsBack = false
++    dialog.replace(() => (
++      <DialogConfirm
++        title={`Download ${props.group.display_name} · ${q.label}?`}
++        message={`${q.size_gb.toFixed(1)} GB is more than this ${ram} GB Mac can run, so it will download but not load here.`}
++        label={{ confirm: "Download anyway", cancel: "Back" }}
++        onConfirm={() => select(q)}
++      />
++    ))
++  }
++
+   // Model switches wait for the current reply, tools and retries to finish.
+   const busy = () => data.session.active().length > 0
+ 
+diff --git a/packages/tui/src/component/logo.tsx b/packages/tui/src/component/logo.tsx
+index 24aed5339b..c70abae31e 100644
+--- a/packages/tui/src/component/logo.tsx
++++ b/packages/tui/src/component/logo.tsx
+@@ -5,7 +5,7 @@ import os from "os"
+ import { useTheme } from "../context/theme"
+ import { useTuiApp } from "../context/runtime"
+ import { useLocal } from "../context/local"
+-import { backgroundDownload, controlUrl, downloadProgress, lastStatus, modelName, pendingHomeDirectory } from "../util/localcode"
++import { backgroundDownload, controlUrl, lastStatus, modelName, pendingHomeDirectory } from "../util/localcode"
+ import { useLocation } from "../context/location"
+ import { useData } from "../context/data"
+ import { truncateFilePath } from "../ui/file-path"
+@@ -67,9 +67,8 @@ export function Logo() {
+     if (!controlUrl()) return local.model.catalogReady ? modelName(local.model.parsed().model) : previous
+     const st = lastStatus()
+     if (st?.state === "loading" || st?.state === "downloading") return `Loading ${st.model ?? "model"}…`
+-    // A first download: say how far along it is, not that nothing is loaded.
+-    const dl = backgroundDownload(st)
+-    if (!st?.current && dl) return `Downloading ${dl.model} ${downloadProgress(dl)}`
++    // A first download: its progress is in the footer, so the header only says nothing is loaded yet.
++    if (!st?.current && backgroundDownload(st)) return "No model loaded yet"
+     if (!st?.current) return "No model loaded · /models"
+     return local.model.catalogReady ? modelName(local.model.parsed().model) : previous
+   }, "")
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+index 22611b02af..eb99f091fe 100644
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -339,7 +339,8 @@ export function Prompt(props: PromptProps) {
+       // First run: the model is on its way; the picker would only interrupt.
+       toast.show({
+         variant: "info",
+-        message: `${dl.model} is still downloading (${downloadProgress(dl)}). You can chat once it's loaded.`,
++        // The footer shows which model and how far along; figures here went stale and disagreed with it.
++        message: "Download in progress. You can chat once it's loaded.",
+         duration: 5000,
+       })
+       return
+@@ -1826,10 +1827,10 @@ export function Prompt(props: PromptProps) {
+     if (modelChanging()) return "Model changing…" + queued
+     if (benchRunning()) return BENCH_BLOCK_NOTE
+     const dl = backgroundDownload(lastStatus())
+-    const downloading = dl ? ` · downloading ${dl.model} ${downloadProgress(dl)}` : ""
++    const downloading = dl ? ` · downloading ${modelName(dl.model)} ${downloadProgress(dl)}` : ""
+     if (modelLoaded()) return queued || downloading ? modelName(promptDisplay().modelLabel) + queued + downloading : undefined
+     // First run: nothing to chat with yet. The footer is narrow; the input placeholder says the rest.
+-    if (dl) return `Downloading ${downloadProgress(dl)}`
++    if (dl) return `Downloading ${modelName(dl.model)} ${downloadProgress(dl)}`
+     // LocalCode: no "No model loaded" hint; sending anything opens /models.
+     return supervisorKnown() ? "" : "Model service not running · exit and run localcode again"
+   })
+@@ -1858,7 +1859,7 @@ export function Prompt(props: PromptProps) {
+       if (benchRunning()) return BENCH_BLOCK_NOTE
+       const dl = !modelLoaded() ? backgroundDownload(lastStatus()) : undefined
+       if (dl && store.mode === "normal")
+-        return `Downloading ${dl.model}${dl.size_gb ? ` (${dl.size_gb} GB)` : ""}. You can chat once it's loaded.`
++        return "You can chat once the download finishes." // which model and how far along: the footer
+       if (store.mode === "shell") {
+         if (!shell().length) return undefined
+         return `Run a command… "${shell()[store.placeholder % shell().length]}"`

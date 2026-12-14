@@ -5,17 +5,25 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## 0.5.50 - 2026-12-13
 
+### Fixed
+
+- Settings > Thinking now works, with levels. Turning it on did nothing on Gemma 4, Qwen 3.6, Qwen 3.8 and Qwen 4: the request switched thinking on but the server's thinking budget stayed at zero, so no thought was written. Thinking is now off, low, medium, high or highest, and each model uses its nearest level: models with their own effort levels (Qwen 4 low/high/xhigh, Qwen 3.8 low/medium/xhigh, Inkling 2 minimal to max) use those, and on/off models (Gemma 4, Qwen 3.6) get thinking budgets sized from the reply limit. Levels come from what the loaded model's server reports, so Hugging Face models get them too. Checked on all 27 installed model files: the highest level thinks on every model that can. The level also applies from a new session's first message (it used to start with the second). ctrl+t still cycles a model's levels.
+
 ### Added
 
 - Experimental: run any GGUF model from Hugging Face. With Experimental features on in /settings, /models has Search Hugging Face. Results say which models are already in LocalCode's list, which should run here (community, not verified) and which will not, with the reason (an architecture the model server does not support, no tool calling in the chat template, an embedding model, or a gated repo). Before downloading, LocalCode reads the chosen file's header and refuses one whose weights would run on the CPU. Sizes, memory fit and downloads work as for catalog models, and the download is pinned to the version of the repo you opened.
 
 ### Changed
 
+- /models has three sections: Official models (the makers' own releases), Community models (other makers' models and versions of the official ones, each checked before it is listed: Underdog Saluki 27B, Mellum 2.1, Laguna XS 2.1, Ripple 65B Preview) and Any model (search Hugging Face). Searching Hugging Face no longer needs Experimental features.
 - Qwen 4 35B-A3B downloads now include the retrained multi-token-prediction drafter Unsloth published on 2026-12-07 (2 GB, part of the download size shown), which drafts better than the older head inside the model file. Measured on a Mac: 105 vs 95 tok/s writing code and 86 vs 74 answering over a long file. A Qwen 4 already on this Mac keeps using the older head; nothing extra is fetched without asking.
 
 ### Fixed
 
 - A model could start with a context too small for LocalCode's own instructions (3,072 tokens): every message compacted at once and then failed with "exceeds the available context size". Any setting below the usable minimum (16K tokens), whether an old config value, the smallest preset, a saved tuning profile or an override, now falls back to the Mac's own size, and a model whose memory cannot hold 16K tokens is refused with a pointer to a smaller size instead of starting a session that cannot work. Checked for every model on every Mac size from 16 to 128 GB.
+- On a Mac with less memory than a model needs (Qwen 4 or Inkling 2 on 16 GB), /models showed an empty size list for it. Every size is listed again, marked too big; choosing one asks before downloading it (it will not load on that Mac), and a downloaded one says why it cannot load.
+- Download progress is shown once, in the footer, with the model's name (it said only "Downloading"). The header no longer repeats it, and the note shown when you send a message during a download no longer carries its own percentage and time, which went stale and disagreed with the footer.
+- Menus no longer land on the chat box on a short window (a new install's default Terminal size): /models and other menus move up to end above it, and the menu's outline covers what lies under it instead of letting it show through.
 - The bundled llama.cpp includes upstream's input-norm fix for Qwen 4's drafting head (#33778), which the new drafter needs.
 
 ## 0.5.49 - 2026-12-06

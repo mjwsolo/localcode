@@ -1,0 +1,43 @@
+diff --git a/packages/tui/src/ui/dialog.tsx b/packages/tui/src/ui/dialog.tsx
+index d366591312..2eab595cc7 100644
+--- a/packages/tui/src/ui/dialog.tsx
++++ b/packages/tui/src/ui/dialog.tsx
+@@ -24,6 +24,8 @@ import { copy, copyOnSelectRelease } from "../util/selection"
+ export type DialogSize = "medium" | "large" | "xlarge"
+ 
+ export const DIALOG_INSET = 3
++// The chat box and the hint line under it fill the bottom rows of the home and session screens.
++const CHAT_BOX_ROWS = 8
+ // List rows reserve a 1-cell gutter for the ▌ bar / ● marker.
+ export const DIALOG_LIST_INSET = DIALOG_INSET + 1
+ 
+@@ -61,10 +63,12 @@ export function Dialog(
+   const fill = () => (outlined() && app.background.base.a > 0 ? app.background.base : theme.background.base)
+ 
+   let dismiss = false
+-  // localcode: a dialog starts a quarter of the way down, but a tall one (the /bench result) moves up
+-  // until it fits, so its bottom rows are never cut off by the window.
++  // localcode: a dialog starts a quarter of the way down, but a tall one (the /bench result, or /models on a
++  // short window) moves up until it ends above the chat box (the bottom CHAT_BOX_ROWS rows), so it never lands
++  // on the box and its bottom rows are never cut off by the window.
+   const [contentHeight, setContentHeight] = createSignal(0)
+-  const top = () => Math.max(0, Math.min(Math.floor(dimensions().height / 4), dimensions().height - contentHeight() - 1))
++  const top = () =>
++    Math.max(0, Math.min(Math.floor(dimensions().height / 4), dimensions().height - contentHeight() - CHAT_BOX_ROWS))
+   return (
+     <ThemeContextProvider context="dialog">
+       <box
+@@ -105,9 +109,10 @@ export function Dialog(
+           borderColor={theme.border.base}
+           width={dialogWidth(props.size ?? "medium")}
+           maxWidth={dimensions().width - 2}
+-          // The outline's cells stay transparent: a border glyph is a line through the middle of its cell,
+-          // so a filled cell showed the panel colour half a cell past the line over a lighter surface.
+-          backgroundColor={outlined() ? RGBA.fromInts(0, 0, 0, 0) : theme.background.base}
++          // The outline's cells take the screen's own colour (the panel fill), so where the panel lies over
++          // something lighter, such as the chat box on a short window, it covers it instead of letting it
++          // show through behind the line. Over the plain screen the cells match what is around them.
++          backgroundColor={outlined() ? fill() : theme.background.base}
+           onSizeChange={function () {
+             setContentHeight(this.height)
+           }}

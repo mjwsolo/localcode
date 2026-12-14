@@ -500,8 +500,11 @@ class Supervisor:
                 return False
             if self.healthy():
                 self.load_s = round(time.monotonic() - t_launch, 1)
+                # Read the model's context and thinking levels before publishing it as loaded:
+                # the UI builds the model's entry when the alias first appears in /status and
+                # does not rebuild it for a later change to the levels alone.
+                self._probe_props(alias)
                 self.current = alias
-                self._probe_props()
                 self._start_warmup(alias)
                 return True
             time.sleep(0.25)
@@ -619,7 +622,7 @@ class Supervisor:
                 owner_pipe.close()
             self.proc = None
 
-    def _probe_props(self) -> None:
+    def _probe_props(self, alias: str | None = None) -> None:
         """The context the server really gives each request. With --parallel N the
         flag's --ctx-size is split N ways; /props reports the per-slot figure."""
         try:
@@ -629,7 +632,8 @@ class Supervisor:
             n_ctx = int((props.get("default_generation_settings") or {}).get("n_ctx") or 0)
             slots = int(props.get("total_slots") or 0)
         except Exception:  # noqa: BLE001
-            n_ctx, slots = 0, 0
+            props, n_ctx, slots = {}, 0, 0
+        self.thinking = self._thinking_from_props(props, alias or getattr(self, "current", None))
         if slots > 0:
             self.slots = slots
         if n_ctx > 0:
@@ -637,6 +641,28 @@ class Supervisor:
         elif self.slots > 1:
             self.ctx = max(1, self.ctx_total // self.slots)
         log(f"supervisor: context per slot {self.ctx} (total {self.ctx_total}, slots {self.slots})")
+
+    def _thinking_from_props(self, props: dict, alias: str | None) -> dict:
+        """The loaded model's thinking levels (ui/thinking_levels.py), for the UI's Settings > Thinking and /effort."""
+        from localcode.ui.server_cmd import catalog_choice
+        from localcode.ui.thinking_levels import thinking_levels
+        control = ""
+        try:
+            path = str(self._model_path(alias)) if alias else ""
+            choice = catalog_choice(path) if path else None
+            if choice is not None:
+                control = choice.reasoning_control or "server"
+            from localcode.reasoning_capabilities import ReasoningControl, reasoning_capabilities
+            if path and reasoning_capabilities(Path(path).name).control is ReasoningControl.NONE:
+                control = "none"
+        except Exception:  # noqa: BLE001
+            pass
+        return thinking_levels(props.get("chat_template_caps"), control, str(props.get("chat_template") or ""))
+
+    def thinking_info(self) -> dict:
+        if not self.current:
+            return {}
+        return {"thinking": getattr(self, "thinking", None) or {"control": "none", "levels": [], "off": True}}
 
     def context_info(self) -> dict:
         """ctx (per slot), the speed-derived budget, and the measurements behind it.
@@ -845,16 +871,18 @@ class Supervisor:
         groups = []
         from localcode import hf_community
         from localcode.models_catalog import HIDDEN_GROUP_KEYS
-        experimental = hf_community.enabled()
-        # Community models already downloaded: listed while Experimental features is on,
-        # and always while one is loaded (the picker never hides what is running).
-        shown = [g for g in community.values() if experimental or g.hf_repo == cur]
-        for g in [*MODEL_GROUPS, *sorted(shown, key=lambda g: g.display_name.lower())]:
+        # Three sections: official models (the makers' own, the catalog), community models (curated
+        # picks plus any community model already downloaded) and any model (Hugging Face search).
+        shown = sorted(community.values(), key=lambda g: g.display_name.lower())
+        for g in [*MODEL_GROUPS, *shown]:
             if g.key in HIDDEN_GROUP_KEYS and g.hf_repo != cur:
                 continue
+            is_community = bool(getattr(g, "community", False))
+            chosen = hf_community.pick(g.hf_repo) if is_community else None
             groups.append({
-                "community": bool(getattr(g, "community", False)),
-                "key": g.key, "display_name": g.display_name, "maker": g.maker,
+                "community": is_community, "section": "community" if is_community else "official",
+                "key": g.key, "display_name": chosen[1] if chosen else g.display_name,
+                "maker": chosen[2] if chosen else g.maker,
                 "license": g.license, "hf_repo": g.hf_repo,
                 "recommended": g.hf_repo == rec, "current": g.hf_repo == cur,
                 "loaded": loaded and g.hf_repo == cur,
@@ -866,8 +894,22 @@ class Supervisor:
                 "downloading": self.downloading() and self.download.get("group") == g.key,
                 "pct": self.download.get("pct") if self.downloading() and self.download.get("group") == g.key else None,
             })
+        # Curated community picks not downloaded yet: listed from the pick alone (no network); their
+        # sizes are fetched when the user opens one.
+        listed = {g["hf_repo"].lower() for g in groups}
+        for repo, name, maker, vision in hf_community.PICKS:
+            if repo.lower() in listed:
+                continue
+            key = hf_community.KEY_PREFIX + repo
+            groups.append({
+                "community": True, "section": "community", "key": key, "display_name": name, "maker": maker,
+                "license": "", "hf_repo": repo, "recommended": False, "current": False, "loaded": False,
+                "installed_count": 0, "vision": "included" if vision else "none", "vision_size_gb": 0.0,
+                "downloading": self.downloading() and self.download.get("group") == key,
+                "pct": self.download.get("pct") if self.downloading() and self.download.get("group") == key else None,
+            })
         return {"ram_gb": self.ram_gb, "current": self.current, "groups": groups,
-                "models_dir": str(self.models_dir), "experimental": experimental}
+                "models_dir": str(self.models_dir), "experimental": True}
 
     def _group_vision(self, g, weight_dirs: set[Path]) -> dict:
         """Picker column: can this model read images, and is its vision file
@@ -935,7 +977,7 @@ class Supervisor:
         current = self._current_group()
         if current is not None and current.key == key:
             return current
-        return hf_community.group(key) if hf_community.enabled() else None
+        return hf_community.group(key)
 
     def _current_group(self):
         if not self.current:
@@ -945,8 +987,6 @@ class Supervisor:
 
     def hf_search(self, query: str) -> dict:
         from localcode import hf_community
-        if not hf_community.enabled():
-            return {"error": "Searching Hugging Face is an experimental feature. Switch on Experimental features in /settings."}
         return hf_community.search(query)
 
     def quants(self, key: str) -> dict:
@@ -1668,7 +1708,7 @@ def make_handler(sup: Supervisor):
                                        supports_systemone=supported(sup.current),
                                        import_hint=sup.import_hint() if "hint=1" in u.query else None,
                                        bench_running=sup.bench_status().get("state") == "running",
-                                       **sup.context_info(), **sup.vision_info()))
+                                       **sup.context_info(), **sup.vision_info(), **sup.thinking_info()))
             if u.path == "/server":
                 from localcode.ui.ports import preferred_port
                 from localcode.ui.diagnostics import machine_observations, timing_summary
