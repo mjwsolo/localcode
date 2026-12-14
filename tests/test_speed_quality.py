@@ -32,8 +32,8 @@ def test_context_policy_defaults(tmp_path):
 def test_recommendations_are_machine_bound_and_fail_closed(tmp_path, monkeypatch):
     path = tmp_path / 'profile.json'
     monkeypatch.setattr(recommendations, 'hardware_identity', lambda: {'ram':'16', 'chip':'M1'})
-    recommendations.save_recommendation('a.gguf', {'n_ctx':8192}, path=path)
-    assert recommendations.load_overrides('a.gguf', path) == {'LOCALCODE_OVERRIDE_NCTX':'8192'}
+    recommendations.save_recommendation('a.gguf', {'n_ctx':32768}, path=path)
+    assert recommendations.load_overrides('a.gguf', path) == {'LOCALCODE_OVERRIDE_NCTX':'32768'}
     monkeypatch.setattr(recommendations, 'hardware_identity', lambda: {'ram':'32', 'chip':'M2'})
     assert recommendations.load_overrides('a.gguf', path) == {}
     monkeypatch.setattr(recommendations, 'hardware_identity', lambda: {'ram':'16', 'chip':'M1'})
@@ -97,3 +97,12 @@ def test_speed_gate_cannot_hide_slow_model_behind_fast_model(tmp_path):
     candidate.write_text('\n'.join(json.dumps(dict(row,decode_tps=None)) for row in rows))
     result = subprocess.run([sys.executable,str(script),str(baseline),str(candidate),'--require-performance'], capture_output=True,text=True)
     assert result.returncode == 1
+
+
+def test_a_saved_context_too_small_for_the_prompt_is_ignored(tmp_path, monkeypatch):
+    # A stale tuning profile (3072 tokens, 4 threads) left every message compacting and then failing
+    # on a 16 GB Mac: the whole profile is dropped so the machine's own sizing applies.
+    path = tmp_path / 'profile.json'
+    monkeypatch.setattr(recommendations, 'hardware_identity', lambda: {'ram':'16', 'chip':'M4'})
+    recommendations.save_recommendation('q.gguf', {'n_ctx':3072, 'n_threads':4}, path=path)
+    assert recommendations.load_overrides('q.gguf', path) == {}

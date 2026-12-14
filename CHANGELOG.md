@@ -15,6 +15,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Fixed
 
+- A saved tuning profile from an earlier experiment could start a model with a 3,072-token context (and 4 threads), too small for LocalCode's own instructions: every message compacted at once and then failed with "exceeds the available context size". A saved context below the usable minimum (16K tokens) is now ignored and the Mac's own sizing applies.
 - The bundled llama.cpp includes upstream's input-norm fix for Qwen 4's drafting head (#33778), which the new drafter needs.
 
 ## 0.5.49 - 2026-12-06
