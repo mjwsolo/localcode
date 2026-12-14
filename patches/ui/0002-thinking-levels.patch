@@ -1,0 +1,500 @@
+diff --git a/packages/core/src/plugin/provider/localcode.ts b/packages/core/src/plugin/provider/localcode.ts
+index f9841e8b38..a031890c58 100644
+--- a/packages/core/src/plugin/provider/localcode.ts
++++ b/packages/core/src/plugin/provider/localcode.ts
+@@ -18,6 +18,14 @@ export type Status = {
+   readonly vision?: boolean
+   readonly ctx?: number
+   readonly budget?: number
++  readonly thinking?: Thinking
++}
++
++/** The loaded model's thinking levels, from the supervisor (ui/thinking_levels.py). */
++export type Thinking = {
++  readonly control?: "effort" | "budget" | "none"
++  readonly levels?: readonly string[]
++  readonly off?: boolean
+ }
+ 
+ const controlURL = () => (process.env.LOCALCODE_CONTROL_URL ?? process.env.OPENCODE_CONTROL_URL ?? "").replace(/\/$/, "")
+@@ -49,7 +57,8 @@ export function loaded(status: Status | undefined) {
+     context && typeof status.budget === "number" && Number.isFinite(status.budget) && status.budget > 0
+       ? Math.min(Math.floor(status.budget), context)
+       : undefined
+-  return { alias: status.current, vision: status.vision === true, context, budget }
++  const thinking = status.thinking && Array.isArray(status.thinking.levels) ? status.thinking : undefined
++  return { alias: status.current, vision: status.vision === true, context, budget, thinking }
+ }
+ 
+ /** Only the ready, loaded model with a vision projector accepts images; every other alias is text-only. */
+@@ -57,14 +66,41 @@ export function inputs(alias: string, current: ReturnType<typeof loaded>) {
+   return current?.alias === alias && current.vision ? ["text", "image"] : ["text"]
+ }
+ 
+-/** llama-server reasoning is off by default; a per-request template switch turns it on or off. */
+-export function variants(alias: string) {
+-  // Muse's backend permits its self-reasoning channel even with thinking disabled.
+-  if (alias.toLowerCase().includes("muse-glimmer")) return []
+-  return [
+-    { id: Model.VariantID.make("none"), body: { chat_template_kwargs: { enable_thinking: false } } },
+-    { id: Model.VariantID.make("thinking"), body: { chat_template_kwargs: { enable_thinking: true } } },
+-  ]
++/** The reply limit: the configured ceiling, lowered to a quarter of the loaded context. */
++export function replyLimit(configured: number | undefined, context: number | undefined) {
++  const ceiling = configured || 8192
++  return context ? Math.min(ceiling, Math.max(1, Math.floor(context / 4))) : ceiling
++}
++
++/** Share of the reply limit a budget level may spend thinking; the rest is left for the answer. */
++export const BUDGET_SHARE: Record<string, number> = { low: 1 / 8, medium: 1 / 4, high: 1 / 2, max: 3 / 4 }
++
++/**
++ * Thinking levels for the loaded model; none for any other alias (its levels are unknown until it loads).
++ * The server starts with thinking off and a zero thinking budget, so every level must send both the
++ * switch and a budget: a request that only switched thinking on was cut off before its first thought.
++ * Effort levels are the chat template's own (Qwen 4 low/high/xhigh, Inkling 2 minimal..max); budget
++ * levels size the thought from the reply limit, so a larger context thinks longer. Off is the default
++ * (no level), so it never shows as a level.
++ */
++export function variants(alias: string, current: ReturnType<typeof loaded>, output: number) {
++  const thinking = current?.alias === alias ? current.thinking : undefined
++  if (!thinking?.levels?.length || thinking.control === "none") return []
++  const limit = Math.max(1, Math.floor(output))
++  return thinking.levels.map((level) => {
++    const effort = thinking.control === "effort"
++    const share = effort ? BUDGET_SHARE.max : (BUDGET_SHARE[level] ?? BUDGET_SHARE.medium)
++    return {
++      id: Model.VariantID.make(level),
++      body: {
++        chat_template_kwargs: { enable_thinking: true },
++        ...(effort ? { reasoning_effort: level } : {}),
++        thinking_budget_tokens: Math.max(1, Math.floor(limit * share)),
++        // Lifts any token ban the server applies while thinking is off (Inkling 2's thought marker).
++        logit_bias: [],
++      },
++    }
++  })
+ }
+ 
+ /**
+@@ -73,6 +109,27 @@ export function variants(alias: string) {
+  * (title generation) landed on the conversation's slot and truncated its cache; the next turn
+  * re-read the whole conversation while other slots sat idle. Side requests go to the LAST slot.
+  */
++/**
++ * With thinking off, Inkling 2's server bans its thought marker (ui/server_cmd.py). On a request with a
++ * picture the model then wrote its thought as an unlabelled message that leaked into the reply, so a request
++ * carrying an image lifts the ban: logit_bias [] replaces the server default. It thinks a little there, out of
++ * sight in the thought channel, as before the ban. A request that already sets logit_bias is left alone.
++ */
++export function liftThoughtBanForImages(body: string) {
++  if (!body.includes('"image_url"')) return body
++  try {
++    const json = JSON.parse(body)
++    if (!json || typeof json !== "object" || "logit_bias" in json || !Array.isArray(json.messages)) return body
++    const image = json.messages.some(
++      (m: { content?: unknown }) =>
++        Array.isArray(m?.content) && m.content.some((part: { type?: unknown }) => part?.type === "image_url"),
++    )
++    return image ? JSON.stringify({ ...json, logit_bias: [] }) : body
++  } catch {
++    return body
++  }
++}
++
+ /** A side request: no tools and a short prompt (a long tool-less request keeps its cached slot). */
+ export const SIDE_REQUEST_MAX_CHARS = 24_000
+ 
+@@ -157,12 +214,12 @@ export const LocalCodeProviderPlugin = define({
+           }
+           // A picked model's wire id is its alias.
+           model.modelID = Model.ID.make(alias)
+-          model.variants = variants(alias)
+           // Image input follows the gguf the supervisor loaded (its projector), not the config template.
+           if (supervised) model.capabilities = { ...model.capabilities, input: inputs(alias, current) }
++          model.variants = variants(alias, current, replyLimit(model.limit.output, current?.context))
+           if (current?.alias !== alias) return
+           if (current.context) {
+-            const output = Math.min(model.limit.output || 8192, Math.max(1, Math.floor(current.context / 4)))
++            const output = replyLimit(model.limit.output, current.context)
+             // The launcher sets no compaction buffer: the supervisor's budget already holds one
+             // step's headroom. Without a budget, leave room for one response, as opencode v1 did.
+             model.limit = { context: current.context, output, input: current.budget ?? current.context - output }
+@@ -201,18 +258,19 @@ export const LocalCodeProviderPlugin = define({
+     yield* ctx.session.hook("compaction", compactTools, { providerID: PROVIDER_ID })
+     yield* ctx.session.hook("generate", compactTools, { providerID: PROVIDER_ID })
+ 
+-    // Side requests (titles, helper generations, a short compaction) carry no tools and a short
+-    // prompt; keep them off the conversation's slot. A long tool-less request (compaction of a big
++    // Requests with a picture lift Inkling's thinking-off ban (liftThoughtBanForImages). Side requests
++    // (titles, helper generations, a short compaction) carry no tools and a short prompt; keep them off
++    // the conversation's slot. A long tool-less request (compaction of a big
+     // conversation) stays where its prefix is already cached.
+     yield* ctx.session.hook(
+       "http.request",
+       (event) =>
+         Effect.gen(function* () {
+-          if (event.kind === "primary") return
+           const body = yield* Effect.promise(() => event.request.clone().text())
+           if (!body) return
+-          const slots = yield* Effect.promise(() => slotCount(event.request.url))
+-          const next = pinSideRequest(body, slots)
++          const lifted = liftThoughtBanForImages(body)
++          const slots = event.kind === "primary" ? 1 : yield* Effect.promise(() => slotCount(event.request.url))
++          const next = pinSideRequest(lifted, slots)
+           if (next === body) return
+           const headers = new Headers(event.request.headers)
+           headers.delete("content-length")
+diff --git a/packages/core/test/plugin/localcode.test.ts b/packages/core/test/plugin/localcode.test.ts
+index b581bd8738..630ff25b90 100644
+--- a/packages/core/test/plugin/localcode.test.ts
++++ b/packages/core/test/plugin/localcode.test.ts
+@@ -1,6 +1,6 @@
+ import { describe, expect, test } from "bun:test"
+ import { WebSearchDuckDuckGo } from "../../src/plugin/websearch/duckduckgo"
+-import { inputs, loaded, localTitle, localToolSchema, pinSideRequest, variants } from "../../src/plugin/provider/localcode"
++import { inputs, liftThoughtBanForImages, loaded, localTitle, localToolSchema, pinSideRequest, replyLimit, variants } from "../../src/plugin/provider/localcode"
+ import { LocalContext } from "../../src/session/local-context"
+ import { LocalCodeTools } from "../../src/plugin/provider/localcode-tools"
+ 
+@@ -13,12 +13,14 @@ describe("localcode provider", () => {
+       vision: true,
+       context: 32768,
+       budget: 32768,
++      thinking: undefined,
+     })
+     expect(loaded({ current: "qwen", state: "ready" })).toEqual({
+       alias: "qwen",
+       vision: false,
+       context: undefined,
+       budget: undefined,
++      thinking: undefined,
+     })
+   })
+ 
+@@ -31,9 +33,36 @@ describe("localcode provider", () => {
+     expect(inputs("gemma", undefined)).toEqual(["text"])
+   })
+ 
+-  test("thinking variants switch the chat template, except for Muse Glimmer", () => {
+-    expect(variants("qwen3").map((item) => String(item.id))).toEqual(["none", "thinking"])
+-    expect(variants("muse-glimmer-q4")).toEqual([])
++  test("thinking levels come from the loaded model and always carry a budget", () => {
++    const qwen4 = loaded({ current: "qwen4", state: "ready", ctx: 131072,
++      thinking: { control: "effort", levels: ["low", "high", "xhigh"], off: true } })
++    const levels = variants("qwen4", qwen4, 32768)
++    expect(levels.map((item) => String(item.id))).toEqual(["low", "high", "xhigh"])
++    expect(levels[2].body).toEqual({ chat_template_kwargs: { enable_thinking: true }, reasoning_effort: "xhigh", thinking_budget_tokens: 24576, logit_bias: [] })
++    // Any other alias: its levels are unknown until it loads.
++    expect(variants("gemma", qwen4, 32768)).toEqual([])
++    const gemma = loaded({ current: "gemma", state: "ready", ctx: 32768,
++      thinking: { control: "budget", levels: ["low", "medium", "high", "max"], off: true } })
++    expect(variants("gemma", gemma, 8192).map((item) => item.body.thinking_budget_tokens)).toEqual([1024, 2048, 4096, 6144])
++    expect(variants("gemma", gemma, 8192)[0].body).not.toHaveProperty("reasoning_effort")
++    expect(variants("diffusion", loaded({ current: "diffusion", state: "ready", thinking: { control: "none", levels: [] } }), 8192)).toEqual([])
++    expect(variants("old", loaded({ current: "old", state: "ready" }), 8192)).toEqual([])
++  })
++
++  test("a request with a picture lifts the thinking-off token ban", () => {
++    const image = JSON.stringify({ messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "data:x" } }] }] })
++    expect(JSON.parse(liftThoughtBanForImages(image)).logit_bias).toEqual([])
++    const text = JSON.stringify({ messages: [{ role: "user", content: "hi" }] })
++    expect(liftThoughtBanForImages(text)).toBe(text)
++    const set = JSON.stringify({ logit_bias: [[1, 2]], messages: [{ role: "user", content: [{ type: "image_url" }] }] })
++    expect(liftThoughtBanForImages(set)).toBe(set)
++    expect(liftThoughtBanForImages('"image_url" not json')).toBe('"image_url" not json')
++  })
++
++  test("the reply limit is the configured ceiling, lowered to a quarter of the context", () => {
++    expect(replyLimit(32768, 131072)).toBe(32768)
++    expect(replyLimit(32768, 32768)).toBe(8192)
++    expect(replyLimit(undefined, undefined)).toBe(8192)
+   })
+ 
+   test("titles come from the user's first message without a model request", () => {
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index 0d2279bca9..2f889100db 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -23,6 +23,7 @@ import {
+   type ThemeMode,
+ } from "@opentui/core"
+ import { RouteProvider, useRoute } from "./context/route"
++import { thinkingLevel } from "./util/thinking-level"
+ import {
+   Switch,
+   Match,
+@@ -34,6 +35,8 @@ import {
+   onCleanup,
+   batch,
+   Show,
++  on,
++  untrack,
+ } from "solid-js"
+ import {
+   TuiLifecycleProvider,
+@@ -582,6 +585,25 @@ function App() {
+     // The phone opens the chat that is open here.
+     createEffect(() => remote.setCurrentSession(route.data.type === "session" ? route.data.sessionID : undefined))
+   }
++  // LocalCode: Settings > Thinking (off by default) sets how much a model that can reason thinks, mapped to the
++  // selected model's nearest level (util/thinking-level.ts). It applies again when the setting changes or another
++  // model loads; ctrl+t in between sets one model's exact level and is kept until then. Off clears the level, so
++  // no "· off" shows anywhere. App-wide, so the first message of a new session already has it.
++  createEffect(
++    on(
++      () =>
++        [
++          config.data.session?.reasoning ?? "off",
++          local.model.current()?.providerID === "localcode" ? local.model.variant.list().join(",") : "",
++        ] as const,
++      ([setting, list]) => {
++        // Only LocalCode's own models: a level an agent or another provider configured is left alone.
++        if (!list) return
++        const want = thinkingLevel(setting, list.split(","))
++        if (untrack(() => local.model.variant.current()) !== want) local.model.variant.set(want)
++      },
++    ),
++  )
+   createEffect(() => {
+     if (client.connection.status() !== "connected") return
+     if (route.data.type !== "session") return
+@@ -1089,15 +1111,15 @@ function App() {
+       },
+       {
+         name: "variant.list",
+-        title: "Switch model variant",
++        title: "Thinking level",
+         category: "Agent",
+         palette: local.model.variant.list().length === 0 ? undefined : (true as const),
+         slash: { name: "variants", aliases: ["effort"] },
+         run: () => {
+           if (local.model.variant.list().length === 0) {
+             return toast.show({
+-              title: "No variants available",
+-              message: "The current model does not support any variants.",
++              title: "No thinking levels",
++              message: "The loaded model cannot think, or always does.",
+               variant: "info",
+             })
+           }
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index d35d1bb972..3c66b5714d 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -100,10 +100,11 @@ export const settings: Setting[] = [
+     title: "Thinking",
+     category: "Session",
+     path: ["session", "reasoning"],
+-    description: "Let models that can reason think before answering: slower, sometimes better answers",
++    description: "How long models that can reason think before answering: more is slower, sometimes better. Each model uses its nearest level; /effort sets one model's exact level",
+     default: "off",
+-    values: ["off", "on"],
+-    keywords: ["reasoning", "thinking", "chain of thought", "think"],
++    values: ["off", "low", "medium", "high", "max"],
++    labels: ["off", "low", "medium", "high", "highest"],
++    keywords: ["reasoning", "thinking", "chain of thought", "think", "effort", "level", "budget"],
+   },
+   {
+     title: "Reasoning shown",
+diff --git a/packages/tui/src/component/dialog-variant.tsx b/packages/tui/src/component/dialog-variant.tsx
+index b2811fb677..74c2e36243 100644
+--- a/packages/tui/src/component/dialog-variant.tsx
++++ b/packages/tui/src/component/dialog-variant.tsx
+@@ -11,8 +11,9 @@ export function DialogVariant() {
+ 
+   const options = createMemo(() => [
+     {
++      // LocalCode: no level is the model's default, thinking off.
+       value: "default",
+-      title: "Default",
++      title: "Off",
+       onSelect: () => {
+         dialog.clear()
+         local.model.variant.set(undefined)
+@@ -34,7 +35,7 @@ export function DialogVariant() {
+   return (
+     <DialogSelect<string>
+       options={options()}
+-      title={"Select variant"}
++      title={"Thinking"}
+       renderFilter={!newDesigns()}
+       current={local.model.variant.current() ?? "default"}
+       flat={true}
+diff --git a/packages/tui/src/config/index.tsx b/packages/tui/src/config/index.tsx
+index e8a4a0b403..48744b5a66 100644
+--- a/packages/tui/src/config/index.tsx
++++ b/packages/tui/src/config/index.tsx
+@@ -162,8 +162,9 @@ export const Info = Schema.Struct({
+         description: "Show or hide model reasoning by default",
+       }),
+       // LocalCode: whether models that can reason do so before answering (off by default: faster).
+-      reasoning: Schema.optional(Schema.Literals(["off", "on"])).annotate({
+-        description: "Let models that can reason think before answering",
++      // "on" is the old on/off setting, read as "medium".
++      reasoning: Schema.optional(Schema.Literals(["off", "low", "medium", "high", "max", "on"])).annotate({
++        description: "How much models that can reason think before answering",
+       }),
+       grouping: Schema.optional(Schema.Literals(["auto", "none"])).annotate({
+         description: "Group related transcript items automatically or render each item separately",
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+index 0776143367..64e7562553 100644
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -128,6 +128,7 @@ import { useEntryAnchor } from "./anchor-view"
+ import { containsAnchor, createTimelineAnchors, groupID } from "./anchors"
+ import { rowsAfter, rowsBefore, rowWeight } from "./mount-budget"
+ import { autoApproves } from "../../util/permission"
++import { thinkingLevel } from "../../util/thinking-level"
+ export { InlineToolRow } from "./message-parts"
+ export { toolDisplay } from "./message-parts"
+ 
+@@ -240,16 +241,6 @@ export function Session(props: {
+   const renderer = useRenderer()
+   const dimensions = useTerminalDimensions()
+   const thinkingMode = createMemo<ThinkingMode>(() => config.session?.thinking ?? "hide")
+-  // LocalCode: Settings > Thinking (off by default) decides whether a model that can reason does so, for whichever
+-  // model is selected; switching models applies it again. Reasoning stays collapsed unless "Reasoning shown" says so.
+-  createEffect(() => {
+-    const on = (config.session?.reasoning ?? "off") === "on"
+-    if (!local.model.variant.list().includes("thinking")) return
+-    const current = local.model.variant.current()
+-    // Off is the model's default (thinking is off unless asked for), so it clears the variant: no "· none" anywhere.
+-    if (on && current !== "thinking") local.model.variant.set("thinking")
+-    else if (!on && current === "thinking") local.model.variant.set(undefined)
+-  })
+   const showScrollbar = createMemo(() => config.session?.scrollbar ?? false)
+   const markdownMode = createMemo(() => config.session?.markdown ?? "rendered")
+   const diffWrapMode = createMemo(() => config.diffs?.wrap ?? "word")
+@@ -1026,8 +1017,8 @@ export function Session(props: {
+         // localcode: when the model offers a thinking variant, /thinking turns the model's
+         // thinking on/off (and shows the blocks when on); otherwise it only collapses or
+         // expands the blocks.
+-        if (local.model.variant.list().includes("thinking"))
+-          return local.model.variant.current() === "thinking" ? "Turn thinking off" : "Turn thinking on"
++        if (local.model.variant.list().length > 0)
++          return local.model.variant.current() ? "Turn thinking off" : "Turn thinking on"
+         const next = nextThinkingMode(thinkingMode())
+         if (next === "hide") return "Collapse thinking display"
+         return "Expand thinking display"
+@@ -1043,13 +1034,17 @@ export function Session(props: {
+               draft.session = { ...draft.session, thinking: mode }
+             })
+             .catch(toast.error)
+-        if (local.model.variant.list().includes("thinking")) {
+-          const on = local.model.variant.current() === "thinking"
+-          local.model.variant.set(on ? "none" : "thinking")
++        const levels = local.model.variant.list()
++        if (levels.length > 0) {
++          const on = local.model.variant.current() !== undefined
++          // On uses Settings > Thinking's level, or medium while that is off.
++          const setting = config.session?.reasoning
++          const level = thinkingLevel(setting && setting !== "off" ? setting : "medium", levels)
++          local.model.variant.set(on ? undefined : level)
+           setDisplay(on ? "hide" : "show")
+           toast.show({
+             variant: "info",
+-            message: on ? "Thinking off" : "Thinking on: slower, shows reasoning",
++            message: on ? "Thinking off" : `Thinking on (${level}): slower, shows reasoning`,
+             duration: 2500,
+           })
+           dialog.clear()
+diff --git a/packages/tui/src/util/thinking-level.ts b/packages/tui/src/util/thinking-level.ts
+new file mode 100644
+index 0000000000..8a6fe5eea2
+--- /dev/null
++++ b/packages/tui/src/util/thinking-level.ts
+@@ -0,0 +1,21 @@
++/** LocalCode: Settings > Thinking picks a level on one scale; each model offers its own levels. */
++
++/** Settings > Thinking values, lowest to highest. "on" is the old on/off setting, read as "medium". */
++export const THINKING_SETTING = ["off", "low", "medium", "high", "max"] as const
++
++/** Every level name a model may offer, ascending (chat templates' own effort names and budget levels). */
++const RANK = ["minimal", "low", "medium", "high", "xhigh", "max"]
++
++/**
++ * The model's level for a Settings value: off is no level (the model's default, thinking off); max is the
++ * model's highest; anything else is the model's lowest level at or above it, else its highest.
++ * Levels the scale does not know keep their order and only match exactly or as the highest.
++ */
++export function thinkingLevel(setting: string | undefined, levels: readonly string[]): string | undefined {
++  const value = setting === "on" ? "medium" : (setting ?? "off")
++  if (value === "off" || levels.length === 0) return undefined
++  if (value === "max") return levels[levels.length - 1]
++  if (levels.includes(value)) return value
++  const want = RANK.indexOf(value)
++  return levels.find((level) => RANK.indexOf(level) >= want) ?? levels[levels.length - 1]
++}
+diff --git a/packages/tui/test/command-selection.test.tsx b/packages/tui/test/command-selection.test.tsx
+index 3bfa2e6d62..6d1a3ec0cd 100644
+--- a/packages/tui/test/command-selection.test.tsx
++++ b/packages/tui/test/command-selection.test.tsx
+@@ -71,10 +71,10 @@ test("custom commands commit the captured agent, model and variant before execut
+     await setup.mockInput.typeText("second")
+     await setup.renderOnce()
+     setup.mockInput.pressEnter()
+-    // DialogSelect focuses its filter on a timer; typing earlier is dropped and Enter picks "Default".
++    // DialogSelect focuses its filter on a timer; typing earlier is dropped and Enter picks "Off".
+     await setup.waitForFrame(
+       (frame) =>
+-        frame.includes("Select variant") &&
++        frame.includes("Thinking") &&
+         frame.includes("low") &&
+         setup.renderer.currentFocusedRenderable instanceof InputRenderable,
+     )
+diff --git a/packages/tui/test/component/dialog-variant.test.tsx b/packages/tui/test/component/dialog-variant.test.tsx
+index fdc46c7876..196aa1da59 100644
+--- a/packages/tui/test/component/dialog-variant.test.tsx
++++ b/packages/tui/test/component/dialog-variant.test.tsx
+@@ -11,12 +11,12 @@ test("variant picker can explicitly reset an agent variant", async () => {
+   })
+   expect(setup.local.model.variant.current()).toBe("high")
+   setup.dialog.replace(() => <DialogVariant />)
+-  await setup.waitForFrame((frame) => frame.includes("Select variant") && frame.includes("Default"))
++  await setup.waitForFrame((frame) => frame.includes("Thinking") && frame.includes("Off"))
+   // The dialog paints before its deferred filter focus is ready for typing.
+   if (!(setup.renderer.currentFocusedRenderable instanceof InputRenderable))
+     await once(setup.renderer, CliRenderEvents.FOCUSED_RENDERABLE)
+   expect(setup.renderer.currentFocusedRenderable).toBeInstanceOf(InputRenderable)
+-  await setup.mockInput.typeText("Default")
++  await setup.mockInput.typeText("Off")
+   await setup.renderOnce()
+   setup.mockInput.pressEnter()
+   await setup.waitFor(() => setup.dialog.stack.length === 0)
+diff --git a/packages/tui/test/localcode-thinking-level.test.ts b/packages/tui/test/localcode-thinking-level.test.ts
+new file mode 100644
+index 0000000000..4059e4ea00
+--- /dev/null
++++ b/packages/tui/test/localcode-thinking-level.test.ts
+@@ -0,0 +1,30 @@
++import { describe, expect, test } from "bun:test"
++import { thinkingLevel } from "../src/util/thinking-level"
++
++const qwen4 = ["low", "high", "xhigh"]
++const qwen38 = ["low", "medium", "xhigh"]
++const inkling = ["minimal", "low", "medium", "high", "max"]
++const budget = ["low", "medium", "high", "max"]
++
++describe("Settings > Thinking maps to each model's own levels", () => {
++  test("off is no level, for every model", () => {
++    for (const levels of [qwen4, qwen38, inkling, budget]) expect(thinkingLevel("off", levels)).toBeUndefined()
++    expect(thinkingLevel(undefined, budget)).toBeUndefined()
++  })
++  test("highest is the model's highest", () => {
++    expect(thinkingLevel("max", qwen4)).toBe("xhigh")
++    expect(thinkingLevel("max", inkling)).toBe("max")
++  })
++  test("other levels use the model's nearest level at or above", () => {
++    expect(thinkingLevel("medium", qwen4)).toBe("high")
++    expect(thinkingLevel("high", qwen38)).toBe("xhigh")
++    expect(thinkingLevel("low", inkling)).toBe("low")
++    expect(thinkingLevel("high", budget)).toBe("high")
++  })
++  test("the old on/off setting's on reads as medium", () => {
++    expect(thinkingLevel("on", budget)).toBe("medium")
++  })
++  test("a model without levels gets none", () => {
++    expect(thinkingLevel("max", [])).toBeUndefined()
++  })
++})

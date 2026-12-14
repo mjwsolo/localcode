@@ -111,9 +111,11 @@ def test_hidden_groups_stay_out_of_the_picker_unless_loaded(tmp_path, monkeypatc
     sup.current = None
     sup._rec_repo = lambda: None
     sup._current_repo = lambda: None
-    keys = [g["key"] for g in sup.catalog()["groups"]]
+    groups = sup.catalog()["groups"]
+    keys = [g["key"] for g in groups]
     assert "openjev" not in keys
-    assert len(keys) == len(MODEL_GROUPS) - len(HIDDEN_GROUP_KEYS)
+    official = [g for g in groups if g["section"] == "official"]
+    assert len(official) == len(MODEL_GROUPS) - len(HIDDEN_GROUP_KEYS)
     openjev = next(g for g in MODEL_GROUPS if g.key == "openjev")
     sup._current_repo = lambda: openjev.hf_repo
     assert "openjev" in [g["key"] for g in sup.catalog()["groups"]]

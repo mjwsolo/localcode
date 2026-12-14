@@ -105,6 +105,9 @@ def server_command(gguf: str, port: int, alias: str | None = None) -> list[str]:
         if str(mode).strip().lower() != "on":
             cmd += ["--chat-template-kwargs", '{"reasoning_effort":"none"}']
             cmd += ["--chat-template-file", str(Path(__file__).parent / "templates" / "inkling2-thinking-off.jinja")]
+            # Do not ban its thought marker to stop the short thought it may still open: Inkling
+            # thinks a line before every tool call, and with the marker banned it announced the call
+            # in text and stopped without making it (release gate, 2026-12-14).
         cmd += ["--reasoning-format", "auto"]
     # Vision: same rule as classic localcode (runtime.py) — pass --mmproj when the
     # catalog says this model ships a projector and the sidecar is on disk.

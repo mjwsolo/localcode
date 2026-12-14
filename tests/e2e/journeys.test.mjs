@@ -75,10 +75,11 @@ test("/models picker and quant list", () =>
     await s.waitFor("Gamma 2 30B", PICKER_WAIT)
     let screen = await s.settle()
     assert.match(screen, /Alpha 4 12B ★/)
-    // Models on this Mac first, then the ones to download; a column says what each reads (Text or Text & Images) and what
-    // image support still costs to download.
-    assert.match(screen, /On this Mac[\s│]+❯ Alpha 4 12B ★\s+Text & Images\s/)
-    assert.match(screen, /Available to download[\s│]+Beta 3 8B\s+Text & Images \+1\.2 GB/)
+    // Three sections: Official models (downloaded ones first, marked "on this Mac"), Community models and Any model
+    // (Hugging Face search, always offered). A column says what each reads and what image support still costs.
+    assert.match(screen, /Official models[\s│]+❯ Alpha 4 12B ★\s+Text & Images\s+on this Mac/)
+    assert.match(screen, /Beta 3 8B\s+Text & Images \+1\.2 GB/)
+    assert.match(screen, /Any model[\s│]+Search Hugging Face…/)
     assert.match(screen, /Gamma 2 30B\s+Text\s/)
     assert.match(screen, /★ best fit for your \d+ GB Mac/)
     await snap(s, "models-picker")
@@ -219,7 +220,8 @@ test("a model downloads in the background while the chat keeps working", () =>
     await s.type("hello there")
     await s.key("Enter")
     await s.waitFor("Hello from the mock model.")
-    assert.match(await s.screen(), /E2e Model · downloading alpha-Q3_K_M \d+% · about 3 min left/)
+    // The footer names the model being downloaded.
+    assert.match(await s.screen(), /E2e Model · downloading Alpha.*\(Q3\) \d+% · about 3 min left/i)
     await s.waitFor(/Download finished/, 90_000)
     assert.match(await s.screen(), /alpha-Q3_K_M is ready\. Open \/models to switch to it\./)
   }))
@@ -243,14 +245,15 @@ test("the first download says what is happening and when chat can start", () =>
     await s.type("Q3")
     await s.waitFor(/Q3_K_M\s+5\.1 GB/)
     await s.key("Enter")
-    await s.waitFor(/Downloading alpha-Q3_K_M \(5\.1 GB\)\. You can chat once it's loaded\./)
-    // The home header shows the download, not "No model loaded".
-    await s.waitFor(/Downloading alpha-Q3_K_M \d+% · about 3 min left/)
+    await s.waitFor(/You can chat once the download finishes\./)
+    // Progress is shown once, in the footer, with the model's name; the header only says nothing is loaded yet.
+    await s.waitFor(/Downloading Alpha.*\(Q3\) \d+% · about 3 min left/i)
+    assert.match(await s.screen(), /No model loaded yet/)
     // Sending now explains the wait instead of throwing the picker up again.
     await s.type("hello")
     await s.key("Enter")
-    // The notice sits beside the home header, so its two lines are matched one at a time.
-    await s.waitFor(/alpha-Q3_K_M is still downloading \(\d+%/)
+    // The notice carries no figures of its own (they went stale and disagreed with the footer).
+    await s.waitFor(/Download in progress\./)
     await s.waitFor(/You can chat once it's loaded\./)
     assert.doesNotMatch(await s.screen(), /Select a model/)
   }))
