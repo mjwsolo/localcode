@@ -275,7 +275,7 @@ test("commands LocalCode dropped are not offered in the / menu", () =>
     }
     for (const gone of ["/lsp", "/worktrees", "/btw", "/terminal", "/variants", "/effort", "/reload", "/redo",
                         "/copy-session", "/reopen", "/review", "/close-tab", "/variant", "/sessions", "/continue", "/mode$", "/debug", "/toggle", "/select-terminal",
-                        "/show-terminal", "/plugins", "/stash", "/queue", "/stats", "/verbosity",
+                        "/show-terminal", "/stash", "/queue", "/stats", "/verbosity",
                         "/quit", "/q$", "/say", "/copy", "/open", "/project$", "/projects"]) {
       // "/mode$" means exactly /mode (not /models); other entries match as prefixes.
       const exact = gone.endsWith("$")

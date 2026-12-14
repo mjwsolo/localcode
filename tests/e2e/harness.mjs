@@ -132,7 +132,8 @@ export async function open(name, { model = true, files, mockArgs = [], autoAppro
     PYTHON,
     ["-c", "import sys; from pathlib import Path; from localcode.ui.launch import write_config; write_config(Path(sys.argv[1]), port=int(sys.argv[2]), ctx=32768, alias=(sys.argv[3] or None))", cfg, String(mockPort), model ? "e2e-model" : ""],
     // Installed mode: no checkout on the path and a neutral cwd, so only the installed package can be imported.
-    { env: { ...process.env, PYTHONPATH: INSTALLED_PY ? "" : join(REPO, "src") }, cwd: INSTALLED_PY ? tmpdir() : undefined, encoding: "utf8" },
+    // The throwaway HOME here too: plugins this machine installed (computer use) must not reach the test config.
+    { env: { ...process.env, HOME: home, PYTHONPATH: INSTALLED_PY ? "" : join(REPO, "src") }, cwd: INSTALLED_PY ? tmpdir() : undefined, encoding: "utf8" },
   )
   if (gen.status !== 0) throw new Error(`write_config failed: ${gen.stderr}`)
 
