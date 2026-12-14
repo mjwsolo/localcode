@@ -128,7 +128,7 @@ def test_agent_config_gets_narrowed_tools_and_asks_before_actions(env, tmp_path,
     launch.write_config(cfg_path, port=1, ctx=32768, alias=None)
     cfg = json.loads(cfg_path.read_text())
     server = cfg["mcp"]["servers"]["computer"]
-    assert server["command"][-1] == "mcp" and server["environment"]["DO_NOT_TRACK"] == "1"
+    assert server["command"][-2:] == ["-m", "localcode.computer_mcp"] and server["environment"]["DO_NOT_TRACK"] == "1"
     assert server["disabled"] is False      # v2 key: without it a server only connects from /mcps
     rules = cfg["permissions"]
     assert rules[-1]["action"] == "edit.protected"                 # still last, still wins

@@ -719,3 +719,33 @@ test("sandbox: LocalCode's control token and the SSH agent never reach a command
     assert.doesNotMatch(env, /^LOCALCODE_SERVER_KEY=/m)
     assert.doesNotMatch(env, /^SSH_AUTH_SOCK=/m)
   }))
+
+// Computer use must not make every request big: Cua Driver's own tool list is ~92k characters for the
+// tools LocalCode allows; through localcode.computer_mcp the model gets a short one. Needs the app.
+const cua = "/Applications/CuaDriver.app/Contents/MacOS/cua-driver"
+test("computer use adds a short tool list to each request", { skip: !existsSync(cua) && "Cua Driver is not installed" }, async () => {
+  const sizes = {}
+  for (const plugins of [[], ["computer-use"]]) {
+    const dump = `/tmp/lce-dump-${process.pid}-${plugins.length}.jsonl`
+    wf(dump, "")
+    await journey(`cu-size-${plugins.length}`, { plugins, dump }, async (s) => {
+      await s.waitFor("E2e Model")
+      if (plugins.length) {
+        // The MCP server connects in the background; wait until its tools are offered before asking.
+        for (let i = 0; i < 60 && !(await s.screen()).includes("computer"); i++) await new Promise((r) => setTimeout(r, 500))
+      }
+      await s.type("hello there")
+      await s.key("Enter")
+      await s.waitFor(/Completed in/)
+    })
+    const bodies = readFileSync(dump, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((b) => b.tools?.length)
+    assert.ok(bodies.length, "the UI sent a request with tools")
+    const body = bodies[bodies.length - 1]
+    const computer = body.tools.filter((t) => (t.function?.name ?? t.name ?? "").startsWith("computer_"))
+    sizes[plugins.length] = { total: JSON.stringify(body).length, computer: computer.length, computerChars: JSON.stringify(computer).length }
+  }
+  console.log("# request sizes", JSON.stringify(sizes))
+  assert.equal(sizes[0].computer, 0)
+  assert.equal(sizes[1].computer, 17, "all 17 computer tools offered")
+  assert.ok(sizes[1].computerChars < 15000, `computer tools are ${sizes[1].computerChars} characters`)
+})
