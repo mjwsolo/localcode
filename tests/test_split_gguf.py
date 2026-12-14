@@ -358,3 +358,76 @@ def test_mainline_file_downloads_under_its_gguf_name(tmp_path, monkeypatch):
 def test_local_name_only_rewrites_the_mainline_suffix():
     assert hf_quants.local_name("Mainline_Support/a-Q4_K_M.gguf_file") == "a-Q4_K_M.gguf"
     assert hf_quants.local_name("BF16/a-BF16-00001-of-00002.gguf") == "a-BF16-00001-of-00002.gguf"
+
+
+# ---- a repo that ships its last part once for every quant (ISTA's Qwen 4 n-gram table)
+
+ISTA = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+
+
+def test_listing_fills_the_last_part_from_the_shared_file():
+    shared = hf_quants.SHARED_LAST_SHARD[ISTA]
+    tree = [entry("Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf", 13 * GB),
+            entry("Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf", 16 * GB),
+            entry(shared.hf_filename, shared.size_bytes),
+            entry("ngram/Qwen4-35B-A3B-ngram-BF16.gguf", 41 * GB),
+            entry("mmproj-Qwen4-35B-A3B-BF16.gguf", GB)]
+    quants = {q.label: q for q in hf_quants._split_quants(tree, shared)}
+    assert sorted(quants) == ["IQ2_S", "IQ3_S"]
+    assert quants["IQ2_S"].shards == (("Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf", 13 * GB),
+                                      (shared.hf_filename, shared.size_bytes))
+    # Without the shared file a half split is still not a model.
+    assert hf_quants._split_quants(tree) == []
+    # The table itself is never a quant row, and the stored copy is never a model.
+    assert all(hf_quants._quant_from_entry(e) is None for e in tree if "ngram" in e["path"])
+
+
+def test_shared_part_downloads_once_and_links_beside_each_quant(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALCODE_MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(bootstrap, "get_model_path", lambda *_: None)
+    ngram = b"n" * 3 * 1048576
+    import hashlib
+    shared = hf_quants.SharedShard("ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf", "ngram-Qwen4-35B-A3B-Q8_0.gguf",
+                                   len(ngram), hashlib.sha256(ngram).hexdigest())
+    monkeypatch.setitem(hf_quants.SHARED_LAST_SHARD, ISTA, shared)
+    g = models_catalog.group_by_key("qwen-4-35b-a3b-ista")
+    data = {shared.hf_filename: ngram}
+    for size_label in ("IQ2_S", "IQ3_S"):
+        data[f"Qwen4-35B-A3B-GSQ-RCO-{size_label}-00001-of-00002.gguf"] = b"w" * 2 * 1048576
+    calls = []
+
+    def download(url, dest, **kw):
+        path = url.split("/resolve/", 1)[1].split("/", 1)[1]
+        calls.append(path)
+        dest.write_bytes(data[path])
+    monkeypatch.setattr(bootstrap, "_download_parallel", download)
+    monkeypatch.setattr(bootstrap, "_verify_download_integrity", lambda *_: (True, ""))
+    models = tmp_path / "models"
+    for size_label in ("IQ2_S", "IQ3_S"):
+        first = f"Qwen4-35B-A3B-GSQ-RCO-{size_label}-00001-of-00002.gguf"
+        q = hf_quants.Quant(first, 0, size_label, False, ((first, 2 * 1048576), (shared.hf_filename, len(ngram))))
+        ok, res = bootstrap.download_model(choice_for(g, q))
+        assert ok, res
+        second = models / f"Qwen4-35B-A3B-GSQ-RCO-{size_label}-00002-of-00002.gguf"
+        assert second.read_bytes() == ngram
+        assert second.stat().st_ino == (models / shared.filename).stat().st_ino   # one copy on disk
+        assert split_gguf.split_complete(models / first)
+    assert calls.count(shared.hf_filename) == 1
+    assert sorted(model_files(models)) == ["Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
+                                           "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"]
+
+
+def test_a_shared_part_that_fails_its_checksum_is_deleted(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALCODE_MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(bootstrap, "get_model_path", lambda *_: None)
+    shared = hf_quants.SharedShard("ngram/t.gguf", "ngram-t.gguf", 4, "0" * 64)
+    monkeypatch.setitem(hf_quants.SHARED_LAST_SHARD, ISTA, shared)
+    monkeypatch.setattr(bootstrap, "_download_parallel", lambda url, dest, **kw: dest.write_bytes(b"abcd"))
+    g = models_catalog.group_by_key("qwen-4-35b-a3b-ista")
+    first = "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf"
+    q = hf_quants.Quant(first, 0, "IQ2_S", False, ((first, 4), (shared.hf_filename, 4)))
+    ok, res = bootstrap.download_model(choice_for(g, q))
+    assert not ok and "checksum" in res
+    assert not (tmp_path / "models" / "ngram-t.gguf").exists()

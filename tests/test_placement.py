@@ -1,0 +1,117 @@
+"""Where a model's weights go: all on the GPU, experts split onto the CPU, or too big (localcode.placement)."""
+from __future__ import annotations
+
+import struct
+from pathlib import Path
+
+import pytest
+
+from localcode import placement
+from localcode.placement import Layout, estimate_layout, layout_from_headers, plan
+
+GB = 1_000_000_000
+
+
+def _s(text: str) -> bytes:
+    raw = text.encode()
+    return struct.pack("<Q", len(raw)) + raw
+
+
+def write_gguf(path: Path, tensors: list[tuple[str, int]], arch: str = "qwen4exp") -> None:
+    """A GGUF whose tensors have the given byte sizes (data is sparse zeros)."""
+    kvs = _s("general.architecture") + struct.pack("<I", 8) + _s(arch)
+    infos = b""
+    offset = 0
+    for name, size in tensors:
+        infos += _s(name) + struct.pack("<I", 1) + struct.pack("<Q", size) + struct.pack("<I", 0) + struct.pack("<Q", offset)
+        offset += size
+    head = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), 1) + kvs + infos
+    head += b"\0" * (-len(head) % 32)
+    with open(path, "wb") as f:
+        f.write(head)
+        f.truncate(len(head) + offset)
+
+
+def test_headers_separate_experts_and_on_demand_tables(tmp_path):
+    first = tmp_path / "Qwen4-35B-A3B-X-IQ2_S-00001-of-00002.gguf"
+    write_gguf(first, [("token_embd.weight", 1000), ("blk.0.attn_q.weight", 500),
+                       ("blk.0.ffn_gate_exps.weight", 3000), ("blk.0.ffn_down_exps.weight", 3000),
+                       ("blk.1.ffn_up_exps.weight", 4000), ("blk.1.ffn_gate_shexp.weight", 200)])
+    # A per-layer embedding table over 4 GiB is read from disk on demand (--lazy-mode auto).
+    write_gguf(first.with_name("Qwen4-35B-A3B-X-IQ2_S-00002-of-00002.gguf"),
+               [("per_layer_token_embd.weight", 5 << 30)])
+    lay = layout_from_headers(first)
+    assert lay.exact and lay.lazy == 5 << 30
+    assert lay.experts == (6000, 4000)          # shared experts stay with the layer
+    assert lay.resident == lay.total - (5 << 30)
+
+
+def test_small_per_layer_table_stays_resident(tmp_path):
+    f = tmp_path / "m.gguf"
+    write_gguf(f, [("per_layer_token_embd.weight", 1 << 20), ("blk.0.ffn_up_exps.weight", 100)])
+    assert layout_from_headers(f).lazy == 0
+
+
+def test_estimate_counts_the_qwen4_last_shard_as_on_demand():
+    lay = estimate_layout("Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf", 35 * GB, (13 * GB, 22 * GB))
+    assert lay.lazy == 22 * GB and not lay.exact
+    assert sum(lay.experts) == pytest.approx(13 * GB * 0.78, rel=1e-3)
+    # Dense or unmeasured families get no experts, so they never split.
+    assert estimate_layout("gemma-4-12b-it-Q4_K_M.gguf", 7 * GB).experts == ()
+
+
+def _qwen4(resident_gb=13.4, lazy_gb=21.8, layers=41, expert_share=0.787):
+    per = int(resident_gb * GB * expert_share / layers)
+    return Layout(total=int((resident_gb + lazy_gb) * GB), lazy=int(lazy_gb * GB), experts=(per,) * layers, exact=True)
+
+
+NAME = "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf"
+
+
+def test_fits_the_gpu_when_it_can_and_never_counts_the_on_demand_table():
+    # 13.4 GB + 0.9 image + 2.0 drafter + 4.5 run time = 20.8 <= 21.33 - 0.5 on 32 GB.
+    p = plan(_qwen4(), 32, NAME, extras_gb=0.9, drafter_gb=2.0)
+    assert p.where == "gpu" and p.n_cpu_moe == 0
+
+
+def test_16_gb_splits_the_first_layers_experts_without_the_drafter():
+    p = plan(_qwen4(), 16, NAME, extras_gb=0.9, drafter_gb=2.0)
+    assert p.where == "split"
+    lay = _qwen4()
+    # The GPU part (files less the CPU experts, plus 2.0 GB split overhead) fits 16 GB's budget.
+    gpu = lay.resident / GB + 0.9 + 2.0 - p.cpu_bytes / GB
+    assert gpu <= 16 * 2 / 3 - 0.5
+    # ...and one layer fewer would not: as many layers as fit stay on the GPU.
+    assert gpu + lay.experts[0] / GB > 16 * 2 / 3 - 0.5
+    assert p.cpu_bytes == sum(lay.experts[: p.n_cpu_moe])
+
+
+def test_too_big_when_even_all_experts_off_do_not_fit_or_the_file_dwarfs_ram():
+    assert plan(_qwen4(resident_gb=24.7, expert_share=0.888), 16, "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+                extras_gb=0.9).where == "too_big"          # 25.6 GB > 1.3 x 16
+    dense = Layout(total=30 * GB, lazy=0)
+    assert plan(dense, 16, "Qwen3.8-27B-Q8_0.gguf").where == "too_big"
+
+
+def test_unmeasured_families_never_split():
+    lay = Layout(total=20 * GB, lazy=0, experts=(GB // 2,) * 30, exact=True)
+    assert plan(lay, 24, "diffusiongemma-26B-A4B-it-Q4_K_M.gguf").where == "too_big"
+    assert plan(lay, 24, "Some-Community-MoE-Q4_K_M.gguf").where == "too_big"
+    assert plan(lay, 24, "gemma-4-26B-A4B-it-Q4_K_M.gguf").where == "split"
+
+
+def test_split_command_drops_drafting_and_keeps_experts_file_backed():
+    from localcode.ui.server_cmd import split_experts
+    cmd = ["llama-server", "--model", "m.gguf", "--model-draft", "d.gguf", "--spec-type", "draft-mtp,ngram-mod",
+           "--spec-draft-n-max", "4", "--ctx-size", "65536"]
+    out = split_experts(cmd, 26)
+    assert out == ["llama-server", "--model", "m.gguf", "--ctx-size", "65536", "--n-cpu-moe", "26", "--no-repack"]
+
+
+def test_layout_cache_follows_the_file(tmp_path):
+    f = tmp_path / "gemma-4-26B-A4B-it-Q4_K_M.gguf"
+    write_gguf(f, [("blk.0.ffn_up_exps.weight", 100)])
+    assert placement.layout_for_file(f).experts == (100,)
+    write_gguf(f, [("blk.0.ffn_up_exps.weight", 300), ("blk.1.ffn_up_exps.weight", 300)])
+    assert placement.layout_for_file(f).experts == (300, 300)
+    assert placement.layout_for_file(tmp_path / "missing.gguf") is None

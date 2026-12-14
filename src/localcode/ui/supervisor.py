@@ -3,7 +3,7 @@
 Owns the bundled llama-server and exposes a tiny localhost control API that
 the in-TUI `/model` picker talks to. The picker itself is NOT reimplemented
 here: the catalog comes from localcode's own modules (MODEL_GROUPS, recommend,
-hf_quants.fetch_quants, fit_badge, estimate_decode_tok_s) and downloads flow
+hf_quants.fetch_quants, localcode.placement, estimate_decode_tok_s) and downloads flow
 through bootstrap.download_model — the same code the Textual picker uses.
 
     GET  /catalog            level 1: every catalog model, ★ from recommend()
@@ -47,7 +47,7 @@ from localcode import bootstrap
 from localcode.model_files import model_files, find_model
 from localcode.split_gguf import display_alias, is_shard, link_split, resolve_model_path, split_complete, total_bytes
 from localcode.fit import comfortable, free_gb
-from localcode.hf_quants import fetch_quants, fit_badge
+from localcode.hf_quants import fetch_quants
 from localcode.models_catalog import (
     MODEL_GROUPS,
     _system_ram_gb,
@@ -880,7 +880,8 @@ class Supervisor:
             is_community = bool(getattr(g, "community", False))
             chosen = hf_community.pick(g.hf_repo) if is_community else None
             groups.append({
-                "community": is_community, "section": "community" if is_community else "official",
+                "community": is_community,
+                "section": "community" if is_community or getattr(g, "section", "official") == "community" else "official",
                 "key": g.key, "display_name": chosen[1] if chosen else g.display_name,
                 "maker": chosen[2] if chosen else g.maker,
                 "license": g.license, "hf_repo": g.hf_repo,
@@ -986,8 +987,12 @@ class Supervisor:
         return group_for_filename(self.current + ".gguf")
 
     def hf_search(self, query: str) -> dict:
-        from localcode import hf_community
-        return hf_community.search(query)
+        # Always an answer: an exception here closed the socket and the UI crashed (0.5.50rc2).
+        try:
+            from localcode import hf_community
+            return hf_community.search(query)
+        except Exception:  # noqa: BLE001
+            return {"query": query, "results": [], "error": "Hugging Face search is not available right now. Try again in a moment."}
 
     def quants(self, key: str) -> dict:
         g = self._group(key)
@@ -1026,13 +1031,16 @@ class Supervisor:
         draft_gb = float(getattr(getattr(g, "drafter", None), "size_gb", 0.0) or 0.0)
         # The fit badge counts weights + drafter + vision projector (footprint_gb).
         for i, q in enumerate(rows):
-            spd = estimate_decode_tok_s(q.size_gb, g.display_name, self.bandwidth)
+            placed = self._row_plan(q, g)
             # The figure the user agrees to: weights, drafter and image support (all downloaded together).
             total_gb = footprint_gb(q.size_gb, g)
-            footprint = footprint_gb(q.size_gb, g)
+            # What loads: the same less any table the server reads from disk on demand.
+            footprint = footprint_gb(self._row_resident_gb(q), g)
+            # Speed estimates assume the whole model on the GPU; a split row has none.
+            spd = estimate_decode_tok_s(q.size_gb, g.display_name, self.bandwidth) if placed.where == "gpu" else None
             out.append({
                 "filename": q.filename, "alias": _alias(q.filename), "label": q.label,
-                "size_gb": round(total_gb, 1), "fit": fit_badge(footprint, self.ram_gb, q.filename),
+                "size_gb": round(total_gb, 1), "fit": "split" if placed.where == "split" else placed.fit,
                 "tok_s": spd, "recommended": i == rec_idx,
                 "comfortable": comfortable(footprint, self.ram_gb, q.filename),
                 "free_gb": round(max(free_gb(footprint, self.ram_gb, q.filename), 0.0), 1),
@@ -1050,9 +1058,35 @@ class Supervisor:
                 "drafter_size_gb": round(draft_gb, 2),
                 "vision_size_gb": round(float(getattr(g, "mmproj_size_gb", 0.0) or 0.0), 2) if getattr(g, "mmproj_filename", None) else 0.0}
 
+    def _row_layout(self, q):
+        """Where a quant row's bytes can live (localcode.placement): exact once downloaded."""
+        from localcode.hf_quants import local_name
+        from localcode.placement import layout
+        name = local_name(q.filename)
+        try:
+            path = self._installed_models().get(name)
+        except Exception:  # noqa: BLE001 - no models folder yet: estimate from the listing
+            path = None
+        return layout(name, int(round(q.size_gb * 1e9)), tuple(int(b) for _, b in (getattr(q, "shards", ()) or ())), path)
+
+    def _row_resident_gb(self, q) -> float:
+        return self._row_layout(q).resident / 1e9
+
+    def _row_plan(self, q, group=None):
+        """All on the GPU, partly on the CPU, or too big: the one verdict the badge, the star and
+        the "max" marker share. The drafter and image projector come with the model."""
+        from localcode.hf_quants import local_name
+        from localcode.placement import plan
+        draft = float(getattr(getattr(group, "drafter", None), "size_gb", 0.0) or 0.0)
+        vision = float(getattr(group, "mmproj_size_gb", 0.0) or 0.0) if getattr(group, "mmproj_filename", None) else 0.0
+        return plan(self._row_layout(q), self.ram_gb, local_name(q.filename), extras_gb=vision, drafter_gb=draft)
+
+    def _fits_gpu(self, q, group=None) -> bool:
+        placed = self._row_plan(q, group)
+        return placed.where == "gpu" and placed.fit == "fits"
+
     def _largest_fit_idx(self, rows, group=None) -> int | None:
-        fitting = [i for i, q in enumerate(rows)
-                   if fit_badge(footprint_gb(q.size_gb, group), self.ram_gb, q.filename) == "fits"]
+        fitting = [i for i, q in enumerate(rows) if self._fits_gpu(q, group)]
         return max(fitting, key=lambda i: rows[i].size_gb) if fitting else None
 
     def _recommended_quant_idx(self, rows, name: str, group=None) -> int | None:
@@ -1061,11 +1095,10 @@ class Supervisor:
         that fits; that row is shown as tight on memory."""
         if not rows:
             return None
-        fitting = [i for i, q in enumerate(rows)
-                   if fit_badge(footprint_gb(q.size_gb, group), self.ram_gb, q.filename) == "fits"]
+        fitting = [i for i, q in enumerate(rows) if self._fits_gpu(q, group)]
         if not fitting:
-            return None   # nothing fits: do not star a quant the row itself calls too big
-        roomy = [i for i in fitting if comfortable(footprint_gb(rows[i].size_gb, group), self.ram_gb, rows[i].filename)]
+            return None   # nothing fits the GPU: never star a size that runs partly on the CPU
+        roomy = [i for i in fitting if comfortable(footprint_gb(self._row_resident_gb(rows[i]), group), self.ram_gb, rows[i].filename)]
         pool = roomy or fitting
         speeds = {i: (estimate_decode_tok_s(rows[i].size_gb, name, self.bandwidth) or 0)
                   for i in pool}
