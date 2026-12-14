@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tarfile
 import threading
 from dataclasses import dataclass
@@ -283,7 +284,10 @@ def mcp_server() -> dict | None:
     """The MCP entry for the agent config, or None when the plugin is not installed."""
     if not installed():
         return None
-    return {"type": "local", "command": [str(driver_binary()), "mcp"], "environment": dict(CUA_ENV), "disabled": False}
+    # Through computer_mcp, which passes calls to `cua-driver mcp` but sends the model a short tool list.
+    # PYTHONPATH: the folder holding this package, so the proxy runs from the same LocalCode as the app.
+    return {"type": "local", "command": [sys.executable, "-m", "localcode.computer_mcp"],
+            "environment": {**CUA_ENV, "PYTHONPATH": str(Path(__file__).resolve().parent.parent)}, "disabled": False}
 
 
 def permission_rules() -> list[dict]:
