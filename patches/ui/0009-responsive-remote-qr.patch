@@ -1,0 +1,350 @@
+diff --git a/packages/tui/src/component/dialog-remote.tsx b/packages/tui/src/component/dialog-remote.tsx
+index 9bc0310bcd..fffffbee9e 100644
+--- a/packages/tui/src/component/dialog-remote.tsx
++++ b/packages/tui/src/component/dialog-remote.tsx
+@@ -1,7 +1,6 @@
+ import { TextAttributes } from "@opentui/core"
+-import { useTerminalDimensions } from "@opentui/solid"
+ import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js"
+-import { renderUnicodeCompact } from "uqr"
++import { RemoteCode } from "./remote-code"
+ import { Keymap } from "../context/keymap"
+ import { useTheme } from "../context/theme"
+ import { remoteHost, remoteURL, type RemoteState, type RemoteTailscale } from "../remote"
+@@ -34,7 +33,6 @@ function megabytes(bytes: number | undefined) {
+ export function DialogRemote() {
+   const dialog = useDialog()
+   const toast = useToast()
+-  const dimensions = useTerminalDimensions()
+   const theme = useTheme().surface("dialog")
+   const host = remoteHost()
+   const [ts, setTs] = createSignal<RemoteTailscale>()
+@@ -50,7 +48,7 @@ export function DialogRemote() {
+   let connectAsked = false
+   const abort = new AbortController()
+ 
+-  dialog.setSize("large")
++  dialog.setSize("xlarge")
+   dialog.setCentered(true)
+ 
+   const phase = createMemo(() => phaseOf(ts(), installing(), phoneSkipped()))
+@@ -175,7 +173,8 @@ export function DialogRemote() {
+     else
+       toast.show({
+         variant: "error",
+-        message: "Devices are signed out in this window, but the sign-out could not be saved. Quit every LocalCode window to be sure.",
++        message:
++          "Devices are signed out in this window, but the sign-out could not be saved. Quit every LocalCode window to be sure.",
+       })
+   }
+ 
+@@ -208,37 +207,37 @@ export function DialogRemote() {
+     ],
+   }))
+ 
+-  const horizontal = createMemo(() => dimensions().width >= 100)
+-  const qr = (value: string) => <text fg={theme.text.base}>{renderUnicodeCompact(value, { border: 1 })}</text>
++  const frame = (content: JSX.Element) => (
++    <DialogLayout header={<DialogHeader title="Remote control · Experimental" />} footer={{ actions: footer() ?? {} }}>
++      {content}
++    </DialogLayout>
++  )
+ 
+-  // Text on the left, a QR code on the right (or below on narrow terminals).
+   const layout = (left: JSX.Element, code?: string) => (
+-    <box flexDirection={horizontal() ? "row" : "column"} alignItems={horizontal() ? "flex-start" : "center"} gap={2}>
+-      <box width={horizontal() ? 46 : "100%"} flexShrink={0} gap={1}>
+-        {left}
+-      </box>
+-      <Show when={code}>
+-        {(value) => (
+-          <box flexGrow={horizontal() ? 1 : 0} flexShrink={0} alignItems={horizontal() ? "flex-end" : "center"}>
+-            {qr(value())}
+-          </box>
++    <RemoteCode link={failure() ? undefined : code} frame={frame}>
++      <Show when={failure()}>
++        {(message) => (
++          <text fg={theme.text.feedback.error.base} wrapMode="word">
++            {message()}
++          </text>
+         )}
+       </Show>
+-    </box>
++      {left}
++    </RemoteCode>
+   )
+ 
+   const steps = (current: number) => (
+     <text fg={theme.text.muted}>
+-      {["Set up Tailscale", "Sign in", "Add your iPhone", "Pair"].map((name, index) =>
+-        index === current ? `● ${name}` : index < current ? `✓ ${name}` : `○ ${name}`,
+-      ).join("   ")}
++      {["Set up Tailscale", "Sign in", "Add your iPhone", "Pair"]
++        .map((name, index) => (index === current ? `● ${name}` : index < current ? `✓ ${name}` : `○ ${name}`))
++        .join("   ")}
+     </text>
+   )
+ 
+   const body = () => {
+     switch (phase()) {
+       case "loading":
+-        return <text fg={theme.text.muted}>Checking Tailscale…</text>
++        return frame(<text fg={theme.text.muted}>Checking Tailscale…</text>)
+       case "install":
+         return layout(
+           <>
+@@ -340,15 +339,15 @@ export function DialogRemote() {
+   const shareBody = () => {
+     const value = share()
+     const state = live() ?? value?.state
+-    if (!value || !state) return <text fg={theme.text.muted}>Starting remote control…</text>
++    if (!value || !state) return layout(<text fg={theme.text.muted}>Starting remote control…</text>)
+     if (state.problem === "network-overlap")
+       return layout(
+         <>
+           {steps(3)}
+           <text fg={theme.text.feedback.warning.base} wrapMode="word">
+-            This Mac's Wi-Fi or Ethernet network uses the same addresses as Tailscale (common on hotel, carrier and
+-            some office networks), so a device on that network could pose as one of yours. Remote control stays off
+-            here. Switch to another network, or turn that one off, then press n.
++            This Mac's Wi-Fi or Ethernet network uses the same addresses as Tailscale (common on hotel, carrier and some
++            office networks), so a device on that network could pose as one of yours. Remote control stays off here.
++            Switch to another network, or turn that one off, then press n.
+           </text>
+         </>,
+       )
+@@ -440,43 +439,17 @@ export function DialogRemote() {
+         ? { primary: [{ title: "download and install", key: "y", onTrigger: install }] }
+         : { primary: [{ title: "install Tailscale", key: "i", onTrigger: ask }] }
+     if (p === "signin" && ts()?.authURL)
+-      return { primary: [{ title: "open in browser", key: "o", onTrigger: () => host?.tailscale.open(ts()!.authURL!) }] }
+-    if (p === "phone") return { primary: [{ title: "already set up", key: "p", onTrigger: () => setPhoneSkipped(true) }] }
++      return {
++        primary: [{ title: "open in browser", key: "o", onTrigger: () => host?.tailscale.open(ts()!.authURL!) }],
++      }
++    if (p === "phone")
++      return { primary: [{ title: "already set up", key: "p", onTrigger: () => setPhoneSkipped(true) }] }
+     return undefined
+   }
+ 
+-  return (
+-    <DialogLayout header={<DialogHeader title="Remote control · Experimental" />} footer={{ actions: footer() ?? {} }}>
+-      <Show
+-        when={host}
+-        fallback={<text fg={theme.text.muted}>Remote control is only available when LocalCode runs its own server.</text>}
+-      >
+-        <Show when={failure()}>
+-          {(message) => (
+-            <box marginBottom={1}>
+-              <text fg={theme.text.feedback.error.base} attributes={TextAttributes.BOLD}>
+-                Something went wrong
+-              </text>
+-              <text fg={theme.text.muted} wrapMode="word">
+-                {message()}
+-              </text>
+-            </box>
+-          )}
+-        </Show>
+-        <Show
+-          when={dimensions().height >= 34}
+-          fallback={
+-            <scrollbox
+-              height={Math.max(8, dimensions().height - Math.floor(dimensions().height / 4) - 6)}
+-              scrollbarOptions={{ visible: false }}
+-            >
+-              {body()}
+-            </scrollbox>
+-          }
+-        >
+-          {body()}
+-        </Show>
+-      </Show>
+-    </DialogLayout>
+-  )
++  if (!host)
++    return frame(
++      <text fg={theme.text.muted}>Remote control is only available when LocalCode runs its own server.</text>,
++    )
++  return <>{body()}</>
+ }
+diff --git a/packages/tui/src/component/remote-code.tsx b/packages/tui/src/component/remote-code.tsx
+new file mode 100644
+index 0000000000..510cc0a0c6
+--- /dev/null
++++ b/packages/tui/src/component/remote-code.tsx
+@@ -0,0 +1,56 @@
++import { useTerminalDimensions } from "@opentui/solid"
++import { createMemo, Show, type JSX } from "solid-js"
++import { Link } from "../ui/link"
++import { remoteQR } from "../util/remote-qr"
++
++export function RemoteCode(props: { link?: string; children: JSX.Element; frame: (body: JSX.Element) => JSX.Element }) {
++  const dimensions = useTerminalDimensions()
++  const encode = createMemo(() => (props.link ? remoteQR(props.link) : undefined))
++  const qr = createMemo(() => encode()?.(dimensions().width, dimensions().height))
++  const image = () => {
++    const code = qr()
++    if (!code || code.mode === "link") return null
++    return (
++      <box width={code.width} height={code.height} flexShrink={0} backgroundColor="#000000">
++        <text fg="#ffffff" bg="#000000" wrapMode="none">
++          {code.text}
++        </text>
++      </box>
++    )
++  }
++  const hint = () => {
++    const code = qr()
++    if (code?.mode !== "link") return
++    return `Enlarge Terminal to ${code.minColumns} × ${code.minRows} to scan, or use the link below.`
++  }
++  return (
++    <Show
++      when={qr()?.mode === "solo"}
++      fallback={props.frame(
++        <box flexDirection="row" gap={2}>
++          <scrollbox height={Math.max(2, Math.min(26, dimensions().height - 9))} flexGrow={1} flexBasis={0}>
++            <box gap={1} flexShrink={0}>
++              <Show when={hint()}>
++                {(message) => (
++                  <>
++                    <text wrapMode="word">{message()}</text>
++                    <Link href={props.link!}>{props.link!}</Link>
++                  </>
++                )}
++              </Show>
++              {props.children}
++            </box>
++          </scrollbox>
++          {image()}
++        </box>,
++      )}
++    >
++      <box alignItems="center">
++        <Show when={dimensions().height >= (qr()?.height ?? 0) + 3}>
++          <text wrapMode="none">Scan with iPhone · Esc to close</text>
++        </Show>
++        {image()}
++      </box>
++    </Show>
++  )
++}
+diff --git a/packages/tui/src/util/remote-qr.ts b/packages/tui/src/util/remote-qr.ts
+new file mode 100644
+index 0000000000..df5af29060
+--- /dev/null
++++ b/packages/tui/src/util/remote-qr.ts
+@@ -0,0 +1,36 @@
++import { encode } from "uqr"
++
++// A terminal cell holds two square modules vertically. Scale by whole modules
++// only, including the four-module quiet zone required on every side.
++export function remoteQR(link: string) {
++  const { size, data } = encode(link, { border: 4, boostEcc: true })
++  const cache = new Map<number, string>()
++  function draw(scale: number) {
++    const cached = cache.get(scale)
++    if (cached) return cached
++    const lines: string[] = []
++    for (let y = 0; y < size * scale; y += 2) {
++      const top = data[Math.floor(y / scale)]!
++      const bottom = data[Math.floor((y + 1) / scale)]
++      lines.push(
++        top.map((dark, x) => (dark ? (bottom?.[x] ? " " : "▄") : bottom?.[x] ? "▀" : "█").repeat(scale)).join(""),
++      )
++    }
++    const text = lines.join("\n")
++    cache.set(scale, text)
++    return text
++  }
++
++  return (columns: number, rows: number) => {
++    // Account for the dialog outline, outer margins, padding and footer.
++    const available = Math.min(116, columns - 2) - 2
++    const scale = Math.floor(Math.min(available, (rows - 2) * 2) / size)
++    const minColumns = size + 4
++    const minRows = Math.ceil(size / 2) + 2
++    if (scale < 1) return { mode: "link" as const, minColumns, minRows }
++    const width = scale * size
++    const height = Math.ceil(width / 2)
++    const mode = available >= width + 46 && rows >= height + 9 ? "side" : "solo"
++    return { mode, width, height, text: draw(scale) }
++  }
++}
+diff --git a/packages/tui/test/remote-qr.test.tsx b/packages/tui/test/remote-qr.test.tsx
+new file mode 100644
+index 0000000000..1dd93a0ad1
+--- /dev/null
++++ b/packages/tui/test/remote-qr.test.tsx
+@@ -0,0 +1,71 @@
++import { expect, test } from "bun:test"
++import { testRender } from "@opentui/solid"
++import { renderUnicodeCompact } from "uqr"
++import { RemoteCode } from "../src/component/remote-code"
++import { remoteQR } from "../src/util/remote-qr"
++
++const link = "http://100.100.100.100:4097/auth/connect/" + "x".repeat(22)
++const plan = remoteQR(link)
++
++test("preserves every QR module and quiet zone", () => {
++  const size = plan(120, 30)
++  expect(size.mode).toBe("side")
++  expect(size.text?.split("\n").slice(0, -1)).toEqual(
++    renderUnicodeCompact(link, { border: 4, boostEcc: true }).trimEnd().split("\n").slice(0, -1),
++  )
++  expect(plan(120, 48).width).toBe(2 * size.width!)
++  expect(plan(80, 24).mode).toBe("solo")
++  expect(plan(40, 20).mode).toBe("link")
++})
++
++test("resizing a live pairing dialog keeps every row visible", async () => {
++  const app = await testRender(
++    () => (
++      <box alignItems="center" justifyContent="center" width="100%" height="100%">
++        <RemoteCode
++          link={link}
++          frame={(body) => (
++            <box width="100%" padding={3}>
++              {body}
++            </box>
++          )}
++        >
++          <text>{"Instructions\n".repeat(60)}</text>
++        </RemoteCode>
++      </box>
++    ),
++    { width: 120, height: 30 },
++  )
++  try {
++    for (const [w, h] of [
++      [120, 30],
++      [80, 24],
++      [120, 48],
++      [45, 23],
++      [40, 20],
++      [120, 30],
++    ] as const) {
++      app.resize(w, h)
++      await app.renderOnce()
++      await app.renderOnce()
++      const screen = app.captureCharFrame()
++      const qr = plan(w, h)
++      if (!qr.text) {
++        expect(screen).toContain("Enlarge Terminal")
++        continue
++      }
++      const lines = screen.split("\n")
++      const start = lines.findIndex((line) => line.includes("█".repeat(qr.width!)))
++      expect(start).toBeGreaterThanOrEqual(0)
++      const x = lines[start]!.indexOf("█".repeat(qr.width!))
++      expect(
++        lines
++          .slice(start, start + qr.height)
++          .map((line) => line.slice(x, x + qr.width))
++          .join("\n"),
++      ).toBe(qr.text)
++    }
++  } finally {
++    app.renderer.destroy()
++  }
++})
