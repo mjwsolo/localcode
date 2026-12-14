@@ -1,0 +1,278 @@
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index 4252c247cc..190b1bd0e8 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -481,11 +481,11 @@ export const settings: Setting[] = [
+   },
+   {
+     title: "Plugins",
+-    category: "Debug",
++    category: "Session",
+     path: ["localcode", "plugins"],
+-    description: "What LocalCode loaded at start and whether each part is running",
++    description: "Install optional features like computer use, and see what is running (also /plugins)",
+     default: "",
+-    keywords: ["plugins", "extensions", "add-ons", "failed", "loaded"],
++    keywords: ["plugins", "extensions", "add-ons", "computer use", "install", "failed", "loaded"],
+     action: ({ run }) => run("plugins.list"),
+   },
+   {
+diff --git a/packages/tui/src/component/dialog-localcode-plugin.tsx b/packages/tui/src/component/dialog-localcode-plugin.tsx
+new file mode 100644
+index 0000000000..ed07cfc64a
+--- /dev/null
++++ b/packages/tui/src/component/dialog-localcode-plugin.tsx
+@@ -0,0 +1,107 @@
++import { createEffect, createMemo, createResource, createSignal, onCleanup } from "solid-js"
++import { DialogSelect } from "../ui/dialog-select"
++import { useDialog } from "../ui/dialog"
++import { useToast } from "../ui/toast"
++import { getJSON, postJSON } from "../util/localcode"
++
++// localcode: optional plugins LocalCode installs on request (supervisor /plugins).
++export type LocalcodePlugin = {
++  key: string
++  name: string
++  summary: string
++  download_mb: number
++  installed: boolean
++  version?: string
++  ours?: boolean
++  permissions?: { accessibility: boolean | null; screen_recording: boolean | null } | null
++  detail: string
++  busy: boolean
++  phase: string
++  progress: string
++  error: string
++}
++
++export const localcodePlugins = () =>
++  getJSON<{ plugins: LocalcodePlugin[] }>("/plugins")
++    .then((r) => r.plugins)
++    .catch(() => undefined)
++
++export function pluginReady(p: LocalcodePlugin) {
++  // Only a definite yes counts: "could not tell" must still offer the permission guide.
++  return p.installed && (!p.permissions || (p.permissions.accessibility === true && p.permissions.screen_recording === true))
++}
++
++export function pluginFooter(p: LocalcodePlugin) {
++  if (p.busy) return p.phase === "remove" ? "removing" : "installing"
++  if (p.error) return "failed"
++  if (!p.installed) return `${p.download_mb} MB`
++  return pluginReady(p) ? "on" : "needs permission"
++}
++
++export function DialogLocalcodePlugin(props: { pluginKey: string; onBack: () => void }) {
++  const dialog = useDialog()
++  const toast = useToast()
++  dialog.setSize("large")
++  const [list, { refetch }] = createResource(localcodePlugins)
++  const [sending, setSending] = createSignal(false)
++  const [confirming, setConfirming] = createSignal(false)
++  const plugin = createMemo(() => list()?.find((p) => p.key === props.pluginKey))
++  // Poll while installing, and while waiting for the person to switch permissions on.
++  createEffect(() => {
++    const p = plugin()
++    if (!p || !(p.busy || (p.installed && !pluginReady(p)))) return
++    const timer = setInterval(() => void refetch(), p.busy ? 1000 : 3000)
++    onCleanup(() => clearInterval(timer))
++  })
++  async function post(path: string, body: unknown) {
++    if (sending()) return
++    setSending(true)
++    try {
++      await postJSON(path, body)
++    } catch (error) {
++      toast.show({ variant: "error", message: error instanceof Error ? error.message : String(error) })
++    } finally {
++      setSending(false)
++      setConfirming(false)
++      void refetch()
++    }
++  }
++  const options = createMemo(() => {
++    const p = plugin()
++    const refresh = { title: "Refresh", value: "refresh", description: "", onSelect: () => void refetch() }
++    const back = { title: "Back to plugins", value: "back", description: "", onSelect: props.onBack }
++    const note = (title: string, value: string) => ({ title, value, description: "", onSelect: refresh.onSelect })
++    if (!p) return [note(list.loading ? "Checking…" : "Could not read plugins · Retry", "detail"), back]
++    const rows = [note(p.summary, "summary")]
++    if (p.busy) {
++      rows.push(note(p.progress || (p.phase === "remove" ? "Removing…" : "Installing…"), "progress"))
++      if (p.phase === "download") rows.push({ title: "Cancel", value: "cancel", description: "", onSelect: () => void post("/plugins/cancel", { key: p.key }) })
++      return [...rows, back]
++    }
++    if (p.error) rows.push(note(p.error, "error"))
++    if (!p.installed) {
++      if (confirming()) {
++        rows.push(note(`${p.download_mb} MB from GitHub: Cua Driver (MIT)`, "confirm-source"))
++        rows.push(note("Adds Cua Driver to Applications", "confirm-where"))
++        rows.push({ title: `Download ${p.download_mb} MB and install`, value: "install", description: "", onSelect: () => void post("/plugins/install", { key: p.key, confirm: true }) })
++        rows.push({ title: "Not now", value: "no", description: "", onSelect: () => { setConfirming(false) } })
++      } else {
++        rows.push(note(p.detail, "detail"))
++        rows.push({ title: `Install · ${p.download_mb} MB`, value: "ask", description: "", onSelect: () => { setConfirming(true) } })
++      }
++      return [...rows, back]
++    }
++    rows.push(note(p.detail, "detail"))
++    if (!pluginReady(p))
++      rows.push({ title: "Set up permissions", value: "permissions", description: "Opens a short guide",
++        onSelect: () => void post("/plugins/permissions", { key: p.key }) })
++    else {
++      rows.push(note("Restart LocalCode to use it", "ready"))
++      rows.push(note("Asks before every click or keystroke", "asks"))
++    }
++    rows.push({ title: p.ours === false ? "Stop using it (your Cua Driver stays)" : "Remove", value: "remove", description: "",
++      onSelect: () => void post("/plugins/remove", { key: p.key }) })
++    return [...rows, refresh, back]
++  })
++  return <DialogSelect title={plugin()?.name ?? "Plugin"} renderFilter={false} options={options()} current="back" />
++}
+diff --git a/packages/tui/src/feature-plugins/system/plugins.tsx b/packages/tui/src/feature-plugins/system/plugins.tsx
+index 34321f5f48..8714813c21 100644
+--- a/packages/tui/src/feature-plugins/system/plugins.tsx
++++ b/packages/tui/src/feature-plugins/system/plugins.tsx
+@@ -8,6 +8,13 @@ import { usePlugin } from "../../plugin/context"
+ import { DialogSelect, type DialogSelectOption } from "../../ui/dialog-select"
+ import { useDialog } from "../../ui/dialog"
+ import { errorMessage } from "../../util/error"
++import { controlUrl } from "../../util/localcode"
++import {
++  DialogLocalcodePlugin,
++  localcodePlugins,
++  pluginFooter,
++  type LocalcodePlugin,
++} from "../../component/dialog-localcode-plugin"
+ 
+ const id = "opencode.plugins"
+ 
+@@ -35,6 +42,15 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+     () => props.context.location ?? props.context.data.location.default(),
+     (location) => props.context.client.plugin.list({ location }).then((result) => result.data),
+   )
++  // localcode: plugins LocalCode offers (computer use, ...), installed on request.
++  const [offered] = createResource(() => (controlUrl() ? localcodePlugins() : Promise.resolve(undefined)))
++  const openOffered = (p: LocalcodePlugin) =>
++    dialog.replace(() => (
++      <DialogLocalcodePlugin
++        pluginKey={p.key}
++        onBack={() => dialog.replace(() => <PluginsDialog context={props.context} plugins={props.plugins} />)}
++      />
++    ))
+   onMount(() => dialog.setSize("large"))
+   onCleanup(props.context.data.on("plugin.updated", () => void refetch()))
+   const updating = (entry: Entry) =>
+@@ -89,12 +105,25 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+     setFocused(first?.key)
+   })
+ 
+-  const options = createMemo(() =>
+-    visibleEntries().map(
++  const offeredOptions = createMemo(() =>
++    (offered() ?? []).map(
++      (p): DialogSelectOption<string> => ({
++        title: p.name,
++        value: `localcode:${p.key}`,
++        category: p.installed ? "Installed" : "Available from LocalCode",
++        description: p.installed ? undefined : p.summary,
++        footer: pluginFooter(p),
++        footerColor: p.error ? props.context.theme.text.feedback.error.base : props.context.theme.text.muted,
++      }),
++    ),
++  )
++  const options = createMemo(() => [
++    ...offeredOptions(),
++    ...visibleEntries().map(
+       (entry): DialogSelectOption<string> => ({
+         title: label(entry, props.context),
+         value: entry.key,
+-        category: entry.runtime === "tui" ? "TUI" : "Server",
++        category: entry.runtime === "tui" ? "Installed · interface" : "Installed · agent",
+         searchText: entry.runtime === "tui" ? entry.target : source(entry.plugin, props.context),
+         footer: updating(entry) ? "updating" : footer(entry),
+         footerColor:
+@@ -110,7 +139,7 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+             : undefined,
+       }),
+     ),
+-  )
++  ])
+   const focusedEntry = createMemo(() => entries().find((entry) => entry.key === focused()))
+   const focusedTui = createMemo(() => {
+     const entry = focusedEntry()
+@@ -208,6 +237,8 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+             ]}
+             onMove={(option) => setFocused(option.value)}
+             onSelect={(option) => {
++              const offeredPlugin = offered()?.find((p) => `localcode:${p.key}` === option.value)
++              if (offeredPlugin) return openOffered(offeredPlugin)
+               const entry = entries().find((entry) => entry.key === option.value)
+               if (
+                 entry?.runtime === "tui" &&
+@@ -338,8 +369,9 @@ function Commands(props: { context: Plugin.Context }) {
+         id: "plugins.list",
+         title: "Plugins",
+         group: "System",
+-        // localcode: reached from Settings > Plugins only. Users never install plugins, so it is not a slash
+-        // command or palette entry, and failures say what to do instead of pointing here.
++        // localcode: /plugins lists what is installed and what LocalCode offers to install.
++        slash: { name: "plugins" },
++        palette: true,
+         run() {
+           props.context.ui.dialog.show(() => <PluginsDialog context={props.context} plugins={plugins} />)
+         },
+diff --git a/packages/tui/src/util/localcode-menu.ts b/packages/tui/src/util/localcode-menu.ts
+index 9bb48475a9..bd41f40466 100644
+--- a/packages/tui/src/util/localcode-menu.ts
++++ b/packages/tui/src/util/localcode-menu.ts
+@@ -17,6 +17,7 @@ export const LOCALCODE_MENU: ReadonlySet<string> = new Set([
+   "export",
+   "mcps",
+   "models",
++  "plugins",
+   "new",
+   "remote",
+   "rename",
+diff --git a/packages/tui/test/component/localcode-plugin.test.ts b/packages/tui/test/component/localcode-plugin.test.ts
+new file mode 100644
+index 0000000000..7d15ae5050
+--- /dev/null
++++ b/packages/tui/test/component/localcode-plugin.test.ts
+@@ -0,0 +1,35 @@
++import { describe, expect, test } from "bun:test"
++import { pluginFooter, pluginReady, type LocalcodePlugin } from "../../src/component/dialog-localcode-plugin"
++
++const base: LocalcodePlugin = {
++  key: "computer-use", name: "Computer use", summary: "", download_mb: 73, installed: false,
++  detail: "", busy: false, phase: "", progress: "", error: "",
++}
++
++describe("LocalCode plugin rows", () => {
++  test("not installed shows its download size, never installs by itself", () => {
++    expect(pluginFooter(base)).toBe("73 MB")
++    expect(pluginReady(base)).toBe(false)
++  })
++  test("installed without permissions asks for them", () => {
++    const p = { ...base, installed: true, permissions: { accessibility: false, screen_recording: true } }
++    expect(pluginReady(p)).toBe(false)
++    expect(pluginFooter(p)).toBe("needs permission")
++  })
++  test("installed with both permissions is on", () => {
++    const p = { ...base, installed: true, permissions: { accessibility: true, screen_recording: true } }
++    expect(pluginReady(p)).toBe(true)
++    expect(pluginFooter(p)).toBe("on")
++  })
++  test("busy and failed states", () => {
++    expect(pluginFooter({ ...base, busy: true, phase: "download" })).toBe("installing")
++    expect(pluginFooter({ ...base, busy: true, phase: "remove" })).toBe("removing")
++    expect(pluginFooter({ ...base, error: "x" })).toBe("failed")
++  })
++})
++
++test("a permission LocalCode could not read is not treated as granted", () => {
++  const p = { ...base, installed: true, permissions: { accessibility: null, screen_recording: null } }
++  expect(pluginReady(p)).toBe(false)
++  expect(pluginFooter(p)).toBe("needs permission")
++})

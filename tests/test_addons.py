@@ -66,7 +66,7 @@ def test_install_places_the_app_and_turns_phone_home_off(env):
     assert downloads == [addon.url] and addon.url.startswith("https://github.com/trycua/cua/releases/download/")
     assert app.is_dir() and st["installed"] and st["ours"]
     assert ["telemetry", "disable"] in calls and ["config", "set", "update_check_enabled", "false"] in calls
-    assert "Accessibility" in st["detail"] and "Screen Recording" not in st["detail"]
+    assert st["detail"] == "Needs Accessibility permission"
 
 
 def test_checksum_mismatch_installs_nothing(env, monkeypatch):
@@ -92,8 +92,10 @@ def test_users_own_cua_driver_is_used_and_never_removed(env):
     (app / "Contents/Info.plist").write_text("0.70.0")
     st = addons.install(addon, confirmed=True)
     assert downloads == [] and st["installed"] and not st["ours"]
+    assert addons.mcp_server() is not None
     addons.remove(addon)
     assert (app / "Contents/MacOS/cua-driver").read_text() == "theirs"
+    assert not addons.installed(addon) and addons.mcp_server() is None   # LocalCode stopped using it
 
 
 def test_remove_deletes_only_what_localcode_installed(env):
@@ -127,6 +129,7 @@ def test_agent_config_gets_narrowed_tools_and_asks_before_actions(env, tmp_path,
     cfg = json.loads(cfg_path.read_text())
     server = cfg["mcp"]["servers"]["computer"]
     assert server["command"][-1] == "mcp" and server["environment"]["DO_NOT_TRACK"] == "1"
+    assert server["disabled"] is False      # v2 key: without it a server only connects from /mcps
     rules = cfg["permissions"]
     assert rules[-1]["action"] == "edit.protected"                 # still last, still wins
     by = {r["action"]: r["effect"] for r in rules if r["action"].startswith("computer_")}

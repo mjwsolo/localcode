@@ -1809,6 +1809,9 @@ def make_handler(sup: Supervisor):
             if u.path in ("/plugins/install", "/plugins/remove"):
                 result = sup.plugins.start(body, u.path.rsplit("/", 1)[1])
                 return self._json(result, 409 if "error" in result else 200)
+            if u.path == "/plugins/permissions":
+                from localcode.addons import open_permission_guide
+                return self._json({"ok": True} if open_permission_guide() else {"error": "Install Computer use first."})
             if u.path == "/plugins/cancel":
                 sup.plugins.cancel.set()
                 return self._json({"ok": True})

@@ -50,8 +50,7 @@ class Addon:
 COMPUTER_USE = Addon(
     key="computer-use",
     name="Computer use",
-    summary="Lets the model see and use your Mac's apps: read windows, click, type. "
-            "It asks before every action.",
+    summary="See and use your Mac's apps. Asks before every action.",
     url=(f"https://github.com/trycua/cua/releases/download/cua-driver-rs-v{CUA_VERSION}/"
          f"cua-driver-rs-{CUA_VERSION}-darwin-arm64.tar.gz"),
     size_bytes=72058283,
@@ -149,7 +148,9 @@ def permissions() -> dict:
 
 
 def installed(addon: Addon = COMPUTER_USE) -> bool:
-    return APP_DIR.is_dir() and driver_binary().is_file() and bool(_read_marker(addon) or app_version(APP_DIR))
+    # Opted in through LocalCode (the marker), not merely present: a Cua Driver someone
+    # installed for another agent is not LocalCode's to use until they turn it on here.
+    return APP_DIR.is_dir() and driver_binary().is_file() and bool(_read_marker(addon))
 
 
 def status(addon: Addon = COMPUTER_USE, *, check_permissions: bool = True) -> dict:
@@ -157,7 +158,7 @@ def status(addon: Addon = COMPUTER_USE, *, check_permissions: bool = True) -> di
            "download_mb": (addon.size_bytes + 999_999) // 1_000_000, "installed": False,
            "version": "", "ours": False, "permissions": None, "detail": ""}
     if not installed(addon):
-        row["detail"] = f"Download {row['download_mb']} MB. Nothing is sent anywhere; it runs on this Mac."
+        row["detail"] = "Runs only on this Mac. Sends nothing anywhere."
         return row
     row.update(installed=True, version=app_version(APP_DIR), ours=_read_marker(addon).get("ours") is True)
     if check_permissions:
@@ -165,8 +166,7 @@ def status(addon: Addon = COMPUTER_USE, *, check_permissions: bool = True) -> di
         row["permissions"] = perms
         missing = [label for key, label in (("accessibility", "Accessibility"), ("screen_recording", "Screen Recording"))
                    if perms.get(key) is not True]
-        row["detail"] = ("Ready." if not missing else
-                         f"Allow Cua Driver in System Settings > Privacy & Security > {' and '.join(missing)}.")
+        row["detail"] = ("Ready." if not missing else f"Needs {' and '.join(missing)} permission")
     return row
 
 
@@ -257,7 +257,7 @@ def mcp_server() -> dict | None:
     """The MCP entry for the agent config, or None when the plugin is not installed."""
     if not installed():
         return None
-    return {"type": "local", "command": [str(driver_binary()), "mcp"], "environment": dict(CUA_ENV)}
+    return {"type": "local", "command": [str(driver_binary()), "mcp"], "environment": dict(CUA_ENV), "disabled": False}
 
 
 def permission_rules() -> list[dict]:
@@ -265,6 +265,17 @@ def permission_rules() -> list[dict]:
     rules += [{"action": f"{SERVER}_{t}", "resource": "*", "effect": "allow"} for t in READ_TOOLS]
     rules += [{"action": f"{SERVER}_{t}", "resource": "*", "effect": "ask"} for t in ACTION_TOOLS]
     return rules
+
+
+def open_permission_guide() -> bool:
+    """Cua Driver's own guide: a small window that walks through both System Settings switches.
+    It never grants anything itself; the person flips the switches."""
+    binary = driver_binary()
+    if not binary.is_file():
+        return False
+    subprocess.Popen([str(binary), "permissions", "grant"], env=driver_env(), stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+    return True
 
 
 class Manager:
