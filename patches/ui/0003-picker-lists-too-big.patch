@@ -1,0 +1,28 @@
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index 1e953f7f08..da205b658a 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -503,11 +503,21 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+           </span>
+         </span>
+       ),
+-      disabled: tooBig(q.fit) && !q.downloading,
++      // A size too big for this Mac stays listed (the list control hides disabled rows, which left
++      // models like Qwen 4 on a 16 GB Mac with an empty list); choosing it says why instead of
++      // downloading weights that cannot load.
+       category: q.downloaded || q.current ? "Downloaded" : "Available to download",
+-      onSelect: () => void (q.downloading ? cancel(q) : select(q)),
++      onSelect: () => void (q.downloading ? cancel(q) : tooBig(q.fit) ? explainTooBig(q) : select(q)),
+     }))
+ 
++  function explainTooBig(q: Quant) {
++    toast.show({
++      variant: "warning",
++      title: `${props.group.display_name} · ${q.label}`,
++      message: `${q.size_gb.toFixed(1)} GB needs more memory than this ${quants()?.ram_gb ?? ""} GB Mac has. Pick a smaller size or another model.`,
++    })
++  }
++
+   // Model switches wait for the current reply, tools and retries to finish.
+   const busy = () => data.session.active().length > 0
+ 
