@@ -13,6 +13,8 @@ from localcode import transfer
 from localcode.bootstrap import DownloadCancelled
 from localcode.split_gguf import shard_paths
 
+CPU_SPLIT = "Turbo is off for this size. Part of it runs on the CPU, and the helper would make replies slower."
+
 
 @dataclass(frozen=True)
 class Draft:
@@ -51,7 +53,31 @@ def match(path: Path) -> Draft | None:
     return None
 
 
+def split_on_cpu(target: Path, ram_gb: float) -> bool:
+    """True when this Mac loads the model with some experts on the CPU (localcode.placement).
+    A helper there makes replies slower: every drafted token runs more experts on the CPU."""
+    try:
+        from localcode.ui.server_cmd import launch_plan
+        return launch_plan(str(target), ram_gb).where == "split"
+    except Exception:  # noqa: BLE001 - unreadable headers load on the GPU, as server_command does
+        return False
+
+
+def resident_bytes(target: Path) -> int:
+    """Bytes the model keeps in memory: tables read from disk on demand do not count."""
+    try:
+        from localcode.placement import layout_for_file
+        lay = layout_for_file(target)
+        if lay is not None:
+            return lay.resident
+    except Exception:  # noqa: BLE001
+        pass
+    return sum(p.stat().st_size for p in shard_paths(target))
+
+
 def prepare(command: list[str], draft: Path, meta: dict, target: Path) -> None:
+    if "--n-cpu-moe" in command:
+        raise ValueError("Turbo is off for this size: part of it runs on the CPU.")
     spec = match(target)
     # Some quants omit the optional MTP layer. Match the transformer depth.
     mtp = meta.get("n_mtp_layers", 0)
@@ -117,16 +143,19 @@ class Turbo:
         ready = bool(s.current and s.state["state"] == "ready" and s.proc and s.proc.poll() is None)
         model = s.current if ready or phase else None
         spec = match(s._model_path(model)) if model else None
+        split = bool(spec and split_on_cpu(s._model_path(model), s.ram_gb))
         if not phase and not ready:
             detail = "Load Qwen4 35B A3B or Qwen3.8 27B first."
         elif not phase and not spec:
             detail = "Turbo supports Qwen4 35B A3B and Qwen3.8 27B."
+        elif not phase and split:
+            detail = CPU_SPLIT
         elif not detail:
             detail = "Turbo is on for this model." if self.enabled else "A small helper proposes tokens. Your model checks them."
         size = 0
         if spec and not self.enabled and not spec.path(s.models_dir).is_file():
             size = (spec.size + 999999) // 1000000
-        return dict(model=model, enabled=self.enabled and ready, supported=bool(spec and ready),
+        return dict(model=model, enabled=self.enabled and ready, supported=bool(spec and ready and not split),
                     phase=phase, busy=bool(phase), detail=detail, download_mb=size,
                     choose=not phase and not spec and s.state["state"] not in ("loading", "downloading", "stopping"))
 
@@ -140,6 +169,8 @@ class Turbo:
         try:
             status = self.status()
             alias, enabled = body["model"], body["enabled"]
+            if enabled and alias == status["model"] and status["detail"] == CPU_SPLIT:
+                return {"error": CPU_SPLIT}
             if not status["supported"] or alias != s.current or self.enabled == enabled:
                 return {"error": "Model or Turbo state changed. Refresh and try again."}
             if s.bench_status().get("state") == "running" or s.progress().get("phase") != "idle":
@@ -148,9 +179,11 @@ class Turbo:
             spec = match(target)
             if not spec:
                 return {"error": "Unsupported model."}
+            if enabled and split_on_cpu(target, s.ram_gb):
+                return {"error": CPU_SPLIT}
             if enabled:
                 total = s.ram_gb * 1024**3
-                if sum(p.stat().st_size for p in shard_paths(target)) + spec.size + max(3 * 1024**3, total * .15) >= total:
+                if resident_bytes(target) + spec.size + max(3 * 1024**3, total * .15) >= total:
                     return {"error": "Insufficient memory for Turbo. Try a smaller quantization."}
                 if not spec.path(s.models_dir).is_file() and body.get("download") is not True:
                     return {"error": "A helper download is required. Refresh to review its size."}

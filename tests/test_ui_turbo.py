@@ -66,3 +66,31 @@ def test_turbo_helper_download_and_integrity(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="Invalid helper"):
         turbo.install(spec, tmp_path, None, cancel, allow_download=True)
     assert path.read_bytes() == b"bad"
+
+
+def test_turbo_stays_off_when_experts_run_on_the_cpu(tmp_path, monkeypatch):
+    """A split model (localcode.placement) lost speed with a drafter (51 -> 26-33 tok/s), so Turbo is
+    not offered there, and a command that already splits never gets a helper added."""
+    s = SimpleNamespace(current="Qwen3.8-27B-UD-IQ2_S", models_dir=tmp_path, state={"state": "ready"},
+                        lock=threading.Lock(), ram_gb=16, proc=SimpleNamespace(poll=lambda: None),
+                        _model_path=lambda alias: tmp_path / (alias + ".gguf"),
+                        bench_status=lambda: {}, progress=lambda: {"phase": "idle"})
+    s._model_path(s.current).touch()
+    monkeypatch.setattr(turbo, "split_on_cpu", lambda target, ram_gb: True)
+    mode = turbo.Turbo(s)
+    st = mode.status()
+    assert not st["supported"] and "runs on the CPU" in st["detail"]
+    assert "runs on the CPU" in mode.change({"model": s.current, "enabled": True, "download": True})["error"]
+    assert not mode.enabled and not s.lock.locked()
+    with pytest.raises(ValueError, match="CPU"):
+        turbo.prepare(["--n-cpu-moe", "26"], Path("helper"), {}, Path("Qwen3.8-27B-UD-IQ2_S.gguf"))
+
+
+def test_turbo_memory_check_skips_tables_read_from_disk(tmp_path, monkeypatch):
+    from localcode import placement
+    target = tmp_path / "Qwen4-35B-A3B-Q4_K_M.gguf"
+    target.write_bytes(b"x" * 10)
+    monkeypatch.setattr(placement, "layout_for_file", lambda p: SimpleNamespace(resident=4))
+    assert turbo.resident_bytes(target) == 4
+    monkeypatch.setattr(placement, "layout_for_file", lambda p: None)
+    assert turbo.resident_bytes(target) == 10
