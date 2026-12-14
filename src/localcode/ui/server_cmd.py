@@ -105,6 +105,17 @@ def server_command(gguf: str, port: int, alias: str | None = None) -> list[str]:
         if str(mode).strip().lower() != "on":
             cmd += ["--chat-template-kwargs", '{"reasoning_effort":"none"}']
             cmd += ["--chat-template-file", str(Path(__file__).parent / "templates" / "inkling2-thinking-off.jinja")]
+            # The model still opened a second thought after that empty one (about 700
+            # characters on a math prompt, as much as at "max"). Each part of its reply
+            # is its own message that starts by naming its kind, so banning the thought
+            # marker leaves text and tool calls alone (measured 2026-12-13: no thought,
+            # tool calls intact; a thinking budget of 0 instead looped until cut off).
+            # A thinking level lifts the ban: its request sends logit_bias [], which
+            # replaces this default.
+            from localcode.gguf_header import token_id
+            marker = token_id(gguf, "<|content_thinking|>")
+            if marker is not None:
+                cmd += ["--logit-bias", f"{marker}-inf"]
         cmd += ["--reasoning-format", "auto"]
     # Vision: same rule as classic localcode (runtime.py) — pass --mmproj when the
     # catalog says this model ships a projector and the sidecar is on disk.
