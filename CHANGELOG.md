@@ -15,6 +15,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Fixed
 
+- Menus no longer land on the chat box on a short window (a new install's default Terminal size): /models and other menus move up to end above it, and the menu's outline covers what lies under it instead of letting it show through.
 - The bundled llama.cpp includes upstream's input-norm fix for Qwen 4's drafting head (#33778), which the new drafter needs.
 
 ## 0.5.49 - 2026-12-06
