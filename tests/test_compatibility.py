@@ -73,7 +73,9 @@ def test_shipping_command_model_ram_matrix(monkeypatch, tmp_path, ram, choice):
     assert cmd[cmd.index('--host') + 1] == '127.0.0.1'
     assert cmd[cmd.index('--port') + 1] == '8123'
     assert cmd[cmd.index('--alias') + 1] == choice.key
-    assert 2048 <= int(cmd[cmd.index('--ctx-size') + 1]) <= LocalCodeRuntimeGateway._ram_ctx_ceiling(ram)
+    # Every launch leaves room for LocalCode's instructions, tools and a task, on every Mac size.
+    from localcode.model_config import MIN_USABLE_CTX
+    assert MIN_USABLE_CTX <= int(cmd[cmd.index('--ctx-size') + 1]) <= LocalCodeRuntimeGateway._ram_ctx_ceiling(ram)
     assert '--api-key' in cmd
 
 

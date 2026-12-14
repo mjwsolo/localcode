@@ -77,7 +77,11 @@ def load_overrides(model_filename: str, path: Path | None = None) -> dict[str, s
     params = entry.get("params")
     if not isinstance(params, dict):
         return {}
-    ranges = {"n_gpu_layers": (0, 999), "n_ctx": (2048, 1048576),
+    # A saved context below the usable minimum cannot hold the system prompt and tools: a stale
+    # 3072-token profile made every message compact and then fail on a 16 GB Mac. Such a profile
+    # is dropped whole, like any other invalid one, so the machine's own sizing applies.
+    from localcode.model_config import MIN_USABLE_CTX
+    ranges = {"n_gpu_layers": (0, 999), "n_ctx": (MIN_USABLE_CTX, 1048576),
               "n_threads": (1, 256), "n_batch": (1, 8192)}
     out = {}
     for field, env_key in _FIELD_TO_ENV.items():

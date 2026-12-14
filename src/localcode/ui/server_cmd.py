@@ -35,6 +35,12 @@ def server_command(gguf: str, port: int, alias: str | None = None) -> list[str]:
     # Old presets/tuning should recover automatically on the current machine.
     # Weight-fit validation still refuses models that cannot leave OS headroom.
     cmd[cmd.index("--ctx-size") + 1] = str(min(requested_ctx, ceiling))
+    # A setting below the usable minimum (an old config value, the "smallest" preset, a saved tuning
+    # profile, an override) is not a choice anyone can work with: the instructions and tools alone
+    # overflow it. Use this Mac's own sizing instead; the memory fit below still caps it.
+    from localcode.model_config import MIN_USABLE_CTX
+    if requested_ctx < MIN_USABLE_CTX <= ceiling:
+        cmd[cmd.index("--ctx-size") + 1] = str(ceiling)
     cmd[1:1] = ["--host", "127.0.0.1"]
     # Any web page can reach a localhost port; the key makes the model and its
     # /slots (which can hold prompt text) unusable without the session secret.
@@ -153,6 +159,12 @@ def server_command(gguf: str, port: int, alias: str | None = None) -> list[str]:
             cmd += ["--slot-save-path", str(d)]
     except Exception:  # noqa: BLE001, S110
         pass
+    # Last word on every launch, whatever set the size (presets, a saved tuning profile, the memory
+    # fit, the RAM tier): below MIN_USABLE_CTX LocalCode's own instructions and tools do not fit, so
+    # every message would compact and fail. Refuse with a way out instead of starting that session.
+    from localcode.model_config import MIN_USABLE_CTX
+    if int(cmd[cmd.index("--ctx-size") + 1]) < MIN_USABLE_CTX:
+        raise ValueError("Insufficient RAM for model weights and minimum context; choose a smaller quantization in /models.")
     return cmd
 
 
