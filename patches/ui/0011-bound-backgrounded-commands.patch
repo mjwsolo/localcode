@@ -1,5 +1,5 @@
 diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
-index d2e897edd4..68d7346260 100644
+index d2e897edd4..4340c22e86 100644
 --- a/packages/core/src/tool/plugin/shell.ts
 +++ b/packages/core/src/tool/plugin/shell.ts
 @@ -26,6 +26,13 @@ import { toolFailure } from "../runtime.js"
@@ -34,23 +34,27 @@ index d2e897edd4..68d7346260 100644
    }),
    background: Schema.optionalKey(Schema.Boolean).annotate({
      description:
-@@ -503,8 +510,10 @@ export const Plugin = {
+@@ -503,9 +510,13 @@ export const Plugin = {
                        if (outcome.type === "cancelled") return yield* cancelled(info, job.id)
                        const result = outcome.result
                        if (result?.type === "backgrounded") {
 -                        yield* shell.timeout(info.id, 0)
                          const elapsed = "timedOut" in result ? finalTimeout : undefined
+-                        finalTimeout = 0
 +                        // A command moved for outliving its timeout is stopped at the backgrounded limit; one the user
 +                        // sent to the background keeps running until it ends.
 +                        yield* shell.timeout(info.id, elapsed ? backgroundedLimit(elapsed) - elapsed : 0)
-                         finalTimeout = 0
++                        // The stopped command's notice then reads "timed out after <limit> seconds ... rerun with a
++                        // larger timeout", so a long but legitimate build can be rerun.
++                        finalTimeout = elapsed ? backgroundedLimit(elapsed) : 0
                          handedOff = true
                          yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled, guard)
+                         return backgroundResult(info, yield* Clock.currentTimeMillis, elapsed)
 diff --git a/packages/core/test/tool-shell.test.ts b/packages/core/test/tool-shell.test.ts
-index 5d603ea20e..8abe025447 100644
+index 5d603ea20e..3c08094bb0 100644
 --- a/packages/core/test/tool-shell.test.ts
 +++ b/packages/core/test/tool-shell.test.ts
-@@ -1521,6 +1521,38 @@ describe("ShellTool", () => {
+@@ -1521,6 +1521,40 @@ describe("ShellTool", () => {
      }),
    )
  
@@ -78,7 +82,9 @@ index 5d603ea20e..8abe025447 100644
 +          const finished = yield* (yield* Shell.Service).wait(id)
 +          expect(finished.status).toBe("timeout")
 +          expect(yield* Queue.take(notices)).toMatchObject({
-+            text: expect.stringContaining("timed out"),
++            text: expect.stringContaining(
++              "Command timed out after 0.3 seconds. If it needs longer and isn't waiting for input, rerun with a larger timeout.",
++            ),
 +            metadata: { source: "shell", shellID: id },
 +          })
 +        }),
