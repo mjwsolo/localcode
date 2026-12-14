@@ -235,6 +235,38 @@ index 9bb48475a9..bd41f40466 100644
    "new",
    "remote",
    "rename",
+diff --git a/packages/tui/src/util/permission.ts b/packages/tui/src/util/permission.ts
+index 6d257f4ace..6c3a2b0142 100644
+--- a/packages/tui/src/util/permission.ts
++++ b/packages/tui/src/util/permission.ts
+@@ -162,13 +162,26 @@ export function permissionPresentation(
+     }
+   }
+ 
++  // localcode: show what the call will do (the keys, the text to type, the target), so a
++  // person can refuse it. MCP tools pass their arguments as metadata.input.
+   return {
+     icon: "⚙",
+     title: `Call tool ${source.action}`,
+-    lines: [],
++    lines: toolArguments(metadata.input),
+   }
+ }
+ 
++export function toolArguments(value: unknown, max = 10): string[] {
++  const entries = Object.entries(dict(value))
++  const lines = entries.slice(0, max).map(([key, item]) => {
++    const shown = typeof item === "string" ? item : JSON.stringify(item) ?? String(item)
++    const flat = shown.replace(/\s+/g, " ")
++    return `${key}: ${flat.length > 200 ? `${flat.slice(0, 200)}…` : flat}`
++  })
++  if (entries.length > max) lines.push(`(${entries.length - max} more)`)
++  return lines
++}
++
+ function wildcardDirectory(value: string) {
+   const wildcard = value.indexOf("*")
+   if (wildcard === -1) return value
 diff --git a/packages/tui/test/component/localcode-plugin.test.ts b/packages/tui/test/component/localcode-plugin.test.ts
 new file mode 100644
 index 0000000000..7d15ae5050
@@ -275,4 +307,27 @@ index 0000000000..7d15ae5050
 +  const p = { ...base, installed: true, permissions: { accessibility: null, screen_recording: null } }
 +  expect(pluginReady(p)).toBe(false)
 +  expect(pluginFooter(p)).toBe("needs permission")
++})
+diff --git a/packages/tui/test/util/permission-arguments.test.ts b/packages/tui/test/util/permission-arguments.test.ts
+new file mode 100644
+index 0000000000..195737d934
+--- /dev/null
++++ b/packages/tui/test/util/permission-arguments.test.ts
+@@ -0,0 +1,17 @@
++import { expect, test } from "bun:test"
++import { permissionPresentation, toolArguments } from "../../src/util/permission"
++
++test("an MCP tool prompt shows what it will do", () => {
++  const p = permissionPresentation({
++    action: "computer_type_text", resources: ["*"],
++    metadata: { input: { text: "hello from localcode", pid: 44393, window_id: 2345 } },
++  } as any)
++  expect(p.lines).toEqual(["text: hello from localcode", "pid: 44393", "window_id: 2345"])
++})
++
++test("long or many arguments are cut, never flood the prompt", () => {
++  const lines = toolArguments({ text: "x".repeat(500), ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`k${i}`, i])) })
++  expect(lines[0].length).toBeLessThan(220)
++  expect(lines.at(-1)).toBe("(3 more)")
++  expect(toolArguments({ keys: ["cmd", "n"] })).toEqual(['keys: ["cmd","n"]'])
 +})

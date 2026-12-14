@@ -73,6 +73,15 @@ def _no_real_projector_downloads(monkeypatch, request):
 
 
 @pytest.fixture(autouse=True)
+def _no_installed_plugins(monkeypatch, tmp_path_factory):
+    """Plugins (/plugins) are per machine: a Mac with computer use installed must not change what
+    the agent config tests see. Tests start with none installed; tests/test_addons.py installs its own."""
+    from localcode import addons
+    empty = tmp_path_factory.mktemp("plugins")
+    monkeypatch.setattr(addons, "addons_dir", lambda: empty)
+
+
+@pytest.fixture(autouse=True)
 def _join_download_threads():
     """Wait for download/select worker threads a test started.
 
