@@ -1,0 +1,135 @@
+"""Optional plugins (Settings > Plugins): computer use installs only on request, exactly the
+pinned, signed release, never replaces a Cua Driver the user installed, and joins the agent
+with its tools narrowed and every action asking first."""
+import hashlib
+import io
+import json
+import tarfile
+import threading
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from localcode import addons
+
+
+def _tarball(version="0.73.7") -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in (("x/CuaDriver.app/Contents/MacOS/cua-driver", b"#!/bin/sh\n"),
+                           ("x/CuaDriver.app/Contents/Info.plist", version.encode())):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    blob = _tarball()
+    addon = replace(addons.COMPUTER_USE, size_bytes=len(blob), sha256=hashlib.sha256(blob).hexdigest())
+    app = tmp_path / "Applications" / "CuaDriver.app"
+    app.parent.mkdir()
+    monkeypatch.setattr(addons, "APP_DIR", app)
+    monkeypatch.setattr(addons, "ADDONS", {addon.key: addon})
+    monkeypatch.setattr(addons, "addons_dir", lambda: tmp_path / "plugins")
+    monkeypatch.setattr(addons.os, "access", lambda p, m: True)
+    monkeypatch.setattr(addons, "app_version", lambda a: (a / "Contents/Info.plist").read_text()
+                        if (a / "Contents/Info.plist").is_file() else "")
+    monkeypatch.setattr(addons, "signed_by_cua", lambda a: True)
+    monkeypatch.setattr(addons, "permissions", lambda: {"accessibility": False, "screen_recording": True})
+    calls = []
+    monkeypatch.setattr(addons, "_driver", lambda args, timeout=30: calls.append(args))
+    monkeypatch.setattr(addons.subprocess, "run", lambda cmd, **k: __import__("shutil").copytree(cmd[1], cmd[2]))
+    downloads = []
+
+    def download(url, dest, progress=None, cancel=None):
+        downloads.append(url)
+        Path(dest).write_bytes(blob)
+    from localcode import transfer
+    monkeypatch.setattr(transfer, "download", download)
+    return addon, app, calls, downloads, blob
+
+
+def test_install_needs_confirmation_and_downloads_nothing_without_it(env):
+    addon, app, _, downloads, _ = env
+    with pytest.raises(ValueError, match="Confirm"):
+        addons.install(addon, confirmed=False)
+    assert downloads == [] and not app.exists()
+    assert "error" in addons.Manager().start({"key": addon.key}, "install")
+
+
+def test_install_places_the_app_and_turns_phone_home_off(env):
+    addon, app, calls, downloads, _ = env
+    st = addons.install(addon, confirmed=True)
+    assert downloads == [addon.url] and addon.url.startswith("https://github.com/trycua/cua/releases/download/")
+    assert app.is_dir() and st["installed"] and st["ours"]
+    assert ["telemetry", "disable"] in calls and ["config", "set", "update_check_enabled", "false"] in calls
+    assert "Accessibility" in st["detail"] and "Screen Recording" not in st["detail"]
+
+
+def test_checksum_mismatch_installs_nothing(env, monkeypatch):
+    addon, app, *_ = env
+    bad = replace(addon, sha256="0" * 64)
+    with pytest.raises(ValueError, match="checksum"):
+        addons.install(bad, confirmed=True)
+    assert not app.exists()
+
+
+def test_unsigned_download_installs_nothing(env, monkeypatch):
+    addon, app, *_ = env
+    monkeypatch.setattr(addons, "signed_by_cua", lambda a: False)
+    with pytest.raises(ValueError, match="signed"):
+        addons.install(addon, confirmed=True)
+    assert not app.exists()
+
+
+def test_users_own_cua_driver_is_used_and_never_removed(env):
+    addon, app, _, downloads, _ = env
+    (app / "Contents/MacOS").mkdir(parents=True)
+    (app / "Contents/MacOS/cua-driver").write_text("theirs")
+    (app / "Contents/Info.plist").write_text("0.70.0")
+    st = addons.install(addon, confirmed=True)
+    assert downloads == [] and st["installed"] and not st["ours"]
+    addons.remove(addon)
+    assert (app / "Contents/MacOS/cua-driver").read_text() == "theirs"
+
+
+def test_remove_deletes_only_what_localcode_installed(env):
+    addon, app, *_ = env
+    addons.install(addon, confirmed=True)
+    addons.remove(addon)
+    assert not app.exists() and not addons.installed(addon)
+
+
+def test_manager_runs_one_change_at_a_time(env):
+    addon, app, *_ = env
+    m = addons.Manager()
+    assert m.start({"key": addon.key, "confirm": True}, "install") == {"ok": True}
+    for _ in range(200):
+        if not m.operation:
+            break
+        threading.Event().wait(0.01)
+    row = m.listing()["plugins"][0]
+    assert row["installed"] and not row["busy"] and row["error"] == ""
+    assert m.start({"key": "nope"}, "install") == {"error": "Unknown plugin."}
+
+
+def test_agent_config_gets_narrowed_tools_and_asks_before_actions(env, tmp_path, monkeypatch):
+    addon, app, *_ = env
+    from localcode.ui import launch
+    cfg_path = tmp_path / "cfg.json"
+    launch.write_config(cfg_path, port=1, ctx=32768, alias=None)
+    assert "mcp" not in json.loads(cfg_path.read_text())          # not installed: nothing added
+    addons.install(addon, confirmed=True)
+    launch.write_config(cfg_path, port=1, ctx=32768, alias=None)
+    cfg = json.loads(cfg_path.read_text())
+    server = cfg["mcp"]["servers"]["computer"]
+    assert server["command"][-1] == "mcp" and server["environment"]["DO_NOT_TRACK"] == "1"
+    rules = cfg["permissions"]
+    assert rules[-1]["action"] == "edit.protected"                 # still last, still wins
+    by = {r["action"]: r["effect"] for r in rules if r["action"].startswith("computer_")}
+    assert by["computer_*"] == "deny" and by["computer_get_window_state"] == "allow"
+    assert by["computer_click"] == "ask" and by["computer_type_text"] == "ask"
+    assert "computer_run_script" not in by and "computer_kill_app" not in by
