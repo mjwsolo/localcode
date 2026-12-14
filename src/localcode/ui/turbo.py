@@ -188,7 +188,7 @@ class Turbo:
                 if not spec.path(s.models_dir).is_file() and body.get("download") is not True:
                     return {"error": "A helper download is required. Refresh to review its size."}
             self.cancel.clear()
-            self.operation = ("download", "Checking helper…") if enabled else ("reload", "Restoring standard mode…")
+            self.operation = ("download", "Checking helper…") if enabled else ("reload", "Turning Turbo off…")
             threading.Thread(target=self._worker, args=(alias, target, spec, enabled, body.get("download") is True), daemon=True).start()
             queued = True
             return {"ok": True}
@@ -212,7 +212,7 @@ class Turbo:
                     or s.progress().get("phase") != "idle"):
                 detail = "Model busy or changed. Retry when idle."
                 return
-            self.operation = ("reload", "Reloading the shared model…")
+            self.operation = ("reload", "Turning Turbo on…" if enabled else "Turning Turbo off…")
             if self.cancel.is_set() or s._closing.is_set():
                 raise DownloadCancelled()
             s.state = dict(state="loading", model=alias, detail=self.operation[1], pct=None)
@@ -222,10 +222,10 @@ class Turbo:
                 logging.exception("Turbo reload failed")
                 ok = False
             if not ok and not s._closing.is_set():
-                detail = "Turbo reload failed. Restoring standard mode…"
+                detail = "Turbo did not start. Turning it off…"
                 self.operation = ("reload", detail)
                 ok = s.start(alias)
-                detail = "Turbo unavailable. Standard mode restored."
+                detail = "Turbo did not start on this model, so it is off."
                 enabled = False
             if ok:
                 self.enabled = enabled

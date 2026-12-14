@@ -749,3 +749,32 @@ test("computer use adds a short tool list to each request", { skip: !existsSync(
   assert.equal(sizes[1].computer, 17, "all 17 computer tools offered")
   assert.ok(sizes[1].computerChars < 15000, `computer tools are ${sizes[1].computerChars} characters`)
 })
+
+test("/plugins is one list: computer use starts off, space switches it, enter opens it", async () => {
+  const pause = (ms) => new Promise((r) => setTimeout(r, ms))
+  const openPlugins = async (s) => {
+    await s.waitFor("E2e Model")
+    await s.type("/plugins")
+    await pause(500)
+    await s.key("Enter")
+    await s.waitFor("Computer use")
+    await pause(800)
+  }
+  // Not installed: off, and nothing of LocalCode's own internals is listed.
+  await journey("plugins-off", {}, async (s) => {
+    await openPlugins(s)
+    const screen = await s.screen()
+    assert.match(screen, /Computer use Experimental\s+off/)
+    assert.doesNotMatch(screen, /Installed · |show internal|localcode\s+local/)
+  })
+  // Installed and on: space turns it off in place, enter opens it with Turn on first.
+  await journey("plugins-switch", { plugins: ["computer-use"] }, async (s) => {
+    await openPlugins(s)
+    assert.match(await s.screen(), /Computer use Experimental\s+on/)
+    await s.key(" ")
+    await s.waitFor(/Computer use Experimental\s+off/)
+    await s.key("Enter")
+    await s.waitFor("Turn on")
+    assert.doesNotMatch(await s.screen(), /Refresh|Restart LocalCode to use it/)
+  })
+})

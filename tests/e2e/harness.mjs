@@ -122,7 +122,7 @@ export async function open(name, { model = true, files, mockArgs = [], autoAppro
   // Plugins as /plugins installs them: the marker LocalCode writes (the app itself must already be on this Mac).
   for (const key of plugins) {
     mkdirSync(join(home, ".local/share/localcode/plugins", key), { recursive: true })
-    writeFileSync(join(home, ".local/share/localcode/plugins", key, "installed.json"), JSON.stringify({ version: "test", sha256: "", ours: false }))
+    writeFileSync(join(home, ".local/share/localcode/plugins", key, "installed.json"), JSON.stringify({ version: "test", sha256: "", ours: false, enabled: true }))
   }
   if (autoApprove) {
     // The UI's own setting for auto-approve, as /permissions writes it.

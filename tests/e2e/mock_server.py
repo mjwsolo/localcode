@@ -216,6 +216,26 @@ def chunks(rid, model, action):
     yield {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}], "usage": usage}
 
 
+def _plugin_marker():
+    return os.path.join(os.environ.get("E2E_HOME", "/nonexistent"), ".local/share/localcode/plugins/computer-use/installed.json")
+
+
+def plugins():
+    """/plugins as the supervisor reports it, from the test home's marker (permissions granted)."""
+    try:
+        with open(_plugin_marker()) as f:
+            marker = json.load(f)
+    except (OSError, ValueError):
+        marker = None
+    on = bool(marker) and marker.get("enabled") is True
+    return {"plugins": [{"key": "computer-use", "name": "Computer use", "download_mb": 73,
+                         "summary": "Experimental. Uses your Mac's apps, asking first.",
+                         "installed": bool(marker), "enabled": on, "experimental": True, "version": "test", "ours": False,
+                         "permissions": {"accessibility": True, "screen_recording": True} if on else None,
+                         "detail": "Ready." if on else ("Off." if marker else "Runs only on this Mac. Sends nothing anywhere."),
+                         "busy": False, "phase": "", "progress": "", "error": ""}]}
+
+
 class H(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -245,6 +265,8 @@ class H(http.server.BaseHTTPRequestHandler):
             global QUERY
             QUERY = u.query
             return self._json(status())
+        if p == "/plugins":
+            return self._json(plugins())
         if p == "/catalog":
             return self._json({"ram_gb": 32, "current": None if NO_MODEL else ALIAS, "groups": GROUPS,
                                "models_dir": "~/models"})
@@ -275,6 +297,13 @@ class H(http.server.BaseHTTPRequestHandler):
         if os.environ.get("E2E_DUMP") and self.path.endswith("/chat/completions"):
             with open(os.environ["E2E_DUMP"], "ab") as f:   # the exact requests the UI sends, for size checks
                 f.write(raw + b"\n")
+        if self.path == "/plugins/enable":
+            with open(_plugin_marker()) as f:
+                marker = json.load(f)
+            marker["enabled"] = json.loads(raw or b"{}").get("on") is True
+            with open(_plugin_marker(), "w") as f:
+                json.dump(marker, f)
+            return self._json(plugins()["plugins"][0])
         if self.path == "/support/report":
             # A path that does not exist, so revealing it in Finder does nothing during tests.
             return self._json({"ok": True, "path": "/nonexistent/localcode-support-e2e.txt",

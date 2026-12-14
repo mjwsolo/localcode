@@ -51,7 +51,7 @@ class Addon:
 COMPUTER_USE = Addon(
     key="computer-use",
     name="Computer use",
-    summary="See and use your Mac's apps. Asks before every action.",
+    summary="Experimental. Uses your Mac's apps, asking first.",
     url=(f"https://github.com/trycua/cua/releases/download/cua-driver-rs-v{CUA_VERSION}/"
          f"cua-driver-rs-{CUA_VERSION}-darwin-arm64.tar.gz"),
     size_bytes=72058283,
@@ -154,14 +154,31 @@ def installed(addon: Addon = COMPUTER_USE) -> bool:
     return APP_DIR.is_dir() and driver_binary().is_file() and bool(_read_marker(addon))
 
 
+def enabled(addon: Addon = COMPUTER_USE) -> bool:
+    """Installed and switched on. Off by default: an install from before the switch existed stays off."""
+    return installed(addon) and _read_marker(addon).get("enabled") is True
+
+
+def set_enabled(addon: Addon, on: bool) -> dict:
+    if not installed(addon):
+        raise ValueError(f"Install {addon.name} first.")
+    m = _marker(addon)
+    m.write_text(json.dumps({**_read_marker(addon), "enabled": bool(on)}))
+    return status(addon, check_permissions=False)
+
+
 def status(addon: Addon = COMPUTER_USE, *, check_permissions: bool = True) -> dict:
     row = {"key": addon.key, "name": addon.name, "summary": addon.summary,
            "download_mb": (addon.size_bytes + 999_999) // 1_000_000, "installed": False,
-           "version": "", "ours": False, "permissions": None, "detail": ""}
+           "version": "", "ours": False, "enabled": False, "experimental": True, "permissions": None, "detail": ""}
     if not installed(addon):
         row["detail"] = "Runs only on this Mac. Sends nothing anywhere."
         return row
-    row.update(installed=True, version=app_version(APP_DIR), ours=_read_marker(addon).get("ours") is True)
+    row.update(installed=True, version=app_version(APP_DIR), ours=_read_marker(addon).get("ours") is True,
+               enabled=enabled(addon))
+    if not row["enabled"]:
+        row["detail"] = "Off."
+        return row
     if check_permissions:
         perms = permissions()
         row["permissions"] = perms
@@ -254,9 +271,10 @@ def _safe_extract(archive: Path, dest: Path) -> None:
 
 
 def _write_marker(addon: Addon, *, ours: bool) -> None:
+    # Installing is the person asking to use it, so a fresh install starts on.
     m = _marker(addon)
     m.parent.mkdir(parents=True, exist_ok=True)
-    m.write_text(json.dumps({"version": addon.version, "sha256": addon.sha256, "ours": ours}))
+    m.write_text(json.dumps({"version": addon.version, "sha256": addon.sha256, "ours": ours, "enabled": True}))
 
 
 def remove(addon: Addon) -> dict:
@@ -281,8 +299,8 @@ ACTION_TOOLS = ("launch_app", "click", "double_click", "right_click", "type_text
 
 
 def mcp_server() -> dict | None:
-    """The MCP entry for the agent config, or None when the plugin is not installed."""
-    if not installed():
+    """The MCP entry for the agent config, or None unless the plugin is installed and on."""
+    if not enabled():
         return None
     # Through computer_mcp, which passes calls to `cua-driver mcp` but sends the model a short tool list.
     # PYTHONPATH: the folder holding this package, so the proxy runs from the same LocalCode as the app.

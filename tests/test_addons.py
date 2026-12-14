@@ -170,3 +170,25 @@ def test_extraction_fallback_installs_a_normal_archive(env, monkeypatch):
         return real(self, path, members, numeric_owner=numeric_owner)
     monkeypatch.setattr(tarfile.TarFile, "extractall", old_python)
     assert addons.install(addon, confirmed=True)["installed"] and app.is_dir()
+
+
+def test_computer_use_is_off_unless_switched_on(env):
+    addon, *_ = env
+    assert addons.status(addon, check_permissions=False)["enabled"] is False   # not installed: off
+    addons.install(addon, confirmed=True)
+    assert addons.enabled(addon) and addons.mcp_server() is not None           # installing asks for it
+    st = addons.set_enabled(addon, False)
+    assert st["enabled"] is False and st["detail"] == "Off." and addons.mcp_server() is None
+    assert addons.set_enabled(addon, True)["enabled"] and addons.mcp_server() is not None
+    # An install from before the switch existed (no "enabled" in its marker) stays off.
+    marker = addons._marker(addon)
+    data = json.loads(marker.read_text())
+    data.pop("enabled")
+    marker.write_text(json.dumps(data))
+    assert not addons.enabled(addon) and addons.mcp_server() is None
+
+
+def test_switch_needs_an_install(env):
+    addon, *_ = env
+    with pytest.raises(ValueError, match="Install"):
+        addons.set_enabled(addon, True)
