@@ -15,7 +15,8 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Fixed
 
-- On a Mac with less memory than a model needs (Qwen 4 or Inkling 2 on 16 GB), /models showed an empty size list for it. Every size is listed again, marked too big, and choosing one says why it cannot run instead of doing nothing.
+- On a Mac with less memory than a model needs (Qwen 4 or Inkling 2 on 16 GB), /models showed an empty size list for it. Every size is listed again, marked too big; choosing one asks before downloading it (it will not load on that Mac), and a downloaded one says why it cannot load.
+- Download progress is shown once, in the footer, with the model's name (it said only "Downloading"). The header no longer repeats it, and the note shown when you send a message during a download no longer carries its own percentage and time, which went stale and disagreed with the footer.
 - The bundled llama.cpp includes upstream's input-norm fix for Qwen 4's drafting head (#33778), which the new drafter needs.
 
 ## 0.5.49 - 2026-12-06
