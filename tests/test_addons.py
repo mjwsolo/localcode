@@ -136,3 +136,37 @@ def test_agent_config_gets_narrowed_tools_and_asks_before_actions(env, tmp_path,
     assert by["computer_*"] == "deny" and by["computer_get_window_state"] == "allow"
     assert by["computer_click"] == "ask" and by["computer_type_text"] == "ask"
     assert "computer_run_script" not in by and "computer_kill_app" not in by
+
+
+@pytest.mark.parametrize("member", ["../escape.txt", "/abs/escape.txt"])
+def test_extraction_refuses_paths_outside_its_folder_even_without_the_data_filter(tmp_path, monkeypatch, member):
+    """Python before 3.10.12 has no extractall(filter=...); the fallback applies the same rules."""
+    archive = tmp_path / "a.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        info = tarfile.TarInfo(member)
+        info.size = 1
+        tar.addfile(info, io.BytesIO(b"x"))
+    real = tarfile.TarFile.extractall
+
+    def old_python(self, path=".", members=None, *, numeric_owner=False, **kw):
+        if "filter" in kw:
+            raise TypeError("extractall() got an unexpected keyword argument 'filter'")
+        return real(self, path, members, numeric_owner=numeric_owner)
+    monkeypatch.setattr(tarfile.TarFile, "extractall", old_python)
+    dest = tmp_path / "out"
+    dest.mkdir()
+    with pytest.raises(ValueError, match="outside"):
+        addons._safe_extract(archive, dest)
+    assert not (tmp_path / "escape.txt").exists()
+
+
+def test_extraction_fallback_installs_a_normal_archive(env, monkeypatch):
+    addon, app, *_ = env
+    real = tarfile.TarFile.extractall
+
+    def old_python(self, path=".", members=None, *, numeric_owner=False, **kw):
+        if "filter" in kw:
+            raise TypeError("no filter")
+        return real(self, path, members, numeric_owner=numeric_owner)
+    monkeypatch.setattr(tarfile.TarFile, "extractall", old_python)
+    assert addons.install(addon, confirmed=True)["installed"] and app.is_dir()

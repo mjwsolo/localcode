@@ -210,8 +210,7 @@ def install(addon: Addon, *, confirmed: bool, progress=None, cancel: threading.E
     staging = work / "staging"
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir()
-    with tarfile.open(archive) as tar:
-        tar.extractall(staging, filter="data")
+    _safe_extract(archive, staging)
     found = [p for p in staging.rglob("CuaDriver.app") if p.is_dir()]
     if len(found) != 1 or not signed_by_cua(found[0]) or app_version(found[0]) != addon.version:
         shutil.rmtree(staging, ignore_errors=True)
@@ -224,6 +223,33 @@ def install(addon: Addon, *, confirmed: bool, progress=None, cancel: threading.E
     _disable_phone_home()
     _write_marker(addon, ours=True)
     return status(addon)
+
+
+def _safe_extract(archive: Path, dest: Path) -> None:
+    """Extract only inside `dest`. Python's "data" filter where it exists (3.10.12+); before that
+    the same rules by hand: no absolute paths, no "..", no devices, links must stay inside."""
+    root = dest.resolve()
+
+    def inside(path: Path) -> bool:
+        return path == root or root in path.parents
+
+    with tarfile.open(archive) as tar:
+        try:
+            tar.extractall(dest, filter="data")
+            return
+        except TypeError:
+            pass
+        for m in tar.getmembers():
+            target = (dest / m.name).resolve()
+            if Path(m.name).is_absolute() or ".." in Path(m.name).parts or not inside(target):
+                raise ValueError("The download contains a file outside its folder. Nothing was installed.")
+            if not (m.isfile() or m.isdir() or m.issym() or m.islnk()):
+                raise ValueError("The download contains a special file. Nothing was installed.")
+            if m.issym() and not inside((target.parent / m.linkname).resolve()):
+                raise ValueError("The download links outside its folder. Nothing was installed.")
+            if m.islnk() and not inside((dest / m.linkname).resolve()):
+                raise ValueError("The download links outside its folder. Nothing was installed.")
+        tar.extractall(dest)  # noqa: S202 - every member checked above
 
 
 def _write_marker(addon: Addon, *, ours: bool) -> None:
