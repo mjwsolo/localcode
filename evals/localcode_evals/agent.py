@@ -416,6 +416,25 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
     return messages, metrics
 
 
+def dead_server(metrics: dict) -> str | None:
+    """Why a trial says nothing about the agent, or None when it does.
+
+    A trial in which the model produced nothing (no tool call, no text) while
+    the UI failed or the server never got a request measured the model server,
+    not the agent: it died, or answered every request with an error (Metal
+    "Compute error"). Raising makes Inspect record the sample as an error, left
+    out of scores and rerun by eval-retry, instead of a zero that drags the
+    arm's mean down.
+    """
+    produced = metrics.get("tool_calls") or (metrics.get("final") or "").strip()
+    if not metrics.get("prompt_tokens_by_request"):
+        return "no agent request reached the model server: an infrastructure error, not an agent result"
+    if not produced and (metrics.get("runtime_failed") or metrics.get("ui_errors")):
+        detail = "; ".join(metrics.get("ui_error_lines") or [])[:300] or (metrics.get("stderr_tail") or "")[-300:]
+        return f"the model produced no output and the UI failed ({detail}): an infrastructure error, not an agent result"
+    return None
+
+
 def _record_usage(state: TaskState, usage: dict | None) -> ModelUsage | None:
     """Count the server's tokens against the sample so Inspect's totals are real."""
     if not usage:
@@ -453,6 +472,9 @@ def localcode_ui(ram_gb: int | None = None, env: dict[str, str] | None = None) -
             messages, metrics = await anyio.to_thread.run_sync(run_trial, rt, workspace, turns_of(state.user_prompt.text), state.metadata)
             runtime = rt.describe()
         state.messages = messages
+        dead = dead_server(metrics)
+        if dead:
+            raise RuntimeError(dead)
         usage = _record_usage(state, metrics.get("usage_tokens"))
         state.output = ModelOutput.from_content(model=str(state.model), content=metrics.pop("final") or "")
         if usage: state.output.usage = usage
