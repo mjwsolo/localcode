@@ -19,13 +19,19 @@ from pathlib import Path
 
 LOG_LINES = 400
 
+# The report's own rules, on top of redaction.scrub (vendor tokens, JWTs, PEM private keys) and
+# redaction.scrub_network (IPv6, *.ts.net). Every rule stays on one line ([ \t], never \s): a value is
+# never taken from the next line.
 _SECRET_PATTERNS = [
     (re.compile(r"(--api-key[= ])\S+"), r"\1[removed]"),
-    # Every rule stays on one line ([ \t], never \s): a value is never taken from the next line.
-    (re.compile(r"(?i)(bearer[ \t]+)[A-Za-z0-9._~+/=-]+"), r"\1[removed]"),
-    (re.compile(r"(?i)((?:x-localcode-token|api[_-]?key|token|secret|password|authorization)[\"']?[ \t]*[:=][ \t]*[\"']?)[^\s\"',}]+"),
+    # Before the bearer rule's output is seen as a scheme: "Authorization: Basic abc" and
+    # "Authorization: Bearer abc" lose the scheme and the credential.
+    (re.compile(r"(?i)(authorization[\"']?[ \t]*[:=][ \t]*[\"']?)(?:[A-Za-z][A-Za-z0-9-]*[ \t]+)?[^\s\"',}]+"),
      r"\1[removed]"),
-    (re.compile(r"\b(?:sk|pk|ghp|gho|ghs|hf|xox[abp])[-_][A-Za-z0-9_-]{12,}\b"), "[removed]"),
+    (re.compile(r"(?i)(bearer[ \t]+)[A-Za-z0-9._~+/=-]+"), r"\1[removed]"),
+    (re.compile(r"(?i)((?:x-localcode-token|api[_-]?key|token|secret|password)[\"']?[ \t]*[:=][ \t]*[\"']?)[^\s\"',}]+"),
+     r"\1[removed]"),
+    (re.compile(r"\b(?:sk|pk|ghp|gho|ghs|ghu|ghr|hf|npm|xox[abp])[-_][A-Za-z0-9_-]{12,}\b"), "[removed]"),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[email]"),
     # Any IPv4 address except loopback, which says nothing about the user.
     (re.compile(r"\b(?!127\.)(?:\d{1,3}\.){3}\d{1,3}\b"), "[ip]"),
@@ -52,6 +58,9 @@ def redact(text: str, *, home: str | None = None, names: list[str] | None = None
     text = re.sub(r"/Users/[^/\s\"']+", "/Users/[user]", text)
     for name in names if names is not None else _names():
         text = re.sub(re.escape(name), "[mac]", text, flags=re.IGNORECASE)
+    from localcode.redaction import scrub, scrub_network
+    text = scrub(text)
+    text = scrub_network(text)
     for pattern, repl in _SECRET_PATTERNS:
         text = pattern.sub(repl, text)
     return text

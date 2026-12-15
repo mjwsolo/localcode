@@ -101,15 +101,17 @@ def layout_from_headers(first: Path) -> Layout:
 
 
 @lru_cache(maxsize=64)
-def _cached_layout(first: str, mtime_ns: int, size: int) -> Layout:
+def _cached_layout(first: str, stamps: tuple[tuple[int, int], ...]) -> Layout:
     return layout_from_headers(Path(first))
 
 
 def layout_for_file(first: Path) -> Layout | None:
     """Exact layout of a downloaded quant, or None when its headers cannot be read."""
+    from .split_gguf import shard_paths
     try:
-        st = Path(first).stat()
-        return _cached_layout(str(first), st.st_mtime_ns, st.st_size)
+        # Keyed on every shard: a later part replaced or finished downloading changes the layout.
+        stamps = tuple((st.st_mtime_ns, st.st_size) for st in (p.stat() for p in shard_paths(Path(first))))
+        return _cached_layout(str(first), stamps)
     except Exception:  # noqa: BLE001 - unreadable headers: no layout, the caller falls back
         return None
 
@@ -196,13 +198,17 @@ class Plan:
 
     ``where``: "gpu" (everything on the GPU, ``fit`` says how snugly), "split" (the experts of
     the first ``n_cpu_moe`` layers stay on the CPU, or with ``stream_gib`` every expert streams from
-    the SSD into a cache that size; the drafter is left out either way), or "too_big".
+    the SSD into a cache that size; the drafter is left out either way), or "too_big". A "gpu" plan
+    with ``drafter`` False fits only without the vendor drafter, which then must not load.
     """
     where: str
     fit: str = "too_big"
     n_cpu_moe: int = 0
     cpu_bytes: int = 0
     stream_gib: int = 0              # > 0: experts stream from the SSD into a cache this size instead
+    # False: everything is on the GPU only without the vendor drafter, so it is left out
+    # (a model without its drafter beats one with half its experts on the CPU).
+    drafter: bool = True
 
 
 def split_overhead_gb(filename: str, files_gb: float) -> float:
@@ -223,18 +229,22 @@ def plan(lay: Layout, ram_gb: float, filename: str, extras_gb: float = 0.0, draf
     tok/s (each drafted token makes the CPU run more experts), so it is left out there and its
     memory goes to expert layers instead.
     """
-    from .fit import FIT_MARGIN_GB, fit, gpu_budget_gb
+    from .fit import FIT_MARGIN_GB, fit, gpu_budget_gb, ram_in_gb
     resident = lay.resident / 1e9
     full = fit(resident + extras_gb + drafter_gb, ram_gb, filename)
     if full != "too_big":
         return Plan("gpu", fit=full)
+    if drafter_gb:
+        bare = fit(resident + extras_gb, ram_gb, filename)
+        if bare != "too_big":
+            return Plan("gpu", fit=bare, drafter=False)
     cache = stream_cache_gib(lay, ram_gb, filename)
     if cache:
         # Only the cache and the weights outside the experts stay in memory; the rest is on the SSD.
         on_ssd = max(0, sum(lay.experts) - cache * (1 << 30))
         return Plan("split", fit="fits", cpu_bytes=on_ssd, stream_gib=cache)
     if (not lay.moe or _family(filename, EXPERT_SHARE) is None
-            or resident + extras_gb > SPLIT_MAX_RAM_FACTOR * ram_gb):
+            or resident + extras_gb > SPLIT_MAX_RAM_FACTOR * ram_in_gb(ram_gb)):
         return Plan("too_big")
     room = gpu_budget_gb(ram_gb) - FIT_MARGIN_GB
     need = resident + extras_gb + split_overhead_gb(filename, resident + extras_gb)

@@ -21,6 +21,8 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     placement = launch_plan(gguf, g._system_ram_gb())
     validate_model_memory(gguf, g._system_ram_gb(), placement)
     cmd = g.llama_server_command(gguf, port)
+    if placement.where == "gpu" and not getattr(placement, "drafter", True):
+        cmd = _without_drafter(cmd)  # the model fits on the GPU only without its drafter
     if placement.where == "split":
         from localcode.placement import split_ubatch
         cmd = split_experts(cmd, placement.n_cpu_moe, split_ubatch(Path(gguf).name), placement.stream_gib)
@@ -95,7 +97,8 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     except Exception:  # noqa: BLE001, S110
         pass
     mode = os.environ.get("LOCALCODE_INTERNAL_THINKING_MODE") or cfg.runtime.internal_thinking_mode or "off"
-    if control in ("server", "chat_template") and str(mode).strip().lower() != "on":
+    from localcode.thinking import thinking_mode_on
+    if control in ("server", "chat_template") and not thinking_mode_on(mode):
         cmd += ["--reasoning", "off", "--reasoning-budget", "0"]
     if control == "reasoning_effort":
         # The template reads its own `reasoning_effort` (Inkling 2: "none" to
@@ -270,12 +273,8 @@ def launch_plan(gguf: str, ram_gb: float):
 _DRAFT_FLAGS = ("--model-draft", "--spec-type", "--spec-draft-n-max", "--lookup-cache-dynamic")
 
 
-def split_experts(cmd: list[str], n_cpu_moe: int, ubatch: int | None = None, stream_gib: int = 0) -> list[str]:
-    """Keep the experts of the first ``n_cpu_moe`` layers on the CPU, memory-mapped from the file
-    (``--no-repack``: a repacked copy is ordinary memory macOS can only swap), and leave drafting out.
-    ``ubatch``: the prompt batch for this family while split (localcode.placement.SPLIT_UBATCH).
-    ``stream_gib``: instead stream every expert from the SSD into a GPU cache this size, read past
-    the page cache (``--moe-stream-direct``: 79 vs 102 tok/s prompt on DeepSeek V4.1, 2026-12-15)."""
+def _without_drafter(cmd: list[str]) -> list[str]:
+    """``cmd`` with every drafting flag and its value removed."""
     out: list[str] = []
     skip = False
     for arg in cmd:
@@ -286,6 +285,16 @@ def split_experts(cmd: list[str], n_cpu_moe: int, ubatch: int | None = None, str
             skip = True
             continue
         out.append(arg)
+    return out
+
+
+def split_experts(cmd: list[str], n_cpu_moe: int, ubatch: int | None = None, stream_gib: int = 0) -> list[str]:
+    """Keep the experts of the first ``n_cpu_moe`` layers on the CPU, memory-mapped from the file
+    (``--no-repack``: a repacked copy is ordinary memory macOS can only swap), and leave drafting out.
+    ``ubatch``: the prompt batch for this family while split (localcode.placement.SPLIT_UBATCH).
+    ``stream_gib``: instead stream every expert from the SSD into a GPU cache this size, read past
+    the page cache (``--moe-stream-direct``: 79 vs 102 tok/s prompt on DeepSeek V4.1, 2026-12-15)."""
+    out = _without_drafter(cmd)
     if ubatch:
         for flag in ("-b", "-ub"):
             if flag in out:
@@ -313,7 +322,7 @@ def validate_model_memory(gguf: str, ram_gb: float, placement=None) -> None:
         paths.add(projector)
     split = placement is not None and placement.where == "split"
     drafter = _drafter_file(gguf)
-    if drafter and not split:
+    if drafter and not split and getattr(placement, "drafter", True):
         paths.add(drafter)
     from localcode.split_gguf import shard_paths
     weights = sum(q.stat().st_size for p in paths for q in shard_paths(p) if q.is_file())

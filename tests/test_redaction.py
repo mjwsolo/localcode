@@ -169,3 +169,28 @@ def test_events_emit_scrubs_before_writing(tmp_path, monkeypatch):
     assert "[redacted:github-token]" in written
 
 
+
+
+def test_scrub_network_removes_ipv6_and_tailnet_names_only():
+    from localcode.redaction import scrub, scrub_network
+    out = scrub_network("peer 2001:db8::7334 via box.tailabc.ts.net at 10:20:30, mac aa:bb:cc:dd:ee:ff, ::1")
+    assert "2001:db8::7334" not in out and "tailabc" not in out
+    assert "10:20:30" in out and "aa:bb:cc:dd:ee:ff" in out and "::1" in out
+    # Transcripts keep addresses: scrub() itself stays limited to credentials.
+    assert scrub("connect to 2001:db8::7334 please") == "connect to 2001:db8::7334 please"
+
+
+def test_machine_events_go_to_the_global_state_dir_not_the_project(tmp_path, monkeypatch):
+    from localcode import events, paths
+
+    home = tmp_path / "home" / ".localcode"
+    project = tmp_path / "repo"
+    (project / ".git").mkdir(parents=True)
+    monkeypatch.setattr(paths, "GLOBAL_STATE_DIR", home)
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("LOCALCODE_EVENTS", "1")
+    monkeypatch.setattr(events, "_cached_path", None, raising=False)
+    events.emit("download_integrity_fail", filename="m.gguf", expected="a" * 16, actual="b" * 16)
+    assert (home / "events.jsonl").is_file()
+    assert "download_integrity_fail" in (home / "events.jsonl").read_text()
+    assert not (project / ".localcode").exists()

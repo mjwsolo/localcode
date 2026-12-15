@@ -62,7 +62,9 @@ export function answerRows(result: Result): Option[] {
 
 /** The top answer and its probability, for a one-line summary. */
 export function summary(result: Result): string {
-  const top = answerRows(result).reduce((best, row) => (parseFloat(row.footer ?? "0") > parseFloat(best.footer ?? "0") ? row : best));
+  const rows = answerRows(result);
+  if (!rows.length) return "no answer";
+  const top = rows.reduce((best, row) => (parseFloat(row.footer ?? "0") > parseFloat(best.footer ?? "0") ? row : best));
   return `${top.title.replace(/ ✓$/, "")} ${top.footer}`;
 }
 
@@ -238,13 +240,14 @@ export function setupModes(context: ModesContext): () => void {
       for (let elapsed = 0; elapsed < 600_000; elapsed += 1500) {
         await new Promise((resolve) => setTimeout(resolve, 1500));
         const r = await fetch(control + "/server", { headers, signal: AbortSignal.timeout(5000) }).catch(() => undefined);
-        const state = r?.ok ? ((await r.json()) as { state: string }).state : undefined;
+        // A body that is not JSON (a proxy error page, a cut connection) is a missed poll, not a crash.
+        const state = r?.ok ? ((await r.json().catch(() => undefined)) as { state?: string } | undefined)?.state : undefined;
         if (!state || settling(state)) continue;
         if (serverDialogOpen) void server();
         else info(state === "ready" ? "Model server ready" : `Model server ${state}`);
         return;
       }
-    } finally {
+    } catch { /* Called with void: a failure here must not become an unhandled rejection. */ } finally {
       watching = false;
     }
   }

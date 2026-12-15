@@ -192,3 +192,29 @@ def test_switch_needs_an_install(env):
     addon, *_ = env
     with pytest.raises(ValueError, match="Install"):
         addons.set_enabled(addon, True)
+
+
+def test_users_own_older_cua_driver_is_never_removed_on_reinstall(env):
+    # The marker says it is theirs, and their version differs from the pinned one.
+    addon, app, _, downloads, _ = env
+    (app / "Contents" / "MacOS").mkdir(parents=True)
+    (app / "Contents" / "MacOS" / "cua-driver").write_text("theirs")
+    (app / "Contents" / "Info.plist").write_text("0.70.0")
+    m = addons._marker(addon)
+    m.parent.mkdir(parents=True)
+    m.write_text(json.dumps({"version": "0.70.0", "ours": False, "enabled": False}))
+    st = addons.install(addon, confirmed=True)
+    assert downloads == []
+    assert (app / "Contents" / "MacOS" / "cua-driver").read_text() == "theirs"
+    assert st["installed"] and not st["ours"]
+
+
+def test_driver_env_drops_localcode_secrets(monkeypatch):
+    monkeypatch.setenv("LOCALCODE_CONTROL_TOKEN", "ctl-secret")
+    monkeypatch.setenv("LOCALCODE_SERVER_KEY", "srv-secret")
+    monkeypatch.setenv("LOCALCODE_REMOTE_SECRET", "remote-secret")
+    monkeypatch.setenv("LOCALCODE_CONTROL_URL", "http://127.0.0.1:1")
+    env = addons.driver_env()
+    assert "LOCALCODE_CONTROL_TOKEN" not in env and "LOCALCODE_SERVER_KEY" not in env
+    assert "LOCALCODE_REMOTE_SECRET" not in env
+    assert env["PATH"] and env["DO_NOT_TRACK"] == "1"

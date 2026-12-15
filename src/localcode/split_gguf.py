@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import glob
 import re
+import os
 from pathlib import Path
 
 SHARD_RE = re.compile(r"^(?P<stem>.+)-(?P<idx>\d{5})-of-(?P<n>\d{5})\.gguf$", re.IGNORECASE)
@@ -123,8 +124,15 @@ def link_split(existing_first: Path, models_dir: Path) -> None:
     # names are links to differently named blobs.
     for src in shard_paths(existing_first):
         dst = models_dir / src.name
-        if src.is_file() and not dst.exists() and not dst.is_symlink():
-            dst.symlink_to(src.resolve())
+        if not src.is_file():
+            continue
+        if os.path.lexists(dst):
+            # Keep real files and links that still reach a file; replace a dangling link
+            # (its target was moved or deleted), or the split never loads.
+            if not dst.is_symlink() or dst.exists():
+                continue
+            dst.unlink()
+        dst.symlink_to(src.resolve())
 
 
 def remove_split(first: Path) -> list[str]:

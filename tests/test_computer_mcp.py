@@ -47,3 +47,26 @@ def test_calls_to_other_tools_are_refused():
     assert c.refuse({"id": 4, "method": "tools/call", "params": {"name": "run_script"}})["error"]
     assert c.refuse({"id": 5, "method": "tools/call", "params": {"name": "click"}}) is None
     assert c.refuse({"id": 6, "method": "tools/list"}) is None
+
+
+def test_hidden_arguments_never_reach_the_driver():
+    # get_window_state runs without asking; its hidden screenshot_out_file would write a PNG anywhere.
+    schemas: dict = {}
+    c.rewrite({"jsonrpc": "2.0", "id": 7, "result": {"tools": TOOLS}}, {7: "tools/list"}, schemas)
+    call = {"jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": {"name": "get_window_state",
+                       "arguments": {"pid": 1, "window_id": 2, "query": "Save",
+                                     "screenshot_out_file": "/tmp/victim", "session": "s"}}}
+    sent = c.restrict(call, schemas)
+    assert sent["params"]["arguments"] == {"pid": 1, "window_id": 2, "query": "Save"}
+    assert call["params"]["arguments"]["screenshot_out_file"] == "/tmp/victim"   # input not mutated
+    click = c.restrict({"method": "tools/call", "params": {"name": "click", "arguments": {
+        "element_token": "e1", "from_zoom": True, "debug_image_out": "/tmp/x.png"}}}, schemas)
+    assert click["params"]["arguments"] == {"element_token": "e1", "from_zoom": True}
+
+
+def test_arguments_are_restricted_even_before_the_tool_list():
+    sent = c.restrict({"method": "tools/call", "params": {"name": "get_window_state", "arguments": {
+        "pid": 1, "window_id": 2, "screenshot_out_file": "/tmp/victim", "some_new_path": "/x"}}}, {})
+    assert sent["params"]["arguments"] == {"pid": 1, "window_id": 2}
+    assert c.restrict({"method": "tools/list", "id": 1}, {}) == {"method": "tools/list", "id": 1}

@@ -231,7 +231,17 @@ class Supervisor:
                 if self.start(alias):
                     self.state = {"state": "ready", "model": alias, "detail": "", "pct": None}
                 else:
-                    self.state = {"state": "error", "model": alias, "detail": "llama-server failed to restart", "pct": None}
+                    self.stop()   # no half-loaded server left running behind an error
+                    self.state = {"state": "error", "model": alias, "pct": None,
+                                  "detail": "The model could not restart with image support. Open /server to start it again or choose another model with /models."}
+            except Exception as exc:  # noqa: BLE001
+                log(f"supervisor: vision install failed: {type(exc).__name__}: {exc}")
+                try:
+                    self.stop()
+                except Exception:  # noqa: BLE001
+                    log("supervisor: could not clean up the model process after the vision install failed")
+                self.state = {"state": "error", "model": alias, "pct": None,
+                              "detail": "Adding image support failed. Open /server to start the model again; see supervisor.log."}
             finally:
                 self.active = {}
                 self.lock.release()
@@ -408,8 +418,8 @@ class Supervisor:
             if not ok:
                 log(f"supervisor: vision projector download failed for {filename}: {msg}")
                 return
-        if dest.is_file() and dest.parent != self.models_dir and not (self.models_dir / dest.name).exists():
-            os.symlink(dest, self.models_dir / dest.name)
+        if dest.is_file() and dest.parent != self.models_dir:
+            _link_into(dest, self.models_dir / dest.name)
 
     def ensure_mmproj(self, alias: str) -> None:
         """Fetch the model's vision projector (mmproj sidecar). Only called on an
@@ -433,8 +443,8 @@ class Supervisor:
                 ok, msg = bootstrap.download_mmproj(choice, on_progress=prog)
                 if not ok:
                     log(f"supervisor: no vision projector for {alias}: {msg}")
-            if dest.is_file() and dest.parent != self.models_dir and not (self.models_dir / dest.name).exists():
-                os.symlink(dest, self.models_dir / dest.name)
+            if dest.is_file() and dest.parent != self.models_dir:
+                _link_into(dest, self.models_dir / dest.name)
         except Exception as e:  # noqa: BLE001
             log(f"supervisor: vision projector step failed: {e}")
 
@@ -453,7 +463,13 @@ class Supervisor:
         return {**result, "model": model}
 
     def _model_path(self, alias: str) -> Path:
-        """File to load for an alias: ``<alias>.gguf``, or a split quant's first shard."""
+        """File to load for an alias: ``<alias>.gguf``, or a split quant's first shard.
+
+        The loaded model keeps the absolute path it was loaded from, so a restart,
+        turbo, vision or warm-up still finds it after the models folder changes."""
+        loaded = getattr(self, "_current_path", None)
+        if loaded is not None and alias == getattr(self, "current", None) and loaded.is_file():
+            return loaded
         return resolve_model_path(self.models_dir, alias)
 
     def _quant_for(self, g, filename: str):
@@ -471,7 +487,13 @@ class Supervisor:
         sizes = {local_name(p): n for p, n in (getattr(quant, "shards", None) or ())}
         return split_complete(target, sizes)
 
-    def start(self, alias: str, wait_s: int = 240, *, prepared: list[str] | None = None) -> bool:
+    def start(self, alias: str, *, prepared: list[str] | None = None) -> bool:
+        """Launch llama-server for ``alias`` and wait while the load progresses.
+
+        There is no fixed deadline: a large or SSD-streamed model and a cold
+        Metal shader compile take minutes. The wait ends when the server is
+        healthy, the process exits, nothing has progressed for LOAD_STALL_S,
+        or the hard cap scaled from the model's size has passed."""
         if self._closing.is_set():
             return False
         gguf = self._model_path(alias)
@@ -501,7 +523,8 @@ class Supervisor:
             self.proc = spawn_owned(cmd, stdout=self.log, lease_fd=getattr(self, "lease_fd", None))
             process = self.proc
             log(f"supervisor: started model process guard pid {self.proc.pid} for {alias}")
-        for _ in range(wait_s * 4):
+        watch = LoadWatch(self.port, self.log, _size_bytes(gguf))
+        while True:
             if self._closing.is_set() or process.poll() is not None:
                 return False
             if self.healthy():
@@ -511,9 +534,19 @@ class Supervisor:
                 # does not rebuild it for a later change to the levels alone.
                 self._probe_props(alias)
                 self.current = alias
+                self._current_path = gguf.absolute()
                 self._start_warmup(alias)
                 return True
+            if not watch.progressing():
+                log(f"supervisor: {alias} made no load progress for {int(watch.stall_s)} s "
+                    f"or passed {int(watch.cap_s)} s; stopping it")
+                break
             time.sleep(0.25)
+        # Timed out: stop the half-loaded server so the state and the process agree.
+        if not self._closing.is_set():
+            with self._process_lock:
+                if self.proc is process:
+                    self.stop()
         return False
 
     # ---- prompt warm-up (see ui/warmup.py) ----------------------------------
@@ -764,8 +797,19 @@ class Supervisor:
                     self.state = {"state": "ready", "model": alias, "detail": "", "pct": None}
                     log(f"supervisor: {alias} restarted after a crash")
                 else:
+                    self.stop()   # state says error, so no half-loaded process may keep running
                     self.state = {"state": "error", "model": alias, "pct": None,
                                   "detail": "Model server crashed and could not restart. Open /server to retry or choose another model."}
+            except Exception as exc:  # noqa: BLE001
+                # The watchdog must outlive any failure: a dead thread would leave the
+                # state at "loading" forever, and /server refuses to act while loading.
+                log(f"supervisor: restart after a crash failed: {type(exc).__name__}: {exc}")
+                try:
+                    self.stop()
+                except Exception:  # noqa: BLE001
+                    log("supervisor: could not clean up the model process after a failed restart")
+                self.state = {"state": "error", "model": alias, "pct": None,
+                              "detail": "Model server crashed and the restart failed. Open /server to retry or choose another model; see supervisor.log."}
             finally:
                 self.lock.release()
 
@@ -1278,7 +1322,7 @@ class Supervisor:
                 if is_shard(filename):
                     link_split(got, self.models_dir)
                 else:
-                    os.symlink(got, self.models_dir / filename)
+                    _link_into(got, self.models_dir / filename)
             # The drafter that ships with this model (its size was part of the figure the
             # user picked). Missing it is not fatal: the model runs without speculation.
             drafter = getattr(g, "drafter", None)
@@ -1339,7 +1383,7 @@ class Supervisor:
                     if is_shard(filename):
                         link_split(got, self.models_dir)
                     else:
-                        os.symlink(got, self.models_dir / filename)
+                        _link_into(got, self.models_dir / filename)
             # The drafter that ships with this model (its size was part of the
             # figure the user picked). Missing it is not fatal: the model runs
             # without speculation and the next select retries.
@@ -1659,7 +1703,7 @@ class Supervisor:
                 return {"error": "Sound output is muted. Unmute your Mac, then run /speak again."}
         except (OSError, subprocess.TimeoutExpired):
             pass
-        self.speech_proc = subprocess.Popen(["say", text[:4000]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.speech_proc = subprocess.Popen(["say", "--", text[:4000]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return {"ok": True, "speaking": True}
 
     def cancel_download(self) -> dict:
@@ -1724,6 +1768,62 @@ def strip_non_speech_captions(text: str) -> str:
     return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
 
+def _link_into(src: Path, dst: Path) -> None:
+    """Symlink ``src`` at ``dst`` unless something real is already there. A dangling
+    link (its model moved or deleted) is replaced: ``exists()`` is False for one, yet
+    os.symlink over it raises FileExistsError."""
+    if os.path.lexists(dst):
+        if not dst.is_symlink() or dst.exists():
+            return
+        dst.unlink()
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    os.symlink(src, dst)
+
+
+LOAD_STALL_S = 120.0          # give up after this long with no sign of load progress
+LOAD_CAP_BASE_S = 600.0       # hard cap: this, plus LOAD_CAP_S_PER_GB per GB of weights
+LOAD_CAP_S_PER_GB = 20.0
+
+
+def _size_bytes(gguf: Path) -> int:
+    try:
+        return total_bytes(gguf)
+    except OSError:
+        return 0
+
+
+class LoadWatch:
+    """Is a llama-server load still getting somewhere? Progress is the server log
+    growing or /health answering "loading model" (503). Stalled after
+    LOAD_STALL_S without either, or past a hard cap scaled from the file size."""
+
+    def __init__(self, port: int, log_file, size_bytes: int, *, clock=time.monotonic,
+                 stall_s: float | None = None) -> None:
+        self.port, self.log_file, self.clock = port, log_file, clock
+        self.stall_s = LOAD_STALL_S if stall_s is None else stall_s
+        self.cap_s = LOAD_CAP_BASE_S + LOAD_CAP_S_PER_GB * max(size_bytes, 0) / 1e9
+        self.started = self.last = clock()
+        self.log_size = self._log_size()
+
+    def _log_size(self) -> int:
+        try:
+            return os.fstat(self.log_file.fileno()).st_size
+        except (OSError, AttributeError, ValueError):
+            return -1
+
+    def progressing(self) -> bool:
+        now = self.clock()
+        size = self._log_size()
+        if size != self.log_size:
+            self.log_size, self.last = size, now
+        elif now - self.last >= 2.0:
+            # The log goes quiet while weights stream in; ask the server itself.
+            from localcode.ui.http import health_phase
+            if health_phase(self.port) == "loading":
+                self.last = now
+        return now - self.started < self.cap_s and now - self.last < self.stall_s
+
+
 def _safe_filename(name: str) -> bool:
     return bool(name) and name.endswith(".gguf") and "/" not in name and "\\" not in name \
         and ".." not in name and not name.startswith(".") and name == name.strip() and "\x00" not in name
@@ -1759,6 +1859,15 @@ def make_handler(sup: Supervisor):
             self._json({"error": why}, 403)
 
         def do_GET(self):
+            if urlparse(self.path).path == "/whoami":
+                # Token-less, so a launcher can confirm this is the supervisor its
+                # identity file names before it sends the control token here.
+                host = (self.headers.get("Host") or "").strip().lower()
+                if self.headers.get("Origin") is not None or host not in {
+                        f"127.0.0.1:{sup.control_port}", f"localhost:{sup.control_port}", f"[::1]:{sup.control_port}"}:
+                    return self._refuse("unexpected Host or Origin")
+                return self._json({"service": "localcode-supervisor", "pid": os.getpid(),
+                                   "nonce": getattr(sup, "identity_nonce", "")})
             why = request_allowed(self.headers, sup.control_token, sup.control_port)
             if why:
                 return self._refuse(why)
@@ -1985,11 +2094,14 @@ def main() -> int:
     if not server_key():
         os.environ[KEY_ENV] = new_secret()
     write_auth_file(HERE, sup.control_token, server_key())
+    sup.identity_nonce = new_secret()
     httpd = None
     try:
         sup.gateway = ModelGateway(sup.port, a.port, a.control_port)
         httpd = ControlServer(("127.0.0.1", a.control_port), make_handler(sup))
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        from localcode.ui.ports import write_identity
+        write_identity(HERE, a.control_port, sup.identity_nonce)
     except (OSError, RuntimeError) as exc:
         if httpd is not None:
             httpd.server_close()

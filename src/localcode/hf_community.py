@@ -407,28 +407,66 @@ def _range_fetch(url: str):
     client = httpx.Client(timeout=_TIMEOUT, follow_redirects=True, headers=_UA)
 
     def fetch(start: int, end: int) -> bytes:
-        r = client.get(url, headers={"Range": f"bytes={start}-{end - 1}"})
-        if r.status_code not in (200, 206):
-            r.raise_for_status()
-        body = r.content
-        # A server that ignores Range sends the whole file: keep only what was asked.
-        return body[: end - start] if r.status_code == 206 else body[start:end]
+        want = end - start
+        with client.stream("GET", url, headers={"Range": f"bytes={start}-{end - 1}"}) as r:
+            if r.status_code not in (200, 206):
+                r.raise_for_status()
+            # A server that ignores Range sends the whole file from byte 0: read only up to what
+            # was asked, then drop the connection instead of pulling gigabytes of weights.
+            skip = 0 if r.status_code == 206 else start
+            buf = bytearray()
+            for piece in r.iter_bytes():
+                buf += piece
+                if len(buf) >= skip + want:
+                    break
+            return bytes(buf[skip:skip + want])
     return client, fetch
 
 
-def check_file(repo: str, revision: str, repo_path: str, size_bytes: int | None = None) -> dict:
-    """Read the chosen file's header and check it can run here. Returns
-    ``{"ok": bool, "reason": str, "cpu_types": [...], "arch": str}``."""
-    from .gguf_header import GGUFError, read_header
-    url = f"https://huggingface.co/{repo}/resolve/{revision}/{repo_path}"
-    client, fetch = _range_fetch(url)
+def _shards_to_check(repo: str, revision: str, repo_path: str, size_bytes: int | None,
+                     shards) -> list[tuple[str, int | None]]:
+    """Every part of the chosen file as (repo_path, exact size or None), first part first."""
+    if shards:
+        return [(str(path), int(n) if n else None) for path, n in shards]
+    from .split_gguf import parse_shard, shard_names
+    if parse_shard(repo_path) is None:
+        return [(repo_path, size_bytes)]
+    # A split quant: the listing knows every part and its size.
     try:
-        h = read_header(fetch, size_bytes)
-    except (GGUFError, httpx.HTTPError) as exc:
-        return {"ok": False, "reason": f"Could not read the model file header ({type(exc).__name__})", "cpu_types": [], "arch": ""}
-    finally:
-        client.close()
-    return judge_header(h)
+        from .hf_quants import _read_cache
+        cached = _read_cache(repo, revision)
+        for q in (cached[0] if cached else ()):
+            if q.shards and q.shards[0][0] == repo_path:
+                return [(str(path), int(n)) for path, n in q.shards]
+    except Exception:  # noqa: BLE001 - no listing: name the parts from the first
+        pass
+    folder = repo_path.rsplit("/", 1)[0] + "/" if "/" in repo_path else ""
+    names = shard_names(repo_path.rsplit("/", 1)[-1])
+    return [(repo_path, size_bytes)] + [(folder + n, None) for n in names[1:]]
+
+
+def check_file(repo: str, revision: str, repo_path: str, size_bytes: int | None = None, shards=None) -> dict:
+    """Read the chosen file's header and check it can run here. A split quant's every part is
+    read (headers only): each holds its own tensors, and any of them may need a kernel the
+    model server lacks. Returns ``{"ok": bool, "reason": str, "cpu_types": [...], "arch": str}``."""
+    from .gguf_header import GGUFError, read_header
+    first = None
+    tensors = []
+    for path, size in _shards_to_check(repo, revision, repo_path, size_bytes, shards):
+        url = f"https://huggingface.co/{repo}/resolve/{revision}/{path}"
+        client, fetch = _range_fetch(url)
+        try:
+            h = read_header(fetch, size)
+        except (GGUFError, httpx.HTTPError) as exc:
+            return {"ok": False, "reason": f"Could not read the model file header ({type(exc).__name__})", "cpu_types": [], "arch": ""}
+        finally:
+            client.close()
+        if first is None:
+            first = h
+        tensors.extend(h.tensors)
+    # Only the first part carries the metadata (architecture); later parts carry tensors.
+    from dataclasses import replace
+    return judge_header(replace(first, tensors=tensors))
 
 
 def judge_header(h) -> dict:

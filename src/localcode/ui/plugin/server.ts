@@ -123,18 +123,24 @@ export function withTurnContext(messages: any[]): any[] {
 }
 
 /** Apply the engine's system rules to the runtime's system parts: one merged system message. */
-export async function transformSystem(hooks: any, agent: string | undefined, system: any[]): Promise<any[]> {
+export async function transformSystem(hooks: any, agent: string | undefined, system: any[], sessionID?: string): Promise<any[]> {
   const output = { system: system.map((part) => typeof part === "string" ? part : part?.text ?? "") };
-  await hooks["experimental.chat.system.transform"]({ agent }, output);
+  await hooks["experimental.chat.system.transform"]({ agent, sessionID }, output);
   const first = system.find((part) => typeof part === "object" && part) ?? { type: "text" };
   return output.system.map((text: string) => ({ ...first, type: "text", text }));
 }
 
 type Ctx = any;
 
+/** First and longest wait before the runtime's event stream is opened again after it fails or ends. */
+export const SUBSCRIBE_RETRY_MS = 250;
+const SUBSCRIBE_RETRY_MAX_MS = 30_000;
+
 export function createAdapter(ctx: Ctx) {
   const directory: string = ctx.location?.directory ?? process.cwd();
-  let currentAgent: string | undefined;
+  // The agent per session: a subagent's hooks name its own agent, and one global value
+  // relabelled the parent's step results with it.
+  const agents = new Map<string, string>();
   let rpc: { events: { emit: (name: "toast", data: any) => Promise<void> } } | undefined;
   const client = {
     session: {
@@ -167,13 +173,15 @@ export function createAdapter(ctx: Ctx) {
     client,
     directory,
     setRpc(value: typeof rpc) { rpc = value; },
-    agent: () => currentAgent,
-    setAgent(value: string | undefined) { if (value) currentAgent = value; },
+    agent: (sessionID?: string) => (sessionID ? agents.get(sessionID) : undefined),
+    setAgent(sessionID: string | undefined, value: string | undefined) { if (sessionID && value) agents.set(sessionID, value); },
   };
 }
 
-/** Translate a v2 runtime event into the event shapes the engine handles. */
-export function engineEvents(event: any, agent: string | undefined): { type: string; properties: any }[] {
+/** Translate a v2 runtime event into the event shapes the engine handles. `startedAt` is when the
+ *  session's current execution started (from session.execution.started), so the engine can tell
+ *  which turn a late interrupt belongs to. */
+export function engineEvents(event: any, agent: string | undefined, startedAt?: number): { type: string; properties: any }[] {
   const data = event?.data ?? {};
   switch (event?.type) {
     case "session.step.ended":
@@ -190,7 +198,7 @@ export function engineEvents(event: any, agent: string | undefined): { type: str
       return [{ type: "session.idle", properties: { sessionID: data.sessionID } }];
     case "session.execution.interrupted":
       return data.reason === "user" || data.reason === "superseded"
-        ? [{ type: "session.error", properties: { sessionID: data.sessionID, error: { name: "MessageAbortedError" } } }]
+        ? [{ type: "session.error", properties: { sessionID: data.sessionID, error: { name: "MessageAbortedError" }, reason: data.reason, at: event.created, startedAt } }]
         : [];
     case "session.execution.failed":
       return [{ type: "session.error", properties: { sessionID: data.sessionID, error: data.error } }];
@@ -206,7 +214,6 @@ export default {
   async setup(ctx: Ctx) {
     const adapter = createAdapter(ctx);
     const hooks = await LocalcodePlugin({ client: adapter.client, directory: adapter.directory });
-    const todos = new Map<string, Todo[]>();
 
     try {
       adapter.setRpc(await ctx.rpc.register(LocalcodeRpc.Definition, {}));
@@ -221,7 +228,7 @@ export default {
         options: { codemode: false },
         execute: async (input: unknown, context: { sessionID: string }) => {
           const list = parseTodos(input);
-          todos.set(context.sessionID, list);
+          // The engine keeps each session's list (and saves it with the session's state).
           await hooks.event({ event: { type: "todo.updated", properties: { sessionID: context.sessionID, todos: list } } });
           const open = list.filter((todo) => todo.status !== "completed" && todo.status !== "cancelled").length;
           return { content: `${renderChecklist(list)}\n\n${open} open, ${list.length - open} done.`, metadata: { todos: list } };
@@ -256,8 +263,8 @@ export default {
     };
 
     const shape = async (event: any, kind: "context" | "compaction" | "generate") => {
-      adapter.setAgent(event.agent);
-      event.system = await transformSystem(hooks, event.agent, event.system ?? []);
+      adapter.setAgent(event.sessionID, event.agent);
+      event.system = await transformSystem(hooks, event.agent, event.system ?? [], event.sessionID);
       let messages = withTurnContext(event.messages ?? []);
       const lean = { messages };
       await hooks["experimental.chat.messages.transform"]({}, lean);
@@ -302,17 +309,27 @@ export default {
       // the parent, which keeps working, to the child.
       if (session?.parentID ?? session?.data?.parentID) return;
       const agent = session?.agent ?? session?.data?.agent;
-      adapter.setAgent(agent);
-      const parts = [{ type: "text", text: String(event.prompt?.text ?? "") }];
+      adapter.setAgent(event.sessionID, agent);
+      // The engine sees the typed text and the attached files as parts (an image is a file part
+      // with an image mime), so the vision guard can drop an image the loaded model cannot see.
+      const files: any[] = Array.isArray(event.prompt?.files) ? event.prompt.files : [];
+      const original = [
+        { type: "text", text: String(event.prompt?.text ?? "") },
+        ...files.map((file) => ({ type: "file", mime: file?.mime, filename: file?.name, file })),
+      ];
+      const parts: any[] = [...original];
       await hooks["chat.message"]({ sessionID: event.sessionID, agent, messageID: event.messageID }, { parts });
-      const added = parts.slice(1).map((part: any) => String(part.text ?? "")).filter(Boolean);
+      // Files the engine removed are removed from the prompt itself (the runtime reads event.prompt back).
+      const kept = parts.filter((part) => part?.type === "file" && original.includes(part)).map((part) => part.file);
+      if (files.length && kept.length !== files.length && event.prompt) event.prompt.files = kept;
+      const added = parts.filter((part) => !original.includes(part) && part?.type === "text").map((part: any) => String(part.text ?? "")).filter(Boolean);
       // Marks a message the person typed: notices and reports that also arrive as user messages do not start a turn.
       const typed = !String(event.prompt?.text ?? "").startsWith("SYSTEM:") && event.metadata?.[CONTEXT_KEY]?.nudge !== true;
       if (typed || added.length) event.metadata = { ...event.metadata, [CONTEXT_KEY]: { ...event.metadata?.[CONTEXT_KEY], ...(added.length ? { context: added } : {}), ...(typed ? { turn: true } : {}) } };
     });
 
     await ctx.tool.hook("execute.before", async (event: any) => {
-      adapter.setAgent(event.agent);
+      adapter.setAgent(event.sessionID, event.agent);
       const output = { args: event.input && typeof event.input === "object" ? event.input : {} };
       await hooks["tool.execute.before"]({ tool: engineTool(event.tool), sessionID: event.sessionID }, output);
       event.input = output.args;
@@ -326,11 +343,36 @@ export default {
     });
 
     const controller = new AbortController();
+    const log = (msg: string) => { try { (hooks as any)["localcode.log"]?.(msg); } catch {} };
+    // When each session's current execution started, for tagging interrupts with their turn.
+    const started = new Map<string, number>();
+    // The event stream drives every idle gate and the plateau breaker: if it ends or fails, it is
+    // opened again (logged, with backoff) instead of leaving the plugin silently deaf.
     void (async () => {
-      for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
-        for (const translated of engineEvents(event, adapter.agent())) await hooks.event({ event: translated }).catch(() => {});
+      let delay = SUBSCRIBE_RETRY_MS;
+      while (!controller.signal.aborted) {
+        try {
+          for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+            delay = SUBSCRIBE_RETRY_MS;
+            const sessionID = event?.data?.sessionID;
+            if (event?.type === "session.execution.started" && sessionID && typeof event.created === "number") started.set(sessionID, event.created);
+            for (const translated of engineEvents(event, adapter.agent(sessionID), sessionID ? started.get(sessionID) : undefined)) {
+              await hooks.event({ event: translated }).catch((e: any) => log(`event handler failed for ${translated.type}: ${e?.message ?? e}`));
+            }
+          }
+          if (controller.signal.aborted) break;
+          log(`event stream ended; reopening in ${delay} ms`);
+        } catch (e: any) {
+          if (controller.signal.aborted) break;
+          log(`event stream failed: ${e?.message ?? e}; reopening in ${delay} ms`);
+        }
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, delay);
+          controller.signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+        });
+        delay = Math.min(delay * 2, SUBSCRIBE_RETRY_MAX_MS);
       }
-    })().catch(() => {});
+    })();
     return () => controller.abort();
   },
 };

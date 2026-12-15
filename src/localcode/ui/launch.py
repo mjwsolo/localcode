@@ -27,7 +27,10 @@ from localcode.ui.auth import KEY_ENV, TOKEN_ENV, control_headers, new_secret, r
 from localcode.ui.context_budget import TOOL_PREVIEW_BYTES
 from localcode.ui.ports import choose_ports, find_running
 
-WAIT_S = 240
+# The supervisor owns the load timeout (it watches the load progress and gives
+# up on a stall). The launcher only gives up when the supervisor itself stops
+# answering for this long, or exits.
+WAIT_S = 120
 
 
 def _shutdown_supervisor(process) -> None:
@@ -117,6 +120,35 @@ def _ok(url: str) -> bool:
         return False
 
 
+def _wait_ready(sup, ready_url: str, status_url: str, rd: Path, *, stall_s: float | None = None,
+                clock=time.monotonic, sleep=time.sleep) -> bool:
+    """Wait for ``ready_url`` while the supervisor shows it is still working.
+
+    No fixed deadline: a large model can load for many minutes, and the
+    supervisor already stops a load that stops progressing. Waiting ends when
+    the URL answers, the supervisor exits or reports an error, or the
+    supervisor has not answered /status for ``stall_s``."""
+    stall_s = WAIT_S if stall_s is None else stall_s
+    last = clock()
+    while not _ok(ready_url):
+        if sup.poll() is not None:
+            print(f"localcode: the model server failed to start (see {rd / 'supervisor.log'})", file=sys.stderr)
+            return False
+        status = _get_json(status_url)
+        now = clock()
+        if status is not None:
+            last = now
+            if status.get("state") == "error":
+                detail = status.get("detail") or "the model failed to load"
+                print(f"localcode: {detail} (see {rd / 'server.log'})", file=sys.stderr)
+                return False
+        elif now - last > stall_s:
+            print("localcode: timed out waiting for the model server", file=sys.stderr)
+            return False
+        sleep(0.5)
+    return True
+
+
 def _context_size(models_dir: Path, ctrl: int) -> int:
     status = _get_json(f"http://127.0.0.1:{ctrl}/status")
     try:
@@ -133,7 +165,7 @@ def _context_size(models_dir: Path, ctrl: int) -> int:
         # gateway starts from, never a literal token count.
         try:
             from localcode.config import load_config
-            return max(2048, int(load_config().max_context_chars) // 4)
+            return max(2048, int(load_config().runtime.max_context_chars) // 4)
         except Exception:  # noqa: BLE001
             return 2048
 
@@ -592,6 +624,9 @@ def main(model: str | None = None, project: str | None = None,
     # Fresh secrets for this session; the supervisor and the UI inherit them.
     os.environ[TOKEN_ENV] = new_secret()
     os.environ[KEY_ENV] = new_secret()
+    # The supervisor's load_config() must honour --trust-project like the UI does
+    # (config.project_trusted reads this; runtime_env sets the same value for the UI).
+    os.environ["LOCALCODE_DISABLE_PROJECT_CONFIG"] = "0" if trust_project else "1"
 
     rd = run_dir()
     rd.mkdir(parents=True, exist_ok=True)
@@ -622,17 +657,10 @@ def main(model: str | None = None, project: str | None = None,
 
     try:
         ready_url = f"http://127.0.0.1:{port}/health" if alias else f"http://127.0.0.1:{ctrl}/status"
-        deadline = time.monotonic() + WAIT_S
         if alias:
             print(f"localcode: loading {alias}; this can take a minute on the first start...", file=sys.stderr)
-        while not _ok(ready_url):
-            if sup.poll() is not None:
-                print(f"localcode: the model server failed to start (see {rd / 'supervisor.log'})", file=sys.stderr)
-                return 1
-            if time.monotonic() > deadline:
-                print("localcode: timed out waiting for the model server", file=sys.stderr)
-                return 1
-            time.sleep(0.5)
+        if not _wait_ready(sup, ready_url, f"http://127.0.0.1:{ctrl}/status", rd):
+            return 1
 
         status = _get_json(f"http://127.0.0.1:{ctrl}/status", timeout=2)
         if not status or not status.get("inference_port"):

@@ -91,26 +91,93 @@ def _turboquant_binary_path() -> Path | None:
     return _bundled_binary_path("llama-server")
 
 
-def _is_complete_download(p: Path, catalog_entry) -> bool:
-    """Cheap completeness check: file must exist AND be within 1% of the
-    catalog's declared `size_gb`. A partial download from a failed attempt
-    will be far smaller (or in rare GGUF tail-buffer cases, slightly off).
+def _verified_cache_path() -> Path:
+    from .hf_quants import _home_dir
+    return _home_dir() / "cache" / "verified_models.json"
 
-    If we have no catalog entry to compare against (user dropped a manual
-    GGUF), trust the file as long as it's at least 1 MiB — better than
-    rejecting legitimate user files.
+
+_VERIFIED_LOCK = threading.Lock()
+
+
+def _verified_stamp(path: Path, sha256: str) -> tuple[str, list] | None:
+    try:
+        st = path.stat()
+        return str(path.resolve()), [st.st_size, st.st_mtime_ns, str(sha256).lower()]
+    except OSError:
+        return None
+
+
+def _remember_verified(path: Path, sha256: str, ok: bool) -> None:
+    """Record a hash check of ``path`` keyed on its path, size and mtime, so it runs once per file."""
+    stamp = _verified_stamp(path, sha256)
+    if stamp is None:
+        return
+    cache = _verified_cache_path()
+    with _VERIFIED_LOCK:
+        try:
+            data = json.loads(cache.read_text())
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+        data[stamp[0]] = stamp[1] + [bool(ok)]
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache.with_name(cache.name + ".tmp")
+            tmp.write_text(json.dumps(data))
+            tmp.replace(cache)
+        except OSError:
+            pass
+
+
+def _matches_pinned_sha(path: Path, sha256: str) -> bool:
+    """True when ``path`` hashes to ``sha256``. Hashed once per (path, size, mtime); later calls
+    read the recorded answer."""
+    stamp = _verified_stamp(path, sha256)
+    if stamp is None:
+        return False
+    try:
+        data = json.loads(_verified_cache_path().read_text())
+        seen = data.get(stamp[0]) if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        seen = None
+    if isinstance(seen, list) and len(seen) == 4 and seen[:3] == stamp[1]:
+        return bool(seen[3])
+    try:
+        ok = _sha256_file(path) == str(sha256).lower()
+    except OSError:
+        return False
+    _remember_verified(path, sha256, ok)
+    return ok
+
+
+def _is_complete_download(p: Path, catalog_entry) -> bool:
+    """Is ``p`` the whole model file ``catalog_entry`` describes?
+
+    With a pinned exact size (``size_bytes``) the file must be exactly that size, and with a
+    pinned sha256 it must hash to it (checked once per file, then remembered): upstream has
+    re-published a quant under the same name a few KB apart, and a size tolerance kept the stale
+    copy. Without pins, within 3% of the catalog's ``size_gb``. With no catalog entry at all (a
+    GGUF the user dropped in), any file of at least 1 MiB.
     """
+    sha = getattr(catalog_entry, "sha256", None)
     shards = getattr(catalog_entry, "shards", ())
     if shards:
         # Split quant: p is the first shard; every shard must be beside it at its exact size.
         from .split_gguf import shard_names, split_complete
-        return split_complete(p, {name: n for name, (_, n) in zip(shard_names(p.name), shards)})
+        if not split_complete(p, {name: n for name, (_, n) in zip(shard_names(p.name), shards)}):
+            return False
+        # The pinned hash is the first shard's (what _download_split verifies).
+        return not sha or _matches_pinned_sha(p, sha)
     try:
         size = p.stat().st_size
     except OSError:
         return False
     if catalog_entry is None:
         return size > 1024 * 1024
+    exact = getattr(catalog_entry, "size_bytes", None)
+    if exact:
+        return size == int(exact) and (not sha or _matches_pinned_sha(p, sha))
     # Catalog `size_gb` is DECIMAL GB (HF's convention, e.g. 11.2 GB =
     # 11.2e9 bytes), so compare in 1000**3 — NOT 1024**3. Using binary
     # GiB here over-estimated the expected bytes by ~7% and wrongly
@@ -162,6 +229,7 @@ def _verify_download_integrity(choice, path: Path) -> tuple[bool, str]:
             f"{expected}, got {actual}. The file was deleted — LocalCode will "
             "not load a model whose contents don't match the pinned hash."
         )
+    _remember_verified(path, expected, True)
     return True, ""
 
 

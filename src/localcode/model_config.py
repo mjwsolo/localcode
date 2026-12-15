@@ -138,7 +138,7 @@ SMALL_MAC_MAX_CHECKPOINTS = 4
 KV_DTYPE_BYTES: dict[str, float] = {
     "f32": 4.0, "f16": 2.0, "bf16": 2.0,
     "q8_0": 1.0625, "q8_1": 1.125,
-    "q5_1": 0.875, "q5_0": 0.8125,
+    "q5_1": 24 / 32, "q5_0": 22 / 32,
     "q4_1": 0.625, "q4_0": 0.5625,
     # Actual block storage from ggml-common.h, including scale/norm fields.
     "turbo2": 34 / 128, "turbo3": 50 / 128, "turbo4": 68 / 128,

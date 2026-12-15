@@ -113,8 +113,21 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+# LocalCode's own secrets in its environment: the session's control token and model server key
+# (ui/launch TOKEN_ENV and KEY_ENV), the remote-control secrets and anything else LocalCode
+# names that way. A third-party driver has no use for them.
+_SECRET_ENV_WORDS = ("TOKEN", "KEY", "SECRET", "PASSWORD", "CREDENTIAL", "AUTH")
+
+
+def _localcode_secret(name: str) -> bool:
+    upper = name.upper()
+    return (upper.startswith(("LOCALCODE_", "OPENCODE_"))
+            and any(word in upper for word in _SECRET_ENV_WORDS))
+
+
 def driver_env() -> dict[str, str]:
-    return {**os.environ, **CUA_ENV}
+    env = {k: v for k, v in os.environ.items() if not _localcode_secret(k)}
+    return {**env, **CUA_ENV}
 
 
 def _driver(args: list[str], timeout: float = 30) -> subprocess.CompletedProcess | None:
@@ -203,8 +216,9 @@ def install(addon: Addon, *, confirmed: bool, progress=None, cancel: threading.E
         return status(addon)
     if not confirmed:
         raise ValueError(f"{addon.name} downloads {(addon.size_bytes + 999_999) // 1_000_000} MB. Confirm to install.")
-    if APP_DIR.exists() and not _read_marker(addon):
-        # Someone installed Cua Driver themselves: use theirs, never replace it.
+    if APP_DIR.exists() and _read_marker(addon).get("ours") is not True:
+        # Someone installed Cua Driver themselves (no marker, or one saying it is theirs): use
+        # theirs at whatever version it is, never replace or remove it.
         if not signed_by_cua(APP_DIR):
             raise ValueError("/Applications/CuaDriver.app is not Cua's signed app. Remove it and try again.")
         _disable_phone_home()
@@ -233,8 +247,11 @@ def install(addon: Addon, *, confirmed: bool, progress=None, cancel: threading.E
     if len(found) != 1 or not signed_by_cua(found[0]) or app_version(found[0]) != addon.version:
         shutil.rmtree(staging, ignore_errors=True)
         raise ValueError("The downloaded app is not Cua's signed release. Nothing was installed.")
-    if APP_DIR.exists():  # our own older copy
-        shutil.rmtree(APP_DIR)
+    if APP_DIR.exists():
+        if _read_marker(addon).get("ours") is not True:   # appeared during the download
+            shutil.rmtree(staging, ignore_errors=True)
+            raise ValueError("/Applications/CuaDriver.app was not installed by LocalCode, so it was left as it is.")
+        shutil.rmtree(APP_DIR)   # our own older copy
     subprocess.run(["ditto", str(found[0]), str(APP_DIR)], check=True, capture_output=True, timeout=300)
     shutil.rmtree(staging, ignore_errors=True)
     archive.unlink(missing_ok=True)

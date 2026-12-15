@@ -67,6 +67,8 @@ def main(argv: list[str] | None = None) -> None:
         os.environ.pop(var, None)
 
     args = build_parser().parse_args(argv)
+    # For the UI only (plugin modes.ts opens decisions mode from it). config.load_config does not read
+    # it, so "chat" never becomes runtime.mode or reaches config.toml.
     os.environ["LOCALCODE_MODE"] = args.mode
     os.environ["LOCALCODE_CONTEXT"] = args.context
 

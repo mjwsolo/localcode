@@ -376,7 +376,7 @@ CHOICES: list[ModelChoice] = [
         name="Gemma 4 26B-A4B (Q3)",
         hf_repo="unsloth/gemma-4-26B-A4B-it-GGUF",
         filename="gemma-4-26B-A4B-it-UD-IQ3_S.gguf",
-        size_gb=11.2,
+        size_gb=11.29,
         active_params="3.8B (top-8 of 128 experts)",
         architecture="gemma4-iswa",
         license="Gemma (Google) — research + commercial w/ attribution",
@@ -445,7 +445,7 @@ CHOICES: list[ModelChoice] = [
         name="Qwen 3.6 35B-A3B (Q2)",
         hf_repo="unsloth/Qwen3.6-35B-A3B-GGUF",
         filename="Qwen3.6-35B-A3B-UD-IQ2_M.gguf",
-        size_gb=10.7,
+        size_gb=11.52,
         active_params="3.0B (top-8 + 1 shared of 256 experts)",
         architecture="qwen35moe",
         license="Apache 2.0",
@@ -463,7 +463,7 @@ CHOICES: list[ModelChoice] = [
         name="Gemma 4 Diffusion 26B-A4B (Q4)",
         hf_repo="unsloth/diffusiongemma-26B-A4B-it-GGUF",
         filename="diffusiongemma-26B-A4B-it-Q4_K_M.gguf",
-        size_gb=15.7,
+        size_gb=16.81,
         active_params="4B (adaptive diffusion MoE)",
         architecture="diffusion_gemma",
         license="Apache 2.0",
@@ -484,7 +484,7 @@ CHOICES: list[ModelChoice] = [
         name="North Mini Code 30B-A3B (Q4)",
         hf_repo="unsloth/North-Mini-Code-1.0-GGUF",
         filename="North-Mini-Code-1.0-UD-Q4_K_M.gguf",
-        size_gb=17.9,
+        size_gb=19.2,
         active_params="3B active (30B total MoE)",
         architecture="cohere2_moe",
         license="Apache 2.0",
@@ -581,7 +581,7 @@ CHOICES: list[ModelChoice] = [
         name="Gemma 4 26B-A4B (Q8)",
         hf_repo="unsloth/gemma-4-26B-A4B-it-GGUF",
         filename="gemma-4-26B-A4B-it-UD-Q8_K_XL.gguf",
-        size_gb=28.0,
+        size_gb=27.64,
         active_params="3.8B (top-8 of 128 experts)",
         architecture="gemma4-iswa",
         license="Gemma (Google) — research + commercial w/ attribution",
@@ -690,7 +690,7 @@ CHOICES: list[ModelChoice] = [
         name="Qwen 3.8 27B (Q4)",
         hf_repo="unsloth/Qwen3.8-27B-GGUF",
         filename="Qwen3.8-27B-UD-Q4_K_XL.gguf",
-        size_gb=17.9,
+        size_gb=17.56,
         active_params="27B dense (hybrid attention + Mamba-2 SSM, 1 MTP layer)",
         architecture="qwen35",
         license="Apache 2.0",
@@ -1267,7 +1267,7 @@ MODEL_GROUPS: list[ModelGroup] = [
             "model loads once and stays resident; output streams one block "
             "at a time rather than token by token. The repo ships "
             "plain quants only (Q4_K_M/Q5_K_M/Q6_K/Q8_0/BF16, no UD-* "
-            "dynamic quants); Q4_K_M (~15.7 GB) is the recommended pick. "
+            "dynamic quants); Q4_K_M (~16.8 GB) is the recommended pick. "
             "Text-only."
         ),
         # Text-only: no vision sidecar.
@@ -1505,7 +1505,7 @@ def _quant_label(filename: str) -> str:
     # Match a trailing quant descriptor: optional UD-/IQ/Q tier with K/_ parts,
     # or a plain precision tag like BF16 / F16 / F32.
     m = re.search(
-        r"(?:^|[-_.])((?:UD-)?(?:I?Q\d+[A-Z0-9_]*(?:-mix)?|BF16|F16|F32))$",
+        r"(?:^|[-_.])((?:UD-)?(?:I?Q\d+[A-Z0-9_]*(?:-mix)?|(?:MX|NV)FP4(?:_MOE)?|BF16|F16|F32))$",
         stem,
     )
     if m:
@@ -1527,11 +1527,21 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
     # the group's canonical catalog entry so a browsed quant of Muse Glimmer is
     # still "always" and a browsed Qwen quant is still "server".
     canonical = next((c for c in CHOICES if c.hf_repo == group.hf_repo), None)
+    # Pins (revision, sha256, exact size, shard list) belong to one FILE: take them from the curated
+    # entry for this exact quant, whichever entry of the repo that is (gemma-12b-bf16, qwen-q8, ...).
+    exact = next((c for c in CHOICES if c.hf_repo == group.hf_repo and c.filename == filename), None)
+    if exact is not None and exact.shards:
+        # The pinned shard sizes match the pinned revision; a `main` listing may have moved on.
+        shards = exact.shards
+    if exact is not None:
+        # The pinned file's own size, not a listing of `main` (or the 0.0 callers pass when unknown).
+        size_gb = round(exact.size_bytes / 1e9, 3) if exact.size_bytes else (size_gb or exact.size_gb)
+        canonical = exact
     return ModelChoice(
         key=f"{group.key}:{label}",
-        revision=canonical.revision if canonical and canonical.filename == filename else group.revision,
-        sha256=canonical.sha256 if canonical and canonical.filename == filename else None,
-        size_bytes=canonical.size_bytes if canonical and canonical.filename == filename else None,
+        revision=exact.revision if exact else group.revision,
+        sha256=exact.sha256 if exact else None,
+        size_bytes=exact.size_bytes if exact else None,
         name=f"{group.display_name} ({label})",
         hf_repo=group.hf_repo,
         filename=filename,

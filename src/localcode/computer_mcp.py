@@ -6,7 +6,10 @@ passes every message through unchanged except two replies it shortens.
 
 - `initialize`: Cua's instructions name tools LocalCode does not offer, so ours replace them.
 - `tools/list`: only the allowed tools, each with a short description and only the arguments a
-  model needs. Calls go to Cua Driver as they are, so its behaviour is unchanged.
+  model needs.
+- `tools/call`: only the arguments that short list offers reach Cua Driver. The hidden ones include
+  `screenshot_out_file` on get_window_state, which runs without asking: forwarded, a model could
+  write a PNG over any file the user can write.
 
 A call to any other tool is refused here as well as by the permission rules.
 """
@@ -14,6 +17,7 @@ A call to any other tool is refused here as well as by the permission rules.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -56,7 +60,7 @@ ADVANCED = {
     "locked_input", "verbose", "full_output", "capture_mode", "since", "timeout_ms", "screenshot_out_file",
     "screenshot_format", "screenshot_quality", "max_image_dimension", "max_dimension", "display_only", "target",
     "scope", "tree_format", "max_elements", "max_depth", "delay_ms", "literal", "include_accessibility_tree",
-    "include_screenshot", "count", "action", "duration_ms", "steps", "from_zoom", "webkit_inspector_port",
+    "include_screenshot", "count", "action", "duration_ms", "steps", "webkit_inspector_port",
     "creates_new_application_instance", "additional_arguments", "probe_direct_capture", "prompt", "on_screen_only",
     "by",
 }
@@ -71,6 +75,9 @@ OWN = {
     "keys": "e.g. [\"cmd\", \"s\"].",
     "path": "Menu titles, e.g. [\"File\", \"Save\"].",
 }
+
+# Arguments that name a file or folder for Cua Driver to write. Never forwarded, whatever a schema says.
+OUTPUT_ARGUMENT = re.compile(r"(?:_file|_path|_dir|_out|_output)$|out_file|^output")
 
 PROPERTY_LIMIT = 60  # characters of any other argument's own description that are kept
 
@@ -113,8 +120,10 @@ def short_tool(tool: dict) -> dict:
     return {"name": tool["name"], "description": TOOLS[tool["name"]], "inputSchema": short_schema}
 
 
-def rewrite(message: dict, pending: dict[Any, str]) -> dict:
-    """Shorten the reply to a request we noted (initialize or tools/list); pass anything else through."""
+def rewrite(message: dict, pending: dict[Any, str], schemas: dict[str, set[str]] | None = None) -> dict:
+    """Shorten the reply to a request we noted (initialize or tools/list); pass anything else through.
+
+    `schemas` collects, per tool, the argument names the model was offered, for `restrict`."""
     kind = pending.pop(message.get("id"), None) if "id" in message and "method" not in message else None
     result = message.get("result")
     if kind is None or not isinstance(result, dict):
@@ -125,7 +134,11 @@ def rewrite(message: dict, pending: dict[Any, str]) -> dict:
         caps.pop("extensions", None)  # Cua's skills extension would add its long guides back
         result["capabilities"] = caps
     elif kind == "tools/list":
-        result = dict(result, tools=[short_tool(t) for t in result.get("tools") or [] if t.get("name") in TOOLS])
+        tools = [short_tool(t) for t in result.get("tools") or [] if t.get("name") in TOOLS]
+        if schemas is not None:
+            for t in tools:
+                schemas[t["name"]] = set(t["inputSchema"]["properties"])
+        result = dict(result, tools=tools)
         result.pop("nextCursor", None)
     return dict(message, result=result)
 
@@ -141,6 +154,27 @@ def refuse(message: dict) -> dict | None:
             "error": {"code": -32602, "message": f"Unknown tool: {name}"}}
 
 
+def restrict(message: dict, schemas: dict[str, set[str]]) -> dict:
+    """A tools/call with only the arguments the model was offered for that tool.
+
+    Before the tool list has been seen, everything in ADVANCED is dropped instead. Arguments that
+    name a file to write are always dropped."""
+    if message.get("method") != "tools/call":
+        return message
+    params = message.get("params")
+    if not isinstance(params, dict) or not isinstance(params.get("arguments"), dict):
+        return message
+    allowed = schemas.get(params.get("name"))
+
+    def keep(name: str) -> bool:
+        if OUTPUT_ARGUMENT.search(name):
+            return False
+        return name in allowed if allowed is not None else name not in ADVANCED
+
+    arguments = {k: v for k, v in params["arguments"].items() if keep(str(k))}
+    return dict(message, params=dict(params, arguments=arguments))
+
+
 def main(argv: list[str] | None = None) -> int:
     from localcode import addons
 
@@ -151,6 +185,7 @@ def main(argv: list[str] | None = None) -> int:
     proc = subprocess.Popen([str(driver), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             env=addons.driver_env(), text=True, bufsize=1)
     pending: dict[Any, str] = {}
+    schemas: dict[str, set[str]] = {}
     lock = threading.Lock()
     out = sys.stdout
 
@@ -167,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
             except ValueError:
                 continue
             with lock:
-                message = rewrite(message, pending)
+                message = rewrite(message, pending, schemas)
             write(message)
 
     reader = threading.Thread(target=from_driver, daemon=True)
@@ -183,9 +218,10 @@ def main(argv: list[str] | None = None) -> int:
             if refusal is not None:
                 write(refusal)
                 continue
-            if message.get("method") in ("initialize", "tools/list") and "id" in message:
-                with lock:
+            with lock:
+                if message.get("method") in ("initialize", "tools/list") and "id" in message:
                     pending[message["id"]] = message["method"]
+                message = restrict(message, schemas)
             proc.stdin.write(json.dumps(message) + "\n")
             proc.stdin.flush()
     except (BrokenPipeError, KeyboardInterrupt):

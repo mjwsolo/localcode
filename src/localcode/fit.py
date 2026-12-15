@@ -8,6 +8,11 @@ and what the server allocates at run time (KV cache, recurrent state, context
 checkpoints, compute buffers). The run-time part was measured per model family
 with macOS `footprint` near a full 64K window; formulas from GGUF headers were
 off by up to 2.3x in both directions, so measurements win.
+
+Units: file sizes everywhere are decimal GB (bytes / 1e9, Hugging Face's convention),
+while a Mac's RAM and Metal's working set are binary (a "16 GB" Mac has 16 GiB). The
+budget and the RAM are converted to decimal GB here, once, so every comparison in
+this module and its callers is GB against GB.
 """
 from __future__ import annotations
 
@@ -26,6 +31,8 @@ GPU_WORKING_SET_LARGE_FRACTION = 0.75
 GPU_WORKING_SET_MEASURED_GB = {128: 107.52}
 # Kept free inside the working set.
 FIT_MARGIN_GB = 0.5
+# Decimal GB in one GiB: RAM sizes and Metal's working set are binary, file sizes decimal.
+GB_PER_GIB = (1 << 30) / 1e9
 
 # Run-time memory beyond the files: (flat GB, fraction of the files' size), at a
 # 64K window with 4 context checkpoints. Measured 2026-10-25 on the bundled
@@ -82,9 +89,9 @@ def _physical_ram_gb() -> int | None:
         return None
 
 
-def gpu_budget_gb(ram_gb: float) -> float:
-    """GPU memory a Mac with ``ram_gb`` may use. This Mac's own Metal value when
-    ``ram_gb`` is its real size; the documented fraction otherwise (emulation,
+def gpu_budget_gib(ram_gb: float) -> float:
+    """GPU memory (GiB) a Mac with ``ram_gb`` (GiB, as sold) may use. This Mac's own Metal
+    value when ``ram_gb`` is its real size; the documented fraction otherwise (emulation,
     tests, other hardware)."""
     if not os.environ.get("LOCALCODE_RAM_GB") and _physical_ram_gb() == int(ram_gb):
         real = _metal_working_set_bytes()
@@ -95,6 +102,16 @@ def gpu_budget_gb(ram_gb: float) -> float:
         return measured
     fraction = GPU_WORKING_SET_SMALL_FRACTION if ram_gb <= GPU_WORKING_SET_SMALL_MAX_GB else GPU_WORKING_SET_LARGE_FRACTION
     return ram_gb * fraction
+
+
+def gpu_budget_gb(ram_gb: float) -> float:
+    """The same budget in decimal GB, the unit file sizes are in (see the module docstring)."""
+    return gpu_budget_gib(ram_gb) * GB_PER_GIB
+
+
+def ram_in_gb(ram_gb: float) -> float:
+    """A Mac's RAM (GiB, as sold: a "16 GB" Mac) in decimal GB, the unit file sizes are in."""
+    return ram_gb * GB_PER_GIB
 
 
 def runtime_overhead_gb(filename: str | None, files_gb: float) -> float:
@@ -123,10 +140,10 @@ HEADROOM_FRACTION = 0.20
 
 
 def free_gb(files_gb: float, ram_gb: float, filename: str | None = None) -> float:
-    """Physical RAM left with the files loaded at the default context."""
-    return ram_gb - (files_gb + runtime_overhead_gb(filename, files_gb))
+    """Physical RAM (decimal GB) left with the files loaded at the default context."""
+    return ram_in_gb(ram_gb) - (files_gb + runtime_overhead_gb(filename, files_gb))
 
 
 def comfortable(files_gb: float, ram_gb: float, filename: str | None = None) -> bool:
     """True when loading leaves max(8 GB, 20% of RAM) of physical memory free."""
-    return fit(files_gb, ram_gb, filename) == "fits" and free_gb(files_gb, ram_gb, filename) >= max(HEADROOM_MIN_GB, HEADROOM_FRACTION * ram_gb)
+    return fit(files_gb, ram_gb, filename) == "fits" and free_gb(files_gb, ram_gb, filename) >= max(HEADROOM_MIN_GB, HEADROOM_FRACTION * ram_in_gb(ram_gb))

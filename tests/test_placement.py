@@ -80,9 +80,10 @@ def test_16_gb_splits_the_first_layers_experts_without_the_drafter():
     lay = _qwen4()
     # The GPU part (files less the CPU experts, plus 2.0 GB split overhead) fits 16 GB's budget.
     gpu = lay.resident / GB + 0.9 + 2.0 - p.cpu_bytes / GB
-    assert gpu <= 16 * 2 / 3 - 0.5
+    room = 16 * 2 / 3 * (1 << 30) / 1e9 - 0.5     # 10.67 GiB in GB, the unit of the files
+    assert gpu <= room
     # ...and one layer fewer would not: as many layers as fit stay on the GPU.
-    assert gpu + lay.experts[0] / GB > 16 * 2 / 3 - 0.5
+    assert gpu + lay.experts[0] / GB > room
     assert p.cpu_bytes == sum(lay.experts[: p.n_cpu_moe])
 
 

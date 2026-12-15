@@ -383,3 +383,33 @@ test("the terminal entry shows server notifications as toasts and adds the modes
   dispose();
   expect(stopped).toBe(true);
 });
+
+test("a summary of an answer with no probabilities does not throw", () => {
+  expect(summary({model:"OpenJev",answers:{answer:{probabilities:{}}}})).toBe("no answer");
+  expect(summary({model:"OpenJev",answers:{answer:{}}})).toBe("no answer");
+});
+
+test("a server poll that returns a body that is not JSON is retried, not an unhandled rejection", async () => {
+  let polls = 0;
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  const fetcher = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+    if (new URL(String(input)).pathname !== "/server") throw new Error("unexpected endpoint");
+    polls += 1;
+    // 1: the /server dialog itself (loading, so the watcher starts); 2: a broken body; 3: settled.
+    if (polls === 1) return Response.json({state:"loading", port:8123, base_url:"http://127.0.0.1:8123/v1"});
+    if (polls === 2) return new Response("<html>bad gateway</html>", {status: 200});
+    return Response.json({state:"ready", server_running:true, port:8123, base_url:"http://127.0.0.1:8123/v1"});
+  });
+  try {
+    await withTui(async host => {
+      await host.command("localcode.server");
+      await host.cancelDialog();
+      for (let i = 0; i < 80 && !host.toasts.some((t) => t.message === "Model server ready"); i++) await Bun.sleep(50);
+      expect(polls).toBeGreaterThanOrEqual(3);
+      expect(host.toasts.some((t) => t.message === "Model server ready")).toBe(true);
+    }, "http://127.0.0.1:8324");
+    expect(unhandled).toEqual([]);
+  } finally { fetcher.mockRestore(); process.off("unhandledRejection", onUnhandled); }
+}, 10000);

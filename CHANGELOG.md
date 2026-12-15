@@ -10,6 +10,18 @@ All notable changes to LocalCode will be documented here. The format follows
 - On 128 GB Macs DeepSeek V4.1 Flash streams its experts from the SSD into a 75 GB expert cache instead of keeping some of them on the CPU: prompts are read about 6x faster (about 190 vs 30 tokens/s) and replies are about 1.7x faster (11 vs 6.6). This uses llama.cpp's open expert-streaming change (PR #25294), carried as a patch.
 
 ### Fixed
+- Computer use could write a screenshot over any file without asking: arguments the model is not shown are no longer passed to Cua Driver, and file outputs are always dropped.
+- Passing tests were treated as failures when their output contained the word "error" (a logged console.error, a file named error-page.js, the error-chain crate), so the agent was told to fix a failure that did not exist and then stopped. A zero exit code is trusted unless the output has a real failure summary.
+- Curated quants picked in /models (Gemma Q8, Qwen Q8 and six others) downloaded unpinned and without a checksum. They keep their pinned revision, size and checksum, and a same-named file of the wrong size is no longer used.
+- Memory fit compared file sizes in GB against a budget in GiB, so every model looked 7% bigger: Gemma 12B now fits 16 GB Macs as measured.
+- A project's own .localcode/config.toml could turn thinking on, move experts to the CPU, loosen safety settings or stop the model loading, and changing the models folder saved those values into your global config. Untrusted projects can now only set harmless options, bad values are ignored, and only your own settings are saved.
+- Crash recovery stopped for the rest of the session if a restart failed, leaving /server stuck on "loading". Loads are no longer cut off at 240 s while still progressing.
+- Read aloud passed the reply to say unprotected, so text starting with "-o" could write files.
+- The control token was sent to other programs listening near LocalCode's port, to an HTTP proxy during dictation, and to Cua Driver. It is only sent to a confirmed LocalCode supervisor.
+- Support reports keep fewer secrets: GitHub, AWS, Google and npm tokens, JWTs, Basic auth, IPv6 addresses and tailnet names are removed.
+- Updating the computer use add-on could delete a Cua Driver you installed yourself.
+- A download no longer throws away all its progress after one bad chunk, and reuses connections instead of opening two per 8 MB.
+- Smaller fixes: false "cites a file that does not exist" nudges for host:port and deleted files, todos lost when switching chats, a repeated-call stop reported as a failing check, checks freezing the app while they ran, images not filtered for models without vision, voice setup downloading models into the voice folder, MXFP4/NVFP4 quants missing from the picker, q5 KV cache sizes, dangling model links, and port conflicts with other apps.
 - A long model download no longer stops at the first network hiccup: it keeps retrying, with longer waits, as long as it is making progress. A timed-out connection no longer says to ask IT about certificates.
 - Replies are no longer cut off at 8,192 tokens. As in Codex, a reply may use all the room left in the context, so a whole page or long file is written in one go. A reply that only repeats the same text over and over is stopped after about 8,000 characters and the model is told to write in smaller parts.
 - The supervisor log no longer fills with tracebacks when the UI hangs up on a slow status poll.

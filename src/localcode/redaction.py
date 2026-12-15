@@ -42,7 +42,7 @@ import re
 from typing import Any
 
 
-__all__ = ["scrub", "scrub_obj", "has_secret"]
+__all__ = ["scrub", "scrub_obj", "has_secret", "scrub_network"]
 
 
 # (compiled pattern, replacement marker). Order matters only where one
@@ -162,3 +162,39 @@ def scrub_obj(obj: Any) -> Any:
     if isinstance(obj, tuple):
         return tuple(scrub_obj(v) for v in obj)
     return obj
+
+
+# ---- network identity (for reports a user sends, not for transcripts) ------------------
+#
+# Not part of scrub(): a session transcript legitimately holds addresses (a server the user is
+# writing, `::1` in a test), and rewriting the user's own content there is the corruption the
+# module note above rules out. A support report has no such content, so it removes these too.
+
+# A candidate IPv6 address: hex groups and colons, validated by `ipaddress` before it is replaced,
+# so a clock time (12:30:45) or a MAC address never matches.
+_IPV6_CANDIDATE = re.compile(r"(?<![\w:.])(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?:%[\w.]+)?(?![\w:])")
+# Tailscale MagicDNS names: machine.tailnet-name.ts.net.
+_TAILNET_NAME = re.compile(r"\b(?:[A-Za-z0-9-]+\.)+ts\.net\b", re.IGNORECASE)
+_IPV6_KEEP = {"::1", "::"}
+
+
+def _ipv6(match: "re.Match[str]") -> str:
+    import ipaddress
+    text = match.group(0)
+    address = text.split("%", 1)[0]
+    try:
+        ipaddress.IPv6Address(address)
+    except ValueError:
+        return text
+    return text if address in _IPV6_KEEP else "[ip]"
+
+
+def scrub_network(text: str) -> str:
+    """Remove IPv6 addresses (loopback kept) and Tailscale *.ts.net names from `text`."""
+    if not isinstance(text, str):
+        return text
+    if ":" in text:
+        text = _IPV6_CANDIDATE.sub(_ipv6, text)
+    if "ts.net" in text.lower():
+        text = _TAILNET_NAME.sub("[tailnet-host]", text)
+    return text

@@ -393,7 +393,7 @@ def test_shared_part_downloads_once_and_links_beside_each_quant(tmp_path, monkey
     monkeypatch.setitem(hf_quants.SHARED_LAST_SHARD, ISTA, shared)
     g = models_catalog.group_by_key("qwen-4-35b-a3b-ista")
     data = {shared.hf_filename: ngram}
-    for size_label in ("IQ2_S", "IQ3_S"):
+    for size_label in ("IQ3_S", "IQ4_XS"):
         data[f"Qwen4-35B-A3B-GSQ-RCO-{size_label}-00001-of-00002.gguf"] = b"w" * 2 * 1048576
     calls = []
 
@@ -404,7 +404,7 @@ def test_shared_part_downloads_once_and_links_beside_each_quant(tmp_path, monkey
     monkeypatch.setattr(bootstrap, "_download_parallel", download)
     monkeypatch.setattr(bootstrap, "_verify_download_integrity", lambda *_: (True, ""))
     models = tmp_path / "models"
-    for size_label in ("IQ2_S", "IQ3_S"):
+    for size_label in ("IQ3_S", "IQ4_XS"):
         first = f"Qwen4-35B-A3B-GSQ-RCO-{size_label}-00001-of-00002.gguf"
         q = hf_quants.Quant(first, 0, size_label, False, ((first, 2 * 1048576), (shared.hf_filename, len(ngram))))
         ok, res = bootstrap.download_model(choice_for(g, q))
@@ -414,8 +414,8 @@ def test_shared_part_downloads_once_and_links_beside_each_quant(tmp_path, monkey
         assert second.stat().st_ino == (models / shared.filename).stat().st_ino   # one copy on disk
         assert split_gguf.split_complete(models / first)
     assert calls.count(shared.hf_filename) == 1
-    assert sorted(model_files(models)) == ["Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
-                                           "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"]
+    assert sorted(model_files(models)) == ["Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+                                           "Qwen4-35B-A3B-GSQ-RCO-IQ4_XS-00001-of-00002.gguf"]
 
 
 def test_a_shared_part_that_fails_its_checksum_is_deleted(tmp_path, monkeypatch):
@@ -426,8 +426,8 @@ def test_a_shared_part_that_fails_its_checksum_is_deleted(tmp_path, monkeypatch)
     monkeypatch.setitem(hf_quants.SHARED_LAST_SHARD, ISTA, shared)
     monkeypatch.setattr(bootstrap, "_download_parallel", lambda url, dest, **kw: dest.write_bytes(b"abcd"))
     g = models_catalog.group_by_key("qwen-4-35b-a3b-ista")
-    first = "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf"
-    q = hf_quants.Quant(first, 0, "IQ2_S", False, ((first, 4), (shared.hf_filename, 4)))
+    first = "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"   # not curated: the listing's shards apply
+    q = hf_quants.Quant(first, 0, "IQ3_S", False, ((first, 4), (shared.hf_filename, 4)))
     ok, res = bootstrap.download_model(choice_for(g, q))
     assert not ok and "checksum" in res
     assert not (tmp_path / "models" / "ngram-t.gguf").exists()
