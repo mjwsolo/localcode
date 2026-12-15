@@ -240,8 +240,15 @@ def _log_disconnect_context(stage: str, error: Any, *, mid_stream: bool = False)
 COPY_DRAFT = ",ngram-mod"
 
 
-# Context checkpoints the server keeps for sliding-window models (--ctx-checkpoints).
+# Context checkpoints the server keeps for sliding-window and hybrid models
+# (--ctx-checkpoints). Each one is a full copy of the sliding-window cache or
+# recurrent state (86.5 MiB on Qwen 4 35B), taken at the end of a prompt. With 4,
+# a side request or a second chat pushed out the checkpoint the main chat needed
+# and the next turn re-read the whole prompt (416 evictions and ~166 s of re-reads
+# in one day's log). The count is sized from memory: about 2% of RAM, 4 to 16.
 SWA_CHECKPOINT_COPIES = 4
+MAX_CHECKPOINT_COPIES = 16
+CHECKPOINT_RAM_SHARE = 0.02
 
 def _kv_layers(n_layers: int, n_kv_heads: int, head_dim: int, value_head_dim: int, found: dict) -> list[tuple[int, int, int, bool]]:
     """(kv_heads, key_dim, value_dim, sliding) for every layer that keeps a KV cache.
@@ -668,6 +675,9 @@ class LocalCodeRuntimeGateway:
             _ckpts = str(max(0, int(_ckpt_override)))
         elif _ckpt_ctx >= 262144:
             _ckpts = "0"   # disabled — see -9 crash mitigation above
+        elif self._checkpoint_bytes(model_path):
+            # Sliding-window and hybrid models: as many as the memory share allows.
+            _ckpts = str(self._checkpoint_copies(model_path))
         elif _ckpt_ctx >= 131072:
             _ckpts = "4"
         elif _ckpt_ctx >= 65536:
@@ -1014,16 +1024,14 @@ class LocalCodeRuntimeGateway:
             v_bytes = max(v_bytes, layers * vd * self._KV_DTYPE_BYTES["q8_0"])
         return meta["n_kv_heads"] * (k_bytes + v_bytes)
 
-    def _kv_fixed_bytes(self, model_path: str | None = None, *, dtypes: tuple[str, str] | None = None) -> int:
-        """Cache bytes that do not grow with the context: sliding-window layers hold
-        their window plus one batch, hybrid models hold a recurrent state, and each
-        context checkpoint keeps a copy of that state. 0 for plain attention models."""
+    def _checkpoint_bytes(self, model_path: str | None = None, *, dtypes: tuple[str, str] | None = None) -> int:
+        """Size of one context checkpoint: the recurrent state of a hybrid model, or the
+        sliding-window layers' window plus one batch. 0 for plain attention models."""
         meta = self._gguf_kv_meta(model_path)
         if not meta:
             return 0
         if meta.get("recurrent_state_bytes"):
-            # Hybrid models: the recurrent state, plus a copy per context checkpoint.
-            return int(meta["recurrent_state_bytes"] * (1 + SWA_CHECKPOINT_COPIES))
+            return int(meta["recurrent_state_bytes"])
         if not meta.get("layers") or not meta.get("sliding_window"):
             return 0
         kt, vt = dtypes or self._effective_kv_dtypes(model_path)
@@ -1031,7 +1039,25 @@ class LocalCodeRuntimeGateway:
         vb = self._KV_DTYPE_BYTES.get(vt) or self._KV_DTYPE_BYTES["f16"]
         rows = meta["sliding_window"] + 2048
         per_row = sum(h * (k * kb + v * vb) for h, k, v, sliding in meta["layers"] if sliding)
-        return int(per_row * rows * (1 + SWA_CHECKPOINT_COPIES))
+        return int(per_row * rows)
+
+    def _checkpoint_copies(self, model_path: str | None = None) -> int:
+        """Context checkpoints to keep: about CHECKPOINT_RAM_SHARE of RAM, 4 to 16 copies,
+        and at most SMALL_MAC_MAX_CHECKPOINTS on small Macs."""
+        from .model_config import SMALL_MAC_MAX_CHECKPOINTS, SMALL_MAC_MAX_RAM_GB
+        one = self._checkpoint_bytes(model_path)
+        ram = self._system_ram_gb()
+        if not one or ram <= SMALL_MAC_MAX_RAM_GB:
+            return min(SWA_CHECKPOINT_COPIES, SMALL_MAC_MAX_CHECKPOINTS)
+        fit = int(ram * 1024**3 * CHECKPOINT_RAM_SHARE // one)
+        return max(SWA_CHECKPOINT_COPIES, min(MAX_CHECKPOINT_COPIES, fit))
+
+    def _kv_fixed_bytes(self, model_path: str | None = None, *, dtypes: tuple[str, str] | None = None) -> int:
+        """Cache bytes that do not grow with the context: sliding-window layers hold
+        their window plus one batch, hybrid models hold a recurrent state, and each
+        context checkpoint keeps a copy of that state. 0 for plain attention models."""
+        one = self._checkpoint_bytes(model_path, dtypes=dtypes)
+        return one * (1 + self._checkpoint_copies(model_path)) if one else 0
 
     def _model_file_bytes(self, model_path: str | None = None) -> int:
         """Bytes of the model that load into memory: every shard, less tables the server reads from

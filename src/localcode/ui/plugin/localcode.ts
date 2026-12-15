@@ -466,6 +466,9 @@ function skillPart(s: NamedSkill): string {
 const EDIT_TOOLS = new Set(["edit", "write", "multiedit", "apply_patch", "patch"]);
 function editedPaths(ev: ToolEvent): string[] {
   if (!EDIT_TOOLS.has(ev.tool)) return [];
+  // A failed or refused edit changed nothing: counting it as progress kept a model that
+  // retries broken edits from ever reaching the no-progress nudge and stop.
+  if (ev.metadata?.error === true) return [];
   const out: string[] = [];
   const a = ev.args ?? {};
   for (const p of [a.filePath, a.file_path, a.path]) if (typeof p === "string" && p) out.push(p);
@@ -499,9 +502,20 @@ function failureSignatures(output: string): string[] {
   return [...sigs].sort();
 }
 
+/**
+ * A check that has no result yet: it moved to the background (status "running") or hit its
+ * timeout, so no exit code exists. Neither a pass nor a failure.
+ */
+function checkUnfinished(ev: ToolEvent): boolean {
+  if (typeof ev.metadata?.exit === "number") return false;
+  if (ev.metadata?.status === "running") return true;
+  return /moved to the background|timed out after|exit code: unknown/i.test(String(ev.output ?? ""));
+}
+
 /** Pass/fail of a check from the bash tool result: metadata.exit when present, else output heuristics. */
 function checkPassed(ev: ToolEvent): boolean {
   if (ev.metadata?.error === true) return false;
+  if (checkUnfinished(ev)) return false;
   const out = String(ev.output ?? "");
   // Pipelines can return tail/head's zero while the compiler failed upstream.
   // An explicit diagnostic always overrides a successful shell exit.
@@ -539,6 +553,7 @@ function progressOf(ev: ToolEvent, mem: ProgressMemory, directory?: string): str
     return null;
   }
   if (ev.tool === "bash" && isCheckCommand(String(ev.args?.command ?? ""))) {
+    if (checkUnfinished(ev)) return null;
     if (checkPassed(ev)) {
       const first = mem.lastCheckPassed !== true;
       mem.lastCheckPassed = true;
@@ -589,6 +604,7 @@ class RepeatedCheckTracker {
     const root = commandRoot(command, directory, ev.args?.workdir);
     const kind = /\bbuild\b/.test(command) ? "build" : /\b(?:test|pytest|vitest|jest|unittest)\b/.test(command) ? "test" : /\b(?:lint|eslint)\b/.test(command) ? "lint" : "typecheck";
     const key = `${root}:${kind}`;
+    if (checkUnfinished(ev)) return "none";
     if (checkPassed(ev)) { this.checks.delete(key); return "none"; }
     const signatures = failureSignatures(ev.output ?? "");
     const primary = signatures.filter((line) => /Could not resolve|Cannot find module|Module not found|error TS|TypeError|ReferenceError|SyntaxError|AssertionError/.test(line));
@@ -1300,5 +1316,5 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
 
 // Tests read the helpers from `default`.
-Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills });
+Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, checkUnfinished, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills });
 export default LocalcodePlugin;

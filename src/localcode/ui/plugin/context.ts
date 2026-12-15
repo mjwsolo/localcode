@@ -55,8 +55,21 @@ function withContent(message: any, content: any[]): any {
   return Object.assign(Object.create(Object.getPrototypeOf(message)), message, { content });
 }
 
+/**
+ * A message the person typed. LocalCode's own mid-turn nudges ("SYSTEM: ...", sent with
+ * metadata.localcode.nudge) travel as user messages too, but they continue the same turn:
+ * treating them as a new turn cut the current turn's tool results and changed the cached prefix.
+ */
+export function isTurnStart(message: any): boolean {
+  if (message?.role !== "user") return false;
+  if (message?.metadata?.localcode?.nudge === true) return false;
+  const content = message.content;
+  const first = typeof content === "string" ? content : Array.isArray(content) ? content.find((part: any) => part?.type === "text")?.text : "";
+  return !(typeof first === "string" && first.trimStart().startsWith("SYSTEM:"));
+}
+
 export function leanMessages(messages: any[], workspaceContext = false): any[] {
-  const lastUser = messages.findLastIndex((message) => message?.role === "user");
+  const lastUser = messages.findLastIndex(isTurnStart);
   return messages.map((message, index) => {
     if (!Array.isArray(message?.content)) return message;
     if (message.role === "user") {
@@ -121,7 +134,7 @@ export function pruneCandidates(messages: any[], limits: { protect: number; mini
   const found: string[] = [];
   loop: for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message?.role === "user") turns++;
+    if (isTurnStart(message)) turns++;
     if (turns < 2 || !Array.isArray(message?.content)) continue;
     for (let part = message.content.length - 1; part >= 0; part--) {
       const item = message.content[part];

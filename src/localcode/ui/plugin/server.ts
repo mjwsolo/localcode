@@ -21,7 +21,7 @@
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name and schema
  */
 import LocalcodePlugin from "./localcode";
-import { applyPruned, leanMessages, pruneCandidates, pruneLimits } from "./context";
+import { applyPruned, isTurnStart, leanMessages, pruneCandidates, pruneLimits } from "./context";
 import { LocalcodeRpc } from "./rpc";
 
 /** Tool names the engine was written against (opencode v1) for the v2 tools that replaced them. */
@@ -248,7 +248,7 @@ export default {
       if (!sessionID) return;
       const state = pruning.get(sessionID) ?? { pruned: new Set<string>(), users: -1 };
       pruning.set(sessionID, state);
-      const users = messages.filter((message) => message?.role === "user").length;
+      const users = messages.filter(isTurnStart).length;
       if (kind !== "context" || users === state.users) return state;
       state.users = users;
       for (const id of pruneCandidates(messages, pruneLimits(await inputBudget(event.model)), state.pruned)) state.pruned.add(id);
@@ -294,6 +294,10 @@ export default {
 
     await ctx.session.hook("prompt", async (event: any) => {
       const session = await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined);
+      // A subagent's first prompt is not a new turn of the chat: running it through the turn
+      // reset moved the plugin's per-turn state (todos, loop and plateau guards, nudges) from
+      // the parent, which keeps working, to the child.
+      if (session?.parentID ?? session?.data?.parentID) return;
       const agent = session?.agent ?? session?.data?.agent;
       adapter.setAgent(agent);
       const parts = [{ type: "text", text: String(event.prompt?.text ?? "") }];

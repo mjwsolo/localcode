@@ -49,6 +49,11 @@ All notable changes to LocalCode will be documented here. The format follows
 - Download progress is shown once, in the footer, with the model's name (it said only "Downloading"). The header no longer repeats it, and the note shown when you send a message during a download no longer carries its own percentage and time, which went stale and disagreed with the footer.
 - Menus no longer land on the chat box on a short window (a new install's default Terminal size): /models and other menus move up to end above it, and the menu's outline covers what lies under it instead of letting it show through.
 - The bundled llama.cpp includes upstream's input-norm fix for Qwen 4's drafting head (#33778), which the new drafter needs.
+- Long chats on Qwen 4 and Gemma 4 re-read the whole conversation far less often. The model server kept only 4 saved points to resume from, so a side request or a second chat pushed out the one the main chat needed and the next turn started over (about 166 s of re-reading in one day's log). It now keeps about 2% of the Mac's memory worth of them (up to 16; 4 on Macs up to 36 GB), and that memory is counted when sizing the context.
+- Starting a subagent (@explore, @general) no longer takes over the main chat's state. Its plan, its loop and no-progress guards and its reminders stayed with the subagent, so the main chat ran on without them and the subagent was woken for extra turns.
+- LocalCode's own reminders in the middle of a task (plan check, no-progress, repair) no longer count as a new message from you. Each one cut the current task's tool results to a short preview, so the model re-read files it had just read and the server re-read the conversation from that point.
+- A failed edit no longer counts as progress. A model retrying broken edits never reached the no-progress reminder or stop, and was asked to check files it had not changed.
+- A test or build that moved to the background or hit its time limit no longer counts as passed.
 
 ## 0.5.49 - 2026-12-06
 

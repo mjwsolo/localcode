@@ -34,7 +34,7 @@ function fakeRuntime() {
     },
     session: {
       async hook(name: string, fn: any) { sessionHooks.set(name, fn); },
-      async get() { return { agent: "build" }; },
+      async get(input: { sessionID: string }) { return input?.sessionID?.startsWith("child") ? { data: { agent: "explore", parentID: "ses" } } : { agent: "build" }; },
       async synthetic(input: any) { synthetic.push(input); },
       async interrupt(input: any) { interrupts.push(input); },
     },
@@ -232,6 +232,28 @@ test("a plan with open items gets one reminder after 8 tool calls without a todo
     await call(10);
     await Bun.sleep(20);
     expect(reminders()).toHaveLength(1);
+  } finally {
+    await dispose();
+  }
+});
+
+test("a subagent's first prompt leaves the parent's turn alone", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    await runtime.sessionHooks.get("prompt")!({ sessionID: "ses", messageID: "msg", prompt: { text: "build it" }, metadata: {} });
+    await runtime.tools[0].execute({ todos: [{ content: "write app", status: "in_progress" }, { content: "test app", status: "pending" }] }, { sessionID: "ses" });
+    const child = { sessionID: "child-1", messageID: "m2", prompt: { text: "You are a subagent spawned by another session.\nfind the config" }, metadata: {} as any };
+    await runtime.sessionHooks.get("prompt")!(child);
+    expect(child.metadata).toEqual({});
+    // The parent still owns the turn: its plan reminder fires on its own tool calls.
+    for (let i = 0; i < 8; i++) {
+      const shell = { tool: "shell", sessionID: "ses", input: { command: `echo ${i}` } };
+      await runtime.toolHooks.get("execute.before")!(shell);
+      await runtime.toolHooks.get("execute.after")!({ ...shell, status: "completed", result: { content: [{ type: "text", text: `${i}` }], metadata: { exit: 0 } } });
+    }
+    await settle(() => runtime.synthetic.some((s) => s.text.includes("Plan check")));
+    expect(runtime.synthetic.filter((s) => s.text.includes("Plan check"))[0]).toMatchObject({ sessionID: "ses" });
   } finally {
     await dispose();
   }

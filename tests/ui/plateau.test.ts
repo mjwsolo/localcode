@@ -685,3 +685,28 @@ test("targeted verification prompts once through tools and never executes a repo
   await h.idle();
   expect(h.prompts.filter((p: string) => p.includes("smallest relevant existing check"))).toHaveLength(1);
 });
+
+describe("calls that did not happen are not progress", () => {
+  test("a failed or refused edit changes nothing", () => {
+    const mem = newProgressMemory();
+    for (const n of [1, 2, 3]) {
+      const failed: ToolEvent = { tool: "edit", args: { filePath: "app.py", oldString: `missing ${n}`, newString: "b" }, output: "oldString not found", metadata: { error: true } };
+      expect(progressOf(failed, mem)).toBeNull();
+    }
+    expect(mem.changedPaths.size).toBe(0);
+    expect(editedPaths({ tool: "write", args: { filePath: "a.py" }, metadata: { error: true } })).toEqual([]);
+  });
+
+  test("a check moved to the background or timed out is neither a pass nor a failure", () => {
+    const backgrounded: ToolEvent = { tool: "bash", args: { command: "npm test" }, output: "The command did not finish within its timeout of 120 seconds and was moved to the background.\nYou will be notified automatically when the command finishes.", metadata: { status: "running" } };
+    const timedOut: ToolEvent = { tool: "bash", args: { command: "pytest" }, output: "Command timed out after 120 seconds\nExit code: unknown" };
+    for (const ev of [backgrounded, timedOut]) {
+      const mem = newProgressMemory();
+      expect(checkPassed(ev)).toBe(false);
+      expect(progressOf(ev, mem)).toBeNull();
+      expect(mem.lastCheckPassed).toBeNull();
+    }
+    // A finished check with an exit code still counts.
+    expect(checkPassed(check("ok", 0))).toBe(true);
+  });
+});
