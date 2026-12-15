@@ -1012,10 +1012,23 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   // rename, which gives it a new birth time: without this the user's own TODOs in it were sent back
   // as placeholders the agent wrote.
   let preexisting = new Set<string>();
-  let plateau = new PlateauTracker(directory);
-  let plateauStopped = false;
-  let stopDenials = 0;       // tool calls refused since the plateau stop
-  let stopReason = "";
+  // The loop breaker's state, per session: typing into one session must not clear another
+  // session's stop (its tool calls would be allowed again) or feed its tracker.
+  type LoopGuard = {
+    plateau: PlateauTracker;
+    stopped: boolean;
+    denials: number;   // tool calls refused since the stop
+    reason: string;
+  };
+  const newGuard = (): LoopGuard => ({ plateau: new PlateauTracker(directory), stopped: false, denials: 0, reason: "" });
+  const loopGuards = new Map<string, LoopGuard>();
+  // The active session's guard (a placeholder until the first typed message names a session).
+  let g = newGuard();
+  const stopReasonFor = (sessionID: string | undefined): string => {
+    // Before any typed message there is no session to key on: the placeholder guard answers for all.
+    const guard = (sessionID ? loopGuards.get(sessionID) : undefined) ?? (activeSession ? undefined : g);
+    return guard?.stopped && guard.reason ? guard.reason : "";
+  };
   const interrupted = new Set<string>();
   let activeSession: string | undefined;
   let lastServerCrash: string | undefined;
@@ -1101,59 +1114,59 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
   async function onRoundEnd(sessionID: string): Promise<PlateauDecision> {
     if (!toolsUsed || interrupted.has(sessionID) || (activeSession && sessionID !== activeSession)) return "none";
-    const decision = plateau.endRound();
+    const decision = g.plateau.endRound();
     if (decision === "none" || planMode()) return "none";
     loopSteered = true;
     const open = openTodos();
     if (decision === "repair-nudge") {
-      plog(`round ${plateau.round}: ${plateau.repeated.evidence}`);
-      nudgeAsync(sessionID, `${NUDGE_PREFIX} ${plateau.repeated.evidence}\nStop repeating this repair. Inspect the exact failing source and its configuration, then test one evidence-based fix. For a module-resolution error, resolve the import relative to the importing file and check that target first. Do not downgrade the toolchain, delete features, or replace components with stubs to make the error disappear. Run the same check unfiltered after the repair.`);
+      plog(`round ${g.plateau.round}: ${g.plateau.repeated.evidence}`);
+      nudgeAsync(sessionID, `${NUDGE_PREFIX} ${g.plateau.repeated.evidence}\nStop repeating this repair. Inspect the exact failing source and its configuration, then test one evidence-based fix. For a module-resolution error, resolve the import relative to the importing file and check that target first. Do not downgrade the toolchain, delete features, or replace components with stubs to make the error disappear. Run the same check unfiltered after the repair.`);
       return decision;
     }
     if (decision === "same-call-nudge") {
-      plog(`round ${plateau.round}: ${plateau.sameCallEvidence}`);
-      nudgeAsync(sessionID, `${NUDGE_PREFIX} ${plateau.sameCallEvidence}\nRepeating it will give the same result again. Use what it already returned: either act on it, try a different approach, or finish and say what is blocking you.`);
+      plog(`round ${g.plateau.round}: ${g.plateau.sameCallEvidence}`);
+      nudgeAsync(sessionID, `${NUDGE_PREFIX} ${g.plateau.sameCallEvidence}\nRepeating it will give the same result again. Use what it already returned: either act on it, try a different approach, or finish and say what is blocking you.`);
       return decision;
     }
     if (decision === "nudge") {
-      plog(`round ${plateau.round}: ${PLATEAU_NUDGE_AFTER} no-progress rounds — nudging to deliver`);
+      plog(`round ${g.plateau.round}: ${PLATEAU_NUDGE_AFTER} no-progress rounds — nudging to deliver`);
       nudgeAsync(sessionID, plateauNudgeText(open));
       return decision;
     }
     if (decision === "pass-nudge") {
-      plog(`round ${plateau.round}: check passed recently — asking to finish, ${PLATEAU_PASS_GRACE} more rounds`);
+      plog(`round ${g.plateau.round}: check passed recently — asking to finish, ${PLATEAU_PASS_GRACE} more rounds`);
       nudgeAsync(sessionID, PLATEAU_PASS_TEXT);
       return decision;
     }
     // stop
-    plateauStopped = true;
-    stopDenials = 0;
-    const files = [...plateau.mem.changedPaths];
-    const kind = plateau.stopKind;
+    g.stopped = true;
+    g.denials = 0;
+    const files = [...g.plateau.mem.changedPaths];
+    const kind = g.plateau.stopKind;
     const toast = kind === "repair"
       ? { title: "Repair stalled", message: "The same check keeps failing. Changes are preserved; this task is incomplete.", variant: "warning", duration: 12000 }
       : kind === "same-call"
         ? { title: "Stopped: repeating itself", message: `The same tool call returned the same result ${SAME_CALL_STOP_AFTER} times in a row. ${files.length ? `${files.length} file(s) changed so far. ` : ""}Send a message to continue.`, variant: "warning", duration: 15000 }
-        : { title: "Stopped: no new progress", message: `${plateau.round} tool rounds without new progress after being asked to finish. ${files.length ? `${files.length} file(s) changed so far. ` : ""}Send a message to continue.`, variant: "warning", duration: 15000 };
-    if (kind === "repair") plog(plateau.repeated.evidence);
-    if (kind === "same-call") plog(plateau.sameCallEvidence);
+        : { title: "Stopped: no new progress", message: `${g.plateau.round} tool rounds without new progress after being asked to finish. ${files.length ? `${files.length} file(s) changed so far. ` : ""}Send a message to continue.`, variant: "warning", duration: 15000 };
+    if (kind === "repair") plog(g.plateau.repeated.evidence);
+    if (kind === "same-call") plog(g.plateau.sameCallEvidence);
     try {
       await client.tui.showToast({ body: toast });
     } catch (e: any) { plog(`status notification failed: ${e?.message ?? e}`); }
     const why = kind === "repair" ? "the same check failed identically" : kind === "same-call" ? `the same tool call repeated ${SAME_CALL_STOP_AFTER} times with the same result` : "no progress since the nudge";
-    plog(`stopping session after ${plateau.round} tool rounds: ${why}; ` +
+    plog(`stopping session after ${g.plateau.round} tool rounds: ${why}; ` +
       `files delivered ${files.length}${files.length ? ` (${files.slice(0, 12).join(", ")}${files.length > 12 ? ", ..." : ""})` : ""}, ` +
       `open items ${open.length}${open.length ? `: ${open.map((t) => t.content).join("; ")}` : ""}, ` +
-      `last check ${plateau.mem.lastCheckPassed === null ? "never run" : plateau.mem.lastCheckPassed ? "passed" : "failed"}; treat as partial`);
+      `last check ${g.plateau.mem.lastCheckPassed === null ? "never run" : g.plateau.mem.lastCheckPassed ? "passed" : "failed"}; treat as partial`);
     // No session.abort here: that killed whatever tool was running and showed
     // the user "Interrupted" with no explanation. Instead further tool calls are
     // refused with the reason (tool.execute.before), so the model writes up
     // what it has and the turn ends on its own.
-    stopReason = kind === "repair"
+    g.reason = kind === "repair"
       ? `${NUDGE_PREFIX} LocalCode stopped this task: the same check has kept failing identically. Do not call any more tools. Reply now, in text: what is delivered, what still fails and why, and what you would try next. The user can send a message to continue.`
       : kind === "same-call"
       ? `${NUDGE_PREFIX} LocalCode stopped this task: the same tool call was repeated ${SAME_CALL_STOP_AFTER} times in a row and returned the same result each time. Do not call any more tools. Reply now, in text: what is delivered, what is not, and what blocked you. The user can send a message to continue.`
-      : `${NUDGE_PREFIX} LocalCode stopped this task: ${plateau.round} tool rounds with no new progress after being asked to finish. Do not call any more tools. Reply now, in text: what is delivered, what is not, and why. The user can send a message to continue.`;
+      : `${NUDGE_PREFIX} LocalCode stopped this task: ${g.plateau.round} tool rounds with no new progress after being asked to finish. Do not call any more tools. Reply now, in text: what is delivered, what is not, and why. The user can send a message to continue.`;
     return decision;
   }
 
@@ -1172,10 +1185,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     /** Log a line to the plugin log (for the runtime adapter, which has no log of its own). */
     "localcode.log": (msg: string) => emit(`[localcode adapter] ${msg}`),
 
-    // After a stop, the model's next request carries no tools: North-Mini-Code kept calling tools through
-    // "Do not call any more tools", was interrupted, and the turn ended with no answer at all.
-    "localcode.stopReason": (sessionID: string) =>
-      plateauStopped && stopReason && (!activeSession || sessionID === activeSession) ? stopReason : "",
+    // After a stop, the model's next request forbids tools (tool_choice "none"; the tool list stays so the
+    // prompt prefix is unchanged): North-Mini-Code kept calling tools through "Do not call any more tools",
+    // was interrupted, and the turn ended with no answer at all.
+    "localcode.stopReason": (sessionID: string) => stopReasonFor(sessionID),
 
     "experimental.chat.messages.transform": async (_input: unknown, output: { messages: any[] }) => {
       if (process.env.LOCALCODE_CONTEXT !== "minimal") return;
@@ -1251,7 +1264,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         answerSinceTool = true; emptyAnswerNudged = false; lastAnswer = ""; citationsNudged = false; userText = text.trim();
         firstToolAt = 0; preexisting = new Set();
         agentStubs = new Map();
-        plateau = new PlateauTracker(directory); plateauStopped = false; stopDenials = 0; stopReason = ""; seenSteps.clear();
+        g = newGuard(); loopGuards.set(input.sessionID, g); seenSteps.clear();
       }
       if (workspaceContext && !text.startsWith(NUDGE_PREFIX)) {
         const st = loadWs(input.sessionID);
@@ -1283,9 +1296,9 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       toolsUsed = true;
       toolsSinceTodoNudge = true;
       if (["read", "glob", "grep", "bash", "write", "edit", "multiedit", "apply_patch"].includes(input.tool)) workspaceActive = true;
-      plateau.observe({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata });
+      g.plateau.observe({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata });
       if (input.tool === "todowrite") callsSincePlan = 0;
-      else if (++callsSincePlan >= PLAN_REMINDER_AFTER && input.sessionID && !plateauStopped && !loopSteered &&
+      else if (++callsSincePlan >= PLAN_REMINDER_AFTER && input.sessionID && !g.stopped && !loopSteered &&
                todos.some((t) => t.status !== "completed" && t.status !== "cancelled")) {
         callsSincePlan = 0;
         nudgeAsync(input.sessionID, `${NUDGE_PREFIX} Plan check: ${PLAN_REMINDER_AFTER} tool calls since your last todowrite. If you finished or started an item, update the plan with todowrite now, then continue. If it is still accurate, just continue.`);
@@ -1309,7 +1322,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       }
       if (input.tool === "bash") bashThisTurn = true;
       for (const p of removedPaths(ev, directory)) removedThisTurn.add(p);
-      if (process.env.LOCALCODE_PLUGIN_DEBUG) emit(`[localcode debug] progress: ${plateau.mem.changedPaths.size} delivered files, ${plateau.mem.completedTodos} completed todos`);
+      if (process.env.LOCALCODE_PLUGIN_DEBUG) emit(`[localcode debug] progress: ${g.plateau.mem.changedPaths.size} delivered files, ${g.plateau.mem.completedTodos} completed todos`);
     },
 
     "tool.execute.before": async (input: { tool: string; sessionID?: string }, output: { args: any }) => {
@@ -1319,13 +1332,15 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         firstToolAt = Date.now();
         preexisting = new Set(await filesCreatedSinceAsync(directory, 0, 20000));
       }
-      if (plateauStopped && stopReason && (!activeSession || input.sessionID === activeSession)) {
-        stopDenials += 1;
-        if (stopDenials > PLATEAU_STOP_DENIALS) {
-          plog(`model kept calling tools after the stop (${stopDenials} refused); aborting the session as a last resort`);
+      const refusal = stopReasonFor(input.sessionID);
+      if (refusal) {
+        const guard = (input.sessionID && loopGuards.get(input.sessionID)) || g;
+        guard.denials += 1;
+        if (guard.denials > PLATEAU_STOP_DENIALS) {
+          plog(`model kept calling tools after the stop (${guard.denials} refused); aborting the session as a last resort`);
           client.session.abort({ path: { id: input.sessionID! } }).catch((e: any) => plog(`abort failed: ${e?.message ?? e}`));
         }
-        throw new Error(stopReason);
+        throw new Error(refusal);
       }
       if (["read", "glob", "grep", "bash", "write", "edit", "multiedit", "apply_patch"].includes(input.tool)) workspaceActive = true;
       if (["read", "write", "edit", "multiedit"].includes(input.tool)) {
@@ -1454,19 +1469,19 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
       // Actual provider finish reason, never a model's guess. One continuation
       // per user turn; interruption and explicit Plan mode retain control.
-      if (outputLimited && lengthContinuations < 1 && !planMode() && !plateauStopped) {
+      if (outputLimited && lengthContinuations < 1 && !planMode() && !g.stopped) {
         outputLimited = false;
         lengthContinuations += 1;
         await nudge(sessionID, `${NUDGE_PREFIX} The runtime reported an output-token limit. Continue the unfinished answer exactly where it stopped, without repeating it. Finish the requested deliverable. Do not claim to have counted tokens.`);
         return;
       }
-      if (!answerSinceTool && !emptyAnswerNudged && !planMode() && !plateauStopped) {
+      if (!answerSinceTool && !emptyAnswerNudged && !planMode() && !g.stopped) {
         emptyAnswerNudged = true;
         answerSinceTool = true;
         await nudge(sessionID, `${NUDGE_PREFIX} You ran tools but ended without answering. Reply to the user now with your answer, based on what the tools returned.`);
         return;
       }
-      if (lastAnswer && !citationsNudged && !planMode() && !plateauStopped) {
+      if (lastAnswer && !citationsNudged && !planMode() && !g.stopped) {
         const missing = missingCitations(directory, lastAnswer, undefined, { gone: removedThisTurn, files: () => (turnFiles ??= projectFiles(directory)) });
         if (missing.length) {
           citationsNudged = true;
@@ -1484,7 +1499,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       if (!workspaceActive) return;
       // Flush a trailing round if a step-finish never arrived; then, if the
       // plateau breaker stopped this session, none of the gates may restart it.
-      if ((await onRoundEnd(sessionID)) !== "none" || plateauStopped) return;
+      if ((await onRoundEnd(sessionID)) !== "none" || g.stopped) return;
       // Plan mode is a conversation with the user: never push the model onward.
       if (planMode()) return;
 
@@ -1499,7 +1514,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           continueCount += 1;
           const next = open.find((t) => t.status === "in_progress") ?? open[0];
           log(`${open.length} todo(s) still open — continuing with: ${next.content}`);
-          plateau.freshInstruction();
+          g.plateau.freshInstruction();
           try { void client.tui?.showToast?.({ body: { title: "Continuing", message: `${open.length} todo(s) still open — next: ${next.content.slice(0, 60)}`, variant: "info", duration: 6000 } })?.catch?.(() => {}); } catch {}
           todoNudged = true;
           toolsSinceTodoNudge = false;
@@ -1513,7 +1528,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       }
 
       const created = firstToolAt ? (await filesCreatedSinceAsync(directory, firstToolAt)).filter((file) => !preexisting.has(file)) : [];
-      const changed = [...new Set([...created, ...plateau.mem.changedPaths].map((file) => resolve(directory, file)))].filter((file) => existsSync(file));
+      const changed = [...new Set([...created, ...g.plateau.mem.changedPaths].map((file) => resolve(directory, file)))].filter((file) => existsSync(file));
       if (!changed.length) return;
 
       if (!stubNudgeDone) {
@@ -1526,7 +1541,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         if (stubs.length) {
           stubNudgeDone = true;
           log(`placeholders found in ${stubs.length} line(s) — sending back`);
-          plateau.freshInstruction();
+          g.plateau.freshInstruction();
           try { void client.tui?.showToast?.({ body: { title: "Continuing", message: `${stubs.length} placeholder line(s) still to implement`, variant: "info", duration: 6000 } })?.catch?.(() => {}); } catch {}
           await nudge(sessionID, `${NUDGE_PREFIX} your changes still contain placeholders — the user asked for complete, working features, not stubs:\n${stubs.join("\n")}\nImplement each one for real (reopen it as a todo if needed), or tell the user explicitly which requirement you cannot meet and why.`);
           return;
@@ -1537,11 +1552,11 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       // runtime permissions. Never execute a new check outside those permissions.
       // Only code changes need a check: a README or notes edit asked for one cost a turn or a test run.
       const codeChanged = changed.some((file) => SRC_RE.test(file));
-      if (!autoCheck() && codeChanged && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" && plateau.mem.lastCheckPassed === null) {
+      if (!autoCheck() && codeChanged && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" && g.plateau.mem.lastCheckPassed === null) {
         verificationRequested = true;
         // Obeying this (finding the tests, running them) is a fresh instruction, as for the other
         // gates: without the reset the first round spent on it could trip "no new progress".
-        plateau.freshInstruction();
+        g.plateau.freshInstruction();
         await nudge(sessionID, `${NUDGE_PREFIX} Before finishing, run the smallest relevant existing check for your changes through the normal tools, subject to permissions. If it fails, make one focused repair and rerun that check. Do not install dependencies or broaden testing without a concrete reason. If verification is unavailable or denied, state that limitation and finish; do not claim success.`);
         return;
       }
@@ -1554,7 +1569,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           const errors = await runCheck(root, cmd);
           if (errors) {
             buildVerifyNudges += 1;
-            plateau.freshInstruction();
+            g.plateau.freshInstruction();
             log(`${cmd.join(" ")} failed in ${root} — sending errors back`);
             await nudge(sessionID, `${NUDGE_PREFIX} the project's typecheck/build (\`${cmd.join(" ")}\`, in ${root}) was run for you and reported errors. FIX each one with targeted edits, then finish. Do not claim it works until these are gone:\n\n${errors}`);
             return;

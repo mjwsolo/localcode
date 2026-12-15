@@ -133,6 +133,19 @@ export async function transformSystem(hooks: any, agent: string | undefined, sys
 type Ctx = any;
 
 /** First and longest wait before the runtime's event stream is opened again after it fails or ends. */
+/** The same chat request with tool_choice "none", or undefined when it carries no tools (nothing to forbid)
+ * or is not JSON. Every other field, the tool list included, is sent as it was. */
+export async function withToolChoiceNone(request: Request): Promise<Request | undefined> {
+  let body: any;
+  try { body = JSON.parse(await request.clone().text()); } catch { return undefined; }
+  if (!body || typeof body !== "object" || !Array.isArray(body.tools) || body.tools.length === 0) return undefined;
+  if (body.tool_choice === "none") return undefined;
+  body.tool_choice = "none";
+  const headers = new Headers(request.headers);
+  headers.delete("content-length");
+  return new Request(request.url, { method: request.method, headers, body: JSON.stringify(body) });
+}
+
 export const SUBSCRIBE_RETRY_MS = 250;
 const SUBSCRIBE_RETRY_MAX_MS = 30_000;
 
@@ -287,8 +300,10 @@ export default {
       }
       const stopped = kind === "context" ? (hooks as any)["localcode.stopReason"]?.(event.sessionID) : "";
       if (stopped) {
-        // Stopped: this request has no tools, so the model can only answer in text.
-        for (const name of Object.keys(event.tools ?? {})) delete event.tools[name];
+        // Stopped: the reason rides as a trailing message, and the request goes out with
+        // tool_choice "none" (the http.request hook below). The tool list stays exactly as it
+        // was: removing it changed the rendered prompt's head, so the server read the whole
+        // conversation again for the stop reply and once more for the next turn.
         messages = [...messages, { role: "user", content: [{ type: "text", text: stopped }] }];
       }
       event.messages = messages;
@@ -299,6 +314,13 @@ export default {
       }
     };
     await ctx.session.hook("context", (event: any) => shape(event, "context"));
+    // After a stop the model may only answer in text. llama-server still renders the tools
+    // into the prompt under tool_choice "none" (the prefix is unchanged) but parses no calls.
+    await ctx.session.hook("http.request", async (event: any) => {
+      if (event.kind !== "primary" || !(hooks as any)["localcode.stopReason"]?.(event.sessionID)) return;
+      const next = await withToolChoiceNone(event.request);
+      if (next) event.request = next;
+    });
     await ctx.session.hook("compaction", (event: any) => shape(event, "compaction"));
     await ctx.session.hook("generate", (event: any) => shape(event, "generate"));
 

@@ -106,6 +106,7 @@ class Supervisor:
         self._closing = threading.Event()
         self.speech_lock = threading.Lock()
         self.speech_proc: subprocess.Popen | None = None
+        self.windows = WindowLeases()           # the windows using this model (main() names the owner)
         self.state = {"state": "idle", "model": None, "detail": "", "pct": None}
         self.cancel = threading.Event()
         self.active: dict = {}  # {"group": key, "filename": ..} while a download/switch runs
@@ -1824,6 +1825,67 @@ class LoadWatch:
         return now - self.started < self.cap_s and now - self.last < self.stall_s
 
 
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+class WindowLeases:
+    """The LocalCode windows using this supervisor's model.
+
+    The launcher that started the supervisor holds the first lease; every
+    window that attaches later takes its own. The model is stopped only when
+    the last lease is released or its process is gone, so closing one window
+    never takes the model away from another one still open.
+    """
+
+    def __init__(self, owner_pid: int = 0, *, alive=_pid_alive) -> None:
+        self._lock = threading.Lock()
+        self._alive = alive
+        self._pids: set[int] = {owner_pid} if owner_pid > 0 else set()
+        self.closing = False
+
+    def _prune(self) -> None:
+        self._pids = {pid for pid in self._pids if self._alive(pid)}
+
+    def attach(self, pid: int) -> bool:
+        with self._lock:
+            if self.closing or pid <= 0:
+                return False
+            self._pids.add(pid)
+            return True
+
+    def detach(self, pid: int) -> int:
+        with self._lock:
+            self._pids.discard(pid)
+            return self._remaining_locked()
+
+    def remaining(self) -> int:
+        with self._lock:
+            return self._remaining_locked()
+
+    def _remaining_locked(self) -> int:
+        self._prune()
+        if not self._pids:
+            self.closing = True   # no window may join a model that is about to stop
+        return len(self._pids)
+
+
+def _request_pid(body) -> int:
+    try:
+        pid = int(body.get("pid")) if isinstance(body, dict) else 0
+    except (TypeError, ValueError):
+        return 0
+    return pid if pid > 0 else 0
+
+
 def _safe_filename(name: str) -> bool:
     return bool(name) and name.endswith(".gguf") and "/" not in name and "\\" not in name \
         and ".." not in name and not name.startswith(".") and name == name.strip() and "\x00" not in name
@@ -1989,6 +2051,18 @@ def make_handler(sup: Supervisor):
                     return self._json(sup.decision(body))
                 except DecisionError as exc:
                     return self._json({"error": str(exc)}, exc.status)
+            if u.path == "/windows/attach":
+                pid = _request_pid(body)
+                if not pid:
+                    return self._json({"error": "pid required"}, 400)
+                if not sup.windows.attach(pid):
+                    return self._json({"error": "LocalCode is closing its model; launch again in a moment."}, 409)
+                return self._json({"ok": True})
+            if u.path == "/windows/detach":
+                pid = _request_pid(body)
+                if not pid:
+                    return self._json({"error": "pid required"}, 400)
+                return self._json({"ok": True, "remaining": sup.windows.detach(pid)})
             if u.path == "/select":
                 res = sup.select(str(body.get("group", "")), str(body.get("filename", "")))
                 return self._json(res, 200 if "error" not in res else 409)
@@ -2136,12 +2210,18 @@ def main() -> int:
     atexit.register(sup.gateway.close)
     atexit.register(sup.shutdown)
     if a.parent_pid:
-        def watch_launcher() -> None:
-            while os.getppid() == a.parent_pid:
+        # The launcher that started us is alive while it is still our parent (a pid
+        # check alone could match its zombie). Windows attached later hold their own
+        # leases; the model stops when the last of them is gone.
+        sup.windows = WindowLeases(a.parent_pid, alive=lambda pid: (
+            os.getppid() == pid if pid == a.parent_pid else _pid_alive(pid)))
+
+        def watch_windows() -> None:
+            while sup.windows.remaining():
                 time.sleep(0.5)
-            log("supervisor: launcher exited; shutting down its model")
+            log("supervisor: the last LocalCode window closed; shutting down the model")
             os.kill(os.getpid(), signal.SIGTERM)
-        threading.Thread(target=watch_launcher, daemon=True).start()
+        threading.Thread(target=watch_windows, daemon=True).start()
 
     if a.model:
         sup.state = {"state": "loading", "model": a.model, "detail": "", "pct": None}

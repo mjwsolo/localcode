@@ -396,7 +396,7 @@ describe("plugin wiring", () => {
     // Stopped: the session is NOT aborted (that killed running tools and showed a bare
     // "Interrupted"); the next tool calls are refused with the reason instead.
     expect(h.aborts).toHaveLength(0);
-    // The next request carries the reason and no tools, so the model can only answer in text.
+    // The next request carries the reason and tool_choice "none" (same tool list), so the model can only answer in text.
     expect(h.hooks["localcode.stopReason"](h.sid)).toContain("LocalCode stopped this task");
     expect(h.hooks["localcode.stopReason"]("another-session")).toBe("");
     for (let i = 0; i < PLATEAU_STOP_DENIALS; i++) await expect(h.before(read("/p/app.ts"))).rejects.toThrow("LocalCode stopped this task");

@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import plugin, { engineEvents, engineTool, parseTodos, renderChecklist, transformSystem, withTurnContext } from "../../src/localcode/ui/plugin/server";
+import plugin, { engineEvents, engineTool, parseTodos, renderChecklist, transformSystem, withToolChoiceNone, withTurnContext } from "../../src/localcode/ui/plugin/server";
 import LocalcodePluginDefault from "../../src/localcode/ui/plugin/localcode";
 
 const { editedPaths } = LocalcodePluginDefault as any;
@@ -257,4 +257,66 @@ test("a subagent's first prompt leaves the parent's turn alone", async () => {
   } finally {
     await dispose();
   }
+});
+
+test("a loop stop keeps the tool list and system prompt byte-identical and forbids tools with tool_choice none", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    expect(runtime.sessionHooks.has("http.request")).toBe(true);
+    await runtime.sessionHooks.get("prompt")!({ sessionID: "ses", messageID: "msg", prompt: { text: "find the price" }, metadata: {} });
+    const tools = () => ({
+      shell: { description: "Run a command", input: { type: "object", properties: { command: { type: "string" } } } },
+      websearch: { description: "Search the web", input: { type: "object", properties: { query: { type: "string" } } } },
+    });
+    const request = (): any => ({
+      sessionID: "ses", agent: "build", model: { providerID: "localcode", id: "m" },
+      system: [{ type: "text", text: "You are a coding agent." }],
+      messages: [{ role: "user", content: [{ type: "text", text: "find the price" }] }],
+      tools: tools(),
+    });
+    const before = request();
+    await runtime.sessionHooks.get("context")!(before);
+    // The same search, same result, until the same-call breaker stops the task.
+    for (let i = 0; i < 5; i++) {
+      const search = { tool: "websearch", sessionID: "ses", input: { query: "RKLB" } };
+      await runtime.toolHooks.get("execute.before")!(search);
+      await runtime.toolHooks.get("execute.after")!({ ...search, status: "completed", result: { content: [{ type: "text", text: "No results" }], metadata: {} } });
+      runtime.publish({ type: "session.step.ended", id: `step-${i}`, data: { sessionID: "ses", finish: "tool-calls" } });
+    }
+    await settle(() => runtime.toasts.some((t) => t.data?.title === "Stopped: repeating itself"));
+    const after = request();
+    await runtime.sessionHooks.get("context")!(after);
+    // The stop reason rides at the end; everything the prompt starts with is unchanged.
+    expect(JSON.stringify(after.tools)).toBe(JSON.stringify(before.tools));
+    expect(JSON.stringify(after.system)).toBe(JSON.stringify(before.system));
+    expect(after.messages.at(-1).content[0].text).toContain("LocalCode stopped this task");
+    expect(JSON.stringify(after.messages.slice(0, -1))).toBe(JSON.stringify(before.messages));
+    // On the wire: tool_choice "none", the tools array as sent.
+    const body = { model: "m", messages: [], tools: [{ type: "function", function: { name: "websearch" } }], stream: true };
+    const http: any = { sessionID: "ses", kind: "primary", request: new Request("http://127.0.0.1:1/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) };
+    await runtime.sessionHooks.get("http.request")!(http);
+    const sent = JSON.parse(await http.request.text());
+    expect(sent.tool_choice).toBe("none");
+    expect(JSON.stringify(sent.tools)).toBe(JSON.stringify(body.tools));
+    // Another session, and side requests, are left alone.
+    const other: any = { sessionID: "other", kind: "primary", request: new Request("http://x/", { method: "POST", body: JSON.stringify(body) }) };
+    const original = other.request;
+    await runtime.sessionHooks.get("http.request")!(other);
+    expect(other.request).toBe(original);
+    const title: any = { sessionID: "ses", kind: "title", request: original };
+    await runtime.sessionHooks.get("http.request")!(title);
+    expect(title.request).toBe(original);
+  } finally {
+    await dispose();
+  }
+});
+
+test("tool_choice none is only added to a JSON request that carries tools", async () => {
+  const req = (body: string) => new Request("http://x/", { method: "POST", body });
+  expect(await withToolChoiceNone(req("not json"))).toBeUndefined();
+  expect(await withToolChoiceNone(req(JSON.stringify({ messages: [] })))).toBeUndefined();
+  expect(await withToolChoiceNone(req(JSON.stringify({ tools: [] })))).toBeUndefined();
+  const next = await withToolChoiceNone(req(JSON.stringify({ tools: [{ a: 1 }], max_tokens: 5 })));
+  expect(JSON.parse(await next!.text())).toEqual({ tools: [{ a: 1 }], max_tokens: 5, tool_choice: "none" });
 });

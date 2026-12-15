@@ -16,6 +16,7 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from localcode.ui.context_budget import reply_reserve
 from localcode.ui.http import bypass_local_proxies, local_urlopen
@@ -43,6 +44,44 @@ def _shutdown_supervisor(process) -> None:
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait(timeout=5)
+
+
+def _window_lease(ctrl: int, action: str, timeout: float = 3.0) -> tuple[int, dict]:
+    """POST /windows/<action> for this process. Returns (HTTP status, body); status 0
+    when the supervisor did not answer."""
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{ctrl}/windows/{action}", data=json.dumps({"pid": os.getpid()}).encode(),
+        headers={**control_headers(), "Content-Type": "application/json"}, method="POST")
+    try:
+        with local_urlopen(req, timeout=timeout) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as error:
+        try:
+            body = json.load(error)
+        except Exception:  # noqa: BLE001
+            body = {}
+        return error.code, body if isinstance(body, dict) else {}
+    except Exception:  # noqa: BLE001
+        return 0, {}
+
+
+def _other_windows(ctrl: int) -> int:
+    """Release this window's lease; how many other windows still use the model.
+    0 when the supervisor cannot say, so the caller stops it as before."""
+    status, body = _window_lease(ctrl, "detach")
+    try:
+        return int(body.get("remaining") or 0) if status == 200 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _release_supervisor(process, ctrl: int) -> bool:
+    """The window that started the supervisor is closing: stop it unless other
+    windows still use its model (the last of them stops it). True when stopped."""
+    if process.poll() is None and _other_windows(ctrl) > 0:
+        return False
+    _shutdown_supervisor(process)
+    return True
 
 
 def _same_file(a: Path, b: Path) -> bool:
@@ -567,9 +606,20 @@ def attach(ctrl: int, status: dict, ui_bin: Path, project_dir: Path, alias: str 
     env = runtime_env(config_path, ctrl, trust_project=trust_project)
     env["PWD"] = str(project_dir)   # the runtime's non-TUI modes take their directory from PWD
     argv = [str(ui_bin)] + (["-m", f"localcode/{current}"] if current else []) + _resume_args(resume)
+    # Hold a lease so the window that started the model can close without
+    # stopping it under this one. The supervisor drops the lease by itself if
+    # this process dies without releasing it.
+    lease, body = _window_lease(ctrl, "attach")
+    if lease == 409:
+        config_path.unlink(missing_ok=True)
+        print(f"localcode: {body.get('error') or 'the running session is closing; launch again in a moment.'}",
+              file=sys.stderr)
+        return 1
     try:
         return subprocess.call(argv, cwd=str(project_dir), env=env)
     finally:
+        if lease == 200:
+            _other_windows(ctrl)
         try:
             config_path.unlink()
         except OSError:
@@ -640,13 +690,17 @@ def main(model: str | None = None, project: str | None = None,
          "--model", alias or "", "--port", str(port), "--control-port", str(ctrl),
          "--server", str(server), "--models-dir", str(models_dir), "--parent-pid", str(os.getpid())],
         stdout=sup_log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+        # Its own session: closing this terminal or Ctrl-C here must not signal a
+        # model other windows still use. cleanup() decides, and the supervisor
+        # stops by itself if this launcher dies without cleaning up.
+        start_new_session=True,
     )
     frontend: subprocess.Popen | None = None
 
     def cleanup() -> None:
         if frontend is not None and frontend.poll() is None:
             frontend.terminate()
-        _shutdown_supervisor(sup)
+        _release_supervisor(sup, ctrl)
 
     def on_signal(signum, _frame):
         cleanup()

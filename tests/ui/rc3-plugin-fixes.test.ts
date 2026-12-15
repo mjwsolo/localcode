@@ -382,3 +382,44 @@ describe("13. change reports: agent edits are per session, and a shell turn's ch
     expect(report(await e.user("A", "I changed it"))).toContain("x.py");
   }));
 });
+
+describe("loop-breaker state is per session", () => {
+  const search = { tool: "websearch", args: { query: "RKLB" } };
+  const loop = async (e: any, sid: string) => {
+    for (let i = 0; i < SAME_CALL_STOP_AFTER; i++) {
+      await e.hooks["tool.execute.after"]({ ...search, sessionID: sid }, { output: "No results", metadata: {} });
+      await e.hooks.event({ event: { type: "message.part.updated", properties: { part: { id: `${sid}-p${i}`, type: "step-finish", sessionID: sid } } } });
+    }
+  };
+  test("typing into another session keeps the first session's stop", async () => {
+    const e = await engine();
+    await e.user("A", "find the price");
+    await loop(e, "A");
+    expect(e.hooks["localcode.stopReason"]("A")).toContain("same tool call was repeated");
+    await e.user("B", "something else");
+    // A is still stopped: its next request forbids tools and its tool calls are refused.
+    expect(e.hooks["localcode.stopReason"]("A")).toContain("same tool call was repeated");
+    await expect(e.hooks["tool.execute.before"]({ tool: "read", sessionID: "A" }, { args: {} })).rejects.toThrow("LocalCode stopped this task");
+    // B starts clean.
+    expect(e.hooks["localcode.stopReason"]("B")).toBe("");
+    await expect(e.hooks["tool.execute.before"]({ tool: "read", sessionID: "B" }, { args: {} })).resolves.toBeUndefined();
+  });
+  test("another session's tool calls never feed the active session's tracker", async () => {
+    const e = await engine();
+    await e.user("A", "first");
+    await e.user("B", "second");
+    // A keeps looping in the background while B is the session being typed in.
+    await loop(e, "A");
+    expect(e.hooks["localcode.stopReason"]("B")).toBe("");
+    // B's own repeats still stop B.
+    await loop(e, "B");
+    expect(e.hooks["localcode.stopReason"]("B")).toContain("same tool call was repeated");
+  });
+  test("a new typed message clears only that session's stop", async () => {
+    const e = await engine();
+    await e.user("A", "find the price");
+    await loop(e, "A");
+    await e.user("A", "try again");
+    expect(e.hooks["localcode.stopReason"]("A")).toBe("");
+  });
+});
