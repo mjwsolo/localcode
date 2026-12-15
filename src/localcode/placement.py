@@ -41,9 +41,11 @@ EXPERT_SHARE: tuple[tuple[str, float], ...] = (
     ("Inkling-2-Mini", 0.85),       # Q4_K_XL 0.897, Q8_K_XL 0.858
     ("Laguna-XS", 0.88),            # Q4_K_M 0.924
     ("Mellum2", 0.88),              # Q4_K_M 0.917
+    ("DeepSeek-V4.1-Flash", 0.93),  # 1214 UD-IQ1_S 0.941 (115.2 of 122.4 GB outside the Engram table)
 )
 # Families whose quants ship the lazy per-layer table as their last shard.
-LAZY_LAST_SHARD: tuple[str, ...] = ("Qwen4-35B-A3B",)
+# DeepSeek V4.1 Flash's Engram table is also named per_layer_token_embd (110.6 GB in the 1-bit quant).
+LAZY_LAST_SHARD: tuple[str, ...] = ("Qwen4-35B-A3B", "DeepSeek-V4.1-Flash")
 
 
 @dataclass(frozen=True)

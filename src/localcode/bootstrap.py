@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import os
 import threading
+import json
 import time
 from typing import Callable
 
@@ -339,44 +340,20 @@ def download_model(
         on_progress(f"Downloading {choice.filename} (~{choice.size_gb:.1f} GB)...")
 
     # Completed range chunks survive failures, cancellation and process restarts.
-    last_err: Exception | None = None
-    last_err_category = "unknown"
-    backoffs = [0, 2, 5]  # seconds; 3 attempts total
-    for attempt, delay in enumerate(backoffs, start=1):
-        # Bail before spending a retry (or its backoff sleep) if cancelled.
-        if cancel_event is not None and cancel_event.is_set():
-            return False, "cancelled"
-        if delay:
-            if on_progress:
-                on_progress(f"Retry {attempt}/{len(backoffs)} in {delay}s...")
-            import time as _t
-            _t.sleep(delay)
-        # Resumable parallel HTTP is the default transport.
-        try:
-            _download_parallel(
-                url, model_file, num_threads=16,
-                on_progress=on_progress, cancel_event=cancel_event,
-            )
-            ok, reason = _verify_download_integrity(choice, model_file)
-            if not ok:
-                return False, reason
-            return True, str(model_file)
-        except DownloadCancelled:
-            return False, "cancelled"
-        except Exception as e:
-            last_err = e
-            last_err_category = _classify_download_error(e)
-            if last_err_category in ("disk_full", "auth", "not_found"):
-                return False, _format_download_error(last_err_category, e)
-            # Keep the partial file for the next retry attempt.
+    # Resumable parallel HTTP; completed chunks are kept across failed attempts.
+    ok, message = _download_with_retries(
+        lambda: _download_parallel(url, model_file, num_threads=16, on_progress=on_progress, cancel_event=cancel_event),
+        model_file, on_progress, cancel_event)
+    if ok:
+        ok, reason = _verify_download_integrity(choice, model_file)
+        if not ok:
+            return False, reason
+        return True, str(model_file)
+    if message == "cancelled":
+        return False, message
 
-    # All retries exhausted. Leave the partial in place — user can restart
-    # localcode and the next download attempt will resume from where this
-    # one left off.
-    return False, _format_download_error(
-        last_err_category,
-        last_err or RuntimeError("unknown download error"),
-    )
+    # Retries exhausted. The partial stays in place, so the next attempt resumes.
+    return False, message
 
 
 def _sha256_file(path: Path) -> str:
@@ -462,27 +439,11 @@ def _download_split(
 
         url = f"https://huggingface.co/{choice.hf_repo}/resolve/{rev}/{repo_path}"
         last_err: Exception | None = None
-        last_cat = "unknown"
-        ok = False
-        for attempt, delay in enumerate([0, 2, 5], start=1):
-            if cancel_event is not None and cancel_event.is_set():
-                return False, "cancelled"
-            if delay:
-                if on_progress:
-                    on_progress(f"Retry {attempt}/3 in {delay}s...")
-                time.sleep(delay)
-            try:
-                _download_parallel(url, dest, num_threads=16, on_progress=shard_progress, cancel_event=cancel_event)
-                ok = True
-                break
-            except DownloadCancelled:
-                return False, "cancelled"
-            except Exception as e:
-                last_err, last_cat = e, _classify_download_error(e)
-                if last_cat in ("disk_full", "auth", "not_found"):
-                    return False, _format_download_error(last_cat, e)
+        ok, message = _download_with_retries(
+            lambda: _download_parallel(url, dest, num_threads=16, on_progress=shard_progress, cancel_event=cancel_event),
+            dest, on_progress, cancel_event)
         if not ok:
-            return False, _format_download_error(last_cat, last_err or RuntimeError("unknown download error"))
+            return False, message
         if n and dest.stat().st_size != n:
             try:
                 dest.unlink()
@@ -519,13 +480,61 @@ def _download_split(
     return True, str(first)
 
 
+# A failed attempt waits this long before the next. A download keeps going while it
+# makes progress: it gives up only after this many failures in a row with no new
+# bytes in between, so a short outage or a refused handshake does not end a
+# 200 GB download that was 90% done.
+DOWNLOAD_BACKOFFS = (2, 5, 15, 30, 60)
+
+
+def _download_done_bytes(dest: Path) -> int:
+    """Bytes of ``dest`` already downloaded, from its resume state (0 if none)."""
+    state = dest.with_name(dest.name + ".resume.json")
+    try:
+        data = json.loads(state.read_text())
+        return len(data.get("done") or {}) * int((data.get("identity") or {}).get("chunk") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 0
+
+
+def _download_with_retries(attempt_once, dest: Path, on_progress=None, cancel_event=None):
+    """Run ``attempt_once()`` until it succeeds. Returns (True, result) or (False, message)."""
+    failures = 0
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            return False, "cancelled"
+        before = _download_done_bytes(dest)
+        try:
+            return True, attempt_once()
+        except DownloadCancelled:
+            return False, "cancelled"
+        except Exception as e:  # noqa: BLE001 - classified below
+            category = _classify_download_error(e)
+            if category in ("disk_full", "auth", "not_found"):
+                return False, _format_download_error(category, e)
+            failures = 1 if _download_done_bytes(dest) > before else failures + 1
+            if failures > len(DOWNLOAD_BACKOFFS):
+                return False, _format_download_error(category, e)
+            delay = DOWNLOAD_BACKOFFS[failures - 1]
+            if on_progress:
+                on_progress(f"Connection problem, retrying in {delay}s...")
+            if cancel_event is not None:
+                if cancel_event.wait(delay):
+                    return False, "cancelled"
+            else:
+                time.sleep(delay)
+
+
 def _classify_download_error(e: Exception) -> str:
     """Map a download exception to a stable category for UI + retry policy."""
     msg = (str(e) or "").lower()
     et = type(e).__name__
     if "no space" in msg or "disk full" in msg or "enospc" in msg or et == "OSError" and "28" in msg:
         return "disk_full"
-    if "ssl" in msg or "certificate" in msg:
+    # A handshake or read that timed out is a network hiccup, not a certificate problem.
+    if "timed out" in msg or "timeout" in msg:
+        return "timeout"
+    if "certificate" in msg or "ssl" in msg:
         return "ssl"
     if "proxy" in msg or "407" in msg:
         return "proxy"

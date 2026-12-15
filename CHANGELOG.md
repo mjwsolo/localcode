@@ -5,7 +5,11 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## 0.6.0 - 2026-12-14
 
+### Added
+- DeepSeek V4.1 Flash 1214 (DeepSeek's Dec 14 release), Unsloth's 1-bit quant: a 233 GB download, of which 111 GB is the Engram table that stays on disk and is read as needed. It loads on 96 GB Macs and up with part of its experts on the CPU. It is never picked automatically.
+
 ### Fixed
+- A long model download no longer stops at the first network hiccup: it keeps retrying, with longer waits, as long as it is making progress. A timed-out connection no longer says to ask IT about certificates.
 - Replies are no longer cut off at 8,192 tokens. As in Codex, a reply may use all the room left in the context, so a whole page or long file is written in one go. A reply that only repeats the same text over and over is stopped after about 8,000 characters and the model is told to write in smaller parts.
 - The supervisor log no longer fills with tracebacks when the UI hangs up on a slow status poll.
 - A test or command that hung past its time limit kept running in the background forever: the agent stopped and reported success while it still ran, and `localcode run` never exited. Such a command is now stopped after 10 minutes (or 5 times its time limit, if longer), and the agent is told it timed out and can rerun it with a larger limit.

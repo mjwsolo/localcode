@@ -303,6 +303,17 @@ DEEPSEEK_V4_FLASH_NOTES = (
     "more: 128 GB Macs only. Pair with the F16 projector for image input."
 )
 
+# DeepSeek V4.1 Flash 1214 (Dec 2026). Its 1-bit quant is 233 GB, but 111 GB of
+# that is the Engram table (the last shard), which llama-server reads from disk
+# row by row (--lazy-mode on), and the MoE experts are memory-mapped, so a Mac
+# with less RAM than the file pages experts in from the SSD.
+DEEPSEEK_V41_FLASH_REVISION = "d84dcdef7b153330554f89c54070152486b12b8f"
+DEEPSEEK_V41_FLASH_NOTES = (
+    "DeepSeek V4.1 Flash 1214 (Dec 2026): DeepSeek's newest open model, a large "
+    "MoE with an Engram memory table, 1M-token trained context and image input. "
+    "The 1-bit quant is a 233 GB download; 111 GB of it is the Engram table, "
+    "which stays on disk and is read as needed."
+)
 
 # Inkling 2 Mini (Thinking Machines, Nov 2026): a looped MoE with image input.
 # Unsloth's root GGUFs use its own looped layout, which mainline llama.cpp cannot
@@ -886,6 +897,32 @@ CHOICES: list[ModelChoice] = [
             ("UD-Q2_K_XL/DeepSeek-V4-Flash-Vision-Exp-UD-Q2_K_XL-00003-of-00003.gguf", 47390237120),
         ),
     ),
+    ModelChoice(
+        key="deepseek-v4.1-flash",
+        # Pinned like V4 Flash: sha256 is the first shard; every shard is size-checked.
+        revision=DEEPSEEK_V41_FLASH_REVISION,
+        sha256="db57d7c49eae10aeb69c8b15ebfe103716b22e8bebe247de19456f3396f8c6e8",
+        size_bytes=232979612925,
+        name="DeepSeek V4.1 Flash 1214 (Q1)",
+        hf_repo="unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+        filename="DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf",
+        size_gb=233.0,
+        active_params="MoE with a 196B-parameter Engram table",
+        architecture="deepseek41",
+        license="MIT",
+        humaneval_pass_at_1=None,
+        notes=DEEPSEEK_V41_FLASH_NOTES,
+        mmproj_filename="mmproj-DeepSeek-V4.1-Flash-1214-F16.gguf",
+        mmproj_size_gb=0.97,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        shards=(
+            ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf", 5782365),
+            ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00002-of-00005.gguf", 49120285760),
+            ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00003-of-00005.gguf", 48899707968),
+            ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00004-of-00005.gguf", 24358546240),
+            ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00005-of-00005.gguf", 110595290592),
+        ),
+    ),
 ]
 
 
@@ -952,7 +989,7 @@ _NO_AUTO_RECOMMEND_ARCHS = {"diffusion_gemma", "kolibri1"}
 # DeepSeek V4 Flash is a 97 GB first download that leaves a 128 GB Mac about
 # 30 GB for everything else, so it is a choice the user makes, never a default.
 _NO_AUTO_RECOMMEND_KEYS = {"openjev", "flint", "flint-q8", "flint-1.1", "flint-1.1-q8",
-                           "deepseek-v4-flash",
+                           "deepseek-v4-flash", "deepseek-v4.1-flash",
                            "inkling-2-mini", "inkling-2-mini-q8",
                            "qwen4", "qwen4-q2", "qwen4-ista-q2"}
 
@@ -1416,6 +1453,19 @@ MODEL_GROUPS: list[ModelGroup] = [
         notes=DEEPSEEK_V4_FLASH_NOTES,
         mmproj_filename="mmproj-DeepSeek-V4-Flash-Vision-Exp-F16.gguf",
         mmproj_size_gb=0.93,
+        mmproj_hf_filename="mmproj-F16.gguf",
+    ),
+    ModelGroup(
+        key="deepseek-v4.1-flash",
+        display_name="DeepSeek V4.1 Flash 1214",
+        maker="DeepSeek",
+        hf_repo="unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+        family="deepseek",
+        architecture="deepseek41",
+        license="MIT",
+        notes=DEEPSEEK_V41_FLASH_NOTES,
+        mmproj_filename="mmproj-DeepSeek-V4.1-Flash-1214-F16.gguf",
+        mmproj_size_gb=0.97,
         mmproj_hf_filename="mmproj-F16.gguf",
     ),
     ModelGroup(

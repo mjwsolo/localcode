@@ -92,6 +92,7 @@ _EXPECTED_VISION = {
     "qwen4-q2": True,
     "qwen4-ista-q2": True,
     "deepseek-v4-flash": True,
+    "deepseek-v4.1-flash": True,
     "inkling-2-mini": True,
     "inkling-2-mini-q8": True,
     "openjev": True,
