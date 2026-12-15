@@ -1,0 +1,317 @@
+diff --git a/packages/core/src/plugin/provider/localcode.ts b/packages/core/src/plugin/provider/localcode.ts
+index a031890c58..3d265293eb 100644
+--- a/packages/core/src/plugin/provider/localcode.ts
++++ b/packages/core/src/plugin/provider/localcode.ts
+@@ -66,13 +66,16 @@ export function inputs(alias: string, current: ReturnType<typeof loaded>) {
+   return current?.alias === alias && current.vision ? ["text", "image"] : ["text"]
+ }
+ 
+-/** The reply limit: the configured ceiling, lowered to a quarter of the loaded context. */
+-export function replyLimit(configured: number | undefined, context: number | undefined) {
+-  const ceiling = configured || 8192
+-  return context ? Math.min(ceiling, Math.max(1, Math.floor(context / 4))) : ceiling
++/**
++ * Room one ordinary step needs: compaction leaves this much free, and thinking budgets are a share of it.
++ * It is not a reply limit: a reply may use all the room left in the context (the request fits its output
++ * limit to that room), and a reply that only repeats itself is stopped by the runner's repetition guard.
++ */
++export function stepReserve(context: number | undefined) {
++  return context ? Math.min(8192, Math.max(1, Math.floor(context / 4))) : 8192
+ }
+ 
+-/** Share of the reply limit a budget level may spend thinking; the rest is left for the answer. */
++/** Share of the step reserve a budget level may spend thinking; the rest is left for the answer. */
+ export const BUDGET_SHARE: Record<string, number> = { low: 1 / 8, medium: 1 / 4, high: 1 / 2, max: 3 / 4 }
+ 
+ /**
+@@ -80,7 +83,7 @@ export const BUDGET_SHARE: Record<string, number> = { low: 1 / 8, medium: 1 / 4,
+  * The server starts with thinking off and a zero thinking budget, so every level must send both the
+  * switch and a budget: a request that only switched thinking on was cut off before its first thought.
+  * Effort levels are the chat template's own (Qwen 4 low/high/xhigh, Inkling 2 minimal..max); budget
+- * levels size the thought from the reply limit, so a larger context thinks longer. Off is the default
++ * levels size the thought from the step reserve, so a larger context thinks longer. Off is the default
+  * (no level), so it never shows as a level.
+  */
+ export function variants(alias: string, current: ReturnType<typeof loaded>, output: number) {
+@@ -216,13 +219,17 @@ export const LocalCodeProviderPlugin = define({
+           model.modelID = Model.ID.make(alias)
+           // Image input follows the gguf the supervisor loaded (its projector), not the config template.
+           if (supervised) model.capabilities = { ...model.capabilities, input: inputs(alias, current) }
+-          model.variants = variants(alias, current, replyLimit(model.limit.output, current?.context))
++          model.variants = variants(alias, current, stepReserve(current?.context))
+           if (current?.alias !== alias) return
+           if (current.context) {
+-            const output = replyLimit(model.limit.output, current.context)
+-            // The launcher sets no compaction buffer: the supervisor's budget already holds one
+-            // step's headroom. Without a budget, leave room for one response, as opencode v1 did.
+-            model.limit = { context: current.context, output, input: current.budget ?? current.context - output }
++            // A reply may fill whatever room the context has left, as in Codex. The launcher sets no
++            // compaction buffer: the supervisor's budget already holds one step's headroom. Without a
++            // budget, leave room for one ordinary step.
++            model.limit = {
++              context: current.context,
++              output: current.context,
++              input: current.budget ?? current.context - stepReserve(current.context),
++            }
+           }
+         })
+       }
+diff --git a/packages/core/src/session/runner/publish-llm-event.ts b/packages/core/src/session/runner/publish-llm-event.ts
+index ce5dea0a5b..a58cd6a6fc 100644
+--- a/packages/core/src/session/runner/publish-llm-event.ts
++++ b/packages/core/src/session/runner/publish-llm-event.ts
+@@ -1,4 +1,5 @@
+ import { type LLMEvent, type ProviderMetadata, type ToolResultValue } from "@opencode/ai/effect"
++import { Repetition } from "./repetition.js"
+ import { isRecord } from "@opencode/util/record"
+ import type { Agent } from "@opencode/schema/agent"
+ import type { Model } from "@opencode/schema/model"
+@@ -45,7 +46,7 @@ type InputExcerpt = {
+   readonly length: number
+ }
+ 
+-type InputFailureReason = "malformed" | "length" | "incomplete"
++type InputFailureReason = "malformed" | "length" | "repetition" | "incomplete"
+ 
+ const INPUT_FAILURES = {
+   malformed: {
+@@ -58,6 +59,11 @@ const INPUT_FAILURES = {
+     message:
+       "The tool call was not executed because the output token limit (stop reason: length) was reached before you could complete the arguments. Break large payloads into smaller tool calls and reissue the call with complete arguments.",
+   },
++  repetition: {
++    type: "tool.input-incomplete",
++    message:
++      "The tool call was not executed because your reply kept repeating the same text and was stopped. Do not repeat it. Write large content in smaller parts (one section or file per call) and reissue the call with complete arguments.",
++  },
+   incomplete: {
+     type: "tool.input-incomplete",
+     message: "Tool call arguments were not completed and were not executed. Reissue the call with complete arguments.",
+@@ -352,8 +358,18 @@ export const createLLMEventPublisher = (bus: Pick<Bus.Interface, "publish">, inp
+     tool.malformed = true
+   })
+ 
+-  const failToolInput = (id: string, tool: ToolState, reason: Exclude<InputFailureReason, "length">) =>
+-    failTool(id, inputFailure(tool.input, stepSettlement?.finish === "length" ? "length" : reason))
++  const failToolInput = (id: string, tool: ToolState, reason: Exclude<InputFailureReason, "length" | "repetition">) =>
++    failTool(
++      id,
++      inputFailure(
++        tool.input,
++        stepSettlement?.finish !== "length"
++          ? reason
++          : stepSettlement.rawFinish === Repetition.STOP_REASON
++            ? "repetition"
++            : "length",
++      ),
++    )
+ 
+   const flush = Effect.fn("SessionRunner.flush")(function* () {
+     yield* flushFragments()
+diff --git a/packages/core/src/session/runner/repetition.ts b/packages/core/src/session/runner/repetition.ts
+new file mode 100644
+index 0000000000..835bb66774
+--- /dev/null
++++ b/packages/core/src/session/runner/repetition.ts
+@@ -0,0 +1,64 @@
++export * as Repetition from "./repetition.js"
++
++/**
++ * LocalCode: a reply may use all the room left in the context, so a local model that falls into a loop (the same
++ * block over and over) would otherwise run until the context is full. The guard watches the streamed text, thinking
++ * and tool arguments, and trips once the last SPAN characters are one block repeated at least MIN_REPEATS times.
++ * Real output that long and that exactly periodic (thousands of characters of verbatim repeats) is a loop.
++ */
++
++/** Raw finish reason the runner records when the guard stopped the reply. */
++export const STOP_REASON = "repetition"
++/** Characters of exact repetition that trip the guard: about 2,000 tokens, under a minute of decoding. */
++export const SPAN = 8_000
++/** The longest repeated block the guard looks for. */
++export const MAX_PERIOD = 2_000
++/** Fewest whole copies of the block inside SPAN. */
++export const MIN_REPEATS = 4
++/** Check after this many new characters, so a long reply costs a few string compares per check. */
++const CHECK_EVERY = 256
++/** Characters at the end used to find candidate block lengths. */
++const PROBE = 32
++const KEEP = SPAN + MAX_PERIOD
++
++/** The block length if the end of `text` is one block repeated over SPAN characters, else 0. */
++export const period = (text: string) => {
++  if (text.length < SPAN + PROBE) return 0
++  const probe = text.slice(-PROBE)
++  const tail = text.slice(-SPAN)
++  const maxPeriod = Math.min(MAX_PERIOD, Math.floor(SPAN / MIN_REPEATS))
++  // Each earlier copy of the last PROBE characters gives one candidate block length.
++  // lastIndexOf treats a negative start as 0, so stop explicitly after a match at 0.
++  for (let at = text.lastIndexOf(probe, text.length - PROBE - 1); at >= 0; at = at > 0 ? text.lastIndexOf(probe, at - 1) : -1) {
++    const p = text.length - PROBE - at
++    if (p > maxPeriod) break
++    if (text.length < SPAN + p) break
++    if (text.slice(-SPAN - p, -p) === tail) return p
++  }
++  return 0
++}
++
++/** One guard per model step. `feed` returns true once, when the reply has started repeating. */
++export const make = () => {
++  let text = ""
++  let unchecked = 0
++  let tripped = false
++  return {
++    feed(delta: string) {
++      if (tripped || !delta) return false
++      text += delta
++      unchecked += delta.length
++      if (text.length > KEEP * 2) text = text.slice(-KEEP)
++      if (unchecked < CHECK_EVERY) return false
++      unchecked = 0
++      tripped = period(text) > 0
++      return tripped
++    },
++    /** A new text, thinking or tool-argument block starts: repetition is judged within one block. */
++    reset() {
++      text = ""
++      unchecked = 0
++    },
++    tripped: () => tripped,
++  }
++}
+diff --git a/packages/core/src/session/runner/step.ts b/packages/core/src/session/runner/step.ts
+index da69c87ff0..8ff5b19964 100644
+--- a/packages/core/src/session/runner/step.ts
++++ b/packages/core/src/session/runner/step.ts
+@@ -10,6 +10,7 @@ import {
+ import type { Agent } from "@opencode/schema/agent"
+ import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
+ import { SessionError } from "@opencode/schema/session-error"
++import type { LLMEvent } from "@opencode/ai/effect"
+ import { Bus } from "../../bus.js"
+ import { Permission } from "../../permission.js"
+ import { Snapshot } from "../../snapshot.js"
+@@ -25,6 +26,7 @@ import { toSessionError } from "../to-session-error.js"
+ import { SessionUsage } from "../usage.js"
+ import { SessionRunnerModel } from "./model.js"
+ import { createLLMEventPublisher } from "./publish-llm-event.js"
++import { Repetition } from "./repetition.js"
+ import { SessionRunnerRetry } from "./retry.js"
+ 
+ export type Outcome = Data.TaggedEnum<{
+@@ -132,7 +134,27 @@ export const make = Effect.gen(function* () {
+     // A local execution starts only after its Tool.Called publication completes.
+     // Read to the end, not just the finish event, so the next request can reuse this response.
+     // The span covers only the provider stream, so model time separates from tools, which run in this consumer.
++    // LocalCode: a reply that only repeats itself ends as if it reached the output limit, and the stream is closed so
++    // the server stops decoding. The step then settles like any length stop, with the repetition named.
++    const repetition = Repetition.make()
++    let stepIndex = 0
++    const repetitionStop = (event: LLMEvent): LLMEvent[] => {
++      if (event.type === "step-start") stepIndex = event.index
++      if (event.type === "text-start" || event.type === "reasoning-start" || event.type === "tool-input-start")
++        repetition.reset()
++      const delta =
++        event.type === "text-delta" || event.type === "reasoning-delta" || event.type === "tool-input-delta"
++          ? event.text
++          : ""
++      if (!repetition.feed(delta)) return [event]
++      return [
++        event,
++        { type: "step-finish", index: stepIndex, reason: { normalized: "length", raw: Repetition.STOP_REASON } },
++      ]
++    }
+     const providerStream = llm.stream(input.prepared.request, input.prepared.options).pipe(
++      Stream.mapArray((events) => events.flatMap(repetitionStop) as unknown as typeof events),
++      Stream.takeUntil((event) => event.type === "step-finish" && event.reason.raw === Repetition.STOP_REASON),
+       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
+       Stream.runForEach((event) =>
+         Effect.gen(function* () {
+diff --git a/packages/core/test/plugin/localcode.test.ts b/packages/core/test/plugin/localcode.test.ts
+index 630ff25b90..8a7c37c3c5 100644
+--- a/packages/core/test/plugin/localcode.test.ts
++++ b/packages/core/test/plugin/localcode.test.ts
+@@ -1,6 +1,6 @@
+ import { describe, expect, test } from "bun:test"
+ import { WebSearchDuckDuckGo } from "../../src/plugin/websearch/duckduckgo"
+-import { inputs, liftThoughtBanForImages, loaded, localTitle, localToolSchema, pinSideRequest, replyLimit, variants } from "../../src/plugin/provider/localcode"
++import { inputs, liftThoughtBanForImages, loaded, localTitle, localToolSchema, pinSideRequest, stepReserve, variants } from "../../src/plugin/provider/localcode"
+ import { LocalContext } from "../../src/session/local-context"
+ import { LocalCodeTools } from "../../src/plugin/provider/localcode-tools"
+ 
+@@ -59,10 +59,10 @@ describe("localcode provider", () => {
+     expect(liftThoughtBanForImages('"image_url" not json')).toBe('"image_url" not json')
+   })
+ 
+-  test("the reply limit is the configured ceiling, lowered to a quarter of the context", () => {
+-    expect(replyLimit(32768, 131072)).toBe(32768)
+-    expect(replyLimit(32768, 32768)).toBe(8192)
+-    expect(replyLimit(undefined, undefined)).toBe(8192)
++  test("the step reserve is 8192, or a quarter of a small context", () => {
++    expect(stepReserve(131072)).toBe(8192)
++    expect(stepReserve(16384)).toBe(4096)
++    expect(stepReserve(undefined)).toBe(8192)
+   })
+ 
+   test("titles come from the user's first message without a model request", () => {
+diff --git a/packages/core/test/session/repetition.test.ts b/packages/core/test/session/repetition.test.ts
+new file mode 100644
+index 0000000000..fb331c2ba5
+--- /dev/null
++++ b/packages/core/test/session/repetition.test.ts
+@@ -0,0 +1,56 @@
++import { describe, expect, test } from "bun:test"
++import { Repetition } from "../../src/session/runner/repetition"
++
++const feedAll = (text: string, piece = 37) => {
++  const guard = Repetition.make()
++  for (let at = 0; at < text.length; at += piece) if (guard.feed(text.slice(at, at + piece))) return at + piece
++  return -1
++}
++
++// Varied, non-repeating text, like a real page.
++const prose = (chars: number) => {
++  let out = ""
++  for (let i = 0; out.length < chars; i++) out += `<div class="row-${i}"><span>${(i * 7919) % 10007} item ${i}</span></div>\n`
++  return out.slice(0, chars)
++}
++
++describe("repetition guard", () => {
++  test("a block repeated over and over stops the reply soon after the span", () => {
++    const block = "I will now write the file again with the same content as before.\n"
++    const stoppedAt = feedAll(prose(5_000) + block.repeat(1_000))
++    expect(stoppedAt).toBeGreaterThan(5_000 + Repetition.SPAN)
++    expect(stoppedAt).toBeLessThan(5_000 + Repetition.SPAN + 1_000)
++  })
++
++  test("a long repeated paragraph is caught too", () => {
++    const paragraph = prose(1_500)
++    expect(feedAll(paragraph.repeat(20))).toBeGreaterThan(0)
++  })
++
++  test("a single repeated character is caught", () => {
++    expect(feedAll("x".repeat(20_000))).toBeGreaterThan(0)
++  })
++
++  test("a long, varied file is never stopped", () => {
++    expect(feedAll(prose(200_000), 512)).toBe(-1)
++  })
++
++  test("a few verbatim repeats, as in a grid of identical cells, are allowed", () => {
++    const grid = '<div class="cell"></div>\n'.repeat(200) // 5,000 characters
++    expect(feedAll(prose(20_000) + grid + prose(20_000))).toBe(-1)
++  })
++
++  test("repetition is judged within one block", () => {
++    const guard = Repetition.make()
++    const half = "same line\n".repeat(500)
++    expect(guard.feed(half)).toBe(false)
++    guard.reset()
++    expect(guard.feed(half)).toBe(false)
++    expect(guard.tripped()).toBe(false)
++  })
++
++  test("period finds the block length", () => {
++    expect(Repetition.period("abc".repeat(5_000))).toBe(3)
++    expect(Repetition.period(prose(20_000))).toBe(0)
++  })
++})

@@ -184,6 +184,13 @@ def _snap(c: int, step: int, floor: int, cap: int) -> int:
     return min(cap, max(floor, c))
 
 
+def reply_reserve(n_ctx: int) -> int:
+    """Room compaction keeps for one ordinary reply: 8192 tokens, or a quarter of
+    a small context. Not a reply limit: a reply may use all the room left in the
+    context, and the runtime stops one that only repeats itself."""
+    return min(8192, max(1, n_ctx // 4)) if n_ctx > 0 else 8192
+
+
 def step_reserve(n_ctx: int, output: int, tool_output_bytes: int) -> int:
     """Tokens one model step can add: its reply plus a couple of large tool
     results. Bounded to half the context so tiny contexts keep room to work."""

@@ -17,6 +17,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from localcode.ui.context_budget import reply_reserve
 from localcode.ui.http import bypass_local_proxies, local_urlopen
 from pathlib import Path
 from urllib.parse import quote
@@ -191,10 +192,13 @@ def write_config(path: Path, *, port: int, ctx: int, alias: str | None) -> None:
                     model_key: {
                         "name": alias or "no model loaded",
                         "capabilities": {"tools": True, "input": ["text"], "output": ["text"], "temperature": True},
-                        # Compaction starts at the input limit (no buffer is configured):
-                        # leave room for one response, as opencode v1 did. Once the
-                        # supervisor reports its measured budget, the runtime uses that.
-                        "limit": {"context": ctx, "output": 8192, **({"input": ctx - 8192} if ctx > 8192 else {})},
+                        # A reply may use all the room left in the context, as in Codex;
+                        # the runtime stops one that only repeats itself. Compaction starts
+                        # at the input limit (no buffer is configured), leaving room for
+                        # one ordinary reply. Once the supervisor reports its measured
+                        # budget, the runtime uses that.
+                        "limit": {"context": ctx, "output": ctx,
+                                  **({"input": ctx - reply_reserve(ctx)} if ctx > 0 else {})},
                     }
                 },
             }

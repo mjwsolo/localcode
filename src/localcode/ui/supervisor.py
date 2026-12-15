@@ -691,7 +691,7 @@ class Supervisor:
                 except OSError:
                     pass
             samples = table.samples if table is not None else []
-            reserve = cb.step_reserve(self.ctx, min(8192, max(1, self.ctx // 4)), 50 * 1024)
+            reserve = cb.step_reserve(self.ctx, cb.reply_reserve(self.ctx), 50 * 1024)
             # LOCALCODE_CONTEXT_BUDGET=off publishes no budget (the runtime then
             # compacts at ctx - output as before); LOCALCODE_REREAD_MAX_S tunes
             # the one latency constant. Both are escape hatches, not settings.
@@ -1712,6 +1712,17 @@ def _safe_filename(name: str) -> bool:
         and ".." not in name and not name.startswith(".") and name == name.strip() and "\x00" not in name
 
 
+class ControlServer(ThreadingHTTPServer):
+    """The control API. A client that hangs up before its reply is written (the UI
+    timing out on a poll) is not an error: printing its traceback filled most of
+    supervisor.log."""
+
+    def handle_error(self, request, client_address):
+        if isinstance(sys.exc_info()[1], (BrokenPipeError, ConnectionResetError)):
+            return
+        super().handle_error(request, client_address)
+
+
 def make_handler(sup: Supervisor):
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a):  # quiet
@@ -1960,7 +1971,7 @@ def main() -> int:
     httpd = None
     try:
         sup.gateway = ModelGateway(sup.port, a.port, a.control_port)
-        httpd = ThreadingHTTPServer(("127.0.0.1", a.control_port), make_handler(sup))
+        httpd = ControlServer(("127.0.0.1", a.control_port), make_handler(sup))
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
     except (OSError, RuntimeError) as exc:
         if httpd is not None:

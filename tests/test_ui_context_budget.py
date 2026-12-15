@@ -135,3 +135,10 @@ def test_supervisor_status_reports_per_slot_context_and_budget(tmp_path, monkeyp
             f.write(f"x task {i} | prompt eval time = 10000.00 ms / 2000 tokens (x)\nx task {i} |        eval time = 1000.00 ms / 100 tokens (x)\nx task {i} | stop processing: n_tokens = 40000, truncated = 0\n".encode())
     info2 = sup.context_info()
     assert info2["budget"] < info["budget"] and info2["budget_info"]["limit"] == "reread"
+
+
+def test_reply_reserve_is_8192_or_a_quarter_of_a_small_context():
+    from localcode.ui.context_budget import reply_reserve
+    assert reply_reserve(131072) == 8192
+    assert reply_reserve(16384) == 4096
+    assert reply_reserve(0) == 8192
