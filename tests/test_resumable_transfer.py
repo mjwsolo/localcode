@@ -155,3 +155,19 @@ def test_checkpoints_are_batched_and_a_cancel_still_saves_progress(source, tmp_p
     with pytest.raises(DownloadCancelled):
         download(url, dest, workers=1, progress=progress, cancel=stop)
     assert json.loads(manifest.read_text())['done'], 'verified chunks are saved when the download stops'
+
+
+def test_same_thread_resume_does_not_reread_unchanged_parts(source, tmp_path, monkeypatch):
+    from pathlib import Path
+    url, data, _ = source
+    dest = tmp_path / 'resume.gguf'
+    pause(url, dest)
+    original = Path.open
+
+    def checked(path, mode='r', *args, **kwargs):
+        assert not (path.name == 'resume.gguf.part' and mode == 'rb')
+        return original(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'open', checked)
+    download(url, dest, workers=2)
+    assert dest.read_bytes() == data

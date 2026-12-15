@@ -268,10 +268,11 @@ def test_link_split_replaces_a_dangling_link_and_keeps_good_ones(tmp_path):
     names = split_gguf.shard_names("M-00001-of-00003.gguf")
     for n in names:
         (src / n).write_bytes(b"w")
-    (dst / names[0]).write_bytes(b"real file")                 # real file: kept
+    (src / names[0]).write_bytes(b"real file")
+    (dst / names[0]).hardlink_to(src / names[0])  # same shard, already imported
     (dst / names[1]).symlink_to(tmp_path / "moved-away")       # dangling: replaced
     other = tmp_path / "other"
-    other.write_bytes(b"o")
+    other.hardlink_to(src / names[2])
     (dst / names[2]).symlink_to(other)                         # working link: kept
     split_gguf.link_split(src / names[0], dst)
     assert (dst / names[0]).read_bytes() == b"real file" and not (dst / names[0]).is_symlink()

@@ -26,6 +26,16 @@ CHUNK_ATTEMPTS = 5
 CHUNK_BACKOFF_SECONDS = (0.5, 1.0, 2.0, 4.0)
 
 
+# Each retry runs on the same downloader thread. Keep only its most recent
+# complete checkpoint in memory. Restarts and changed files still get a full hash pass.
+_recent = threading.local()
+
+
+def _signature(path):
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
 class RangeUnsupported(OSError):
     pass
 
@@ -42,7 +52,7 @@ class _Expired(OSError):
         self.refused = refused   # the URL that was refused, or None when a redirect was followed
 
 
-def download(url: str, dest: Path, *, workers=16, progress=None, cancel=None):
+def download(url: str, dest: Path, *, workers=16, progress=None, cancel=None, expected_size=None):
     from .bootstrap import DownloadCancelled
     import fcntl
     import certifi
@@ -80,12 +90,17 @@ def download(url: str, dest: Path, *, workers=16, progress=None, cancel=None):
             etag = response.headers.get('ETag', '')
             if etag.startswith('W/'):
                 etag = ''
+        if expected_size and size and size != expected_size:
+            raise OSError('Remote file size differs from the catalog')
         identity = {'url': hashlib.sha256(url.encode()).hexdigest(), 'size': size, 'etag': etag, 'chunk': CHUNK_BYTES}
         done = {}
         if ranged and etag and part.is_file() and part.stat().st_size == size:
             try:
                 saved = json.loads(state.read_text())
-                if saved.get('identity') == identity:
+                stamp = (_signature(part), _signature(state))
+                if (saved.get('identity') == identity and getattr(_recent, 'verified', None) == stamp):
+                    done = saved['done']
+                elif saved.get('identity') == identity:
                     with part.open('rb') as f:
                         for key, digest in saved.get('done', {}).items():
                             cancelled()
@@ -108,10 +123,18 @@ def download(url: str, dest: Path, *, workers=16, progress=None, cancel=None):
         def sequential():
             state.unlink(missing_ok=True)
             cancelled()
-            with request() as response:
-                if response.status != 200:
+            # Range-only servers without validators still get a single contiguous request.
+            whole = ranged and size > 0 and not etag
+            with request({"Range": f"bytes=0-{size - 1}"} if whole else {}) as response:
+                if response.status != 200 and not (whole and response.status == 206 and
+                        response.headers.get("Content-Range") == f"bytes 0-{size - 1}/{size}"):
                     raise OSError('Expected a full HTTP response')
-                expected = int(response.headers.get('Content-Length') or 0)
+                length = int(response.headers.get('Content-Length') or 0)
+                expected = expected_size or size or length
+                if length and length != expected:
+                    raise OSError('Remote file size changed during download')
+                if etag and response.headers.get('ETag', etag) != etag:
+                    raise OSError('Remote file changed during download')
                 fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
                 count = 0
                 with os.fdopen(fd, 'wb') as f:
@@ -126,11 +149,11 @@ def download(url: str, dest: Path, *, workers=16, progress=None, cancel=None):
                             progress(f'Downloading: {count//1048576}/{expected//1048576} MB ({min(100,count*100//expected)}%)')
                     f.flush()
                     os.fsync(f.fileno())
-                if expected and count != expected:
+                if not count or (expected and count != expected):
                     raise OSError('Incomplete HTTP download')
             cancelled()
             part.replace(dest)
-        if not ranged or size <= 0:
+        if not ranged or size <= 0 or not etag:
             sequential()
             return
         fd = os.open(part, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -282,18 +305,32 @@ def download(url: str, dest: Path, *, workers=16, progress=None, cancel=None):
                 stopped.set()
                 raise
         failure = None
-        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(workers, 32))) as pool:
-            pending = {pool.submit(chunk, i) for i in range((size+CHUNK_BYTES-1)//CHUNK_BYTES) if str(i) not in done}
-            while pending:
-                completed, pending = concurrent.futures.wait(pending, timeout=.25, return_when=concurrent.futures.FIRST_COMPLETED)
+        width = max(1, min(workers, 32))
+        remaining = iter(range((size + CHUNK_BYTES - 1) // CHUNK_BYTES))
+        finished_bytes = initial
+        with concurrent.futures.ThreadPoolExecutor(max_workers=width) as pool:
+            pending = {}
+            while True:
+                while len(pending) < width * 2 and not stopped.is_set():
+                    i = next(remaining, None)
+                    if i is None:
+                        break
+                    if str(i) not in done:
+                        pending[pool.submit(chunk, i)] = i
+                if not pending:
+                    break
+                completed, _ = concurrent.futures.wait(pending, timeout=.25, return_when=concurrent.futures.FIRST_COMPLETED)
                 for future in completed:
+                    i = pending.pop(future)
+                    with mutex:
+                        finished_bytes += transferred.pop(i, 0)
                     try:
                         future.result()
                     except BaseException as exc:
                         if failure is None:
                             failure = exc
                 with mutex:
-                    received = initial + sum(transferred.values())
+                    received = finished_bytes + sum(transferred.values())
                 if progress:
                     speed = (received-initial)/max(time.monotonic()-started, .001)
                     progress(f'Downloading: {received//1048576}/{size//1048576} MB ({min(100,received*100//size)}%) · {speed/1e6:.1f} MB/s')
@@ -301,6 +338,7 @@ def download(url: str, dest: Path, *, workers=16, progress=None, cancel=None):
             conn.close()
         with mutex:
             checkpoint()   # whatever was verified survives a cancel or a failure
+            _recent.verified = (_signature(part), _signature(state))
         cancelled()
         if isinstance(failure, RangeUnsupported) and not done:
             # The probe got a range but no chunk ever did, even after retries: a server that

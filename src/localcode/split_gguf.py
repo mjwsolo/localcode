@@ -106,14 +106,17 @@ def resolve_model_path(models_dir: Path, alias: str) -> Path:
     plain = models_dir / f"{alias}.gguf"
     if plain.is_file():
         return plain
+    fallback = None
     try:
         for p in sorted(models_dir.glob(f"{glob.escape(alias)}-00001-of-*.gguf")):
             parsed = parse_shard(p.name)
             if parsed and parsed[0] == alias and p.is_file():
-                return p
+                if split_complete(p):
+                    return p
+                fallback = fallback or p
     except OSError:
         pass
-    return plain
+    return fallback or plain
 
 
 def link_split(existing_first: Path, models_dir: Path) -> None:
@@ -122,7 +125,15 @@ def link_split(existing_first: Path, models_dir: Path) -> None:
     # Siblings are found by the shard names beside the (possibly symlinked) first
     # shard, then each is resolved on its own: in a Hugging Face snapshot the shard
     # names are links to differently named blobs.
-    for src in shard_paths(existing_first):
+    sources = shard_paths(existing_first)
+    if len(sources) > 1:
+        for src in sources:
+            dst = models_dir / src.name
+            if not src.is_file():
+                raise FileNotFoundError(src)
+            if dst.exists() and not dst.samefile(src):
+                raise FileExistsError(f"Conflicting model shard {dst}. Move it before importing this split.")
+    for src in sources:
         dst = models_dir / src.name
         if not src.is_file():
             continue

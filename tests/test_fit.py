@@ -59,3 +59,15 @@ def test_deepseek_v4_flash_fits_a_128_gb_mac(monkeypatch):
     name = "DeepSeek-V4-Flash-Vision-Exp-UD-Q2_K_XL-00001-of-00003.gguf"
     assert F.fit(96.83 + 0.93, 128, name) == "fits"
     assert F.fit(114.39 + 0.93, 128, name) == "too_big"   # UD-IQ3_S
+
+
+def test_overhead_is_independent_of_quant_for_measured_models():
+    for name, overhead in [("Qwen3.8-27B", 4.5), ("DeepSeek-V4.1-Flash-1214", 6.0)]:
+        assert F.runtime_overhead_gb(name, 8) == F.runtime_overhead_gb(name, 120) == overhead
+
+
+def test_qwen38_longer_context_includes_mtp_kv():
+    model = "Qwen3.8-27B-UD-Q8_K_XL.gguf"
+    assert F.fit(32.4, 48, model) == "tight"
+    assert F.fit(32.4, 64, model) == "fits"
+    assert F.free_gb(32.4, 48, model) == pytest.approx(F.ram_in_gb(48) - 32.4 - 4.5 - 32768*38912/1e9)

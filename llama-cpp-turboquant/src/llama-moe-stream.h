@@ -68,6 +68,8 @@ struct llama_moe_stream_layer {
     // residency state, guarded by mgr->mtx
     std::vector<int32_t>                 slot_expert;   // [n_slots] expert id or -1
     std::vector<uint8_t>                 slot_state;    // [n_slots] llama_moe_stream_slot_state
+    enum origin : uint8_t { demand, preload, lookahead };
+    std::vector<origin> slot_origin;
     std::vector<uint8_t>                 slot_claimed;  // [n_slots] a worker owns the load
     std::vector<uint64_t>                slot_gen;      // [n_slots] reservation generation
     std::vector<int64_t>                 slot_last_use; // [n_slots] LRU stamps
@@ -88,7 +90,7 @@ struct llama_moe_stream_layer {
     uint32_t plan_capacity  = 0;  // experts per wave, set at graph build
     uint32_t plan_n_waves   = 0;  // waves of the current call
     int32_t  plan_next_wave = -1; // wave expected to run next (ordering guard)
-    std::vector<uint8_t> expert_wave; // [n_expert] wave each touched expert belongs to, 0xff = untouched
+    std::vector<int32_t> expert_wave; // -1 = untouched
 
     std::vector<std::unique_ptr<llama_moe_stream_wave>> wave_ud; // stable per-wave op userdata
 
@@ -165,7 +167,10 @@ struct llama_moe_stream {
 
     struct {
         int64_t n_calls     = 0; // remap invocations
-        int64_t n_hit       = 0; // touched experts already resident or loading
+        int64_t n_single    = 0;
+        int64_t n_waiting   = 0;
+        int64_t n_reads     = 0;
+        int64_t n_hit       = 0; // already resident at demand
         int64_t n_miss      = 0; // demand loads issued
         int64_t n_miss_cold = 0; // first-ever touch of an expert
         int64_t t_stall_us  = 0; // wait time in miss handling
@@ -179,6 +184,7 @@ struct llama_moe_stream {
     } stats;
 
     // internals
+    void update_routes_locked(llama_moe_stream_layer & sl);
     void start_workers_locked();
     void worker_loop();
     int32_t pick_victim_locked(llama_moe_stream_layer & sl, const uint8_t * keep) const;

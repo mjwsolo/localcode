@@ -23,7 +23,7 @@ def test_gemma4_only_full_attention_layers_grow_with_context():
     assert g._kv_bytes_per_token("m.gguf") == 8 * 1 * (512 * q8 + 512 * q8)
     # Sliding layers are a fixed block: window plus a batch, with a copy per checkpoint.
     fixed = g._kv_fixed_bytes("m.gguf")
-    assert fixed == int(40 * 8 * (256 * q8 + 256 * q8) * (1024 + 2048) * 5)
+    assert fixed == int(40 * 8 * (256 * q8 + 256 * q8) * (1024 + 512) * 5)
     # Far below the old estimate: all 48 layers as full attention with 16 heads.
     assert g._kv_bytes_per_token("m.gguf") < 48 * 16 * 1024 * q8 / 50
 
@@ -69,3 +69,39 @@ def test_plain_models_have_no_checkpoint_cost():
     g._system_ram_gb = lambda: 128
     assert g._checkpoint_bytes("m.gguf") == 0
     assert g._kv_fixed_bytes("m.gguf") == 0
+
+
+def test_integer_pattern_matches_muse_and_dense_first():
+    found = {"sliding_window": 2048, "swa_pattern": 4}
+    layers = _kv_layers(52, 2, 128, 128, found)
+    assert sum(sliding for *_, sliding in layers) == 39
+    assert [row[3] for row in layers[:4]] == [True, True, True, False]
+    found["dense_first"] = True
+    assert [row[3] for row in _kv_layers(4, 1, 128, 128, found)] == [False, True, True, True]
+    found["swa_pattern"] = 0
+    assert all(row[3] for row in _kv_layers(5, 1, 128, 128, found))
+
+
+def test_swa_uses_padded_ubatch_and_checkpoint_override(monkeypatch):
+    g = gateway_with({"layers": [(1, 256, 256, True)], "sliding_window": 513})
+    g._launch_ubatch = 512
+    row = 512 * g._KV_DTYPE_BYTES["q8_0"]
+    assert g._checkpoint_bytes("flint") == 1280 * row
+    g._launch_ubatch = 2048
+    assert g._checkpoint_bytes("flint") == 2816 * row
+    monkeypatch.setenv("LOCALCODE_CTX_CHECKPOINTS", "0")
+    assert g._kv_fixed_bytes("flint") == 2816 * row
+
+
+def test_checkpoint_count_tracks_resized_context(monkeypatch):
+    monkeypatch.delenv("LOCALCODE_CTX_CHECKPOINTS", raising=False)
+    g = gateway_with({})
+    g._system_ram_gb = lambda: 128
+    cmd = ["server", "--ctx-size", "262144", "--ctx-checkpoints", "4", "--checkpoint-min-step", "2048"]
+    g._apply_checkpoints(cmd, "dense")
+    assert cmd[-2:] == ["--ctx-checkpoints", "0"] and "--checkpoint-min-step" not in cmd
+    cmd[2] = "65536"
+    g._apply_checkpoints(cmd, "dense")
+    assert cmd.count("--ctx-checkpoints") == 1
+    assert cmd[cmd.index("--ctx-checkpoints")+1] == "8"
+    assert cmd.count("--checkpoint-min-step") == 1

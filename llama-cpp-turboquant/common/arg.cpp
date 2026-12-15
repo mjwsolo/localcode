@@ -2809,6 +2809,9 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
             params.moe_stream = true;
             size_t pos = 0;
             const uint64_t n = std::stoull(value, &pos);
+            if (n == 0 || n > UINT32_MAX) {
+                throw std::invalid_argument("invalid MoE stream cache size");
+            }
             std::string suffix = value.substr(pos);
             for (auto & c : suffix) {
                 c = std::tolower(c);

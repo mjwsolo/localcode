@@ -127,6 +127,7 @@ class Supervisor:
         self._bench: dict = {}
         self._bench_lock = threading.Lock()
         self._bench_token = None
+        self._bench_intervals = set()
         self._timing = None                    # context_budget.TimingTable for the loaded model
         self._log_offset = 0                   # server.log bytes already fed to it
         self._budget: int | None = None
@@ -249,7 +250,7 @@ class Supervisor:
         threading.Thread(target=work, daemon=True).start()
         return {"ok": True}
 
-    def bench_start(self, runs: int = 2, sizes=(1024, 8192)) -> dict:
+    def bench_start(self, runs: int = 2, sizes=(1024, 8192), *, request_id=None) -> dict:
         """User-requested (/bench): measure the loaded model over its own server.
         Runs on a thread; poll bench_status(). Nothing is loaded or stopped."""
         from localcode import bench
@@ -267,6 +268,7 @@ class Supervisor:
                 return {"error": "a benchmark is already running", "status": self.bench_status()}
             token = bench.CancelToken()
             self._bench_token = token
+            self._bench_request_id = request_id
             self._bench = {"state": "running", "progress": "starting", "model": self.current,
                            "step": 0, "total": len(sizes) * runs, "started_at": time.time()}
         alias, port, ctx, pid = self.current, self.port, self.ctx, self.proc.pid
@@ -278,6 +280,7 @@ class Supervisor:
                 self._bench.update(step=done, total=total)
 
         def work() -> None:
+            self._mark_benchmark(token, True)
             try:
                 rep = bench.bench_running(alias, f"http://127.0.0.1:{port}/v1", server_key(), ctx, pid, runs, sizes,
                                           progress=lambda m: self._bench.update(progress=m.strip())
@@ -294,6 +297,8 @@ class Supervisor:
                     final["current"] = cur
             except Exception as exc:  # noqa: BLE001
                 final = {"state": "error", "model": alias, "error": f"{type(exc).__name__}: {exc}"}
+            finally:
+                self._mark_benchmark(token, False)
             with self._bench_lock:
                 if self._bench_token is token and not token.cancelled:
                     self._bench = dict(final, started_at=started, finished_at=time.time())
@@ -323,6 +328,7 @@ class Supervisor:
     def bench_status(self) -> dict:
         from localcode import bench
         st = dict(self._bench) or {"state": "idle"}
+        st["request_id"] = getattr(self, "_bench_request_id", None)
         # The /models name of the loaded model, for the /bench dialog's text.
         if getattr(self, "current", None):
             st.setdefault("label", bench.short_name(self.current))
@@ -710,22 +716,35 @@ class Supervisor:
             return {}
         return {"thinking": getattr(self, "thinking", None) or {"control": "none", "levels": [], "off": True}}
 
+    def _read_timings(self):
+        if self._timing is None:
+            return
+        try:
+            with open(HERE / "server.log", "rb") as f:
+                f.seek(self._log_offset)
+                chunk = f.read()
+            self._log_offset += len(chunk)
+            if chunk and not getattr(self, "_bench_intervals", None):
+                self._timing.feed(chunk.decode("utf-8", "replace"))
+        except OSError:
+            pass
+
+    def _mark_benchmark(self, token, starting):
+        # Drain both boundaries under the same lock as status polling. A cancelled
+        # worker can overlap its replacement, so track both until they exit.
+        with self._budget_lock:
+            self._read_timings()
+            if starting:
+                self._bench_intervals.add(token)
+            else:
+                self._bench_intervals.discard(token)
+
     def context_info(self) -> dict:
-        """ctx (per slot), the speed-derived budget, and the measurements behind it.
-        Reads whatever llama-server has appended to server.log since the last call."""
+        """Return per-slot context and the timing-based budget for real work."""
         from localcode.ui import context_budget as cb
         with self._budget_lock:
             table = self._timing
-            if table is not None:
-                try:
-                    with open(HERE / "server.log", "rb") as f:
-                        f.seek(self._log_offset)
-                        chunk = f.read()
-                    self._log_offset += len(chunk)
-                    if chunk:
-                        table.feed(chunk.decode("utf-8", "replace"))
-                except OSError:
-                    pass
+            self._read_timings()
             samples = table.samples if table is not None else []
             reserve = cb.step_reserve(self.ctx, cb.reply_reserve(self.ctx), cb.TOOL_RESULT_MAX_BYTES)
             # LOCALCODE_CONTEXT_BUDGET=off publishes no budget (the runtime then
@@ -2097,7 +2116,8 @@ def make_handler(sup: Supervisor):
             if u.path == "/bench":
                 if not isinstance(body, dict):
                     return self._json({"error": "Expected a JSON object"}, 400)
-                res = sup.bench_start(body.get("runs", 2), body.get("sizes", (1024, 8192)))
+                res = sup.bench_start(body.get("runs", 2), body.get("sizes", (1024, 8192)),
+                                      request_id=body.get("request_id"))
                 return self._json(res, 200 if "error" not in res else 409)
             if u.path == "/voice/setup":
                 ok, msg = sup.voice_setup()
