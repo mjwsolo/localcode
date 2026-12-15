@@ -1864,6 +1864,9 @@ static uint32_t llama_moe_stream_resolve_slots(const llama_model_params & params
     }
 
     uint32_t n_slots = params.moe_stream_slots;
+    if (n_slots == 1 && hparams.n_expert > 1) {
+        throw std::runtime_error("MoE streaming needs at least two slots per layer");
+    }
 
     if (n_slots == 0 && params.moe_stream_budget > 0) {
         // derive the per-layer slot count from the total byte budget
@@ -1874,14 +1877,21 @@ static uint32_t llama_moe_stream_resolve_slots(const llama_model_params & params
             }
         }
         if (nb_expert_sum > 0) {
-            n_slots = std::max<uint64_t>(params.moe_stream_budget/nb_expert_sum, 3*hparams.n_expert_used_max());
+            const uint32_t minimum = std::min(hparams.n_expert, 3*hparams.n_expert_used_max());
+            const uint64_t capacity = params.moe_stream_budget/nb_expert_sum;
+            if (capacity < minimum) {
+                const size_t gib = 1ull << 30;
+                throw std::runtime_error("MoE stream cache too small. Minimum GiB = " +
+                        std::to_string((minimum*nb_expert_sum + gib - 1)/gib));
+            }
+            n_slots = std::min<uint64_t>(capacity, hparams.n_expert);
         }
     }
 
     if (n_slots == 0) {
         // LocalCode: floor at 3*n_expert_used - the multi-pass prefill needs at least that many slots
         //   (upstream's 2*n_expert_used aborts with "have 16, need 24" on models with n_expert_used >= 6)
-        n_slots = std::clamp<uint32_t>(3*hparams.n_expert_used_max(), 16, hparams.n_expert);
+        n_slots = std::min<uint32_t>(std::max<uint32_t>(3*hparams.n_expert_used_max(), 16), hparams.n_expert);
     }
 
     if (n_slots >= hparams.n_expert) {
