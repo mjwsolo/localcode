@@ -1029,14 +1029,40 @@ def footprint_gb(weights_gb: float, spec) -> float:
     return weights_gb + draft + vision
 
 
-def recommend(ram_gb: int | None = None) -> ModelChoice:
-    """Pick the best model for THIS machine's RAM — capability-ranked, never the
-    research diffusion architecture, and never a hardcoded default.
+# Speed a recommended model must reach on THIS chip (estimated plain decode,
+# no drafter). Evidence: eval tasks decode 1159 tokens on average (p90 2408,
+# p90 per step 202); at 15 tok/s that is ~80 s a task and ~13 s a long step.
+# Sustained decode settles ~40% below a cool start (Qwen 3.8: 28 bench, ~15
+# after minutes), so 15 estimated is ~9-10 in a long session, the usual
+# floor for interactive use. Qwen 3.8 at 12-17 tok/s was judged too slow, and
+# MoE expert-split models (17-50 tok/s) are never starred.
+MIN_USABLE_DECODE_TOK_S = 15.0
+# A long agent step (p90 of 350 eval tasks: ~4000 new prompt tokens, ~200
+# output tokens). Used only to order models when none reaches the floor.
+_STEP_PROMPT_TOKENS = 4000
+_STEP_OUTPUT_TOKENS = 200
 
-    The files plus the model's measured run-time memory must fit the GPU's
-    working set (localcode.fit). Among the production-ready models that fit, return the
-    most capable (see ``_RECOMMEND_ORDER``) so the recommendation scales with
-    the user's hardware instead of defaulting to any one model.
+
+def _step_seconds(c: "ModelChoice", chip) -> float:
+    """Estimated time for a long agent step: read the new prompt, then write."""
+    dec = decode_tok_s(c.size_gb, c.name, chip.bandwidth_gbps) or 1e-9
+    pre = prefill_tok_s(c.name, chip)
+    return (_STEP_PROMPT_TOKENS / pre if pre else 0.0) + _STEP_OUTPUT_TOKENS / dec
+
+
+def recommend(ram_gb: int | None = None, chip=None) -> ModelChoice:
+    """Pick the best model for THIS Mac: capability-ranked, fast enough on
+    its chip, never the research diffusion architecture, never a hardcoded
+    default.
+
+    1. RAM: the files plus the model's measured run-time memory must fit the
+       GPU's working set (localcode.fit), preferring ones that leave room.
+    2. Speed: among those, the most capable (``_RECOMMEND_ORDER``) whose
+       estimated decode on this chip reaches MIN_USABLE_DECODE_TOK_S.
+    3. If none does, the fastest of them for a long agent step (prompt
+       reading plus writing), so a slow chip is not steered to a model that
+       crawls. ``chip`` is a localcode.chip.Chip (default: this Mac's); a
+       non-Apple machine skips step 2 and 3, the estimates are Apple-only.
     """
     if ram_gb is None:
         ram_gb = _system_ram_gb()
@@ -1048,8 +1074,17 @@ def recommend(ram_gb: int | None = None) -> ModelChoice:
     # Prefer models that leave max(8 GB, 20% of RAM) free; fall back to any that fit.
     candidates = [c for c in fitting if comfortable(footprint_gb(c.size_gb, c), ram_gb, c.filename)] or fitting
     if candidates:
-        # Most capable that fits; tie-break toward the larger (better-quant) file.
-        return min(candidates, key=lambda c: (_capability_rank(c), -c.size_gb))
+        # Most capable first; tie-break toward the larger (better-quant) file.
+        ranked = sorted(candidates, key=lambda c: (_capability_rank(c), -c.size_gb))
+        if chip is None:
+            from .chip import detect_chip
+            chip = detect_chip(ram_gb)
+        if not chip.generation:
+            return ranked[0]
+        for c in ranked:
+            if (decode_tok_s(c.size_gb, c.name, chip.bandwidth_gbps) or 0) >= MIN_USABLE_DECODE_TOK_S:
+                return c
+        return min(ranked, key=lambda c: _step_seconds(c, chip))
     # Nothing fits the budget — smallest production-ready model so the user still
     # gets something runnable rather than an impossible recommendation.
     prod = [c for c in CHOICES if _auto_recommendable(c)]
@@ -1590,75 +1625,61 @@ def _parse_total_active_b(name: str) -> tuple[float, float]:
     return 0.0, 0.0
 
 
-def estimate_decode_tok_s(size_gb: float, name: str, bandwidth_gbps: float) -> int | None:
-    """Rough estimated decode speed (tokens/sec) for a quant on this machine.
+def decode_tok_s(size_gb: float, name: str, bandwidth_gbps: float) -> float | None:
+    """Estimated plain decode speed (tokens/sec, no drafter) for a quant:
 
-    Uses a saturating two-term model:
+        seconds per token = bytes read per token / (bandwidth x fraction) + overhead
 
-        tok_s = 1 / (effective_gb / realized_bw + compute_overhead)
-
-    where:
-      effective_gb   = size_gb × (active / total)   — bytes read per token
-                       (for MoE only the active experts are read)
-      realized_bw    = bandwidth_gbps × 0.70         — Apple Silicon realises
-                       ~65-75 % of peak spec bandwidth during decode
-      compute_overhead                               — per-token floor that
-                       CAPS tiny-active MoE quants at a realistic ceiling.
-                       MoE routing and expert dispatch add ~8 ms/token of
-                       irreducible compute on Apple Silicon regardless of
-                       quant size; dense models are lower (~2 ms/token) so
-                       the model remains more bandwidth-bound there.
-
-    Calibration (614 GB/s Apple Silicon):
-      Gemma-4-26B-A4B IQ3_S (~1.7 GB effective) → ~83 tok/s  [measured]
-      Gemma-4-26B-A4B Q8    (~4.3 GB effective) → ~55 tok/s  [estimate]
-      Dense Gemma-4-12B Q4  (~7.4 GB effective) → ~35 tok/s  [estimate]
-
-    The ABSOLUTE number is approximate — it ignores attention/KV-cache reads,
-    context length, and per-session speculative decoding gains (which can add
-    3-8× on repetitive/code output but are invisible to this static formula).
-    The PRIMARY signal is the RATIO between quants of the same model family:
-    a 3× size difference in effective_gb produces a roughly 2× speed ratio
-    once compute overhead is included, matching observed MoE flatness.
-    Returns None when inputs are invalid.
+    Bytes read per token are the file size times active/total parameters (a
+    MoE reads only its routed experts). The overhead is MoE routing and
+    dispatch (~8 ms) or the dense compute floor (~4 ms). Constants and their
+    calibration (34 Apple chip configurations plus this project's own runs)
+    are in model_config. Ignores context length (long contexts read more KV)
+    and drafting, whose gain depends on the text (1x on new prose, 3-4x on
+    file rewrites), so this is the speed the user can count on.
     """
     if size_gb <= 0 or bandwidth_gbps <= 0:
         return None
     total, active = _parse_total_active_b(name)
     frac = (active / total) if (total > 0 and active > 0) else 1.0
-    effective_gb = size_gb * frac
-    if effective_gb <= 0:
-        return None
-
-    # tok/s estimate inputs live in the central per-Mac config (model_config)
-    # so the calibration constants are edited in one place.
     from .model_config import (
         DECODE_COMPUTE_OVERHEAD_DENSE_S,
         DECODE_COMPUTE_OVERHEAD_MOE_S,
         DECODE_MOE_ACTIVE_FRAC_THRESHOLD,
         DECODE_REALIZED_BW_FRACTION,
     )
+    overhead = (DECODE_COMPUTE_OVERHEAD_MOE_S if frac < DECODE_MOE_ACTIVE_FRAC_THRESHOLD
+                else DECODE_COMPUTE_OVERHEAD_DENSE_S)
+    return 1.0 / (size_gb * frac / (bandwidth_gbps * DECODE_REALIZED_BW_FRACTION) + overhead)
 
-    # Apple Silicon realises roughly 65-75% of advertised peak bandwidth
-    # during LLM decode (cache misses, memory controller overhead, etc.).
-    realized_bw = bandwidth_gbps * DECODE_REALIZED_BW_FRACTION
 
-    # Per-token compute overhead (seconds) — the irreducible floor that
-    # prevents tiny-active MoE quants from predicting unrealistic speeds.
-    # MoE models have significant routing/dispatch overhead (~8 ms/token);
-    # dense models are lower (~2 ms/token) so bandwidth dominates there.
-    is_moe = frac < DECODE_MOE_ACTIVE_FRAC_THRESHOLD
-    compute_overhead_s = (
-        DECODE_COMPUTE_OVERHEAD_MOE_S if is_moe else DECODE_COMPUTE_OVERHEAD_DENSE_S
-    )
-
-    tok_s = 1.0 / (effective_gb / realized_bw + compute_overhead_s)
-
+def estimate_decode_tok_s(size_gb: float, name: str, bandwidth_gbps: float) -> int | None:
+    """decode_tok_s rounded for display (to 10 above 100, to 5 above 20)."""
+    tok_s = decode_tok_s(size_gb, name, bandwidth_gbps)
+    if tok_s is None:
+        return None
     if tok_s >= 100:
         return int(round(tok_s / 10) * 10)
     if tok_s >= 20:
         return int(round(tok_s / 5) * 5)
     return max(1, int(round(tok_s)))
+
+
+def prefill_tok_s(name: str, chip) -> float | None:
+    """Estimated prompt-reading speed (tokens/sec) on ``chip`` (a
+    localcode.chip.Chip). Compute-bound, so it follows GPU cores and the
+    generation's per-core rate, not bandwidth (see model_config). None when
+    the chip or the model size is unknown."""
+    import math
+    from .chip import gpu_cores_or_min
+    from .model_config import PREFILL_TOKS_PER_CORE_B
+    total, active = _parse_total_active_b(name)
+    cores = gpu_cores_or_min(chip)
+    per_core = PREFILL_TOKS_PER_CORE_B.get(chip.generation)
+    if not (total > 0 and active > 0 and cores and per_core):
+        return None
+    params_b = math.sqrt(total * active) if active < total else total
+    return per_core * cores / params_b
 
 
 def by_group(key: str) -> ModelGroup | None:
