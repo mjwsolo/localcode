@@ -89,8 +89,6 @@ struct llama_moe_stream_layer {
     uint32_t plan_n_waves   = 0;  // waves of the current call
     int32_t  plan_next_wave = -1; // wave expected to run next (ordering guard)
     std::vector<uint8_t> expert_wave; // [n_expert] wave each touched expert belongs to, 0xff = untouched
-    std::vector<int32_t> plan_pool;   // resident slots the masked-out pairs of this wave park on
-    std::vector<int32_t> pool_used;   // scratch: pool slots already used in the current token row
 
     std::vector<std::unique_ptr<llama_moe_stream_wave>> wave_ud; // stable per-wave op userdata
 
@@ -156,6 +154,7 @@ struct llama_moe_stream {
     std::condition_variable cv_done; // a load committed or failed
 
     std::deque<llama_moe_stream_work> q_demand;
+    std::deque<llama_moe_stream_work> q_prefetch; // lookahead loads, served when q_demand is empty
 
     std::vector<std::thread> workers;
     bool workers_started = false;
@@ -176,6 +175,7 @@ struct llama_moe_stream {
         int64_t n_preload_issued = 0; // next-wave loads started during a wave's compute
         int64_t n_preload_ready  = 0; // wave experts already resident from the previous preload
         int64_t t_stall_wave_us  = 0; // wait time in wave miss handling
+        int64_t n_prefetch       = 0; // lookahead loads into empty slots of the next layers
     } stats;
 
     // internals
@@ -186,16 +186,15 @@ struct llama_moe_stream {
 
     // multi-pass prefill helpers (called by llama_moe_stream_wave_ids, all under mtx)
     void plan_waves_locked(llama_moe_stream_layer & sl, const int32_t * ids, int64_t n); // wave 0: build the plan
-    void stage_wave_locked(std::unique_lock<std::mutex> & lk, llama_moe_stream_layer & sl, int32_t w, uint32_t n_ids); // make wave w resident + preload next
-    void emit_wave_slots(llama_moe_stream_layer & sl, const int32_t * ids, int32_t * out, int32_t w, uint32_t n_ids, int64_t n_tok); // write the slot ids
+    void prefetch_ahead_locked(int32_t il); // fill empty slots of the next layers (low priority)
+    void stage_wave_locked(std::unique_lock<std::mutex> & lk, llama_moe_stream_layer & sl, int32_t w); // make wave w resident + preload next
+    void emit_wave_slots(llama_moe_stream_layer & sl, const int32_t * ids, int32_t * out, int32_t w, int64_t n); // write the slot ids (-1 = other wave)
 };
 
 // callback of the id-remapping custom op inserted by build_moe_ffn
 void llama_moe_stream_remap(ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * userdata);
 
-// callbacks of the multi-pass prefill custom ops inserted by build_moe_ffn when a ubatch touches
-// more experts than the cache holds; each src[0] is the contiguous selected ids
-//   wave_ids:  makes wave w's expert slice resident and emits slot ids (masked pairs park on a pool)
-//   wave_mask: emits 1.0 for pairs belonging to wave w, 0.0 otherwise
-void llama_moe_stream_wave_ids (ggml_tensor * dst, int ith, int nth, void * userdata);
-void llama_moe_stream_wave_mask(ggml_tensor * dst, int ith, int nth, void * userdata);
+// callback of the multi-pass prefill custom op inserted by build_moe_ffn when a ubatch touches more
+// experts than the cache holds; src[0] is the contiguous selected ids. makes wave w's expert slice
+// resident and emits slot ids, -1 for the pairs of other waves (skipped by mul_mat_id)
+void llama_moe_stream_wave_ids(ggml_tensor * dst, int ith, int nth, void * userdata);

@@ -2610,16 +2610,13 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
         // worst-case distinct experts: n_expert_used per token, but never more than n_expert total
         const uint64_t n_touch_max = std::min<uint64_t>((uint64_t) n_expert, (uint64_t) n_tokens*n_expert_used);
         if (n_touch_max > msl->n_slots) {
-            // the cache must hold three sets at once: this wave's experts, the next wave's preloaded
-            //   experts (so its loads overlap this wave's compute), and n_expert_used parking slots
-            //   the masked-out pairs GEMM against (Metal needs a slot at most once per token row).
-            //   so cap + cap + n_expert_used = n_slots -> cap = (n_slots - n_expert_used)/2
-            stream_wave_cap = msl->n_slots > (uint32_t) n_expert_used ? (msl->n_slots - (uint32_t) n_expert_used)/2 : 0;
-            if (stream_wave_cap < (uint32_t) n_expert_used) {
-                // a wave must fit at least n_expert_used experts, i.e. n_slots >= 3*n_expert_used
-                GGML_ABORT("MoE expert streaming: multi-pass expert GEMMs need an expert cache of at least "
-                           "3*n_expert_used slots (have %u, need %u); increase --moe-stream-cache or reduce -ub",
-                        msl->n_slots, 3*(uint32_t) n_expert_used);
+            // the cache holds two sets at once: this wave's experts and the next wave's preloaded
+            //   experts (so its loads overlap this wave's compute) -> cap = n_slots/2. the pairs of
+            //   the other waves get id -1, which the expert GEMMs skip (and write as zero rows)
+            stream_wave_cap = msl->n_slots/2;
+            if (stream_wave_cap < 1) {
+                GGML_ABORT("MoE expert streaming: multi-pass expert GEMMs need an expert cache of at least 2 slots "
+                           "(have %u); increase --moe-stream-cache or reduce -ub", msl->n_slots);
             }
             n_stream_waves = (uint32_t) ((n_touch_max + stream_wave_cap - 1)/stream_wave_cap); // ceil(n_touch_max/cap)
         }
@@ -2792,8 +2789,9 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     ggml_tensor * experts = nullptr;
 
     if (msl && n_stream_waves > 1) {
-        // MoE streaming, multi-pass: the expert GEMMs run once per wave of cache-resident experts; the pairs of the
-        //   other waves read parked slots and are masked to zero, so each (token, expert) pair is counted once
+        // MoE streaming, multi-pass: the expert GEMMs run once per wave of cache-resident experts; the pairs of
+        //   the other waves get id -1, which mul_mat_id skips and writes as zero rows (the activation of a zero
+        //   row is zero), so each wave only computes its own pairs and each (token, expert) pair is counted once
         ggml_tensor * ids_cont = ggml_cont(ctx0, selected_experts);
 
         for (uint32_t w = 0; w < n_stream_waves; w++) {
@@ -2811,14 +2809,6 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             cb(ids_w, "ffn_moe_wave_ids", il);
 
             ggml_tensor * e_w = build_experts(cur, selected_experts, ids_w, false);
-
-            ggml_tensor * margs[2] = { ids_cont, ids_w };
-            ggml_tensor * mask_w = ggml_custom_4d(ctx0, GGML_TYPE_F32,
-                    1, n_expert_used, n_tokens, 1,
-                    margs, 2, llama_moe_stream_wave_mask, 1, msl->wave_userdata(w, stream_wave_cap));
-            cb(mask_w, "ffn_moe_wave_mask", il);
-
-            e_w = ggml_mul(ctx0, e_w, mask_w); // zero the pairs that belong to other waves
 
             experts = experts == nullptr ? e_w : ggml_add(ctx0, experts, e_w);
             ggml_build_forward_expand(gf, experts);

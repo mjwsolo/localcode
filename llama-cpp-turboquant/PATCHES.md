@@ -741,12 +741,23 @@ Changes from the PR:
   the wave sizing for 6+ experts per token, e.g. DeepSeek).
 - `graph_max_nodes()` sizes the waves from `n_ubatch`; hit/miss/stall stats print
   when the model is freed.
+- Prefill speed-ups on top of the PR: each wave computes only the experts it
+  holds (others are skipped, not masked; the adds are exact, so output is
+  bit-identical), cached experts run before missing ones so reads overlap compute,
+  and free slots are prefetched with the most used experts of the next 4 layers on
+  a lower-priority queue.
+- `ggml-metal-ops.cpp`: the sparse attention path is skipped for batches of more
+  than 32 queries and fewer than 20 x 640 keys, where the dense kernel (which skips
+  fully masked blocks) is faster. Decode never takes this branch. DeepSeek greedy
+  text drifts after ~20 tokens against the sparse path (summation order only).
 
 Verified 2026-12-15 (dev/evals/runs/deepseek41/moe-stream): Qwen 4 35B-A3B streamed
 vs not, greedy, 4 prompts x 64 tokens: every token and top-3 logprob equal, tool call
 equal, at -ub 512 and 2048 incl. a multi-wave prompt. DeepSeek V4.1 1-bit on 128 GB,
 75 GiB cache + direct: prompt 111.5 tok/s, replies 11.3 (stock `--n-cpu-moe 22`: 30 /
-6.6). **Single context only** (the cache is shared per model). Drop or rebase when
+6.6). With the prefill speed-ups, 5,940-token cold prompts read at 184-196 tok/s
+under load (old build 90-118 in the same sessions), 201-232 on a quieter machine;
+replies unchanged. Gate passed (auth, template, chat, vision, tool-loop, agent). **Single context only** (the cache is shared per model). Drop or rebase when
 upstream merges an expert-streaming design.
 
 ## Retired at the 2026-10-27 bump

@@ -114,6 +114,27 @@ index 078bfd9..d3cfb7e 100644
          common_memory_breakdown_print(ctx);
      }
  }
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 4fa2602..abf5069 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3490,6 +3490,16 @@ static int ggml_metal_op_flash_attn_ext_n_kv_max_sparse(const ggml_tensor * op)
+         return 0;
+     }
+ 
++    // large batches (prefill): the sparse path runs the vec kernel per (query, head), so its cost per
++    //   query is flat in n_kv while the dense kernels (tiled, tensor API, fully-masked blocks skipped)
++    //   grow with n_kv. measured on DeepSeek-V4.1 (dk = dv = 512, 64 heads, n_kv_max = 640, M5 Max):
++    //   sparse ~55-60 us/query at any n_kv, dense ~3.6 us/query at n_kv 4096 and ~30 us/query at 8448,
++    //   crossing near n_kv ~ 13-14K ~ 20*n_kv_max. below that the mask-skipping dense kernels are
++    //   faster (same keys, same mask: only the summation order differs)
++    if (op->src[0]->ne[1] > 32 && op->src[1]->ne[1] < 20*(int64_t) n_kv_max) {
++        return 0;
++    }
++
+     // vec kernel instantiations exist for these (type, dk, dv) combinations only
+     const int64_t dk = op->src[1]->ne[0];
+     const int64_t dv = op->src[2]->ne[0];
 diff --git a/include/llama.h b/include/llama.h
 index 9800379..b5ecf7b 100644
 --- a/include/llama.h
@@ -249,7 +270,7 @@ index 10f79f7..322ecca 100644
  
  void llama_perf_context_reset(llama_context * ctx) {
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 6cdf774..b44fb76 100644
+index 6cdf774..70da9e3 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
 @@ -6,6 +6,7 @@
@@ -268,7 +289,7 @@ index 6cdf774..b44fb76 100644
      samplers         (params.samplers),
      cb_func          (params.cb),
      res              (params.res),
-@@ -2591,8 +2593,48 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2591,8 +2593,45 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      // compute the expert input before the slot lookup, so that the scheduler prefetches it for the CPU part (the router can read a different tensor)
      ggml_build_forward_expand(gf, cur);
  
@@ -289,16 +310,13 @@ index 6cdf774..b44fb76 100644
 +        // worst-case distinct experts: n_expert_used per token, but never more than n_expert total
 +        const uint64_t n_touch_max = std::min<uint64_t>((uint64_t) n_expert, (uint64_t) n_tokens*n_expert_used);
 +        if (n_touch_max > msl->n_slots) {
-+            // the cache must hold three sets at once: this wave's experts, the next wave's preloaded
-+            //   experts (so its loads overlap this wave's compute), and n_expert_used parking slots
-+            //   the masked-out pairs GEMM against (Metal needs a slot at most once per token row).
-+            //   so cap + cap + n_expert_used = n_slots -> cap = (n_slots - n_expert_used)/2
-+            stream_wave_cap = msl->n_slots > (uint32_t) n_expert_used ? (msl->n_slots - (uint32_t) n_expert_used)/2 : 0;
-+            if (stream_wave_cap < (uint32_t) n_expert_used) {
-+                // a wave must fit at least n_expert_used experts, i.e. n_slots >= 3*n_expert_used
-+                GGML_ABORT("MoE expert streaming: multi-pass expert GEMMs need an expert cache of at least "
-+                           "3*n_expert_used slots (have %u, need %u); increase --moe-stream-cache or reduce -ub",
-+                        msl->n_slots, 3*(uint32_t) n_expert_used);
++            // the cache holds two sets at once: this wave's experts and the next wave's preloaded
++            //   experts (so its loads overlap this wave's compute) -> cap = n_slots/2. the pairs of
++            //   the other waves get id -1, which the expert GEMMs skip (and write as zero rows)
++            stream_wave_cap = msl->n_slots/2;
++            if (stream_wave_cap < 1) {
++                GGML_ABORT("MoE expert streaming: multi-pass expert GEMMs need an expert cache of at least 2 slots "
++                           "(have %u); increase --moe-stream-cache or reduce -ub", msl->n_slots);
 +            }
 +            n_stream_waves = (uint32_t) ((n_touch_max + stream_wave_cap - 1)/stream_wave_cap); // ceil(n_touch_max/cap)
 +        }
@@ -318,7 +336,7 @@ index 6cdf774..b44fb76 100644
          moe_cache->build_lookup(*this, { il, up_exps, gate_exps, down_exps, gate_up_exps, weight_before_ffn }, selected_experts);
  
      cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
-@@ -2747,12 +2789,51 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2747,12 +2786,44 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
          return experts;
      };
  
@@ -326,8 +344,9 @@ index 6cdf774..b44fb76 100644
 +    ggml_tensor * experts = nullptr;
 +
 +    if (msl && n_stream_waves > 1) {
-+        // MoE streaming, multi-pass: the expert GEMMs run once per wave of cache-resident experts; the pairs of the
-+        //   other waves read parked slots and are masked to zero, so each (token, expert) pair is counted once
++        // MoE streaming, multi-pass: the expert GEMMs run once per wave of cache-resident experts; the pairs of
++        //   the other waves get id -1, which mul_mat_id skips and writes as zero rows (the activation of a zero
++        //   row is zero), so each wave only computes its own pairs and each (token, expert) pair is counted once
 +        ggml_tensor * ids_cont = ggml_cont(ctx0, selected_experts);
 +
 +        for (uint32_t w = 0; w < n_stream_waves; w++) {
@@ -345,14 +364,6 @@ index 6cdf774..b44fb76 100644
 +            cb(ids_w, "ffn_moe_wave_ids", il);
 +
 +            ggml_tensor * e_w = build_experts(cur, selected_experts, ids_w, false);
-+
-+            ggml_tensor * margs[2] = { ids_cont, ids_w };
-+            ggml_tensor * mask_w = ggml_custom_4d(ctx0, GGML_TYPE_F32,
-+                    1, n_expert_used, n_tokens, 1,
-+                    margs, 2, llama_moe_stream_wave_mask, 1, msl->wave_userdata(w, stream_wave_cap));
-+            cb(mask_w, "ffn_moe_wave_mask", il);
-+
-+            e_w = ggml_mul(ctx0, e_w, mask_w); // zero the pairs that belong to other waves
 +
 +            experts = experts == nullptr ? e_w : ggml_add(ctx0, experts, e_w);
 +            ggml_build_forward_expand(gf, experts);
@@ -774,10 +785,10 @@ index 7ec8293..0f08d73 100644
      virtual ~llama_model_base() = default;
 diff --git a/src/llama-moe-stream.cpp b/src/llama-moe-stream.cpp
 new file mode 100644
-index 0000000..628ed39
+index 0000000..9592fef
 --- /dev/null
 +++ b/src/llama-moe-stream.cpp
-@@ -0,0 +1,879 @@
+@@ -0,0 +1,866 @@
 +#include "llama-moe-stream.h"
 +
 +#include "llama-impl.h"
@@ -937,6 +948,7 @@ index 0000000..628ed39
 +        std::lock_guard<std::mutex> lock(mtx);
 +        shutting_down = true;
 +        q_demand.clear();
++        q_prefetch.clear();
 +    }
 +    cv_work.notify_all();
 +    for (auto & w : workers) {
@@ -1133,13 +1145,20 @@ index 0000000..628ed39
 +
 +    std::unique_lock<std::mutex> lk(mtx);
 +    while (true) {
-+        cv_work.wait(lk, [&]{ return shutting_down || !q_demand.empty(); });
++        cv_work.wait(lk, [&]{ return shutting_down || !q_demand.empty() || !q_prefetch.empty(); });
 +        if (shutting_down) {
 +            break;
 +        }
 +
-+        llama_moe_stream_work w = q_demand.front();
-+        q_demand.pop_front();
++        // demand loads (a graph op is or will soon be waiting on them) before lookahead prefetches
++        llama_moe_stream_work w;
++        if (!q_demand.empty()) {
++            w = q_demand.front();
++            q_demand.pop_front();
++        } else {
++            w = q_prefetch.front();
++            q_prefetch.pop_front();
++        }
 +
 +        auto & sl = *w.sl;
 +        if (w.gen != sl.slot_gen[w.slot] ||
@@ -1239,8 +1258,8 @@ index 0000000..628ed39
 +    LLAMA_LOG_INFO("%s: moe stream: load stall = %.2f ms total (%.3f ms per remap call)\n",
 +            __func__, stats.t_stall_us/1000.0, stats.n_calls > 0 ? stats.t_stall_us/1000.0/stats.n_calls : 0.0);
 +    if (stats.n_wave_calls > 0) {
-+        LLAMA_LOG_INFO("%s: moe stream: waves = %" PRId64 " (%" PRId64 " non-empty), preloads issued = %" PRId64 " (ready on arrival = %" PRId64 "), wave stall = %.2f ms\n",
-+                __func__, stats.n_wave_calls, stats.n_waves_run, stats.n_preload_issued, stats.n_preload_ready, stats.t_stall_wave_us/1000.0);
++        LLAMA_LOG_INFO("%s: moe stream: waves = %" PRId64 " (%" PRId64 " non-empty), preloads issued = %" PRId64 " (ready on arrival = %" PRId64 "), lookahead prefetches = %" PRId64 ", wave stall = %.2f ms\n",
++                __func__, stats.n_wave_calls, stats.n_waves_run, stats.n_preload_issued, stats.n_preload_ready, stats.n_prefetch, stats.t_stall_wave_us/1000.0);
 +    }
 +}
 +
@@ -1403,6 +1422,14 @@ index 0000000..628ed39
 +        }
 +    }
 +
++    // order the waves resident-first: the experts already in the cache run in the first waves (no
++    //   stall), the misses in the last ones, so their loads overlap the earlier waves' compute and
++    //   evict experts this ubatch has already consumed. stable, so the order is deterministic
++    std::stable_partition(sl.uniq.begin(), sl.uniq.end(), [&](int32_t e) {
++        const auto it = sl.expert_slot.find(e);
++        return it != sl.expert_slot.end() && sl.slot_state[it->second] == LLAMA_MOE_STREAM_SLOT_RESIDENT;
++    });
++
 +    GGML_ASSERT(sl.plan_capacity > 0);
 +    sl.expert_wave.assign(sl.n_expert, 0xff);
 +    for (size_t i = 0; i < sl.uniq.size(); i++) {
@@ -1413,26 +1440,61 @@ index 0000000..628ed39
 +    sl.plan_next_wave = 0;
 +}
 +
++// lookahead for multi-pass prefill: while layer il computes, fill the EMPTY cache slots of the next
++// MOE_STREAM_PREFETCH_LAYERS streamed layers. a prefill ubatch that needs waves touches (nearly) every
++// expert of every layer, so whatever lands in an empty slot is used by that layer's waves; slots that
++// already hold an expert are never evicted here, so a warm cache is left alone (no-op). the loads go
++// to a low-priority queue the workers serve only when no demand load is waiting
++static const int32_t MOE_STREAM_PREFETCH_LAYERS = 4;
++
++void llama_moe_stream::prefetch_ahead_locked(int32_t il) {
++    int32_t n_layers = 0;
++    for (size_t jl = (size_t) il + 1; jl < layers.size() && n_layers < MOE_STREAM_PREFETCH_LAYERS; jl++) {
++        llama_moe_stream_layer * nl = layers[jl].get();
++        if (!nl) {
++            continue;
++        }
++        n_layers++;
++
++        std::vector<int32_t> empty;
++        for (uint32_t s = 0; s < nl->n_slots; s++) {
++            if (nl->slot_state[s] == LLAMA_MOE_STREAM_SLOT_EMPTY) {
++                empty.push_back((int32_t) s);
++            }
++        }
++        if (empty.empty()) {
++            continue;
++        }
++
++        // candidates: experts not in the cache, hottest first (ties by id, deterministic)
++        std::vector<int32_t> cand;
++        for (uint32_t e = 0; e < nl->n_expert; e++) {
++            if (nl->expert_slot.find((int32_t) e) == nl->expert_slot.end()) {
++                cand.push_back((int32_t) e);
++            }
++        }
++        std::stable_sort(cand.begin(), cand.end(), [&](int32_t a, int32_t b) {
++            return nl->route_hotness[a] > nl->route_hotness[b];
++        });
++
++        const size_t n = std::min(empty.size(), cand.size());
++        for (size_t i = 0; i < n; i++) {
++            reserve_slot_locked(*nl, cand[i], empty[i]);
++            q_prefetch.push_back({ nl, cand[i], empty[i], nl->slot_gen[empty[i]] });
++            stats.n_prefetch++;
++        }
++        cv_work.notify_all();
++    }
++}
++
 +// make wave w's expert slice (uniq[w*cap .. +count)) resident, waiting for its loads, and best-effort
-+// preload the next wave so its loads overlap this wave's compute. leaves sl.demand_slots = this wave's
-+// slots and sl.plan_pool = the resident parking pool (>= n_ids slots) the emit draws masked pairs from
-+void llama_moe_stream::stage_wave_locked(std::unique_lock<std::mutex> & lk, llama_moe_stream_layer & sl, int32_t w, uint32_t n_ids) {
++// preload the next wave so its loads overlap this wave's compute. leaves sl.demand_slots = this wave's slots
++void llama_moe_stream::stage_wave_locked(std::unique_lock<std::mutex> & lk, llama_moe_stream_layer & sl, int32_t w) {
 +    const size_t first = (size_t) w*sl.plan_capacity;
 +    const size_t count = first < sl.uniq.size() ? std::min<size_t>(sl.plan_capacity, sl.uniq.size() - first) : 0;
 +
 +    std::fill(sl.keep.begin(), sl.keep.end(), 0);
 +    sl.demand_slots.clear();
-+
-+    // a small final wave has fewer than n_ids own slots; borrow the rest from the previous wave's
-+    //   pool so every token row has n_ids distinct resident parking slots for its masked pairs
-+    std::vector<int32_t> borrowed;
-+    if (count < n_ids) {
-+        GGML_ASSERT(sl.plan_pool.size() >= n_ids - count);
-+        for (size_t i = 0; i < n_ids - count; i++) {
-+            borrowed.push_back(sl.plan_pool[i]);
-+            sl.keep[sl.plan_pool[i]] = 1; // parking slots must survive this wave's loads
-+        }
-+    }
 +
 +    // protect the next wave's already-resident experts so this wave's victims do not evict them
 +    const size_t nfirst = first + sl.plan_capacity;
@@ -1528,51 +1590,21 @@ index 0000000..628ed39
 +        }
 +        stats.t_stall_wave_us += ggml_time_us() - t0;
 +    }
-+
-+    // parking pool: this wave's own resident slots plus the borrowed ones (all keep-protected;
-+    //   the next same-layer reservation is ordered after this wave's GEMMs by the graph)
-+    sl.plan_pool = sl.demand_slots;
-+    sl.plan_pool.insert(sl.plan_pool.end(), borrowed.begin(), borrowed.end());
-+    GGML_ASSERT(sl.plan_pool.size() >= n_ids);
 +}
 +
-+// write out[i] = the cache slot the GEMM should index for each (token, expert) pair of wave w, one
-+// token row at a time: pairs whose expert is in this wave get its real slot; the rest park on distinct
-+// resident pool slots (pool_used prevents a repeat within the row, required by the Metal kernel)
-+void llama_moe_stream::emit_wave_slots(llama_moe_stream_layer & sl, const int32_t * ids, int32_t * out,
-+        int32_t w, uint32_t n_ids, int64_t n_tok) {
-+    for (int64_t t = 0; t < n_tok; t++) {
-+        sl.pool_used.clear();
-+
-+        // pass 1: pairs whose expert belongs to this wave -> that expert's real (resident) slot
-+        for (uint32_t kk = 0; kk < n_ids; kk++) {
-+            const int64_t i = t*n_ids + kk;
-+            const int32_t e = ids[i];
-+            GGML_ASSERT(sl.expert_wave[e] != 0xff);
-+            if (sl.expert_wave[e] == (uint8_t) w) {
-+                const int32_t s = sl.expert_slot.at(e);
-+                GGML_ASSERT(sl.slot_state[s] == LLAMA_MOE_STREAM_SLOT_RESIDENT);
-+                sl.slot_last_use[s] = ++sl.use_counter;
-+                out[i] = s;
-+                sl.pool_used.push_back(s);
-+            }
-+        }
-+
-+        // pass 2: the remaining (masked) pairs -> the next pool slot not yet used in this row
-+        size_t pi = 0;
-+        for (uint32_t kk = 0; kk < n_ids; kk++) {
-+            const int64_t i = t*n_ids + kk;
-+            if (sl.expert_wave[ids[i]] == (uint8_t) w) {
-+                continue;
-+            }
-+            while (std::find(sl.pool_used.begin(), sl.pool_used.end(), sl.plan_pool[pi]) != sl.pool_used.end()) {
-+                pi++;
-+                GGML_ASSERT(pi < sl.plan_pool.size());
-+            }
-+            GGML_ASSERT(sl.slot_state[sl.plan_pool[pi]] == LLAMA_MOE_STREAM_SLOT_RESIDENT);
-+            out[i] = sl.plan_pool[pi];
-+            sl.pool_used.push_back(sl.plan_pool[pi]);
-+            pi++;
++// write out[i] = the cache slot the GEMM should index for each (token, expert) pair of wave w: pairs whose
++// expert is in this wave get its real (resident) slot, the rest get -1, which mul_mat_id skips
++void llama_moe_stream::emit_wave_slots(llama_moe_stream_layer & sl, const int32_t * ids, int32_t * out, int32_t w, int64_t n) {
++    for (int64_t i = 0; i < n; i++) {
++        const int32_t e = ids[i];
++        GGML_ASSERT(sl.expert_wave[e] != 0xff);
++        if (sl.expert_wave[e] == (uint8_t) w) {
++            const int32_t s = sl.expert_slot.at(e);
++            GGML_ASSERT(sl.slot_state[s] == LLAMA_MOE_STREAM_SLOT_RESIDENT);
++            sl.slot_last_use[s] = ++sl.use_counter;
++            out[i] = s;
++        } else {
++            out[i] = -1;
 +        }
 +    }
 +}
@@ -1614,55 +1646,21 @@ index 0000000..628ed39
 +
 +    if (w == 0) {
 +        mgr->plan_waves_locked(*sl, ids, n);
++        mgr->prefetch_ahead_locked(sl->il);
 +    }
 +    GGML_ASSERT(sl->plan_next_wave == w); // waves must run in order (enforced by the graph ordering token)
 +
-+    const uint32_t n_ids = (uint32_t) a->ne[0]; // experts per token (n_expert_used)
-+
-+    mgr->stage_wave_locked(lk, *sl, w, n_ids); // make this wave resident, preload the next, build the pool
++    mgr->stage_wave_locked(lk, *sl, w); // make this wave resident, preload the next
 +    sl->plan_next_wave = w + 1;
 +
-+    mgr->emit_wave_slots(*sl, ids, out, w, n_ids, a->ne[1]);
-+}
-+
-+// multi-pass prefill: 1.0 for pairs whose expert belongs to wave w, 0.0 otherwise; multiplied into
-+// this wave's expert GEMM output so the masked-out (parked) pairs contribute nothing to the sum
-+void llama_moe_stream_wave_mask(ggml_tensor * dst, int ith, int nth, void * userdata) {
-+    GGML_UNUSED(nth);
-+    if (ith != 0) {
-+        return;
-+    }
-+
-+    auto * ud  = (llama_moe_stream_wave *) userdata;
-+    auto * sl  = ud->sl;
-+    auto * mgr = sl->mgr;
-+
-+    const int32_t w = ud->wave;
-+
-+    const ggml_tensor * a = dst->src[0]; // contiguous selected ids
-+    GGML_ASSERT(a->type == GGML_TYPE_I32);
-+    GGML_ASSERT(ggml_is_contiguous(a));
-+    GGML_ASSERT(dst->type == GGML_TYPE_F32);
-+    GGML_ASSERT(ggml_nelements(dst) == ggml_nelements(a));
-+
-+    const int64_t   n   = ggml_nelements(a);
-+    const int32_t * ids = (const int32_t *) a->data;
-+          float   * out = (float *) dst->data;
-+
-+    std::lock_guard<std::mutex> lock(mgr->mtx);
-+
-+    GGML_ASSERT(sl->plan_next_wave > w); // this wave's ids op has already run
-+
-+    for (int64_t i = 0; i < n; i++) {
-+        out[i] = sl->expert_wave[ids[i]] == (uint8_t) w ? 1.0f : 0.0f;
-+    }
++    mgr->emit_wave_slots(*sl, ids, out, w, n);
 +}
 diff --git a/src/llama-moe-stream.h b/src/llama-moe-stream.h
 new file mode 100644
-index 0000000..95032fa
+index 0000000..1764eae
 --- /dev/null
 +++ b/src/llama-moe-stream.h
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,200 @@
 +#pragma once
 +
 +#include "llama-mmap.h"
@@ -1754,8 +1752,6 @@ index 0000000..95032fa
 +    uint32_t plan_n_waves   = 0;  // waves of the current call
 +    int32_t  plan_next_wave = -1; // wave expected to run next (ordering guard)
 +    std::vector<uint8_t> expert_wave; // [n_expert] wave each touched expert belongs to, 0xff = untouched
-+    std::vector<int32_t> plan_pool;   // resident slots the masked-out pairs of this wave park on
-+    std::vector<int32_t> pool_used;   // scratch: pool slots already used in the current token row
 +
 +    std::vector<std::unique_ptr<llama_moe_stream_wave>> wave_ud; // stable per-wave op userdata
 +
@@ -1821,6 +1817,7 @@ index 0000000..95032fa
 +    std::condition_variable cv_done; // a load committed or failed
 +
 +    std::deque<llama_moe_stream_work> q_demand;
++    std::deque<llama_moe_stream_work> q_prefetch; // lookahead loads, served when q_demand is empty
 +
 +    std::vector<std::thread> workers;
 +    bool workers_started = false;
@@ -1841,6 +1838,7 @@ index 0000000..95032fa
 +        int64_t n_preload_issued = 0; // next-wave loads started during a wave's compute
 +        int64_t n_preload_ready  = 0; // wave experts already resident from the previous preload
 +        int64_t t_stall_wave_us  = 0; // wait time in wave miss handling
++        int64_t n_prefetch       = 0; // lookahead loads into empty slots of the next layers
 +    } stats;
 +
 +    // internals
@@ -1851,19 +1849,18 @@ index 0000000..95032fa
 +
 +    // multi-pass prefill helpers (called by llama_moe_stream_wave_ids, all under mtx)
 +    void plan_waves_locked(llama_moe_stream_layer & sl, const int32_t * ids, int64_t n); // wave 0: build the plan
-+    void stage_wave_locked(std::unique_lock<std::mutex> & lk, llama_moe_stream_layer & sl, int32_t w, uint32_t n_ids); // make wave w resident + preload next
-+    void emit_wave_slots(llama_moe_stream_layer & sl, const int32_t * ids, int32_t * out, int32_t w, uint32_t n_ids, int64_t n_tok); // write the slot ids
++    void prefetch_ahead_locked(int32_t il); // fill empty slots of the next layers (low priority)
++    void stage_wave_locked(std::unique_lock<std::mutex> & lk, llama_moe_stream_layer & sl, int32_t w); // make wave w resident + preload next
++    void emit_wave_slots(llama_moe_stream_layer & sl, const int32_t * ids, int32_t * out, int32_t w, int64_t n); // write the slot ids (-1 = other wave)
 +};
 +
 +// callback of the id-remapping custom op inserted by build_moe_ffn
 +void llama_moe_stream_remap(ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * userdata);
 +
-+// callbacks of the multi-pass prefill custom ops inserted by build_moe_ffn when a ubatch touches
-+// more experts than the cache holds; each src[0] is the contiguous selected ids
-+//   wave_ids:  makes wave w's expert slice resident and emits slot ids (masked pairs park on a pool)
-+//   wave_mask: emits 1.0 for pairs belonging to wave w, 0.0 otherwise
-+void llama_moe_stream_wave_ids (ggml_tensor * dst, int ith, int nth, void * userdata);
-+void llama_moe_stream_wave_mask(ggml_tensor * dst, int ith, int nth, void * userdata);
++// callback of the multi-pass prefill custom op inserted by build_moe_ffn when a ubatch touches more
++// experts than the cache holds; src[0] is the contiguous selected ids. makes wave w's expert slice
++// resident and emits slot ids, -1 for the pairs of other waves (skipped by mul_mat_id)
++void llama_moe_stream_wave_ids(ggml_tensor * dst, int ith, int nth, void * userdata);
 diff --git a/src/llama.cpp b/src/llama.cpp
 index cee6a7d..0cecdbb 100644
 --- a/src/llama.cpp
