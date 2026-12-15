@@ -416,23 +416,35 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
     return messages, metrics
 
 
-def dead_server(metrics: dict) -> str | None:
-    """Why a trial says nothing about the agent, or None when it does.
+# What the UI prints when the model server itself failed: a Metal compute
+# error from llama.cpp, or no server to talk to. An agent or UI fault never
+# matches, so it stays a scored zero.
+SERVER_FAILURE_RE = re.compile(
+    r"Compute error|ECONNREFUSED|ECONNRESET|socket hang up|Unable to connect|fetch failed"
+    r"|(?:status|code)\W{0,3}50[0-4]\b", re.I)
 
-    A trial in which the model produced nothing (no tool call, no text) while
-    the UI failed or the server never got a request measured the model server,
-    not the agent: it died, or answered every request with an error (Metal
-    "Compute error"). Raising makes Inspect record the sample as an error, left
-    out of scores and rerun by eval-retry, instead of a zero that drags the
-    arm's mean down.
+
+def dead_server(metrics: dict) -> str | None:
+    """Why a trial measured the model server rather than the agent, or None.
+
+    Only a trial in which the model produced nothing (no tool call, no text)
+    and the UI reported the model server failing (SERVER_FAILURE_RE) counts.
+    A UI that crashed on its own, a timeout, or an empty reply with an
+    unrelated error line is the agent's result and is scored. Raising makes
+    Inspect record the sample as an error: the harnessbench task leaves it out
+    and eval-retry reruns it; a suite run stops on it and the release gate
+    blocks until it is rerun, since the server was not working.
     """
-    produced = metrics.get("tool_calls") or (metrics.get("final") or "").strip()
-    if not metrics.get("prompt_tokens_by_request"):
-        return "no agent request reached the model server: an infrastructure error, not an agent result"
-    if not produced and (metrics.get("runtime_failed") or metrics.get("ui_errors")):
-        detail = "; ".join(metrics.get("ui_error_lines") or [])[:300] or (metrics.get("stderr_tail") or "")[-300:]
-        return f"the model produced no output and the UI failed ({detail}): an infrastructure error, not an agent result"
-    return None
+    if metrics.get("timed_out"):
+        return None
+    if metrics.get("tool_calls") or (metrics.get("final") or "").strip():
+        return None
+    evidence = "\n".join(metrics.get("ui_error_lines") or []) + "\n" + (metrics.get("stderr_tail") or "")
+    m = SERVER_FAILURE_RE.search(evidence)
+    if not m:
+        return None
+    line = next((l for l in evidence.splitlines() if SERVER_FAILURE_RE.search(l)), m.group(0))
+    return f"the model server failed and the model produced no output ({line.strip()[:300]}): an infrastructure error, not an agent result"
 
 
 def _record_usage(state: TaskState, usage: dict | None) -> ModelUsage | None:
