@@ -330,9 +330,9 @@ def get_model_path(preferred_filename: str | None = None) -> Path | None:
 
 def _download_parallel(url: str, dest: Path, num_threads: int = 16,
                        on_progress: Callable[[str], None] | None = None,
-                       cancel_event: "threading.Event | None" = None) -> None:
+                       cancel_event: "threading.Event | None" = None, expected_size=None) -> None:
     from .transfer import download
-    download(url, dest, workers=num_threads, progress=on_progress, cancel=cancel_event)
+    download(url, dest, workers=num_threads, progress=on_progress, cancel=cancel_event, expected_size=expected_size)
 
 
 def download_model(
@@ -386,11 +386,11 @@ def download_model(
     try:
         import shutil as _shutil
         partial = model_file.with_name(model_file.name + ".part")
-        already = model_file.stat().st_size if model_file.exists() else 0
+        already = 0  # the old destination occupies disk until atomic replacement
         if partial.is_file() and not partial.is_symlink():
             # Sparse files have a full logical size before those bytes arrive.
             already += partial.stat().st_blocks * 512
-        need = max(0, int(choice.size_gb * 1000 ** 3) - already)
+        need = max(0, (getattr(choice, "size_bytes", None) or int(choice.size_gb * 1000 ** 3)) - already)
         free = _shutil.disk_usage(model_dir).free
         if free < need + 2 * 1024 ** 3:
             need_gb = need / 1000 ** 3
@@ -412,10 +412,15 @@ def download_model(
 
     # Completed range chunks survive failures, cancellation and process restarts.
     # Resumable parallel HTTP; completed chunks are kept across failed attempts.
+    exact = getattr(choice, "size_bytes", None)
+    size_check = {"expected_size": exact} if exact else {}
     ok, message = _download_with_retries(
-        lambda: _download_parallel(url, model_file, num_threads=16, on_progress=on_progress, cancel_event=cancel_event),
+        lambda: _download_parallel(url, model_file, num_threads=16, on_progress=on_progress,
+                                   cancel_event=cancel_event, **size_check),
         model_file, on_progress, cancel_event)
     if ok:
+        if exact and model_file.stat().st_size != exact:
+            return False, "Downloaded model size differs from the catalog."
         ok, reason = _verify_download_integrity(choice, model_file)
         if not ok:
             return False, reason

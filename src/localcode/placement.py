@@ -240,6 +240,16 @@ def plan(lay: Layout, ram_gb: float, filename: str, extras_gb: float = 0.0, draf
             return Plan("gpu", fit=bare, drafter=False)
     cache = stream_cache_gib(lay, ram_gb, filename)
     if cache:
+        # Keep runtime and OS headroom even for larger quants of the same family.
+        base = resident + extras_gb - sum(lay.experts) / 1e9
+        room = min(gpu_budget_gb(ram_gb) - FIT_MARGIN_GB,
+                   ram_in_gb(ram_gb) - max(3, ram_gb * .15) * (1 << 30) / 1e9)
+        # The stream cache is a fixed allocation. Apply proportional workspace to base weights only.
+        available = room - base - split_overhead_gb(filename, base)
+        cache = min(cache, int(available * 1e9 / (1 << 30)))
+        # DeepSeek Flash uses six of 384 experts. Allow three routing sets.
+        if cache < 1 or cache * (1 << 30) * 384 < 18 * sum(lay.experts):
+            return Plan("too_big")
         # Only the cache and the weights outside the experts stay in memory; the rest is on the SSD.
         on_ssd = max(0, sum(lay.experts) - cache * (1 << 30))
         return Plan("split", fit="fits", cpu_bytes=on_ssd, stream_gib=cache)

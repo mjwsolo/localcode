@@ -86,6 +86,11 @@ class TimingTable:
                 self.samples.append(Sample(n_tokens, d.get("pp_tps"), int(d.get("pp_n", 0)),
                                            d.get("tg_tps"), int(d.get("tg_n", 0))))
                 added += 1
+        if len(self.samples) > 512:
+            # Preserve the first large prefills used to estimate the fixed prefix.
+            early = [s for s in self.samples[:-384] if s.pp_n >= PP_MIN_CHUNK and s.pp_tps is not None]
+            self.samples[:] = early[:PREFIX_FIRST_N] + self.samples[-384:]
+            self.generation += 1
         if len(self._pending) > 512:  # a request whose release line never came
             for k in sorted(self._pending)[:-256]:
                 self._pending.pop(k, None)

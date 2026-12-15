@@ -1076,7 +1076,7 @@ class LocalCodeRuntimeGateway:
         except Exception:
             return 0
 
-    def _kv_aware_ctx_ceiling(self, model_path: str | None, ram_gb: int, offloaded_bytes: int = 0) -> int:
+    def _kv_aware_ctx_ceiling(self, model_path: str | None, ram_gb: int, offloaded_bytes: int | None = None) -> int:
         """Largest context whose KV cache fits in RAM beside the weights, with
         headroom for the OS, the app, and compute activations. Returns a large
         sentinel (no clamp) when KV size isn't confidently computable, so the
@@ -1090,6 +1090,8 @@ class LocalCodeRuntimeGateway:
             return CTX_NO_CLAMP_SENTINEL
         total = ram_gb * (1024 ** 3)
         # Experts left on the CPU (localcode.placement) page in from the file, so they do not count.
+        if offloaded_bytes is None:
+            offloaded_bytes = self._offloaded_bytes
         weights = self._model_file_bytes(model_path) - offloaded_bytes
         # Reserve the larger of 3 GB or 15% of RAM for OS + app + activations.
         reserve = max(KV_FIT_RESERVE_GB * 1024 ** 3, int(total * KV_FIT_RESERVE_FRACTION))
@@ -1236,6 +1238,8 @@ class LocalCodeRuntimeGateway:
         if self.config.provider == "llama_cpp":
             return [m.get("id", "") for m in data.get("data", []) if m.get("id")]
         return [m["name"] for m in data.get("models", []) if "name" in m]
+
+    _offloaded_bytes = 0
 
     def _target_num_ctx(
         self,
