@@ -151,3 +151,23 @@ def test_streaming_is_only_used_where_it_was_measured():
     assert plan(DS_LAYOUT, 96, DS).stream_gib == 0
     lay = Layout(total=20 * GB, lazy=0, experts=(GB // 2,) * 30, exact=True)
     assert placement.stream_cache_gib(lay, 128, "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf") == 0
+
+
+def test_cpu_cutoff_counts_dense_leading_blocks(tmp_path):
+    # A two-expert-layer model with a dense first block, like North and Laguna.
+    f = tmp_path / "North-Mini-Code-Q4.gguf"
+    write_gguf(f, [("blk.0.attn_q.weight", 100), ("blk.1.ffn_up_exps.weight", 300),
+                   ("blk.2.ffn_down_exps.weight", 500)])
+    assert layout_from_headers(f).experts == (0, 300, 500)
+    for name in ("North-Mini-Code-Q4.gguf", "Laguna-XS-Q4.gguf"):
+        assert estimate_layout(name, 12 * GB).experts[0] == 0
+        lay = Layout(12*GB, 0, (0, 9*GB, GB), True)
+        result = plan(lay, 16, name)
+        assert result.where == "split" and result.n_cpu_moe == 2
+        assert result.cpu_bytes == 9 * GB
+
+
+def test_reject_definite_overflow_before_command_creation():
+    from localcode.ui.server_cmd import validate_model_memory
+    with pytest.raises(ValueError, match="Insufficient RAM"):
+        validate_model_memory("does-not-exist.gguf", 16, placement.Plan("too_big"))

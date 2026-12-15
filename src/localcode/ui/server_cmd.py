@@ -27,6 +27,8 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     if placement.where == "split":
         from localcode.placement import split_ubatch
         cmd = split_experts(cmd, placement.n_cpu_moe, split_ubatch(Path(gguf).name), placement.stream_gib)
+    if "-ub" in cmd:
+        g._launch_ubatch = min(int(cmd[cmd.index(flag) + 1]) for flag in ("-ub", "-b") if flag in cmd)
     validate_kv_cache_settings(cmd)
     # Validate AFTER stored tuning and environment overrides have rewritten flags.
     ram_gb = g._system_ram_gb()
@@ -170,6 +172,8 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
             raise ValueError("Insufficient RAM for model weights and minimum context; choose a smaller quantization in /models.")
         ctx_index = cmd.index("--ctx-size") + 1
         cmd[ctx_index] = str(min(int(cmd[ctx_index]), fit))
+    if "--ctx-checkpoints" in cmd:
+        g._apply_checkpoints(cmd, gguf)
     # Prompt warm-up (ui/warmup.py) reads the first turn's token ids back out
     # of a slot save; the flag only enables the endpoint, nothing is written
     # until the supervisor asks.
@@ -316,6 +320,9 @@ def validate_model_memory(gguf: str, ram_gb: float, placement=None) -> None:
     those experts nor the drafter (left out of that setup).
     """
     from localcode.placement import layout_for_file
+    if placement is not None and placement.where == "too_big":
+        raise ValueError(f"Insufficient RAM for this model on a {ram_gb:g} GiB Mac. "
+                         "Choose a smaller quantization in /models.")
     paths = set()
     projector = mmproj_for(gguf)
     if projector:

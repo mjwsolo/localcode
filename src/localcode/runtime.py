@@ -268,7 +268,14 @@ def _kv_layers(n_layers: int, n_kv_heads: int, head_dim: int, value_head_dim: in
         h = heads[i % len(heads)] if heads else n_kv_heads
         if h <= 0:
             continue
-        sliding = bool(pattern[i % len(pattern)]) if pattern and found.get("sliding_window") else False
+        sliding = False
+        if found.get("sliding_window"):
+            if isinstance(pattern, int) and pattern >= 0:
+                # llama_hparams::set_swa_pattern, with dense-first families shifted one block.
+                offset = 0 if found.get("dense_first") else 1
+                sliding = pattern == 0 or (i + offset) % pattern != 0
+            elif isinstance(pattern, list) and pattern:
+                sliding = bool(pattern[i % len(pattern)])
         kd = found.get("head_dim_swa", head_dim) if sliding else head_dim
         vd = found.get("value_head_dim_swa", value_head_dim) if sliding else value_head_dim
         out.append((h, kd, vd, sliding))
@@ -578,9 +585,11 @@ class LocalCodeRuntimeGateway:
             drafter, path = self._catalog_drafter_path(model_path)
             cmd.extend(["--model-draft", str(path), "--spec-type", drafter.spec_type + COPY_DRAFT])
             if drafter.spec_type == "draft-mtp":
-                # A DFlash drafter emits a whole block per step; its length is
-                # the drafter's own. MTP drafts token by token: 4 measured best.
                 cmd.extend(["--spec-draft-n-max", str(self.config.llama_cpp_mtp_draft)])
+            elif drafter.spec_type == "draft-dflash":
+                # Qwen3.6 and Muse have 16 positions, but the server defaults to 3
+                # proposals. Seven beat 15 on both the code and prose probes.
+                cmd.extend(["--spec-draft-n-max", "7"])
         elif (not spec_type and self.config.llama_cpp_mtp_draft > 0
               and self._gguf_mtp_layers(model_path) > 0):
             # The model ships its own multi-token-prediction head(s)
@@ -669,36 +678,7 @@ class LocalCodeRuntimeGateway:
         # prompt eval loses the checkpoint prefix-reuse speedup — a slowdown, not
         # a crash. Reversible/tunable via LOCALCODE_CTX_CHECKPOINTS (a positive
         # int forces that count at every tier; "0" force-disables).
-        _ckpt_ctx = self._target_num_ctx(model_path=model_path)
-        _ckpt_override = os.environ.get("LOCALCODE_CTX_CHECKPOINTS")
-        if _ckpt_override is not None and _ckpt_override.strip().lstrip("-").isdigit():
-            _ckpts = str(max(0, int(_ckpt_override)))
-        elif _ckpt_ctx >= 262144:
-            _ckpts = "0"   # disabled — see -9 crash mitigation above
-        elif self._checkpoint_bytes(model_path):
-            # Sliding-window and hybrid models: as many as the memory share allows.
-            _ckpts = str(self._checkpoint_copies(model_path))
-        elif _ckpt_ctx >= 131072:
-            _ckpts = "4"
-        elif _ckpt_ctx >= 65536:
-            _ckpts = "8"
-        elif _ckpt_ctx >= 32768:
-            _ckpts = "16"
-        else:
-            _ckpts = "32"
-        from .model_config import SMALL_MAC_MAX_CHECKPOINTS, SMALL_MAC_MAX_RAM_GB
-        if (_ckpt_override is None and _ckpts != "0" and self._system_ram_gb() <= SMALL_MAC_MAX_RAM_GB
-                and int(_ckpts) > SMALL_MAC_MAX_CHECKPOINTS):
-            _ckpts = str(SMALL_MAC_MAX_CHECKPOINTS)
-        if _ckpts == "0":
-            # Explicitly request zero rolling snapshots; omit the cadence flag
-            # (moot with checkpoints off) so nothing triggers a serialization.
-            cmd.extend(["--ctx-checkpoints", "0"])
-        else:
-            cmd.extend([
-                "--ctx-checkpoints", _ckpts,
-                "--checkpoint-min-step", "2048",
-            ])
+        self._apply_checkpoints(cmd, model_path)
         # Single slot, disable fit check (we manage memory via sysctl)
         cmd.extend(["-np", "1", "-fit", "off"])
         # Tuned launch params: a stored model-opt recommendation applies first,
@@ -894,6 +874,8 @@ class LocalCodeRuntimeGateway:
                                 found["kv_heads_list"] = [int(x) for x in v]
                             elif k.endswith(".attention.sliding_window_pattern") and isinstance(v, list):
                                 found["swa_pattern"] = [bool(x) for x in v]
+                            elif k.endswith(".attention.sliding_window_pattern") and isinstance(v, int):
+                                found["swa_pattern"] = v
                             elif k.endswith(".attention.sliding_window") and isinstance(v, int):
                                 found["sliding_window"] = v
                             elif k.endswith(".attention.key_length_swa") and isinstance(v, int):
@@ -926,6 +908,9 @@ class LocalCodeRuntimeGateway:
                                 # the GGUF (Qwen 3.6+/3.8 `nextn_predict_layers`).
                                 "n_mtp_layers": found.get(".nextn_predict_layers", 0),
                             }
+                            found["dense_first"] = architecture in {"cohere2moe", "laguna", "smallthinker", "modern-bert"}
+                            if architecture in {"muse-glimmer", "cohere2moe", "laguna"}:
+                                found.setdefault("swa_pattern", 4)
                             meta["layers"] = _kv_layers(n_layers, n_kv_heads, head_dim, meta["value_head_dim"], found)
                             if found.get("sliding_window"):
                                 meta["sliding_window"] = found["sliding_window"]
@@ -1024,6 +1009,43 @@ class LocalCodeRuntimeGateway:
             v_bytes = max(v_bytes, layers * vd * self._KV_DTYPE_BYTES["q8_0"])
         return meta["n_kv_heads"] * (k_bytes + v_bytes)
 
+    def _apply_checkpoints(self, cmd: list[str], model_path: str | None) -> None:
+        """Use the final context and microbatch even after placement or tuning changed them."""
+        for flag in ("--ctx-checkpoints", "--checkpoint-min-step"):
+            if flag in cmd:
+                i = cmd.index(flag)
+                del cmd[i:i + 2]
+        _ckpt_ctx = int(cmd[cmd.index("--ctx-size") + 1])
+        _ckpt_override = os.environ.get("LOCALCODE_CTX_CHECKPOINTS")
+        if _ckpt_override is not None and _ckpt_override.strip().lstrip("-").isdigit():
+            _ckpts = str(max(0, int(_ckpt_override)))
+        elif _ckpt_ctx >= 262144:
+            _ckpts = "0"   # disabled — see -9 crash mitigation above
+        elif self._checkpoint_bytes(model_path):
+            # Sliding-window and hybrid models: as many as the memory share allows.
+            _ckpts = str(self._checkpoint_copies(model_path))
+        elif _ckpt_ctx >= 131072:
+            _ckpts = "4"
+        elif _ckpt_ctx >= 65536:
+            _ckpts = "8"
+        elif _ckpt_ctx >= 32768:
+            _ckpts = "16"
+        else:
+            _ckpts = "32"
+        from .model_config import SMALL_MAC_MAX_CHECKPOINTS, SMALL_MAC_MAX_RAM_GB
+        if (_ckpt_override is None and _ckpts != "0" and self._system_ram_gb() <= SMALL_MAC_MAX_RAM_GB
+                and int(_ckpts) > SMALL_MAC_MAX_CHECKPOINTS):
+            _ckpts = str(SMALL_MAC_MAX_CHECKPOINTS)
+        if _ckpts == "0":
+            # Explicitly request zero rolling snapshots; omit the cadence flag
+            # (moot with checkpoints off) so nothing triggers a serialization.
+            cmd.extend(["--ctx-checkpoints", "0"])
+        else:
+            cmd.extend([
+                "--ctx-checkpoints", _ckpts,
+                "--checkpoint-min-step", "2048",
+            ])
+
     def _checkpoint_bytes(self, model_path: str | None = None, *, dtypes: tuple[str, str] | None = None) -> int:
         """Size of one context checkpoint: the recurrent state of a hybrid model, or the
         sliding-window layers' window plus one batch. 0 for plain attention models."""
@@ -1037,7 +1059,9 @@ class LocalCodeRuntimeGateway:
         kt, vt = dtypes or self._effective_kv_dtypes(model_path)
         kb = self._KV_DTYPE_BYTES.get(kt) or self._KV_DTYPE_BYTES["f16"]
         vb = self._KV_DTYPE_BYTES.get(vt) or self._KV_DTYPE_BYTES["f16"]
-        rows = meta["sliding_window"] + 2048
+        # llama-kv-cache-iswa.cpp uses the physical microbatch and pads to 256.
+        ubatch = getattr(self, "_launch_ubatch", None) or min(512, self._effective_llama_batch_size(model_path))
+        rows = ((meta["sliding_window"] + ubatch + 255) // 256) * 256
         per_row = sum(h * (k * kb + v * vb) for h, k, v, sliding in meta["layers"] if sliding)
         return int(per_row * rows)
 
@@ -1057,7 +1081,11 @@ class LocalCodeRuntimeGateway:
         their window plus one batch, hybrid models hold a recurrent state, and each
         context checkpoint keeps a copy of that state. 0 for plain attention models."""
         one = self._checkpoint_bytes(model_path, dtypes=dtypes)
-        return one * (1 + self._checkpoint_copies(model_path)) if one else 0
+        if not one:
+            return 0
+        override = os.environ.get("LOCALCODE_CTX_CHECKPOINTS", "").strip()
+        copies = max(0, int(override)) if override.lstrip("-").isdigit() else self._checkpoint_copies(model_path)
+        return one * (1 + copies)
 
     def _model_file_bytes(self, model_path: str | None = None) -> int:
         """Bytes of the model that load into memory: every shard, less tables the server reads from

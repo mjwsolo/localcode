@@ -46,10 +46,15 @@ RUNTIME_OVERHEAD: tuple[tuple[str, float, float], ...] = (
     # loaded), rising about 0.3 GB per 30K tokens; 4.5 covers a full 64K window. The 11 GB per-layer
     # embedding table is a file and stays CPU-mapped, so it counts in the files, not here.
     ("Qwen4-35B-A3B", 4.5, 0.0),
-    ("Qwen3.8-27B", 0.0, 0.47),
+    # 64K ctx, q8_0, projector included in file bytes. IQ2 and Q4 both held
+    # 3.2 GB beyond files after a 6.4K prompt. Leave room for further checkpoints.
+    ("Qwen3.8-27B", 4.5, 0.0),
     ("North-Mini-Code", 2.8, 0.0),
     # 2.0 GB at an 80K prompt in a 128K window (compressed attention keeps KV small).
     ("DeepSeek-V4-Flash", 2.1, 0.0),
+    # V4.1 1214, 131K / ubatch 2048. Compute and compressed KV reserve
+    # about 4.9 GB. Engram stays lazy and the expert cache is budgeted separately.
+    ("DeepSeek-V4.1-Flash", 6.0, 0.0),
     # 16-bit cache (16 KB/token), 1.2 GB of fixed loop state and compute buffers.
     # Peaks measured 2026-11-25 with each window about 90% full: 4.3 GB at 80K
     # (Q4), 4.6 GB at 90K (Q4), 4.9 GB at 96K with 8 checkpoints (Q8).
@@ -123,10 +128,21 @@ def runtime_overhead_gb(filename: str | None, files_gb: float) -> float:
     return flat + frac * files_gb
 
 
+def _launch_overhead_gb(filename: str | None, files_gb: float, ram_gb: float) -> float:
+    overhead = runtime_overhead_gb(filename, files_gb)
+    if (filename or "").startswith("Qwen3.8-27B"):
+        # 64K is already included. A 96K Q8 launch reserved 3264 MiB for q8_0
+        # target KV and 384 MiB for MTP. Budget both before the headers are known.
+        from .model_config import ram_ctx_ceiling
+        extra_tokens = max(0, ram_ctx_ceiling(ram_gb) - 65536)
+        overhead += extra_tokens * (34816 + 4096) / 1e9
+    return overhead
+
+
 def fit(files_gb: float, ram_gb: float, filename: str | None = None) -> str:
     """"fits" | "tight" | "too_big" for files totalling ``files_gb`` (weights plus
     any projector and drafter) on a Mac with ``ram_gb``."""
-    need = files_gb + runtime_overhead_gb(filename, files_gb)
+    need = files_gb + _launch_overhead_gb(filename, files_gb, ram_gb)
     budget = gpu_budget_gb(ram_gb)
     if need <= budget - FIT_MARGIN_GB:
         return "fits"
@@ -141,7 +157,7 @@ HEADROOM_FRACTION = 0.20
 
 def free_gb(files_gb: float, ram_gb: float, filename: str | None = None) -> float:
     """Physical RAM (decimal GB) left with the files loaded at the default context."""
-    return ram_in_gb(ram_gb) - (files_gb + runtime_overhead_gb(filename, files_gb))
+    return ram_in_gb(ram_gb) - (files_gb + _launch_overhead_gb(filename, files_gb, ram_gb))
 
 
 def comfortable(files_gb: float, ram_gb: float, filename: str | None = None) -> bool:

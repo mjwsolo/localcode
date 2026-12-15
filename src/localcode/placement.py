@@ -96,7 +96,11 @@ def layout_from_headers(first: Path) -> Layout:
             m = _EXPERT.match(t.name)
             if m:
                 per_layer[int(m.group(1))] = per_layer.get(int(m.group(1)), 0) + n
-    experts = tuple(per_layer[k] for k in sorted(per_layer))
+    # --n-cpu-moe N covers block indices [0,N), including any dense or skipped blocks.
+    last = max(per_layer, default=-1)
+    if last >= 65536:
+        raise ValueError("Invalid expert layer index")
+    experts = tuple(per_layer.get(k, 0) for k in range(last + 1))
     return Layout(total=total, lazy=lazy, experts=experts, exact=True)
 
 
@@ -124,7 +128,8 @@ def estimate_layout(filename: str, total_bytes: int, shard_bytes: tuple[int, ...
         return Layout(total=total_bytes, lazy=lazy)
     experts = int((total_bytes - lazy) * float(share))
     per = experts // layers
-    return Layout(total=total_bytes, lazy=lazy, experts=(per,) * layers)
+    leading = (0,) if filename.startswith(("North-Mini-Code", "Laguna-XS")) else ()
+    return Layout(total=total_bytes, lazy=lazy, experts=leading + (per,) * layers)
 
 
 def layout(filename: str, total_bytes: int, shard_bytes: tuple[int, ...] = (), path: Path | None = None) -> Layout:

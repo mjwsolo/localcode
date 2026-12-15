@@ -181,7 +181,7 @@ def test_turbo2_keys_fall_back_to_q8_0():
 def test_catalog_drafter_is_launched_only_when_its_file_is_complete(tmp_path, monkeypatch):
     """The drafter that ships with a model is passed as --model-draft with its
     spec type; a missing or truncated file means no speculation, never a
-    failed launch. DFlash gets no draft length (a block drafter sets its own)."""
+    failed launch. DFlash has a measured limit independent of MTP."""
     import os
     from localcode import models_catalog as mc
     from localcode.config import RuntimeConfig
@@ -206,7 +206,7 @@ def test_catalog_drafter_is_launched_only_when_its_file_is_complete(tmp_path, mo
     f.write_bytes(b"\0"); os.truncate(f, qwen.drafter.size_bytes)
     cmd = g.llama_server_command(str(tmp_path / qwen.filename), 8081)
     assert cmd[cmd.index("--spec-type") + 1] == "draft-dflash,ngram-mod"
-    assert "--spec-draft-n-max" not in cmd
+    assert cmd[cmd.index("--spec-draft-n-max") + 1] == "7"
     # opt-out switches both kinds off
     g0 = LocalCodeRuntimeGateway(RuntimeConfig(llama_cpp_mtp_draft=0))
     assert "--model-draft" not in g0.llama_server_command(str(tmp_path / qwen.filename), 8081)
