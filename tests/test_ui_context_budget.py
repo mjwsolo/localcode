@@ -111,22 +111,22 @@ def test_supervisor_status_reports_per_slot_context_and_budget(tmp_path, monkeyp
     monkeypatch.setattr(sv, "HERE", tmp_path)
     (tmp_path / "server.log").write_bytes(b"")
     sup = sv.Supervisor.__new__(sv.Supervisor)
-    sup.port, sup.ctx, sup.ctx_total, sup.slots = 8123, 131072, 131072, 1
+    sup.port, sup.ctx, sup.ctx_total, sup.slots = 8123, 262144, 262144, 1
     sup.pp_prior = None
     sup._timing = cb.TimingTable(); sup._log_offset = 0; sup._budget = None; sup._budget_info = {}
     import threading
     sup._budget_lock = threading.Lock()
-    # /props says two slots of 65536 each
+    # /props says two slots of 131072 each
     class R:
         def __init__(self, body): self.body = body
         def read(self): return json.dumps(self.body).encode()
         def __enter__(self): return self
         def __exit__(self, *a): return False
-    monkeypatch.setattr(sv, "local_urlopen", lambda url, timeout=0: R({"default_generation_settings": {"n_ctx": 65536}, "total_slots": 2}))
+    monkeypatch.setattr(sv, "local_urlopen", lambda url, timeout=0: R({"default_generation_settings": {"n_ctx": 131072}, "total_slots": 2}))
     sup._probe_props()
-    assert sup.ctx == 65536 and sup.slots == 2 and sup.ctx_total == 131072
+    assert sup.ctx == 131072 and sup.slots == 2 and sup.ctx_total == 262144
     info = sup.context_info()
-    assert info["ctx"] == 65536 and info["budget"] == 65536 - cb.step_reserve(65536, 8192, cb.TOOL_PREVIEW_BYTES)
+    assert info["ctx"] == 131072 and info["budget"] == 131072 - cb.step_reserve(131072, 8192, cb.TOOL_RESULT_MAX_BYTES)
     # the server logs a slow deep request: the budget comes down on the next poll
     with open(tmp_path / "server.log", "ab") as f:
         for i in range(5):
@@ -142,3 +142,9 @@ def test_reply_reserve_is_8192_or_a_quarter_of_a_small_context():
     assert reply_reserve(131072) == 8192
     assert reply_reserve(16384) == 4096
     assert reply_reserve(0) == 8192
+
+
+def test_step_reserve_covers_the_read_tool_result():
+    # The read tool returns up to 50 KiB however small the shell preview is set.
+    assert cb.TOOL_RESULT_MAX_BYTES >= 50 * 1024
+    assert cb.step_reserve(131072, 8192, cb.TOOL_RESULT_MAX_BYTES) >= 8192 + 2 * (50 * 1024 // 4)
