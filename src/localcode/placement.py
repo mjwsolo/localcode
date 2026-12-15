@@ -147,6 +147,21 @@ SPLIT_OVERHEAD: tuple[tuple[str, float], ...] = (
 # a 20.5 GB Qwen 4 quant this way at 98% page-cache hits (github.com/Nandraj/qwen4-35b-a3b-apple-silicon);
 # 1.3x RAM is that point, rounded.
 SPLIT_MAX_RAM_FACTOR = 1.3
+# Prompt batch (-b and -ub) while experts are split, by family. For a batch of 32+ tokens the CPU
+# experts are copied to the GPU once per micro-batch, and a 512-token batch touches nearly every
+# expert, so a prompt re-reads them (from the SSD, when the model is larger than memory) every 512
+# tokens. DeepSeek V4.1 Flash 1-bit on a 128 GB Mac, 22 layers on the CPU, a 5,940-token prompt,
+# measured 2026-12-15: -ub 512 read it at 12.5 tok/s, 2048 at 31.1, 4096 at 41.7; replies 7.0, 7.0
+# and 6.0 tok/s (the larger compute buffer leaves less memory for the experts). 2048 keeps replies.
+SPLIT_UBATCH: tuple[tuple[str, int], ...] = (
+    ("DeepSeek-V4.1-Flash", 2048),
+)
+
+
+def split_ubatch(filename: str) -> int | None:
+    """Prompt micro-batch for a split launch of this family, or None to keep the default."""
+    value = _family(filename, SPLIT_UBATCH)
+    return int(value) if value else None
 
 
 @dataclass(frozen=True)

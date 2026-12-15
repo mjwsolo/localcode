@@ -115,3 +115,14 @@ def test_layout_cache_follows_the_file(tmp_path):
     write_gguf(f, [("blk.0.ffn_up_exps.weight", 300), ("blk.1.ffn_up_exps.weight", 300)])
     assert placement.layout_for_file(f).experts == (300, 300)
     assert placement.layout_for_file(tmp_path / "missing.gguf") is None
+
+
+def test_split_deepseek_reads_prompts_in_2048_token_batches():
+    # Measured 2026-12-15: -ub 512 -> 12.5 tok/s prompt reading, 2048 -> 31.1, replies unchanged.
+    from localcode.placement import split_ubatch
+    from localcode.ui.server_cmd import split_experts
+    assert split_ubatch("DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf") == 2048
+    assert split_ubatch("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf") is None
+    out = split_experts(["llama-server", "-b", "2048", "-ub", "512"], 22, 2048)
+    assert out[out.index("-b") + 1] == "2048" and out[out.index("-ub") + 1] == "2048"
+    assert split_experts(["llama-server", "-b", "2048", "-ub", "512"], 22)[4] == "512"

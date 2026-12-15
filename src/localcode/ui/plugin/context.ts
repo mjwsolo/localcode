@@ -23,6 +23,23 @@ function brief(value: any, limit: number): any {
   return value;
 }
 
+/**
+ * An earlier tool call's arguments, shortened without rewriting them: a long value is replaced
+ * whole by a note of its size. A note spliced into the middle of a command or file body read as
+ * the model's own text: models re-ran the broken command, or decided their files were written
+ * abbreviated and checked them again.
+ */
+function briefInput(value: any, limit: number): any {
+  if (typeof value === "string") return value.length <= limit ? value : `[${value.length.toLocaleString("en-US")} characters, sent in full at the time; omitted here]`;
+  if (Array.isArray(value)) return value.map((item) => briefInput(item, limit));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
+      ["filePath", "file_path", "path", "workdir"].includes(key) ? item : briefInput(item, limit),
+    ]));
+  }
+  return value;
+}
+
 /** Text parts of a tool result keep their text (bounded); media is dropped from older turns. */
 function briefContent(items: any[], limit: number): any[] {
   return items.flatMap((item) => {
@@ -94,7 +111,7 @@ export function leanMessages(messages: any[], workspaceContext = false): any[] {
         if (part?.type === "reasoning") return [];
         // Explicitly loaded workflows and user decisions remain authoritative.
         if (part?.type !== "tool-call" || KEEP_TOOLS.has(part.name)) return [part];
-        return [{ ...part, input: brief(part.input, 600) }];
+        return [{ ...part, input: briefInput(part.input, 600) }];
       }));
     }
     if (message.role === "tool") {

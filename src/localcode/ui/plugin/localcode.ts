@@ -88,7 +88,7 @@ const PLANNING_RULE = `WORKSPACE TASK COMPLETION:
 // command or after ; && || | ( or npx/bunx). Round 5 of the Anki bench died in 2 min
 // because "\bvite\b" matched inside `npm create vite@latest`, `vite-plugin-pwa` and a
 // grep pattern, and the guard kept blocking installs.
-const PROG = String.raw`(?:^|[;&|(]\s*|\b(?:npx|bunx|pnpm\s+exec|yarn\s+exec)\s+)`;
+const PROG = String.raw`(?:^|[\n;&|(]\s*|\b(?:npx|bunx|pnpm\s+exec|yarn\s+exec)\s+)`;
 const SERVER_CMD = new RegExp(
   PROG + String.raw`(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|preview)\b` +
   String.raw`|vite(?:\s+(?:dev|serve|preview))?(?:\s|$)(?![\s\S]*\bbuild\b)` +
@@ -241,9 +241,14 @@ function stubLines(files: string[]): string[] {
   return hits;
 }
 
-function renderTodos(todos: Todo[]): string {
+function renderTodos(todos: Todo[], earlier = false): string {
   const open = todos.filter((t) => t.status !== "completed" && t.status !== "cancelled");
   if (!open.length) return "";
+  if (earlier) {
+    // A new message may change the subject: the old plan is context, not an order.
+    return "OPEN TODOS FROM AN EARLIER REQUEST (if this message asks for something else, cancel them with todowrite):\n" +
+      open.map((t) => `- [${t.status === "in_progress" ? ">" : " "}] ${t.content}`).join("\n");
+  }
   return "YOUR OPEN TODOS (from todowrite; the task is not complete until every one is completed):\n" +
     open.map((t) => `- [${t.status === "in_progress" ? ">" : " "}] ${t.content}`).join("\n");
 }
@@ -842,6 +847,8 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   // When the agent's first tool call of the turn started: files born before it were already
   // there (an eval harness or git can create the whole project a moment before the turn).
   let firstToolAt = 0;
+  // Whether the plan was written or updated during the current typed message's turn.
+  let todosThisTurn = false;
   // Source files that existed when the turn's first tool ran. sed -i and similar rewrite a file by
   // rename, which gives it a new birth time: without this the user's own TODOs in it were sent back
   // as placeholders the agent wrote.
@@ -1039,6 +1046,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         if (activeSession !== input.sessionID || interrupted.has(input.sessionID)) todos = [];
         activeSession = input.sessionID;
         interrupted.delete(input.sessionID);
+        todosThisTurn = false;
         continueCount = 0; stuckCount = 0; lastRemaining = Number.MAX_SAFE_INTEGER;
         todoNudged = false; toolsSinceTodoNudge = false;
         buildVerifyNudges = 0; stubNudgeDone = false; verificationRequested = false;
@@ -1068,7 +1076,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       // Open todos travel with the turn (user message or nudge), never in the
       // system prompt, so the cached prefix stays stable across todo updates.
       // Nudges already carry them (see nudge()).
-      const open = text.startsWith(NUDGE_PREFIX) ? "" : renderTodos(todos);
+      const open = text.startsWith(NUDGE_PREFIX) ? "" : renderTodos(todos, true);
       if (open) output.parts.push({ type: "text", text: open, synthetic: true, sessionID: input.sessionID, messageID: input.messageID } as any);
     },
 
@@ -1193,6 +1201,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       if (event.type === "todo.updated") {
         if (activeSession && (event.properties as any).sessionID && (event.properties as any).sessionID !== activeSession) return;
         todos = (event.properties as any).todos ?? [];
+        todosThisTurn = true;
         return;
       }
       if (process.env.LOCALCODE_PLUGIN_DEBUG) emit(`[localcode debug] event ${event.type} ${(event as any).properties?.part?.type ?? ""}`);
@@ -1271,7 +1280,9 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           toolsSinceTodoNudge = false;
           // The user's latest message decides: "do only step 2" makes an open step 3 the right state.
           const asked = userText.length > 400 ? `${userText.slice(0, 400)}…` : userText;
-          await nudge(sessionID, `${NUDGE_PREFIX} You still have ${open.length} unfinished todo(s). Re-read the user's latest message: "${asked}". If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: ${next.content}. Mark a todo completed via todowrite only when it is genuinely done.`);
+          // Todos from an earlier request: the user may have moved on to something else.
+          const moved = todosThisTurn ? "" : ` These todos are from an earlier request: if the latest message asks for something else, cancel them with todowrite and finish.`;
+          await nudge(sessionID, `${NUDGE_PREFIX} You still have ${open.length} unfinished todo(s). Re-read the user's latest message: "${asked}".${moved} If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: ${next.content}. Mark a todo completed via todowrite only when it is genuinely done.`);
           return;
         }
       }
@@ -1303,6 +1314,9 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       const codeChanged = changed.some((file) => SRC_RE.test(file));
       if (!autoCheck() && codeChanged && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" && plateau.mem.lastCheckPassed === null) {
         verificationRequested = true;
+        // Obeying this (finding the tests, running them) is a fresh instruction, as for the other
+        // gates: without the reset the first round spent on it could trip "no new progress".
+        plateau.freshInstruction();
         await nudge(sessionID, `${NUDGE_PREFIX} Before finishing, run the smallest relevant existing check for your changes through the normal tools, subject to permissions. If it fails, make one focused repair and rerun that check. Do not install dependencies or broaden testing without a concrete reason. If verification is unavailable or denied, state that limitation and finish; do not claim success.`);
         return;
       }

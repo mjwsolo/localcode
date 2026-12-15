@@ -22,7 +22,8 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     validate_model_memory(gguf, g._system_ram_gb(), placement)
     cmd = g.llama_server_command(gguf, port)
     if placement.where == "split":
-        cmd = split_experts(cmd, placement.n_cpu_moe)
+        from localcode.placement import split_ubatch
+        cmd = split_experts(cmd, placement.n_cpu_moe, split_ubatch(Path(gguf).name))
     validate_kv_cache_settings(cmd)
     # Validate AFTER stored tuning and environment overrides have rewritten flags.
     ram_gb = g._system_ram_gb()
@@ -269,9 +270,10 @@ def launch_plan(gguf: str, ram_gb: float):
 _DRAFT_FLAGS = ("--model-draft", "--spec-type", "--spec-draft-n-max", "--lookup-cache-dynamic")
 
 
-def split_experts(cmd: list[str], n_cpu_moe: int) -> list[str]:
+def split_experts(cmd: list[str], n_cpu_moe: int, ubatch: int | None = None) -> list[str]:
     """Keep the experts of the first ``n_cpu_moe`` layers on the CPU, memory-mapped from the file
-    (``--no-repack``: a repacked copy is ordinary memory macOS can only swap), and leave drafting out."""
+    (``--no-repack``: a repacked copy is ordinary memory macOS can only swap), and leave drafting out.
+    ``ubatch``: the prompt batch for this family while split (localcode.placement.SPLIT_UBATCH)."""
     out: list[str] = []
     skip = False
     for arg in cmd:
@@ -282,6 +284,13 @@ def split_experts(cmd: list[str], n_cpu_moe: int) -> list[str]:
             skip = True
             continue
         out.append(arg)
+    if ubatch:
+        for flag in ("-b", "-ub"):
+            if flag in out:
+                i = out.index(flag)
+                out[i + 1] = str(max(ubatch, int(out[i + 1])) if flag == "-b" else ubatch)
+            else:
+                out += [flag, str(ubatch)]
     return out + ["--n-cpu-moe", str(n_cpu_moe), "--no-repack"]
 
 
