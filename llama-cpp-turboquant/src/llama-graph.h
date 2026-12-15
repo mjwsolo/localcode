@@ -874,6 +874,8 @@ using llm_graph_cb = std::function<void(const llama_ubatch & ubatch, ggml_tensor
 
 class llm_graph_result;
 
+struct llama_moe_stream;
+
 struct llm_graph_params {
     const llama_model * model = nullptr;
 
@@ -897,6 +899,9 @@ struct llm_graph_params {
     ggml_tensor * h_nextn_dev   = nullptr; // own h_nextn device buffer (write)
     ggml_tensor * h_nextn_src   = nullptr; // ctx_state_src's h_nextn device buffer (read)
     const llama_weight_scales * w_scales = nullptr;
+
+    // MoE expert SSD streaming state of the model, null when not enabled
+    llama_moe_stream * mstream = nullptr;
 
     std::map<llama_seq_id, llama_sampler *> samplers;
 
@@ -1176,6 +1181,8 @@ struct llm_graph_context {
     ggml_tensor * h_nextn_dev;
     ggml_tensor * h_nextn_src;
     const llama_weight_scales * w_scales;
+
+    llama_moe_stream * mstream;
 
     std::map<llama_seq_id, llama_sampler *> samplers;
 

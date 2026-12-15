@@ -717,6 +717,38 @@ RMSNorm over the whole `hc*n_embd` residual and splits afterwards. The target's
 output is unchanged (MTP drafts are always verified); only draft acceptance
 changes. **Delete it** at the next upstream bump: it is in upstream master.
 
+### `0020-moe-stream.patch` - stream MoE experts from the SSD into a GPU cache
+
+A port of upstream PR #25294 (open, unreviewed; its base is 3,091 commits older
+than the pin), for models whose experts do not fit in memory. `--moe-stream-cache
+<NG|Ns>` keeps a fixed number of expert slots per layer on the GPU; a CPU op after
+the router's top-k maps expert ids to slots and an I/O pool loads misses from the
+GGUF. A micro-batch that touches more experts than the cache holds runs in waves.
+`--moe-stream-direct` reads past the page cache (`F_NOCACHE` and `F_RDAHEAD 0` on
+macOS, `O_DIRECT` on Linux). New files `src/llama-moe-stream.{h,cpp}`; hooks in the
+loader, `build_moe_ffn`, the context and `common/arg.cpp`.
+
+Changes from the PR:
+- `TENSOR_STREAMED` is `1<<7`: the PR's `1<<4` is the pin's `TENSOR_ALLOW_RESHAPE`.
+- mmap stays on (the PR forces it off): DeepSeek V4.1's lazily read Engram table
+  needs it, and streamed expert tensors are never mapped in. Lazy tensors and
+  expert weights with `.scale`/`.input_scale` companions are not streamed (those
+  scales would be indexed by slot).
+- Streaming plugs into the pin's `build_experts(ids, mm_ids, cached)`: slots go in
+  as `mm_ids`, biases and router weights keep the real expert ids. Streamed layers
+  skip the pin's own `moe_cache`.
+- The automatic slot count is at least 3 x `n_expert_used` (the PR's 2x aborts in
+  the wave sizing for 6+ experts per token, e.g. DeepSeek).
+- `graph_max_nodes()` sizes the waves from `n_ubatch`; hit/miss/stall stats print
+  when the model is freed.
+
+Verified 2026-12-15 (dev/evals/runs/deepseek41/moe-stream): Qwen 4 35B-A3B streamed
+vs not, greedy, 4 prompts x 64 tokens: every token and top-3 logprob equal, tool call
+equal, at -ub 512 and 2048 incl. a multi-wave prompt. DeepSeek V4.1 1-bit on 128 GB,
+75 GiB cache + direct: prompt 111.5 tok/s, replies 11.3 (stock `--n-cpu-moe 22`: 30 /
+6.6). **Single context only** (the cache is shared per model). Drop or rebase when
+upstream merges an expert-streaming design.
+
 ## Retired at the 2026-10-27 bump
 
 **Do not resurrect these.**

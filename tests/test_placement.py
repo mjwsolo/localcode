@@ -126,3 +126,27 @@ def test_split_deepseek_reads_prompts_in_2048_token_batches():
     out = split_experts(["llama-server", "-b", "2048", "-ub", "512"], 22, 2048)
     assert out[out.index("-b") + 1] == "2048" and out[out.index("-ub") + 1] == "2048"
     assert split_experts(["llama-server", "-b", "2048", "-ub", "512"], 22)[4] == "512"
+
+
+DS = "DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf"
+# The 1214 1-bit quant: 115.2 GB of routed experts over 43 layers, 7.2 GB outside them, 110.6 GB Engram.
+DS_LAYOUT = Layout(total=233 * GB, lazy=int(110.6 * GB), experts=(int(115.2 * GB / 43),) * 43, exact=True)
+
+
+def test_deepseek_streams_its_experts_on_128_gb():
+    # Measured 2026-12-15: a 75 GiB stream cache read prompts 3.7x faster than --n-cpu-moe 22.
+    p = plan(DS_LAYOUT, 128, DS)
+    assert p.where == "split" and p.stream_gib == 75 and p.n_cpu_moe == 0
+    assert p.cpu_bytes == sum(DS_LAYOUT.experts) - 75 * (1 << 30)
+    from localcode.ui.server_cmd import split_experts
+    out = split_experts(["llama-server", "-b", "2048", "-ub", "512", "--spec-type", "draft-mtp"], 0, 2048, p.stream_gib)
+    assert out[out.index("--moe-stream-cache") + 1] == "75" and "--moe-stream-direct" in out
+    assert "--n-cpu-moe" not in out and "--spec-type" not in out
+    assert out[out.index("-ub") + 1] == "2048"
+
+
+def test_streaming_is_only_used_where_it_was_measured():
+    assert placement.stream_cache_gib(DS_LAYOUT, 96, DS) == 0      # smaller Macs are unmeasured
+    assert plan(DS_LAYOUT, 96, DS).stream_gib == 0
+    lay = Layout(total=20 * GB, lazy=0, experts=(GB // 2,) * 30, exact=True)
+    assert placement.stream_cache_gib(lay, 128, "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf") == 0

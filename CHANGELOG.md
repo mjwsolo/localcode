@@ -7,6 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Added
 - DeepSeek V4.1 Flash 1214 (DeepSeek's Dec 14 release), Unsloth's 1-bit quant: a 233 GB download, of which 111 GB is the Engram table that stays on disk and is read as needed. It loads on 96 GB Macs and up with part of its experts on the CPU. It is never picked automatically.
+- On 128 GB Macs DeepSeek V4.1 Flash streams its experts from the SSD into a 75 GB expert cache instead of keeping some of them on the CPU: prompts are read about 3.7x faster (111 vs 30 tokens/s) and replies are about 1.7x faster (11 vs 6.6). This uses llama.cpp's open expert-streaming change (PR #25294), carried as a patch.
 
 ### Fixed
 - A long model download no longer stops at the first network hiccup: it keeps retrying, with longer waits, as long as it is making progress. A timed-out connection no longer says to ask IT about certificates.

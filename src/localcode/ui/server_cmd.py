@@ -23,7 +23,7 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     cmd = g.llama_server_command(gguf, port)
     if placement.where == "split":
         from localcode.placement import split_ubatch
-        cmd = split_experts(cmd, placement.n_cpu_moe, split_ubatch(Path(gguf).name))
+        cmd = split_experts(cmd, placement.n_cpu_moe, split_ubatch(Path(gguf).name), placement.stream_gib)
     validate_kv_cache_settings(cmd)
     # Validate AFTER stored tuning and environment overrides have rewritten flags.
     ram_gb = g._system_ram_gb()
@@ -270,10 +270,12 @@ def launch_plan(gguf: str, ram_gb: float):
 _DRAFT_FLAGS = ("--model-draft", "--spec-type", "--spec-draft-n-max", "--lookup-cache-dynamic")
 
 
-def split_experts(cmd: list[str], n_cpu_moe: int, ubatch: int | None = None) -> list[str]:
+def split_experts(cmd: list[str], n_cpu_moe: int, ubatch: int | None = None, stream_gib: int = 0) -> list[str]:
     """Keep the experts of the first ``n_cpu_moe`` layers on the CPU, memory-mapped from the file
     (``--no-repack``: a repacked copy is ordinary memory macOS can only swap), and leave drafting out.
-    ``ubatch``: the prompt batch for this family while split (localcode.placement.SPLIT_UBATCH)."""
+    ``ubatch``: the prompt batch for this family while split (localcode.placement.SPLIT_UBATCH).
+    ``stream_gib``: instead stream every expert from the SSD into a GPU cache this size, read past
+    the page cache (``--moe-stream-direct``: 79 vs 102 tok/s prompt on DeepSeek V4.1, 2026-12-15)."""
     out: list[str] = []
     skip = False
     for arg in cmd:
@@ -291,6 +293,8 @@ def split_experts(cmd: list[str], n_cpu_moe: int, ubatch: int | None = None) -> 
                 out[i + 1] = str(max(ubatch, int(out[i + 1])) if flag == "-b" else ubatch)
             else:
                 out += [flag, str(ubatch)]
+    if stream_gib:
+        return out + ["--moe-stream-cache", str(stream_gib), "--moe-stream-direct"]
     return out + ["--n-cpu-moe", str(n_cpu_moe), "--no-repack"]
 
 

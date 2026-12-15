@@ -158,6 +158,32 @@ SPLIT_UBATCH: tuple[tuple[str, int], ...] = (
 )
 
 
+# Families whose routed experts stream from the SSD into a fixed expert cache on the GPU instead of
+# staying memory-mapped on the CPU (llama-server --moe-stream-cache, patch 0020, upstream PR #25294),
+# with the smallest Mac each was measured on and the share of its memory the cache takes there.
+# DeepSeek V4.1 Flash 1-bit on a 128 GB Mac, a 5,940-token prompt and a 128-token reply, measured
+# 2026-12-15 (dev/evals/runs/deepseek41/moe-stream): experts split on the CPU (--n-cpu-moe 22) read
+# the prompt at 30 tok/s and replied at 6.6, about 215 s in all. Streamed with direct reads: a 60 GiB
+# cache 101.8 / 9.9; 75 GiB 111.5 / 11.3 (64 s; 170 / 15.2 on an idle Mac), 19% of memory still free;
+# 90 GiB left 5-8% free, swapped, and was slower than 75. 75 of 128 is the share. Smaller Macs are
+# unmeasured and keep the split.
+STREAM: tuple[tuple[str, tuple[float, float]], ...] = (
+    ("DeepSeek-V4.1-Flash", (128.0, 75 / 128)),
+)
+
+
+def stream_cache_gib(lay: Layout, ram_gb: float, filename: str) -> int:
+    """GiB of expert cache when this family streams its experts on this Mac, or 0 when it does not."""
+    rule = _family(filename, STREAM)
+    if rule is None or not lay.moe:
+        return 0
+    min_ram, share = rule
+    if ram_gb < min_ram:
+        return 0
+    experts_gib = sum(lay.experts) / (1 << 30)
+    return max(1, min(int(ram_gb * share), int(experts_gib)))
+
+
 def split_ubatch(filename: str) -> int | None:
     """Prompt micro-batch for a split launch of this family, or None to keep the default."""
     value = _family(filename, SPLIT_UBATCH)
@@ -169,12 +195,14 @@ class Plan:
     """How a quant loads on this Mac.
 
     ``where``: "gpu" (everything on the GPU, ``fit`` says how snugly), "split" (the experts of
-    the first ``n_cpu_moe`` layers stay on the CPU and the drafter is left out), or "too_big".
+    the first ``n_cpu_moe`` layers stay on the CPU, or with ``stream_gib`` every expert streams from
+    the SSD into a cache that size; the drafter is left out either way), or "too_big".
     """
     where: str
     fit: str = "too_big"
     n_cpu_moe: int = 0
     cpu_bytes: int = 0
+    stream_gib: int = 0              # > 0: experts stream from the SSD into a cache this size instead
 
 
 def split_overhead_gb(filename: str, files_gb: float) -> float:
@@ -200,6 +228,11 @@ def plan(lay: Layout, ram_gb: float, filename: str, extras_gb: float = 0.0, draf
     full = fit(resident + extras_gb + drafter_gb, ram_gb, filename)
     if full != "too_big":
         return Plan("gpu", fit=full)
+    cache = stream_cache_gib(lay, ram_gb, filename)
+    if cache:
+        # Only the cache and the weights outside the experts stay in memory; the rest is on the SSD.
+        on_ssd = max(0, sum(lay.experts) - cache * (1 << 30))
+        return Plan("split", fit="fits", cpu_bytes=on_ssd, stream_gib=cache)
     if (not lay.moe or _family(filename, EXPERT_SHARE) is None
             or resident + extras_gb > SPLIT_MAX_RAM_FACTOR * ram_gb):
         return Plan("too_big")
