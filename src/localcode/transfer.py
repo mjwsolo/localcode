@@ -26,6 +26,16 @@ CHUNK_ATTEMPTS = 5
 CHUNK_BACKOFF_SECONDS = (0.5, 1.0, 2.0, 4.0)
 
 
+# Each retry runs on the same downloader thread. Keep only its most recent
+# complete checkpoint in memory. Restarts and changed files still get a full hash pass.
+_recent = threading.local()
+
+
+def _signature(path):
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
 class RangeUnsupported(OSError):
     pass
 
@@ -87,7 +97,10 @@ def download(url: str, dest: Path, *, workers=16, progress=None, cancel=None, ex
         if ranged and etag and part.is_file() and part.stat().st_size == size:
             try:
                 saved = json.loads(state.read_text())
-                if saved.get('identity') == identity:
+                stamp = (_signature(part), _signature(state))
+                if (saved.get('identity') == identity and getattr(_recent, 'verified', None) == stamp):
+                    done = saved['done']
+                elif saved.get('identity') == identity:
                     with part.open('rb') as f:
                         for key, digest in saved.get('done', {}).items():
                             cancelled()
@@ -325,6 +338,7 @@ def download(url: str, dest: Path, *, workers=16, progress=None, cancel=None, ex
             conn.close()
         with mutex:
             checkpoint()   # whatever was verified survives a cancel or a failure
+            _recent.verified = (_signature(part), _signature(state))
         cancelled()
         if isinstance(failure, RangeUnsupported) and not done:
             # The probe got a range but no chunk ever did, even after retries: a server that
