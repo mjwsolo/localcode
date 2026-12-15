@@ -286,8 +286,11 @@ def download_model(
         choice = recommend()
 
     # Already present?
+    # A split counts only with every shard beside the first at its size: the first shard alone
+    # (an interrupted download) read as "downloaded", and on a first run the supervisor then
+    # loaded, failed, and "downloaded" it again in a loop.
     existing = get_model_path(choice.filename)
-    if existing:
+    if existing and (not getattr(choice, "shards", ()) or _is_complete_download(existing, choice)):
         return True, str(existing)
 
     if getattr(choice, "shards", ()):

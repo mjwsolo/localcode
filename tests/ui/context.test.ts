@@ -138,3 +138,17 @@ test("a LocalCode nudge mid-turn keeps the current turn's tool data whole", asyn
   const lean = leanMessages(messages);
   expect((lean[2] as any).content[0].result.value).toBe(big);
 });
+
+test("background notices and subagent reports continue the turn the person started", () => {
+  const big = "r".repeat(5000);
+  const typed = { role: "user", metadata: { localcode: { turn: true } }, content: [{ type: "text", text: "run the tests" }] };
+  const messages = [
+    { ...typed, content: [{ type: "text", text: "earlier request" }] },
+    { role: "assistant", content: [{ type: "text", text: "done" }] },
+    typed,
+    { role: "assistant", content: [{ type: "tool-call", id: "c1", name: "read", input: { filePath: "a.py" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "c1", name: "read", result: { type: "text", value: big } }] },
+    { role: "user", content: "Background command finished: npm test (exit 0)" },
+  ];
+  expect((leanMessages(messages)[4] as any).content[0].result.value).toBe(big);
+});

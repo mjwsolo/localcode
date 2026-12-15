@@ -156,6 +156,8 @@ class Supervisor:
         code = process.poll()
         if code is None:
             return {}
+        if 128 < code < 160:
+            code = 128 - code  # the process guard reports a signal death as 128 + signal
         name = None
         if code < 0:
             try:
@@ -737,7 +739,18 @@ class Supervisor:
             time.sleep(interval)
             failure = self._server_failure()
             alias = getattr(self, "current", None)
-            if not failure or not alias or time.monotonic() - last_restart < cooldown:
+            if not failure or not alias:
+                continue
+            if time.monotonic() - last_restart < cooldown:
+                # Crashed again soon after the automatic restart: stay stopped and say so, instead
+                # of restarting again every cooldown while reporting "ready".
+                if self.lock.acquire(blocking=False):
+                    try:
+                        if self._server_failure():
+                            log(f"supervisor: {failure['detail'].split('. ')[0]} again within {int(cooldown)} s; not restarting")
+                            self.state = {"state": "error", "model": alias, "pct": None, "detail": failure["detail"]}
+                    finally:
+                        self.lock.release()
                 continue
             if not self.lock.acquire(blocking=False):
                 continue
@@ -970,12 +983,14 @@ class Supervisor:
                         threading.Thread(target=fetch, daemon=True).start()
                     except RuntimeError:
                         pending.discard(g.hf_repo)
-        # Trusted curated choices keep a first-time/offline picker usable too.
+        # Trusted curated choices keep a first-time/offline picker usable too, and win over the
+        # listing: they are pinned to a revision, and the listing is of `main`, whose shards can
+        # be re-uploaded with other sizes (the pinned bytes then failed the size check forever).
         known = {q.filename: q for q in rows if not q.is_mmproj}
         for choice in CHOICES:
             label = _parse_label(choice.filename)
             if choice.hf_repo == g.hf_repo and label:
-                known.setdefault(choice.filename, Quant(choice.filename, choice.size_gb, label, False, choice.shards))
+                known[choice.filename] = Quant(choice.filename, choice.size_gb, label, False, choice.shards)
         return list(known.values())
 
     def _group(self, key: str):
@@ -1148,6 +1163,8 @@ class Supervisor:
                 if is_shard(filename):
                     link_split(existing, self.models_dir)
                 else:
+                    if target.is_symlink():
+                        target.unlink()  # a dangling link left by a moved or deleted model
                     target.symlink_to(existing.resolve())
             have = self._model_ready(filename, quant)
             if not have:

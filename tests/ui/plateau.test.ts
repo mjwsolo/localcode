@@ -710,3 +710,18 @@ describe("calls that did not happen are not progress", () => {
     expect(checkPassed(check("ok", 0))).toBe(true);
   });
 });
+
+describe("review fixes", () => {
+  const { isCheckCommand } = LocalcodePluginDefault as any;
+  test("a passing test named after an error is a pass", () => {
+    const out = "PASS src/parse.test.ts\n  ✓ throws an Error on bad input (3 ms)\n  ✓ handles network error\nTests: 2 passed";
+    expect(checkPassed(check(out, 0, "npx jest"))).toBe(true);
+    expect(failureSignatures("FAILED tests/a.py::test_x - AssertionError")).toHaveLength(1);
+  });
+  test("runner and path prefixes are still checks", () => {
+    for (const cmd of ["uv run pytest -q", ".venv/bin/pytest", "node_modules/.bin/tsc -b", "make test", "swift test", "npm --prefix web test", "yarn workspace web test"]) {
+      expect(isCheckCommand(cmd)).toBe(true);
+    }
+    expect(isCheckCommand("cat README.md")).toBe(false);
+  });
+});

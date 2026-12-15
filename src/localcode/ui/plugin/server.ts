@@ -21,7 +21,7 @@
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name and schema
  */
 import LocalcodePlugin from "./localcode";
-import { applyPruned, isTurnStart, leanMessages, pruneCandidates, pruneLimits } from "./context";
+import { applyPruned, leanMessages, pruneCandidates, pruneLimits, turnStarts } from "./context";
 import { LocalcodeRpc } from "./rpc";
 
 /** Tool names the engine was written against (opencode v1) for the v2 tools that replaced them. */
@@ -248,7 +248,7 @@ export default {
       if (!sessionID) return;
       const state = pruning.get(sessionID) ?? { pruned: new Set<string>(), users: -1 };
       pruning.set(sessionID, state);
-      const users = messages.filter(isTurnStart).length;
+      const users = messages.filter(turnStarts(messages)).length;
       if (kind !== "context" || users === state.users) return state;
       state.users = users;
       for (const id of pruneCandidates(messages, pruneLimits(await inputBudget(event.model)), state.pruned)) state.pruned.add(id);
@@ -259,9 +259,12 @@ export default {
       adapter.setAgent(event.agent);
       event.system = await transformSystem(hooks, event.agent, event.system ?? []);
       let messages = withTurnContext(event.messages ?? []);
-      const pruned = await prune(event, messages, kind);
       const lean = { messages };
       await hooks["experimental.chat.messages.transform"]({}, lean);
+      // Sized on the shortened history the model sees: measured on the full one, old results the
+      // shortening already cut to 800 characters passed the minimum-reclaim gate for tiny wins
+      // and moved the cache break every turn.
+      const pruned = await prune(event, lean.messages, kind);
       messages = pruned ? applyPruned(lean.messages, pruned.pruned) : lean.messages;
       if (kind === "compaction") {
         const output = { context: [] as string[] };
@@ -303,7 +306,9 @@ export default {
       const parts = [{ type: "text", text: String(event.prompt?.text ?? "") }];
       await hooks["chat.message"]({ sessionID: event.sessionID, agent, messageID: event.messageID }, { parts });
       const added = parts.slice(1).map((part: any) => String(part.text ?? "")).filter(Boolean);
-      if (added.length) event.metadata = { ...event.metadata, [CONTEXT_KEY]: { context: added } };
+      // Marks a message the person typed: notices and reports that also arrive as user messages do not start a turn.
+      const typed = !String(event.prompt?.text ?? "").startsWith("SYSTEM:") && event.metadata?.[CONTEXT_KEY]?.nudge !== true;
+      if (typed || added.length) event.metadata = { ...event.metadata, [CONTEXT_KEY]: { ...event.metadata?.[CONTEXT_KEY], ...(added.length ? { context: added } : {}), ...(typed ? { turn: true } : {}) } };
     });
 
     await ctx.tool.hook("execute.before", async (event: any) => {

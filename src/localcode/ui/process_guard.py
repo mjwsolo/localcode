@@ -55,7 +55,10 @@ def main(argv: list[str]) -> int:
         while child.poll() is None and not stop.wait(0.1):
             pass
         if child.poll() is not None:
-            return child.wait()
+            code = child.wait()
+            # A signal death (-11) would leave as exit status 245; report it as 128 + signal,
+            # the shell convention the supervisor decodes, so a crash reads as SIGSEGV.
+            return 128 - code if code < 0 else code
         return 0
     finally:
         if child.poll() is None:

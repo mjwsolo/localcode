@@ -56,20 +56,28 @@ function withContent(message: any, content: any[]): any {
 }
 
 /**
- * A message the person typed. LocalCode's own mid-turn nudges ("SYSTEM: ...", sent with
- * metadata.localcode.nudge) travel as user messages too, but they continue the same turn:
- * treating them as a new turn cut the current turn's tool results and changed the cached prefix.
+ * A message the person typed. LocalCode's nudges, background-command notices and subagent reports
+ * all travel as user messages too, but they continue the same turn: treating them as a new turn
+ * cut the current turn's tool results and changed the cached prefix. The prompt hook marks each
+ * typed message (metadata.localcode.turn); chats saved before that mark fall back to the text.
  */
-export function isTurnStart(message: any): boolean {
+export function isTurnStart(message: any, marked = false): boolean {
   if (message?.role !== "user") return false;
+  if (marked) return message?.metadata?.localcode?.turn === true;
   if (message?.metadata?.localcode?.nudge === true) return false;
   const content = message.content;
   const first = typeof content === "string" ? content : Array.isArray(content) ? content.find((part: any) => part?.type === "text")?.text : "";
   return !(typeof first === "string" && first.trimStart().startsWith("SYSTEM:"));
 }
 
+/** Turn-start test for one conversation: by the mark when any message carries it. */
+export function turnStarts(messages: any[]): (message: any) => boolean {
+  const marked = messages.some((message) => message?.role === "user" && message?.metadata?.localcode?.turn === true);
+  return (message: any) => isTurnStart(message, marked);
+}
+
 export function leanMessages(messages: any[], workspaceContext = false): any[] {
-  const lastUser = messages.findLastIndex(isTurnStart);
+  const lastUser = messages.findLastIndex(turnStarts(messages));
   return messages.map((message, index) => {
     if (!Array.isArray(message?.content)) return message;
     if (message.role === "user") {
@@ -132,9 +140,10 @@ export function pruneCandidates(messages: any[], limits: { protect: number; mini
   let total = 0;
   let reclaim = 0;
   const found: string[] = [];
+  const isTurn = turnStarts(messages);
   loop: for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (isTurnStart(message)) turns++;
+    if (isTurn(message)) turns++;
     if (turns < 2 || !Array.isArray(message?.content)) continue;
     for (let part = message.content.length - 1; part >= 0; part--) {
       const item = message.content[part];

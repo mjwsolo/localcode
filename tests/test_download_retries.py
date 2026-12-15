@@ -48,3 +48,18 @@ def test_auth_errors_are_not_retried(tmp_path):
 
     ok, message = bootstrap._download_with_retries(attempt, tmp_path / "m.gguf")
     assert not ok and "rejected" in message
+
+
+def test_a_split_with_only_its_first_shard_is_not_downloaded(tmp_path, monkeypatch):
+    """An interrupted split left shard 1 complete: it must download again, not read as done."""
+    from types import SimpleNamespace
+    from localcode import bootstrap
+    first = tmp_path / "Big-Q8_0-00001-of-00002.gguf"
+    first.write_bytes(b"\0" * (2 * 1024 * 1024))
+    choice = SimpleNamespace(filename=first.name, shards=(("a", 2 * 1024 * 1024), ("b", 5 * 1024 * 1024)),
+                             local_path=first)
+    monkeypatch.setattr(bootstrap, "get_model_path", lambda name: first)
+    called = []
+    monkeypatch.setattr(bootstrap, "_download_split", lambda c, p, e: called.append(c) or (False, "stopped"))
+    assert bootstrap.download_model(choice) == (False, "stopped")
+    assert called == [choice]

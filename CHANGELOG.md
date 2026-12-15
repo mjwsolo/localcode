@@ -54,6 +54,16 @@ All notable changes to LocalCode will be documented here. The format follows
 - LocalCode's own reminders in the middle of a task (plan check, no-progress, repair) no longer count as a new message from you. Each one cut the current task's tool results to a short preview, so the model re-read files it had just read and the server re-read the conversation from that point.
 - A failed edit no longer counts as progress. A model retrying broken edits never reached the no-progress reminder or stop, and was asked to check files it had not changed.
 - A test or build that moved to the background or hit its time limit no longer counts as passed.
+- Background-command notices and subagent reports no longer count as a new message from you either, so they no longer cut the current task's tool results short. Old tool output is now pruned by the size the model actually sees, so the saved conversation prefix stays put instead of moving every turn.
+- A passing test whose name contains "error" (for example "throws an Error on bad input") no longer reads as a failure; eight passing runs in a row used to stop the task as a stalled repair.
+- `uv run pytest`, `.venv/bin/pytest`, `node_modules/.bin/tsc -b`, `make test`, `swift test`, `node --test`, `deno test` and `npm --prefix`/`yarn workspace` runs count as checks, so a passing run no longer triggers a second request to run one.
+- Starting a dev server with the shell tool's own background option is no longer refused.
+- Editing a file with `sed -i` no longer makes the TODOs already in it read as placeholders the agent left.
+- Editing only documentation (a README, notes) no longer asks the model to run a check.
+- An interrupted download of a model split into parts no longer reads as finished once its first part is in. On a first run that started a loop of instant "downloads"; now the download resumes.
+- Recommended models always download the parts and sizes of their pinned version, not whatever is currently on the main branch, which could fail the size check on every retry.
+- A model that crashes again within two minutes of its automatic restart now shows as stopped with the reason, instead of restarting every two minutes while showing ready. A crash now says which signal ended it (for example SIGSEGV) instead of "exit code 245".
+- A leftover link to a moved or deleted model no longer blocks choosing that model.
 
 ## 0.5.49 - 2026-12-06
 

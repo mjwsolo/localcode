@@ -149,11 +149,11 @@ function runCheck(cwd: string, cmd: string[]): string | null {
  *  through the shell. Modified times also move when the user's editor, git or a build touches a
  *  file, and the eval harness copies a whole project in just before the turn, so they no longer
  *  count as the agent's changes. */
-export function filesCreatedSince(root: string, since: number): string[] {
+export function filesCreatedSince(root: string, since: number, limit = 200): string[] {
   const out: string[] = [];
   const stack = [root];
   let seen = 0;
-  while (stack.length && out.length < 200) {
+  while (stack.length && out.length < limit) {
     const dir = stack.pop()!;
     let entries: string[] = [];
     try { entries = readdirSync(dir); } catch { continue; }
@@ -308,10 +308,14 @@ function newProgressMemory(): ProgressMemory {
 // Same program-position idea as SERVER_CMD: a check is a PROGRAM being run.
 // Common test invocations set one or more variables inline (e.g. PYTHONPATH=src).
 const CHECK_ENV = String.raw`(?:[A-Za-z_][A-Za-z0-9_]*=(?:[^\s;&|()'"]+|'[^']*'|"[^"]*")?\s+)*`;
+// Runners and paths in front of the tool (uv run pytest, .venv/bin/pytest, node_modules/.bin/tsc -b)
+// are the same check: unrecognised, a passing run never counted and the verify nudge asked again.
+const CHECK_RUNNER = String.raw`(?:(?:uv|poetry|pipenv|hatch|pdm|rye)\s+run\s+)?(?:\S*\/)?`;
 const CHECK_CMD = new RegExp(
-  PROG + CHECK_ENV + String.raw`(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|build|typecheck|type-check|lint|check)\b` +
-  String.raw`|(?:npx\s+|bunx\s+)?(?:tsc|vitest|jest|pytest|pyright|mypy|eslint)\b|vite\s+build\b` +
-  String.raw`|python3?\s+-m\s+(?:pytest|mypy|pyright|unittest)\b` +
+  PROG + CHECK_ENV + String.raw`(?:(?:npm|pnpm|yarn|bun)\s+(?:--prefix\s+\S+\s+|workspace\s+\S+\s+|--filter\s+\S+\s+)?(?:run\s+)?(?:test|build|typecheck|type-check|lint|check)\b` +
+  String.raw`|(?:npx\s+|bunx\s+)?` + CHECK_RUNNER + String.raw`(?:tsc|vitest|jest|pytest|pyright|mypy|eslint|ruff)\b|vite\s+build\b` +
+  String.raw`|` + CHECK_RUNNER + String.raw`python3?\s+-m\s+(?:pytest|mypy|pyright|unittest)\b` +
+  String.raw`|make\s+(?:test|check|lint|build)\b|swift\s+(?:test|build)\b|node\s+--test\b|deno\s+(?:test|check|lint)\b` +
   String.raw`|cargo\s+(?:test|build|check|clippy)\b|go\s+(?:test|build|vet)\b)`,
   "i",
 );
@@ -488,6 +492,8 @@ function failureSignatures(output: string): string[] {
   for (const raw of String(output ?? "").replace(ANSI_RE, "").split("\n")) {
     const line = raw.trim();
     if (!line || !FAIL_LINE_RE.test(line)) continue;
+    // A passing test whose name contains "error" ("✓ throws an Error on bad input") is not a failure.
+    if (/^(?:✓|✔|√|PASS\b|PASSED\b|ok\s)/.test(line) || /\sPASSED\b/.test(line)) continue;
     if (/\b0 (?:errors?|fail(?:ed|ures?)?)\b/i.test(line) && !/\b[1-9]\d* (?:errors?|fail(?:ed|ures?)?)\b/i.test(line)) continue;
     if (/^\s*at\s|^\s*File\s"/.test(line)) continue;
     const norm = line
@@ -836,6 +842,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   // When the agent's first tool call of the turn started: files born before it were already
   // there (an eval harness or git can create the whole project a moment before the turn).
   let firstToolAt = 0;
+  // Source files that existed when the turn's first tool ran. sed -i and similar rewrite a file by
+  // rename, which gives it a new birth time: without this the user's own TODOs in it were sent back
+  // as placeholders the agent wrote.
+  let preexisting = new Set<string>();
   let plateau = new PlateauTracker(directory);
   let plateauStopped = false;
   let stopDenials = 0;       // tool calls refused since the plateau stop
@@ -1034,7 +1044,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         buildVerifyNudges = 0; stubNudgeDone = false; verificationRequested = false;
         outputLimited = false; lengthContinuations = 0;
         answerSinceTool = true; emptyAnswerNudged = false; lastAnswer = ""; citationsNudged = false; userText = text.trim();
-        firstToolAt = 0;
+        firstToolAt = 0; preexisting = new Set();
         agentStubs = new Map();
         plateau = new PlateauTracker(directory); plateauStopped = false; stopDenials = 0; stopReason = ""; seenSteps.clear();
       }
@@ -1090,7 +1100,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     },
 
     "tool.execute.before": async (input: { tool: string; sessionID?: string }, output: { args: any }) => {
-      if (!firstToolAt) firstToolAt = Date.now();
+      if (!firstToolAt) { firstToolAt = Date.now(); preexisting = new Set(filesCreatedSince(directory, 0, 20000)); }
       if (plateauStopped && stopReason && (!activeSession || input.sessionID === activeSession)) {
         stopDenials += 1;
         if (stopDenials > PLATEAU_STOP_DENIALS) {
@@ -1135,10 +1145,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       if (referenceOnlyTypecheck(cmd, directory, output.args?.workdir)) {
         throw new Error("This tsc invocation checks zero source files: the root tsconfig has an empty files list and project references. Fix the package script to use tsc -b instead of plain tsc, then rerun the same npm/pnpm/yarn/bun script. Package scripts use the project-local compiler; a missing global tsc does not mean TypeScript needs installing. For a direct command, use the existing node_modules/.bin/tsc -b or check a child project with node_modules/.bin/tsc -p. A zero-file check is not verification.");
       }
-      if (SERVER_CMD.test(cmd) && !BACKGROUNDED.test(cmd)) {
+      if (SERVER_CMD.test(cmd) && !BACKGROUNDED.test(cmd) && output.args?.background !== true) {
         throw new Error(
           `That command starts a server that never exits, so the bash tool would hang. ` +
-          `Run it in the background instead: nohup ${cmd} > app.log 2>&1 &  then curl the port.`,
+          `Run it with the tool's background: true parameter (or nohup ${cmd} > app.log 2>&1 &), then curl the port.`,
         );
       }
     },
@@ -1266,7 +1276,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         }
       }
 
-      const created = firstToolAt ? filesCreatedSince(directory, firstToolAt) : [];
+      const created = firstToolAt ? filesCreatedSince(directory, firstToolAt).filter((file) => !preexisting.has(file)) : [];
       const changed = [...new Set([...created, ...plateau.mem.changedPaths].map((file) => resolve(directory, file)))].filter((file) => existsSync(file));
       if (!changed.length) return;
 
@@ -1289,7 +1299,9 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
       // Ask through the normal agent/bash path: repository commands must pass
       // runtime permissions. Never execute a new check outside those permissions.
-      if (!autoCheck() && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" && plateau.mem.lastCheckPassed === null) {
+      // Only code changes need a check: a README or notes edit asked for one cost a turn or a test run.
+      const codeChanged = changed.some((file) => SRC_RE.test(file));
+      if (!autoCheck() && codeChanged && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" && plateau.mem.lastCheckPassed === null) {
         verificationRequested = true;
         await nudge(sessionID, `${NUDGE_PREFIX} Before finishing, run the smallest relevant existing check for your changes through the normal tools, subject to permissions. If it fails, make one focused repair and rerun that check. Do not install dependencies or broaden testing without a concrete reason. If verification is unavailable or denied, state that limitation and finish; do not claim success.`);
         return;
