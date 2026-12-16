@@ -117,3 +117,152 @@ def test_stale_actions_refresh_without_replaying_or_forwarding_arguments():
     assert windows.observe({"id": 4, **stale}) is None
     call(6, "click", 805, element_token="s00000001:1")
     assert windows.observe({"id": 6, **stale}, enabled=False) is None
+
+
+# --- A driver that exits mid-session (the daemon stopped) ---------------------------------------
+
+FAKE_DRIVER = r'''
+import json, os, sys
+log = open(os.environ["FAKE_LOG"], "a")
+for line in sys.stdin:
+    m = json.loads(line)
+    log.write(json.dumps(m) + "\n"); log.flush()
+    method, key = m.get("method"), m.get("id")
+    if method == "initialize":
+        reply = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "instructions": "long"}
+    elif method == "tools/call":
+        if os.path.exists(os.environ["FAKE_CRASH"]):
+            os.remove(os.environ["FAKE_CRASH"])
+            sys.stderr.write("cua-driver-rs: daemon control session closed; reconnect the MCP client\n")
+            sys.exit(1)
+        reply = {"content": [{"type": "text", "text": "1440x900"}]}
+    elif key is None:
+        continue
+    else:
+        reply = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": key, "result": reply}), flush=True)
+'''
+
+
+class Upstream:
+    """What the runtime reads from the proxy."""
+
+    def __init__(self):
+        import threading
+        self.lines, self.cond = [], threading.Condition()
+
+    def write(self, text):
+        with self.cond:
+            self.lines += [json.loads(t) for t in text.splitlines() if t.strip()]
+            self.cond.notify_all()
+
+    def flush(self):
+        pass
+
+    def reply(self, key, timeout=10):
+        with self.cond:
+            assert self.cond.wait_for(lambda: any(m.get("id") == key for m in self.lines), timeout), self.lines
+            return next(m for m in self.lines if m.get("id") == key)
+
+
+def fake_proxy(tmp_path, ensure=lambda: True, **kw):
+    import sys
+    script = tmp_path / "fake_driver.py"
+    script.write_text(FAKE_DRIVER)
+    env = {"FAKE_LOG": str(tmp_path / "log"), "FAKE_CRASH": str(tmp_path / "crash"), "PATH": "/usr/bin:/bin"}
+    up = Upstream()
+    proxy = c.Proxy([sys.executable, str(script)], env, ensure, up, sleep=lambda s: None, **kw)
+    return proxy, up, tmp_path / "log", tmp_path / "crash"
+
+
+def call(i, name="get_screen_size"):
+    return {"jsonrpc": "2.0", "id": i, "method": "tools/call", "params": {"name": name, "arguments": {}}}
+
+
+def sent_to_driver(log):
+    return [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def test_driver_exit_answers_the_lost_call_then_restarts_and_replays_initialize(tmp_path):
+    proxy, up, log, crash = fake_proxy(tmp_path)
+    proxy.start()
+    proxy.handle({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"clientInfo": {"name": "x"}}})
+    assert up.reply(0)["result"]["instructions"] == c.INSTRUCTIONS
+    proxy.handle({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    crash.write_text("")
+    proxy.handle(call(1))
+    lost = up.reply(1)
+    assert lost["error"]["message"] == c.LOST and "restarted" in lost["error"]["message"]
+    proxy.handle(call(2))                                    # starts a new driver, then runs the call
+    assert up.reply(2)["result"]["content"][0]["text"] == "1440x900"
+    proxy.close()
+    methods = [m.get("method") for m in sent_to_driver(log)]
+    assert methods == ["initialize", "notifications/initialized", "tools/call",
+                       "initialize", "notifications/initialized", "tools/call"]
+    replayed = sent_to_driver(log)[3]
+    assert replayed["params"] == {"clientInfo": {"name": "x"}} and replayed["id"] != 0
+    assert [m["id"] for m in up.lines] == [0, 1, 2]         # one initialize result upstream, no duplicate
+
+
+def test_gives_up_after_bounded_attempts_with_a_plain_error(tmp_path):
+    tries = []
+    proxy, up, log, crash = fake_proxy(tmp_path, ensure=lambda: tries.append(1) or len(tries) == 1, attempts=3)
+    proxy.start()
+    proxy.handle({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}})
+    up.reply(0)
+    crash.write_text("")
+    proxy.handle(call(1))
+    assert up.reply(1)["error"]["message"] == c.LOST
+    proxy.handle(call(2))
+    result = up.reply(2)["result"]
+    assert len(tries) == 1 + 3                               # the first start, then 3 restart attempts
+    assert result["isError"] is True
+    text = result["content"][0]["text"]
+    assert "not running on this Mac" in text and "do not ask them to press keys" in text
+    assert "Cmd" not in text and "cmd+" not in text.lower()
+    proxy.handle(call(3))                                    # within the cooldown: no new attempts
+    up.reply(3)
+    assert len(tries) == 4
+    proxy.handle({"jsonrpc": "2.0", "id": 4, "method": "tools/list"})
+    assert up.reply(4)["error"]["message"] == c.UNAVAILABLE
+    proxy.close()
+
+
+def test_a_driver_that_dies_during_the_replayed_handshake_counts_as_a_failed_attempt(tmp_path):
+    proxy, up, log, crash = fake_proxy(tmp_path, attempts=2)
+    proxy.command = [proxy.command[0], "-c", "import sys; sys.stdin.readline(); sys.exit(1)"]
+    proxy.init = {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {}}
+    proxy.handle(call(5))
+    assert up.reply(5)["result"]["isError"] is True
+    assert proxy.restarts == 2
+    proxy.close()
+
+
+def test_daemon_status_and_start(tmp_path, monkeypatch):
+    import os
+    import sys
+    status = tmp_path / "cua-driver"
+
+    def says(text, code=0):
+        status.write_text(f"#!{sys.executable}\nimport sys\nprint({text!r})\nsys.exit({code})\n")
+        status.chmod(0o755)
+        return str(status)
+
+    assert c.daemon_running(says(f"Cua Driver daemon is running\n  pid: {os.getpid()}"))
+    assert not c.daemon_running(says("Cua Driver daemon is not running", 1))
+    assert not c.daemon_running(says("Cua Driver daemon is running\n  pid: 999999"))    # stale pid after a crash
+    assert not c.daemon_running(str(tmp_path / "missing"))
+
+    # Started through Launch Services, so the app keeps its own permissions; never as our child.
+    app = tmp_path / "CuaDriver.app" / "Contents" / "MacOS"
+    app.mkdir(parents=True)
+    binary = app / "cua-driver"
+    runs = []
+    states = iter([False, False, True, False])
+    monkeypatch.setattr(c, "daemon_running", lambda *a: next(states))
+    monkeypatch.setattr(c.sys, "platform", "darwin")
+    monkeypatch.setattr(c.subprocess, "run", lambda args, **kw: runs.append(args))
+    assert c.ensure_daemon(binary, sleep=lambda s: None)
+    assert runs == [["/usr/bin/open", "-g", "-a", str(tmp_path / "CuaDriver.app"), "--args", "serve"]]
+    assert not c.ensure_daemon(tmp_path / "loose" / "bin" / "cua-driver")  # not inside an app: nothing to open
+    assert len(runs) == 1
