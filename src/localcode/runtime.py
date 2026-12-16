@@ -959,7 +959,28 @@ class LocalCodeRuntimeGateway:
         GGUF, 0 when there are none or the file can't be read."""
         meta = self._gguf_kv_meta(model_path)
         try:
-            return int((meta or {}).get("n_mtp_layers", 0) or 0)
+            count = int((meta or {}).get("n_mtp_layers", 0) or 0)
+            if count <= 0 or not model_path or meta.get("architecture") not in ("qwen35", "qwen35moe"):
+                return count
+            # Some conversions retain nextn_predict_layers after stripping the
+            # draft tensors. Building a graph with no eh_proj aborts llama-server.
+            from pathlib import Path
+            from .gguf_header import read_header
+            from .split_gguf import shard_paths
+            block = int(meta["n_layers"]) - count
+            required = {f"blk.{block}.nextn.{name}.weight" for name in ("eh_proj", "enorm", "hnorm")}
+            for path in shard_paths(Path(model_path)):
+                with path.open("rb") as f:
+                    def fetch(start, end):
+                        f.seek(start)
+                        return f.read(end - start)
+                    header = read_header(fetch, path.stat().st_size)
+                required.difference_update(t.name for t in header.tensors)
+                if not required:
+                    return count
+            return 0
+        except (KeyError, OSError):
+            return 0
         except (TypeError, ValueError):
             return 0
 
