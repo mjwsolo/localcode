@@ -20,6 +20,8 @@ import secrets
 import shutil
 import signal
 import socket
+import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 import tempfile
@@ -262,6 +264,20 @@ def turns_of(instruction: str) -> list[str]:
     return [instruction.strip()]
 
 
+def completed_compactions(database: Path) -> int | None:
+    """Count finished summaries in the private, serial eval home. Older UIs may only log them."""
+    if not database.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(database.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
+            return db.execute(
+                "SELECT COUNT(*) FROM session_message WHERE type='compaction' "
+                "AND json_extract(data, '$.status')='completed'"
+            ).fetchone()[0]
+    except sqlite3.Error:
+        return None
+
+
 def benchmark_prompt(instruction: str, workspace: Path) -> str:
     """Translate Harness-Bench's container mount in task instructions to the local sample directory."""
     return re.sub(r"""(?<![\w/.:$-])/workspace(?=/|[\s`'"),;:]|$)""", lambda _: str(workspace), instruction)
@@ -309,6 +325,8 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
     server_log_path = rt.run_dir / "server.log"
     log_offset = server_log_path.stat().st_size if server_log_path.exists() else 0
     ui_logs = rt.home / ".local/share/localcode-agent/log"
+    database = ui_logs.parent / "opencode.db"
+    before_summaries = completed_compactions(database) if database.exists() else 0
     ui_offsets = {p: p.stat().st_size for p in ui_logs.glob("*.log")}
     meter = ResourceMeter(rt.proc.pid)
     budget = int(meta.get("budget_seconds", 900))
@@ -398,6 +416,7 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
     for path in ui_logs.glob("*.log"):
         with path.open("rb") as stream:
             stream.seek(ui_offsets.get(path, 0)); ui_text += stream.read().decode(errors="replace")
+    after_summaries = completed_compactions(database)
     ui_errors = [line for line in ui_text.splitlines() if "level=ERROR" in line]
     _write(ev / "ui_errors.txt", "\n".join(ui_errors))
     lengths = prompt_lengths()[lengths_before:]
@@ -412,7 +431,9 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
         "tool_invalid_samples": invalid_samples[:5], "prompt_tokens_max": max(lengths) if lengths else 0,
         "prompt_tokens_by_request": lengths, "budget_by_turn": budgets, **resources, **performance,
         "end_to_end_first_text_s": first_text or None,
-        "compactions": sum("agent=compaction" in line and "message=stream" in line for line in ui_text.splitlines()),
+        "compactions": (after_summaries - before_summaries
+                        if after_summaries is not None and before_summaries is not None and after_summaries >= before_summaries
+                        else sum("agent=compaction" in line and "message=stream" in line for line in ui_text.splitlines())),
         "ui_errors": len(ui_errors), "ui_error_lines": [e[:400] for e in ui_errors[:5]], "stderr_tail": stderr_tail, "timed_out": timed_out, "runtime_failed": runtime_failed,
         "changed_files": changed, "diff": git("diff").stdout[:20000], "final": final,
     }

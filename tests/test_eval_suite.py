@@ -171,3 +171,21 @@ def test_harnessbench_grader_interpreter_is_explicit(tmp_path, monkeypatch):
     for python in [None, str(binary)]:
         asyncio.run(benchmarks.harnessbench_outcome(python)(state, None))
     assert calls == [sys.executable, str(binary)]
+
+
+def test_completed_compactions_are_read_only_and_ignore_incomplete_summaries(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from localcode_evals.agent import completed_compactions
+
+    path = tmp_path / "eval #1.db"
+    assert completed_compactions(path) is None and not path.exists()
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE session_message(type TEXT, data TEXT)")
+        assert completed_compactions(path) == 0
+        db.executemany("INSERT INTO session_message VALUES (?, ?)", [
+            ("assistant", '{"status":"completed"}'), ("compaction", '{"status":"failed"}'),
+            ("compaction", '{"status":"running"}'), ("compaction", '{"status":"completed"}'),
+        ])
+        db.commit()
+        assert completed_compactions(path) == 1
