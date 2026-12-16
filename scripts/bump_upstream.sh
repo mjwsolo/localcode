@@ -272,6 +272,12 @@ if ! grep -q 'keep the earliest checkpoint' "$SRC/tools/server/server-context.cp
   af "keep-first checkpoint eviction missing from tools/server/server-context.cpp - new chats re-read the whole prompt on small Macs"
 fi
 
+# 0025: without the disk tier every chat switch, model switch and restart on a small Mac re-reads the
+# whole chat (minutes), because the RAM prompt cache skips states over its limit.
+if ! grep -q 'prompt cache disk tier (LocalCode patch 0025)' "$SRC/tools/server/server-context.cpp"; then
+  af "prompt cache disk tier missing from tools/server/server-context.cpp - LocalCode passes --cache-disk and the server would reject it"
+fi
+
 if [ "$assert_fail" -ne 0 ]; then
   emit STATUS delta-missing
   die "the patch series applied but the fork delta is not in the tree - a patch is a no-op or applied to the wrong place" 40

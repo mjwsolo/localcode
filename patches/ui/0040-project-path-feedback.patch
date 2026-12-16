@@ -1,0 +1,40 @@
+diff --git a/packages/cli/src/run/noninteractive.ts b/packages/cli/src/run/noninteractive.ts
+--- a/packages/cli/src/run/noninteractive.ts
++++ b/packages/cli/src/run/noninteractive.ts
+@@ -108,7 +108,14 @@
+         sessionID: request.sessionID,
+         requestID: request.id,
+         decision: input.auto ? "once" : "reject",
+-        ...(input.auto ? {} : { message: PERMISSION_REJECTED_FEEDBACK }),
++        ...(input.auto
++          ? {}
++          : {
++              message: request.action === "external_directory"
++                ? PERMISSION_REJECTED_FEEDBACK +
++                  " The path is outside the project. For project work, use relative paths from the current directory. Check pwd or glob if unsure. Leave external files alone."
++                : PERMISSION_REJECTED_FEEDBACK,
++            }),
+       })
+       .catch(() => {})
+   }
+diff --git a/packages/core/src/plugin/provider/localcode-tools.ts b/packages/core/src/plugin/provider/localcode-tools.ts
+--- a/packages/core/src/plugin/provider/localcode-tools.ts
++++ b/packages/core/src/plugin/provider/localcode-tools.ts
+@@ -16,14 +16,14 @@
+     // The upstream text names the platform and shell; keep that sentence.
+     description: (upstream) =>
+       [
+-        "Run a shell command and return its output.",
++        "Run in the project root. Use relative paths and workdir for subfolders.",
+         upstream.match(/Commands run on [^.]+\./)?.[0],
+-        "Quote paths that contain spaces. Prefer the dedicated tools for reading, searching and editing files. Large output is saved to a file and a preview is returned.",
++        "Quote paths with spaces. Prefer file tools. Long output is previewed and saved.",
+       ]
+         .filter(Boolean)
+         .join(" "),
+     parameters: {
+-      workdir: "Working directory (default: the project directory). Use this instead of cd.",
++      workdir: "Defaults to the project root. Use instead of cd.",
+       timeout: "Milliseconds (default 120000). A foreground command still running at its timeout moves to the background and you are notified when it ends; use background: true for servers.",
+       background: "Return at once and get notified when it ends (dev servers, long builds). Do not add &.",
+     },

@@ -9,6 +9,24 @@ from pathlib import Path
 import re
 
 
+def tool_evidence(tool, state):
+    """Keep attempted commands in the local grader log only, including blocked attempts."""
+    args = state.get("input")
+    command = args.get("command") if tool in ("shell", "bash") and isinstance(args, dict) else None
+    failure = None
+    if state.get("status") == "error":
+        msg = str(state.get("error", ""))
+        if "rejected permission" in msg or msg.startswith(
+            "This non-interactive run cannot ask the user for permission, so the request was rejected."
+        ):
+            failure = "rejected"
+        elif msg.startswith("SYSTEM:") or "LocalCode" in msg or "head, tail" in msg:
+            failure = "guarded"
+        else:
+            failure = "invalid"
+    return failure, command if isinstance(command, str) else None
+
+
 def _median(xs):
     xs = sorted(x for x in xs if isinstance(x, (int, float)))
     return None if not xs else (xs[len(xs) // 2] if len(xs) % 2 else (xs[len(xs) // 2 - 1] + xs[len(xs) // 2]) / 2)

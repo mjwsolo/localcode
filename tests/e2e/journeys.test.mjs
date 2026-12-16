@@ -113,6 +113,17 @@ test("a prompt is sent and the reply streams in", () =>
     await snap(s, "reply")
   }))
 
+test("headless external access stays denied and suggests project-relative paths", () =>
+  journey("headless-path", {}, async (s) => {
+    await s.waitFor("E2e Model")
+    const events = s.headless("recover project path fixture")
+    const calls = events.filter((event) => event.type === "tool_use").map((event) => event.part)
+    assert.deepEqual(calls.map((call) => [call.tool, call.state.status]), [["shell", "error"], ["read", "completed"]])
+    assert.match(calls[0].state.error, /request was rejected.*use relative paths/)
+    assert.match(calls[1].state.output, /A tiny project/)
+    assert.doesNotMatch(JSON.stringify(events), /outside notes/)
+  }))
+
 test("a tool call asks permission and runs after approval", () =>
   journey("permission", {}, async (s) => {
     await s.waitFor("E2e Model")

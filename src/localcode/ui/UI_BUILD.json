@@ -1,6 +1,6 @@
 {
   "binaries": {
-    "localcode-ui": "86cb2983cba3ce9640228574ac167bb0b6b25ec2a01cf4407b227f01d129bf1d",
+    "localcode-ui": "2fc8a0fe9de7fa0c502d98754679634618c388125710d8415031dccc70ca3fe3",
     "localcode-web.bin": "b6050c2b74a74a77cb45baf78aa7f7264c4053f4a0802f19e912f42dc38a0a89"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
@@ -42,6 +42,7 @@
     "0037-session-goals.patch": "68c8c96329a554dbdd57d19a0f99ad2800b95389ebb1c3c37f7f8e04e25cb333",
     "0038-phone-command-parity.patch": "158bae3087a28dba0e5f23480f1ed9eab183d32ebcbf0c7abf2525ce9c8308a7",
     "0038-phone-commands.patch": "d5ab70d040e4e22273bfea5dae5b79e012c543fcb5607f328f6da5aba4927f24",
-    "0039-plan-progress.patch": "4a65dc28de57ff7dffcc80e4b31e0f85ad40a65d9eb771ae510858db412a7f0c"
+    "0039-plan-progress.patch": "4a65dc28de57ff7dffcc80e4b31e0f85ad40a65d9eb771ae510858db412a7f0c",
+    "0040-project-path-feedback.patch": "1170b302876f8c5d321670bda6ded78acdd2a0d83e84f2087b99996f57304c1e"
   }
 }

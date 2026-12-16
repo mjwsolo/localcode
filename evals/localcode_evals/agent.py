@@ -36,7 +36,7 @@ from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.tool import ToolCall, ToolCallError
 from inspect_ai.util import concurrency, sandbox
 
-from .performance import ResourceMeter, summarize
+from .performance import ResourceMeter, summarize, tool_evidence
 from .process import run_bounded
 
 EVALS = Path(__file__).resolve().parent.parent
@@ -353,14 +353,16 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
                     cid = str(part.get("callID") or part.get("id") or f"call-{i}-{turn_calls}")
                     failed = st.get("status") == "error"
                     msg = str(st.get("error", "")) if failed else ""
-                    if failed:
-                        # Refusals caused by the harness (headless permission policy, the
-                        # plugin's own guards) are not the model's fault; everything else
-                        # is a call the model emitted that could not execute.
-                        if "rejected permission" in msg: rejected += 1
-                        elif msg.startswith("SYSTEM:") or "LocalCode" in msg or "head, tail" in msg: guarded += 1
-                        else: invalid += 1; invalid_samples.append(msg[:160])
-                    if tool == "bash": commands.append(str((st.get("input") or {}).get("command", "")))
+                    failure, command = tool_evidence(tool, st)
+                    if failure == "rejected":
+                        rejected += 1
+                    elif failure == "guarded":
+                        guarded += 1
+                    elif failure == "invalid":
+                        invalid += 1
+                        invalid_samples.append(msg[:160])
+                    if command is not None:
+                        commands.append(command)
                     arguments = st.get("input") if isinstance(st.get("input"), dict) else {}
                     messages.append(ChatMessageAssistant(content="\n".join(pending).strip(), tool_calls=[ToolCall(id=cid, function=tool, arguments=arguments)]))
                     pending = []

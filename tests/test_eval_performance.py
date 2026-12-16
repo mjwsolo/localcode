@@ -96,3 +96,21 @@ def test_workspace_prefix_cost_is_aggregate_and_deduplicated(tmp_path):
     assert result["workspace_prefix_bytes"] == 3 * len(prefix.encode())
     assert "private sample" not in str(result)
     assert summarize(events[4:], "", workspace=workspace)["workspace_prefix_bytes"] == 0
+
+
+@pytest.mark.parametrize("tool", ["bash", "shell"])
+def test_grader_sees_commands_and_distinguishes_permission_refusals(tool):
+    evidence = module("performance").tool_evidence
+    refusal = ("This non-interactive run cannot ask the user for permission, "
+               "so the request was rejected. Continue without this action.")
+    state = {"status": "completed", "input": {"command": "pwd"}, "output": refusal}
+    assert evidence(tool, state) == (None, "pwd")
+    state.update(status="error", error=refusal)
+    assert evidence(tool, state) == ("rejected", "pwd")
+    assert evidence("read", state) == ("rejected", None)
+    state["error"] = "invalid argument " + refusal
+    assert evidence(tool, state) == ("invalid", "pwd")
+    state.update(error="User rejected permission", input="malformed")
+    assert evidence(tool, state) == ("rejected", None)
+    state["error"] = "SYSTEM: blocked"
+    assert evidence(tool, state) == ("guarded", None)

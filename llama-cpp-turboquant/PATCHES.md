@@ -772,6 +772,42 @@ when the latest one is refreshed. A new position displaces the second oldest.
 This trades one recent position for an earlier one. A change inside the saved
 prefix can still force a full reread. Revisit when upstream handles both cases.
 
+### `0025-server-prompt-cache-disk-tier.patch` - chat states go to disk instead of being dropped
+
+The host prompt cache (`--cache-ram`, `server-slot-sched.cpp`) lives in RAM, evicts the oldest
+state first and silently skips any state larger than its limit. Measured on a 16 GB M4 with Qwen
+3.8 27B IQ2_XXS (q8_0 KV, 16 attention layers): ~34 KB per token plus ~150 MiB per checkpoint, so a
+20K-token chat is ~1.4 GB, more than any RAM limit that does not make that Mac swap; every switch
+to another chat or window, every model switch and every restart re-read it (~6 min at 57 t/s).
+
+New flags `--cache-disk PATH`, `--cache-disk-mib N`, `--cache-disk-keep-free-mib N`
+(`common/arg.cpp`, `common/common.h`). With them:
+
+- `server_prompt_cache` gets a `server_prompt_disk_cache` (`server-slot-sched.{h,cpp}`): an index of
+  state files (tokens read from each file head at start, oldest first by mtime), LRU eviction under
+  the MiB limit, and a free-space check (`std::filesystem::space`) before every write so the volume
+  never goes below the floor. `--cache-ram 0` with a disk tier means disk only (`ram_off`).
+- A state too big for RAM, a state evicted from RAM (`on_evict`), and the idle slots when the server
+  stops (`server_context::start_loop`) or sleeps are written as slot save files (llama state + the
+  upstream checkpoint and draft appendices) to `<name>.state.tmp`, owner-only, sealed with a 12-byte
+  `LCPC` + size footer, then renamed. A file without the footer (a cut write) is never read: the
+  llama state reader `GGML_ASSERT`s on a truncated payload. An entry whose tokens are a prefix of a
+  new one is deleted (the chat grew).
+- `update_prompt_cache` restores the disk entry with the longest common prefix when it beats the slot
+  and every RAM state, is at least 25% reused, and (once both are measured) reading it is faster than
+  processing the extra tokens (read bytes/s from restores, prompt tokens/s from finished tasks).
+  `has_better` consults the disk tier too, so a slot that already holds a prefix (the warm-up state)
+  still gets the longer chat back. A file that does not load is deleted.
+
+Measured on CPU (this patch's tests do not need a GPU): 30B dense, q8_0 KV, 3,000 tokens: save 144.7 MiB
+in 312 ms, restore in 26 ms (page cache), against 128 s to re-read; stop with a slot to persist took
+0.5 s. At the default batch sizes a continuation after a disk restore is identical (tokens and top
+logprob ids) to one after a RAM-cache restore and to one continued in the slot; all three differ
+from a cold run of the full prompt, which takes other batch shapes. `tools/server/tests/unit/test_prompt_cache_disk.py` (8 tests, hybrid qwen35 and plain llama
+test models, `n_ubatch 1`): restored continuations are token- and logprob-identical to cold runs,
+after another chat and after a restart; LRU eviction; floor; cut and garbage files deleted; RAM
+evictions spill to disk. Drop or rebase if upstream adds a persistent tier to the prompt cache.
+
 ## Retired at the 2026-10-27 bump
 
 **Do not resurrect these.**
