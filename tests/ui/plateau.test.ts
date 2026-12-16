@@ -93,6 +93,31 @@ test("recognizes the release trial's prefixed unittest command and its actual ou
   expect(isCheckCommand("echo PYTHONPATH=src python -m unittest")).toBe(false);
 });
 
+test("inspection and masked exits cannot discharge a pending verification", () => {
+  for (const command of [
+    "pytest --collect-only -q", "pytest --collectonly", "pytest --co", "pytest -h",
+    "cd repo && uv run pytest --version", "npx tsc --showConfig",
+    "npm test -- --listTests", "cargo test --help", "make test --dry-run",
+    "pytest || true", "npm test || :", "python3 -m unittest -v || true",
+  ]) {
+    const ev = check("1 test collected", 0, command);
+    const mem = newProgressMemory();
+    expect(checkPassed(ev)).toBe(false);
+    expect(progressOf(ev, mem)).toBeNull();
+    expect(mem.lastCheckPassed).toBeNull();
+    progressOf(check("FAILED", 1, "pytest"), mem);
+    progressOf(ev, mem);
+    expect(mem.lastCheckPassed).toBe(false);
+  }
+  for (const command of [
+    "pytest --version && pytest -q", "python3.13 -B -m unittest discover",
+    "uv run python -I -B -m pytest", "npx tsc --noEmit", "go test ./...",
+    "pytest tests/test_version.py", "pytest -q && echo done",
+  ]) {
+    expect(checkPassed(check("ok", 0, command))).toBe(true);
+  }
+});
+
 describe("progressOf", () => {
   test("new edit revisions are progress, repeated revisions and temp paths are not", () => {
     const mem = newProgressMemory();
@@ -222,6 +247,22 @@ describe("PlateauTracker thresholds", () => {
     expect(d.slice(0, -1).every((x) => x === "none")).toBe(true);
     expect(d.at(-1)).toBe("stop");
   });
+  test("a superseded pass grants repair time without claiming success", () => {
+    for (const latest of [check("1 skipped in 0.02s", 0, "pytest"), check("check exited", 1)]) {
+      const t = primed();
+      t.observe(check("2 passed in 0.05s", 0, "pytest"));
+      t.endRound();
+      stall(t, PLATEAU_NUDGE_AFTER);
+      stall(t, PLATEAU_STOP_AFTER - 2);
+      t.observe(check("ok", 0));
+      expect(t.endRound()).toBe("none");
+      t.observe(latest);
+      expect(t.endRound()).toBe("verification-nudge");
+      expect(t.stopped).toBe(false);
+      expect(stall(t, PLATEAU_PASS_GRACE).at(-1)).toBe("stop");
+    }
+  });
+
   test("the pass-nudge is granted only once", () => {
     const t = primed();
     stall(t, PLATEAU_NUDGE_AFTER);

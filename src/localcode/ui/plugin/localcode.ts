@@ -374,7 +374,7 @@ type ProgressMemory = {
   lastCheckPassed: boolean | null; // null = no check run yet this session
   completedTodos: number;
 };
-type PlateauDecision = "none" | "nudge" | "repair-nudge" | "same-call-nudge" | "pass-nudge" | "stop";
+type PlateauDecision = "none" | "nudge" | "repair-nudge" | "same-call-nudge" | "pass-nudge" | "verification-nudge" | "stop";
 
 function newProgressMemory(): ProgressMemory {
   return { changedPaths: new Set(), revisions: new Set(), passedUnitSuite: false, failureSigs: new Set(), lastFailureCount: null, lastCheckPassed: null, completedTodos: 0 };
@@ -389,12 +389,22 @@ const CHECK_RUNNER = String.raw`(?:(?:uv|poetry|pipenv|hatch|pdm|rye)\s+run\s+)?
 const CHECK_CMD = new RegExp(
   PROG + CHECK_ENV + String.raw`(?:(?:npm|pnpm|yarn|bun)\s+(?:--prefix\s+\S+\s+|workspace\s+\S+\s+|--filter\s+\S+\s+)?(?:run\s+)?(?:test|build|typecheck|type-check|lint|check)\b` +
   String.raw`|(?:npx\s+|bunx\s+)?` + CHECK_RUNNER + String.raw`(?:tsc|vitest|jest|pytest|pyright|mypy|eslint|ruff)\b|vite\s+build\b` +
-  String.raw`|` + CHECK_RUNNER + String.raw`python3?\s+-m\s+(?:pytest|mypy|pyright|unittest)\b` +
+  String.raw`|` + CHECK_RUNNER + String.raw`python(?:3(?:\.\d+)?)?\s+(?:-[BEIsSuO]+\s+)*-m\s+(?:pytest|mypy|pyright|unittest)\b` +
   String.raw`|make\s+(?:test|check|lint|build)\b|swift\s+(?:test|build)\b|node\s+--test\b|deno\s+(?:test|check|lint)\b` +
   String.raw`|cargo\s+(?:test|build|check|clippy)\b|go\s+(?:test|build|vet)\b)`,
   "i",
 );
-function isCheckCommand(cmd: string): boolean { return CHECK_CMD.test(cmd); }
+// Inspection commands may exit zero without exercising any code. Ignore
+// them for verification and loop detection, even after an earlier failure.
+const INSPECT_ONLY = /(?:^|\s)(?:-h|--(?:version|help|co|collect-?only|listTests|showConfig|listFilesOnly|dry-run))(?=[\s;&|]|$)/;
+const MASKED_EXIT = /\|\|\s*(?:true|:)(?=[\s;&|]|$)/;
+function isCheckCommand(cmd: string): boolean {
+  if (!CHECK_CMD.test(cmd) || MASKED_EXIT.test(cmd)) return false;
+  if (!INSPECT_ONLY.test(cmd)) return true;
+  // Keep a real check in a chain such as "pytest --version && pytest".
+  // Only classify these commands. Do not rewrite or execute shell text.
+  return cmd.split(/&&|[;\n]/).some(part => CHECK_CMD.test(part.trim()) && !INSPECT_ONLY.test(part));
+}
 function filteredCheck(cmd: string): boolean {
   return isCheckCommand(cmd) && /(?:^|[^|])\|\s*(?:head|tail|tee|cat|grep|sed|awk|wc)\b/.test(cmd);
 }
@@ -692,7 +702,8 @@ function checkPassed(ev: ToolEvent, suite = pythonSuite(ev)): boolean {
   if (checkUnfinished(ev) || suite === "empty" || suite === "skipped") return false;
   const out = String(ev.output ?? "");
   // A filtered pipeline returns tail/head's exit code, not the check's.
-  if (filteredCheck(String(ev.args?.command ?? ""))) return false;
+  const command = String(ev.args?.command ?? "");
+  if ((CHECK_CMD.test(command) && !isCheckCommand(command)) || filteredCheck(command)) return false;
   // An explicit exit code of 0 is trusted unless the output carries a real failure summary
   // ("2 failed", "error[E0308]:", "FAIL src/x.test.ts"). Loose words (console.error output,
   // "● Console", an asset or crate named error-*) no longer override a passing run.
@@ -1003,7 +1014,8 @@ class PlateauTracker {
       if (!this.passNudged && this.round - this.lastPassRound <= PLATEAU_RECENT_PASS) {
         this.passNudged = true;
         this.noProgress = PLATEAU_STOP_AFTER - PLATEAU_PASS_GRACE;
-        return "pass-nudge";
+        // Preserve the grace period, but never describe a superseded pass as current.
+        return this.mem.lastCheckPassed === true ? "pass-nudge" : "verification-nudge";
       }
       this.stopped = true;
       this.stopKind = "plateau";
@@ -1283,6 +1295,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       nudgeAsync(sessionID, computerUsed
         ? `${NUDGE_PREFIX} Desktop progress is unclear. Check the current window once. Use fresh element tokens and continue only with a concrete next step. Do not repeat a submitted action. If blocked, explain what you still need.`
         : plateauNudgeText(open));
+      return decision;
+    }
+    if (decision === "verification-nudge") {
+      nudgeAsync(sessionID, NUDGE_PREFIX + " The earlier pass no longer verifies the current work. Address the latest result and run the smallest relevant check if possible. Otherwise report the gap without claiming success.");
       return decision;
     }
     if (decision === "pass-nudge") {
