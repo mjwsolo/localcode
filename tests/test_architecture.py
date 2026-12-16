@@ -364,6 +364,8 @@ PRINT_ALLOWLIST = {
     "make_xlsx.py",
     "make_pdf.py",
     "bench.py",  # `localcode bench` CLI prints its results table.
+    "serve.py",  # `localcode serve` CLI: --install/--status print to the terminal; no UI runtime runs in it.
+    "remote.py",  # `localcode remote` CLI: pairing prompts and device lists in the terminal.
     "diagnostics.py",  # Offline `localcode doctor` CLI emits its JSON report.
     "support_report.py",  # `localcode doctor --report` says where it saved the report.
     "launch.py",  # UI launcher: prints to the terminal BEFORE the UI runtime starts (no event bus yet)
