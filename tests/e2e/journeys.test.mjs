@@ -1103,13 +1103,21 @@ test("Python write reports a misplaced continue to the model without executing t
   })
 })
 
+// The empty composer paints before the model is selected on a cold start.
+// Synchronize on both the ready model and the rendered input. Send Enter once.
+async function submitReadyPrompt(s, text) {
+  await s.waitFor("E2e Model")
+  await s.waitFor("Ask anything")
+  await s.type(text)
+  await s.waitFor(text)
+  await s.key("Enter")
+}
+
 test("/goal continues after a review, completes and clears", async () => {
   const dump = `/tmp/lce-goal-${process.pid}.jsonl`
   wf(dump, "")
   await journey("goal", { dump }, async (s) => {
-    await s.waitFor("Ask anything")
-    await s.type("/goal goal fixture")
-    await s.key("Enter")
+    await submitReadyPrompt(s, "/goal goal fixture")
     await s.waitFor("goal met", 12000)
     const requests = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
     assert.ok(requests.some(r => r.tools?.length && JSON.stringify(r.messages).includes("Continue working toward the active goal")))
@@ -1127,9 +1135,7 @@ test("/goal continues after a review, completes and clears", async () => {
 
 test("/goal pauses on a blocker, edits the objective and resumes", () =>
   journey("goal-blocked", {}, async (s) => {
-    await s.waitFor("Ask anything")
-    await s.type("/goal Check deployment")
-    await s.key("Enter")
+    await submitReadyPrompt(s, "/goal Check deployment")
     await s.waitFor("goal paused", 10000)
     await s.type("/goal edit")
     await s.key("Enter")
@@ -1144,9 +1150,7 @@ test("/goal pauses on a blocker, edits the objective and resumes", () =>
 
 test("/goal pause takes effect while the model is replying", () =>
   journey("goal-pause", {}, async (s) => {
-    await s.waitFor("Ask anything")
-    await s.type("/goal slow goal test")
-    await s.key("Enter")
+    await submitReadyPrompt(s, "/goal slow goal test")
     await s.waitFor("◎ goal")
     await s.type("/goal pause")
     await s.key("Enter")
@@ -1162,9 +1166,7 @@ test("a malformed websearch after a real tool gets one recovery without replayin
   const dump = `/tmp/lce-recovery-${process.pid}.jsonl`
   wf(dump, "")
   await journey("recover-printed", { dump }, async (s) => {
-    await s.waitFor("Ask anything")
-    await s.type("recover printed search")
-    await s.key("Enter")
+    await submitReadyPrompt(s, "recover printed search")
     await s.waitFor("Recovered with existing evidence.", 9000)
     const requests = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse).filter(r => r.tools?.length)
     const recovery = requests.filter(r => JSON.stringify(r.messages.at(-1)).includes("printed a tool call"))
@@ -1199,5 +1201,29 @@ class Example(unittest.TestCase):
       .filter(b => b.tools?.length).at(-1).messages.at(-1)
     assert.match(JSON.stringify(last.content), /OK \(skipped=1\)/)
     assert.match(JSON.stringify(last.content), /All tests were skipped/)
+  })
+})
+
+test("independent file reads reach the model together in one follow-up", async () => {
+  const dump = `/tmp/lce-read-group-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("read-group", { autoApprove: true, dump }, async (s) => {
+    for (let i = 0; i < 3; i++) wf(pj(s.ws, `sample-${i}.txt`), `evidence-${i}`)
+    await s.waitFor("auto E2e Model")
+    await s.type("read three independent fixtures")
+    await s.key("Enter")
+    await s.waitFor("The command finished.", 30_000)
+    const requests = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse).filter(b => b.tools?.length)
+    assert.equal(requests.length, 2)
+    const messages = requests[1].messages
+    const calls = messages.find(m => m.tool_calls?.length).tool_calls
+    assert.equal(calls.length, 3)
+    for (const [i, call] of calls.entries()) {
+      const result = messages.find(m => m.role === "tool" && m.tool_call_id === call.id)
+      assert.ok(result && JSON.stringify(result.content).includes(`evidence-${i}`))
+    }
+    const system = requests.map(r => r.messages.filter(m => m.role === "system"))
+    assert.match(JSON.stringify(system[0]), /Group independent reads in one message/)
+    assert.deepEqual(system[1], system[0])
   })
 })

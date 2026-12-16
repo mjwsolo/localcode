@@ -20,12 +20,12 @@
    /bench         Benchmark the loaded model's speed
    /cd            Change working directory
    /exit          Exit the app
+   /goal          Work toward a goal
    /mcps          MCP servers
    /models        Switch model
    /new           New session
    /permissions   Permission preferences
    /plugins       Plugins
    /resume        Switch session
-   /server        Model server connection and port
 
      /
