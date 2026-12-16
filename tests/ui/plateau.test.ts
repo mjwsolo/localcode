@@ -310,17 +310,41 @@ describe("plugin wiring", () => {
     await h.toolRound(edit("/p/app/calc.py"));
     await h.idle();
     await tick();
-    // One check, carrying the user's own words and permission to leave the rest pending.
-    expect(h.prompts).toHaveLength(1);
-    expect(h.prompts[0]).toContain('"Go ahead with step 2 only. Do not do step 3."');
-    expect(h.prompts[0]).toContain("leave the remaining todos pending");
-    expect(h.prompts[0]).not.toContain("do not stop");
-    // The model answers without touching anything: it chose to stop, so it is not pushed again.
+    // No synthetic request should propose starting the deferred item.
+    expect(h.prompts).toHaveLength(0);
     await h.idle();
-    await tick();
+    expect(h.prompts).toHaveLength(0);
+    await h.userMessage("keep going");
+    await h.toolRound(read("app/fmt.py"));
     await h.idle();
-    await tick();
+    expect(h.prompts[0]).toContain("continue now with: Docstring for money()");
+  });
+  test("a scoped step still needs verification without instructions to finish deferred steps", async () => {
+    const h = await boot();
+    await h.userMessage("Write a plan. Then complete only task #1 and wait.");
+    await h.setTodos([{ content: "module", status: "completed" }, { content: "deferred", status: "pending" }]);
+    writeFileSync(join(h.dir, "module.py"), "x = 1");
+    await h.toolRound(edit(join(h.dir, "module.py")));
+    await h.idle();
     expect(h.prompts).toHaveLength(1);
+    expect(h.prompts[0]).toContain("smallest relevant existing check");
+    expect(h.prompts[0]).not.toContain("deferred");
+    await h.toolRound(check("passed", 0));
+    await h.idle();
+    expect(h.prompts).toHaveLength(1);
+  });
+  test("unfinished, ambiguous and superseded limits still get the ordinary scope review", async () => {
+    for (const text of ["Do only step 2", "Complete only item 4", "Do step 1 only if necessary",
+                        "Do only step 1. Then implement the rest.", "Do only step 1 and 2",
+                        "Do only task 1. Don't stop until everything is done."]) {
+      const h = await boot();
+      await h.userMessage(text);
+      await h.setTodos([{ content: "first", status: "completed" }, { content: "next", status: "pending" }]);
+      await h.toolRound(read("README.md"));
+      await h.idle();
+      expect(h.prompts[0]).toContain("leave the remaining todos pending");
+      expect(h.prompts[0]).toContain(text);
+    }
   });
   test("ordinary unfinished work is still pushed on: after the check the agent keeps working, and is checked again", async () => {
     const h = await boot();
@@ -724,4 +748,14 @@ describe("review fixes", () => {
     }
     expect(isCheckCommand("cat README.md")).toBe(false);
   });
+});
+
+test("a compact todo update counts only the completed items confirmed by the tool", () => {
+  const mem = newProgressMemory();
+  const event = {tool: "todowrite", args: {done: 2}, metadata: {todos: [
+    {content: "plan", status: "completed"}, {content: "build", status: "completed"},
+  ]}};
+  expect(progressOf({tool: "todowrite", args: {done: 1, todos: [{status: "completed"}]}, metadata: {error: true}}, mem)).toBeNull();
+  expect(progressOf(event, mem)).toBe("todos completed: 2");
+  expect(progressOf(event, mem)).toBeNull();
 });

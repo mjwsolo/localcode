@@ -423,3 +423,12 @@ describe("loop-breaker state is per session", () => {
     expect(e.hooks["localcode.stopReason"]("A")).toBe("");
   });
 });
+
+test("open todo numbers stay stable after a restart even with hidden closed items", async () => {
+  const e = await engine();
+  await e.user("A", "plan");
+  await e.todos("A", [{content:"first",status:"completed"}, {content:"second",status:"pending"}]);
+  const again = await engine(e.directory);
+  const parts = await again.user("A", "continue");
+  expect(parts.map(p => p.text).join("\n")).toContain("2. [ ] second");
+});

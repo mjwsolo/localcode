@@ -336,16 +336,34 @@ function stubLines(files: string[]): string[] {
   return hits;
 }
 
-function renderTodos(todos: Todo[], earlier = false): string {
-  const open = todos.filter((t) => t.status !== "completed" && t.status !== "cancelled");
-  if (!open.length) return "";
-  if (earlier) {
-    // A new message may change the subject: the old plan is context, not an order.
-    return "OPEN TODOS FROM AN EARLIER REQUEST (if this message asks for something else, cancel them with todowrite):\n" +
-      open.map((t) => `- [${t.status === "in_progress" ? ">" : " "}] ${t.content}`).join("\n");
+// A single-item directive can intentionally leave other todos pending.
+// Keep ambiguous instructions on the ordinary model-reviewed path. This
+// suppresses only automatic continuation, never a check or a user request.
+function scopedStepDone(text: string, todos: Todo[]): boolean {
+  if (!todos.length || todos.some(t => t.status === "in_progress")) return false;
+  const sentences = text.trim().split(/[.!]\s+|\n+/);
+  const limit = /^(?:please\s+)?(?:then\s+)?(?:do|complete|implement|go ahead with|work on)\s+(?:only\s+(?:step|task|item)\s+#?(\d+)|(?:step|task|item)\s+#?(\d+)\s+only)(?:\s+and\s+(?:stop|wait))?[.!]?$/i;
+  for (const sentence of sentences.reverse()) {
+    const line = sentence.trim();
+    // Ignore only explicit deferrals. A later instruction to continue,
+    // including "don't stop", must go back through the model.
+    if (/^(?:do not|don't) (?:do|start|implement) (?:step|task|item) #?\d+[.!]?$/i.test(line)) continue;
+    if (/^(?:wait|stop|i(?:'ll| will) (?:tell|let|ask) you when [^.!?]+)[.!]?$/i.test(line)) continue;
+    const match = limit.exec(line);
+    return !!match && todos[Number(match[1] ?? match[2]) - 1]?.status === "completed";
   }
-  return "YOUR OPEN TODOS (from todowrite; the task is not complete until every one is completed):\n" +
-    open.map((t) => `- [${t.status === "in_progress" ? ">" : " "}] ${t.content}`).join("\n");
+  return false;
+}
+
+function renderTodos(todos: Todo[], earlier = false): string {
+  // Preserve original positions when earlier items are complete or cancelled.
+  const lines = todos.flatMap((t, i) => t.status === "completed" || t.status === "cancelled"
+    ? [] : [`${i + 1}. [${t.status === "in_progress" ? ">" : " "}] ${t.content}`]);
+  if (!lines.length) return "";
+  const heading = earlier
+    ? "OPEN TODOS FROM AN EARLIER REQUEST (if this message asks for something else, cancel them with todowrite)"
+    : "YOUR OPEN TODOS (from todowrite; the task is not complete until every one is completed)";
+  return heading + ":\n" + lines.join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -676,7 +694,8 @@ function progressOf(ev: ToolEvent, mem: ProgressMemory, directory?: string): str
     return fresh ? `changed file(s): ${paths.join(", ")}` : null;
   }
   if (ev.tool === "todowrite") {
-    const todos: Todo[] = Array.isArray(ev.args?.todos) ? ev.args.todos : [];
+    if (ev.metadata?.error) return null;
+    const todos: Todo[] = Array.isArray(ev.metadata?.todos) ? ev.metadata.todos : Array.isArray(ev.args?.todos) ? ev.args.todos : [];
     const done = todos.filter((t) => t?.status === "completed").length;
     if (done > mem.completedTodos) { mem.completedTodos = done; return `todos completed: ${done}`; }
     return null;
@@ -1095,7 +1114,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   async function nudge(sessionID: string, text: string) {
     if (interrupted.has(sessionID)) return;
     // Open todos travel with every turn the model reads, nudges included.
-    const open = renderTodos(todos);
+    const open = scopedStepDone(userText, todos) ? "" : renderTodos(todos);
     // synthetic: the TUI shows it as a compact system note; the model reads it as a user turn.
     await client.session.prompt({
       path: { id: sessionID },
@@ -1182,6 +1201,8 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   }
 
   return {
+    "localcode.todos": todosFor,
+
     /** Log a line to the plugin log (for the runtime adapter, which has no log of its own). */
     "localcode.log": (msg: string) => emit(`[localcode adapter] ${msg}`),
 
@@ -1507,7 +1528,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       // Stopped again right after the todo nudge, without a tool call: the user's limit wins.
       const keptPending = todoNudged && !toolsSinceTodoNudge;
       if (keptPending) log(`${open.length} todo(s) left pending: the model stopped after re-reading the user's message`);
-      if (open.length && !keptPending && continueCount < MAX_TODO_CONTINUATIONS && stuckCount < MAX_TODO_STUCK) {
+      if (open.length && !keptPending && !scopedStepDone(userText, todos) && continueCount < MAX_TODO_CONTINUATIONS && stuckCount < MAX_TODO_STUCK) {
         if (open.length >= lastRemaining) stuckCount += 1; else stuckCount = 0;
         lastRemaining = open.length;
         if (stuckCount < MAX_TODO_STUCK) {

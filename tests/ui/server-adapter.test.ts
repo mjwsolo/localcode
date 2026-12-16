@@ -73,7 +73,7 @@ test("the todo tool validates its input and renders a checklist", () => {
   expect(() => parseTodos({ todos: [{ content: "x", status: "done" }] })).toThrow("status must be one of");
   expect(() => parseTodos({ todos: [{ content: "", status: "pending" }] })).toThrow("content");
   expect(renderChecklist([{ content: "a", status: "completed" }, { content: "b", status: "in_progress" }, { content: "c", status: "pending" }, { content: "d", status: "cancelled" }]))
-    .toBe("[x] a\n[>] b\n[ ] c\n[-] d");
+    .toBe("1. [x] a\n2. [>] b\n3. [ ] c\n4. [-] d");
 });
 
 test("turn context stored on a user message is added back as LocalCode text parts", () => {
@@ -319,4 +319,50 @@ test("tool_choice none is only added to a JSON request that carries tools", asyn
   expect(await withToolChoiceNone(req(JSON.stringify({ tools: [] })))).toBeUndefined();
   const next = await withToolChoiceNone(req(JSON.stringify({ tools: [{ a: 1 }], max_tokens: 5 })));
   expect(JSON.parse(await next!.text())).toEqual({ tools: [{ a: 1 }], max_tokens: 5, tool_choice: "none" });
+});
+
+test("numbered checklist changes preserve task text and cannot complete an unstarted item", () => {
+  const current = parseTodos({ todos: [
+    { content: "compile", status: "in_progress", priority: "high", id: "build" },
+    { content: "test", status: "pending" },
+    { content: "deploy", status: "cancelled" },
+  ] });
+  expect(parseTodos({ done: 1, start: 2 }, current)).toEqual([
+    { ...current[0], status: "completed" }, { ...current[1], status: "in_progress" }, current[2],
+  ]);
+  expect(parseTodos({ done: 1 }, current)[1].status).toBe("pending");
+  for (const invalid of [{done:1, start:3}, {done:0}, {start:2}, {done:2}, {done:1.5}, {done:"1"}, {done:1,todos:current}]) {
+    expect(() => parseTodos(invalid, current)).toThrow();
+  }
+  expect(parseTodos({ done: 1, todos: [{content: "compile", status: "completed"}] }, current))
+    .toEqual([{ ...current[0], status: "completed" }, current[1], current[2]]);
+  const paused = parseTodos({ done: 1, todos: [] }, current);
+  expect(paused).toHaveLength(3);
+  expect(parseTodos({ done: 2 }, paused)[1].status).toBe("completed");
+  expect(current.map(t => t.status)).toEqual(["in_progress", "pending", "cancelled"]);
+});
+
+test("numbered checklist updates are isolated by session", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    const call = runtime.tools[0].execute;
+    for (const sessionID of ["left", "right"]) {
+      await call({todos:[{content: sessionID, status:"in_progress"}]}, {sessionID});
+    }
+    for (const sessionID of ["left", "right"]) {
+      const updated = await call({done:1}, {sessionID});
+      expect(updated.metadata.todos).toEqual([{content: sessionID, status:"completed"}]);
+      await expect(call({done:1}, {sessionID})).rejects.toThrow();
+    }
+  } finally { await dispose?.(); }
+});
+
+test("redundant task descriptions must agree with numbered progress", () => {
+  const current = parseTodos({ todos: [{ content: "check", status: "in_progress", id: "a" }] });
+  const completed = { content: "check", status: "completed" };
+  expect(parseTodos({ done: 1, todos: [completed] }, current)).toEqual([{ ...completed, id: "a" }]);
+  for (const edit of [{content:"different"}, {status:"pending"}, {id:"b"}]) {
+    expect(() => parseTodos({ done: 1, todos: [{ ...completed, ...edit }] }, current)).toThrow();
+  }
 });
