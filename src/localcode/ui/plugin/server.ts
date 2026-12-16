@@ -63,16 +63,25 @@ export function parseTodos(input: unknown, current: readonly Todo[] = []): Todo[
     // Some models fill unused array fields with []. It must never clear the plan here.
     const supplied = (input as { todos?: unknown }).todos;
     const updated = current.map(item => ({ ...item }));
+    const active = updated.findIndex(t => t.status === "in_progress") + 1;
+    // A retry can repeat a committed half-step. Never complete a different task
+    // to reconcile an out-of-order update, or reopen completed/cancelled work.
     if (done !== undefined) {
       const status = updated[done - 1]?.status;
-      if (!Number.isSafeInteger(done) || !(status === "in_progress" ||
-          (status === "pending" && !updated.some(t => t.status === "in_progress")))) {
-        throw new Error("done must name the active item, or an open item when none is active.");
+      if (!Number.isSafeInteger(done) || !(status === "completed" || status === "in_progress" ||
+          (status === "pending" && !active))) {
+        throw new Error(active
+          ? `Item ${active} is active. Only mark it done after verification.\n${renderChecklist(current)}`
+          : `Choose an open item by number.\n${renderChecklist(current)}`);
       }
       updated[done - 1].status = "completed";
     }
     if (start !== undefined) {
-      if (!Number.isSafeInteger(start) || updated[start - 1]?.status !== "pending" || updated.some(t => t.status === "in_progress")) throw new Error("start requires a pending item and no other active item.");
+      const status = updated[start - 1]?.status;
+      if (!Number.isSafeInteger(start) || !(status === "in_progress" ||
+          (status === "pending" && !updated.some(t => t.status === "in_progress")))) {
+        throw new Error(`No change. Start a pending item when none is active.\n${renderChecklist(current)}`);
+      }
       updated[start - 1].status = "in_progress";
     }
     // Accept a redundant list only if it describes exactly this transition.

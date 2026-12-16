@@ -69,7 +69,7 @@ ADVANCED = {
 PLAIN = {"pid", "window_id", "x", "y", "text", "key", "value", "name", "app", "bundle_id", "x1", "x2", "y1", "y2",
          "from_x", "from_y", "to_x", "to_y", "button", "direction", "amount", "query", "urls"}
 OWN = {
-    "element_token": "From get_window_state.",
+    "element_token": "Only from the latest get_window_state for this window. A new read invalidates older tokens.",
     "modifier": "cmd, shift, option or ctrl.",
     "modifiers": "cmd, shift, option or ctrl.",
     "keys": "e.g. [\"cmd\", \"s\"].",
@@ -176,45 +176,73 @@ def restrict(message: dict, schemas: dict[str, set[str]]) -> dict:
 
 
 class WindowTokens:
-    """Remember which window supplied each recent Cua snapshot, without retaining screen content."""
+    """Track snapshot IDs only. A stale action becomes one read, never a guessed click."""
 
     def __init__(self):
         self.pending = {}
         self.windows = {}
+        self.actions = {}
+        self.refreshes = set()
+
+    def refresh(self, key, target):
+        self.refreshes.add(key)
+        self.pending[key] = str(target["window_id"])
+        return {"jsonrpc": "2.0", "id": key, "method": "tools/call",
+                "params": {"name": "get_window_state", "arguments": target}}
 
     def check(self, message):
-        if message.get("method") != "tools/call":
-            return None
+        if message.get("method") != "tools/call" or "id" not in message:
+            return message
         params = message.get("params") or {}
         args = params.get("arguments") or {}
         if not isinstance(args, dict) or args.get("window_id") is None:
-            return None
-        target = str(args["window_id"])
-        if params.get("name") == "get_window_state" and "id" in message:
-            self.pending[message["id"]] = target
+            return message
+        key = message["id"]
+        window = str(args["window_id"])
+        if params.get("name") == "get_window_state":
+            self.pending[key] = window
+            return message
         token = str(args.get("element_token", "")).partition(":")[0]
-        if token in self.windows and self.windows[token] != target:
-            return {"jsonrpc": "2.0", "id": message.get("id"), "result": {
-                "isError": True, "content": [{"type": "text", "text":
-                    "Element belongs to another window. Call get_window_state for the target window and use its new token."}]}}
-        return None
+        if not token or args.get("pid") is None:
+            return message
+        target = {"window_id": args["window_id"], "pid": args["pid"]}
+        newest = next((k for k in reversed(self.windows) if self.windows[k] == window), None)
+        if token in self.windows and (self.windows[token] != window or newest != token):
+            return self.refresh(key, target)
+        self.actions[key] = target
+        return message
 
-    def observe(self, message):
+    def observe(self, message, enabled=True):
         if "method" in message:
             return
-        window = self.pending.pop(message.get("id"), None)
+        key = message.get("id")
+        window = self.pending.pop(key, None)
+        target = self.actions.pop(key, None)
         result = message.get("result")
-        if window is None or not isinstance(result, dict) or result.get("isError"):
+        refreshed = key in self.refreshes
+        self.refreshes.discard(key)
+        if not isinstance(result, dict):
             return
-        for part in result.get("content") or []:
-            if not isinstance(part, dict) or part.get("type") != "text":
-                continue
-            match = re.search(r"\b(s[0-9a-fA-F]{8}):\d+", str(part.get("text", "")))
+        parts = result.get("content") or []
+        texts = [str(p.get("text", "")) for p in parts if isinstance(p, dict) and p.get("type") == "text"]
+        if result.get("isError"):
+            # Another client can advance Cua's snapshot without this proxy seeing the read.
+            if target and enabled and any("element_token is stale" in t for t in texts):
+                return self.refresh(key, target)
+            return
+        if window is None:
+            return
+        for text in texts:
+            match = re.search(r"\b(?:snapshot_id=)?(s[0-9a-fA-F]{8})(?=:\d+|\s|$)", text)
             if match:
                 self.windows[match[1]] = window
                 if len(self.windows) > 32:
                     self.windows.pop(next(iter(self.windows)))
-                return
+                break
+        if refreshed:
+            result["content"] = [{"type": "text", "text":
+                "Action NOT run. The element token expired or belonged to another window. "
+                "Use the fresh window state below to locate the intended element and act with its new token."}, *parts]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -248,7 +276,12 @@ def main(argv: list[str] | None = None) -> int:
             except ValueError:
                 continue
             with lock:
-                windows.observe(message)
+                refresh = windows.observe(message, enabled=message.get("id") not in windows.actions or addons.computer_active())
+                if refresh is not None:
+                    if proc.stdin and not proc.stdin.closed:
+                        proc.stdin.write(json.dumps(refresh) + "\n")
+                        proc.stdin.flush()
+                    continue
                 message = rewrite(message, pending, schemas)
             write(message)
 
@@ -273,12 +306,9 @@ def main(argv: list[str] | None = None) -> int:
                 if message.get("method") in ("initialize", "tools/list") and "id" in message:
                     pending[message["id"]] = message["method"]
                 message = restrict(message, schemas)
-                mismatch = windows.check(message)
-            if mismatch:
-                write(mismatch)
-                continue
-            proc.stdin.write(json.dumps(message) + "\n")
-            proc.stdin.flush()
+                message = windows.check(message)
+                proc.stdin.write(json.dumps(message) + "\n")
+                proc.stdin.flush()
     except (BrokenPipeError, KeyboardInterrupt):
         pass
     finally:
