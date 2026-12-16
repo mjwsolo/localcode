@@ -257,3 +257,16 @@ def test_inkling_filename_cannot_override_header(tmp_path, monkeypatch):
     cmd = server_command(str(path), 8081)
     assert "--chat-template-file" not in cmd
     assert "--reasoning" in cmd
+
+
+def test_renamed_north_keeps_context_guard_and_uses_launch_cache_for_sizing(tmp_path, monkeypatch):
+    path = tmp_path / "custom.gguf"
+    _write_attention_header(path, "cohere2moe")
+    gateway = LocalCodeRuntimeGateway(RuntimeConfig(kv_cache_type_k="q8_0", kv_cache_type_v="q8_0"))
+    monkeypatch.setattr(gateway, "_system_ram_gb", lambda: 16)
+    cmd = gateway.llama_server_command(str(path))
+    assert int(cmd[cmd.index("--ctx-size") + 1]) <= gateway._cohere_ctx_ceiling(16)
+    assert gateway._is_cohere_gguf(str(path))
+    assert gateway._effective_kv_dtypes(str(path)) == tuple(
+        cmd[cmd.index(flag) + 1] for flag in ("--cache-type-k", "--cache-type-v")
+    ) == ("q8_0", "q8_0")

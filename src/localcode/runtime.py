@@ -560,17 +560,8 @@ class LocalCodeRuntimeGateway:
         else:
             # Default GPU mode
             cmd.extend(["--load-mode", "mmap", "-ngl", "999"])
-        # KV cache compression (asymmetric: q8_0 K + turbo4 V recommended)
-        ctk = self.config.kv_cache_type_k
-        ctv = self.config.kv_cache_type_v
-        # turbo2 is a VALUE type only. Two bits per key leaves each key about a
-        # third off its true direction, which attention cannot absorb: measured
-        # perplexity roughly doubles, identically on the CPU reference and on
-        # Metal (llama-cpp-turboquant/PATCHES.md). Keys fall back to q8_0.
-        if (ctk or "").lower() == "turbo2":
-            ctk = "q8_0"
-        if self._is_inkling_gguf(model_path):
-            ctk = ctv = "f16"
+        # Use the same per-model policy as the context and memory planner.
+        ctk, ctv = self._effective_kv_dtypes(model_path)
         if ctk and ctk != "f16":
             cmd.extend(["--cache-type-k", ctk])
         if ctv and ctv != "f16":
@@ -819,16 +810,13 @@ class LocalCodeRuntimeGateway:
     from .model_config import KV_DTYPE_BYTES as _KV_DTYPE_BYTES
 
     def _effective_kv_dtypes(self, model_path: str | None) -> tuple[str, str]:
-        """The KV (K, V) dtypes the server is ACTUALLY launched with for this
-        model — not just config, which can disagree with the launch path.
-        The cohere2moe stock path ignores --cache-type and runs uncompressed
-        f16; every other path uses the configured types (default f16)."""
-        if self._is_cohere_gguf(model_path) or self._is_inkling_gguf(model_path):
+        """Cache types shared by launch and sizing on the bundled server."""
+        if self._is_inkling_gguf(model_path):
             return ("f16", "f16")
         k = (getattr(self.config, "kv_cache_type_k", "") or "f16").lower()
         v = (getattr(self.config, "kv_cache_type_v", "") or "f16").lower()
         if k == "turbo2":
-            k = "q8_0"  # Matches the launcher's value-only TurboQuant2 policy.
+            k = "q8_0"  # Two-bit keys hurt attention quality. Turbo2 is value-only.
         return (k, v)
 
     def _gguf_kv_meta(self, model_path: str | None = None) -> dict | None:
@@ -1225,17 +1213,10 @@ class LocalCodeRuntimeGateway:
         return choice is not None and choice.architecture == "inkling2_loop"
 
     def _is_cohere_gguf(self, model_path: str | None = None) -> bool:
-        """True for the cohere2moe (North-Mini-Code) model.
-
-        This model is served by the STOCK PR-#24260 llama-server, NOT the
-        TurboQuant fork — so it gets f16 KV (no q8_0-K / turbo4-V
-        compression) and no -fit/ctx-checkpoint memory management. Combined
-        with its 500K trained context and UNCONDITIONAL reasoning (every
-        turn emits a long <think> preamble), it needs its own conservative
-        context + generation caps so a single long turn can't grow the KV
-        cache until the OS OOM-kills the server. Detection is architecture-
-        based (catalog), with a name fallback for unreadable/renamed files.
-        """
+        """Apply North's conservative context caps even to renamed weights."""
+        arch = (self._gguf_kv_meta(model_path) or {}).get("architecture")
+        if arch:
+            return arch in ("cohere2moe", "cohere2_moe")
         try:
             from .models_catalog import by_filename as _bf
             from pathlib import Path as _P
