@@ -113,12 +113,19 @@ class TestLlamaServerCommand:
         cmd = gw.llama_server_command("/path/model.gguf")
         assert "--defrag-thold" not in cmd
 
-    def test_cache_ram_sized_from_ram(self) -> None:
-        """The host prompt cache is a share of this Mac's memory, not the server's fixed 8 GiB."""
+    def test_cache_ram_sized_from_free_memory(self, monkeypatch) -> None:
+        """The host prompt cache is what is spare after this launch, measured now, not a fixed size."""
+        from localcode import prompt_cache
         gw = self._make_gw()
         gw._system_ram_gb = lambda: 16  # type: ignore[assignment]
+        gw._model_file_bytes = lambda *a, **k: 9 * 1024**3  # type: ignore[assignment]
+        monkeypatch.setattr(prompt_cache, "free_ram_bytes", lambda: 10 * 1024**3)
         cmd = gw.llama_server_command("/path/model.gguf")
-        assert cmd[cmd.index("--cache-ram") + 1] == "1024"
+        assert cmd.count("--cache-ram") == 1 and cmd[cmd.index("--cache-ram") + 1] == "0"   # a 16 GB Mac swaps already
+        monkeypatch.setattr(prompt_cache, "free_ram_bytes", lambda: 100 * 1024**3)
+        cmd = gw.llama_server_command("/path/model.gguf")
+        assert int(cmd[cmd.index("--cache-ram") + 1]) > 0
+        assert "--cache-disk" not in cmd   # only the supervisor's launch, which has a signature, gets a disk tier
 
     def test_cache_reuse_left_out_where_the_server_disables_it(self) -> None:
         gw = self._make_gw(llama_cpp_cache_reuse=256)

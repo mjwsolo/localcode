@@ -273,18 +273,6 @@ SWA_CHECKPOINT_COPIES = 4
 MAX_CHECKPOINT_COPIES = 16
 CHECKPOINT_RAM_SHARE = 0.02
 
-# Host prompt cache (--cache-ram): 1/16 of RAM, so 1 GiB on a 16 GB Mac and the
-# server's own 8 GiB default from 128 GB up. It lives in the memory the launch
-# keeps back for macOS (max(3 GB, 15%)), so it must stay a small part of that.
-PROMPT_CACHE_RAM_SHARE = 1 / 16
-PROMPT_CACHE_MAX_MIB = 8192
-
-
-def prompt_cache_mib(ram_gb: float) -> int:
-    """--cache-ram for a Mac with ``ram_gb`` of memory."""
-    return max(0, min(PROMPT_CACHE_MAX_MIB, int(ram_gb * 1024 * PROMPT_CACHE_RAM_SHARE)))
-
-
 def kv_shift_supported(cmd: list[str], checkpoint_bytes: int) -> bool:
     """Whether llama-server keeps --cache-reuse and --context-shift for this launch. Both move
     cached tokens to new positions, and the server switches both off with an image projector
@@ -596,12 +584,6 @@ class LocalCodeRuntimeGateway:
         if (self.config.llama_cpp_cache_reuse and self.config.llama_cpp_cache_reuse > 0
                 and kv_shift_supported(cmd, self._checkpoint_bytes(model_path))):
             cmd.extend(["--cache-reuse", str(self.config.llama_cpp_cache_reuse)])
-        # Host prompt cache (--cache-ram): when a request diverges from what a
-        # slot holds, the server parks the slot's state in system memory so a
-        # return to that conversation is a copy, not a re-read. Its default is
-        # 8 GiB whatever the Mac, outside every budget here; on 16 GB that is
-        # half the machine. Size it from this Mac's memory instead.
-        cmd.extend(["--cache-ram", str(prompt_cache_mib(self._system_ram_gb()))])
         # Speculative decoding (mutual exclusion: draft model > lookup > ngram).
         # The target verifies proposals. Speed depends on acceptance and workload.
         spec_type = (self.config.llama_cpp_spec_type or "").strip()
@@ -720,6 +702,12 @@ class LocalCodeRuntimeGateway:
         # a crash. Reversible/tunable via LOCALCODE_CTX_CHECKPOINTS (a positive
         # int forces that count at every tier; "0" force-disables).
         self._apply_checkpoints(cmd, model_path)
+        # Host prompt cache (--cache-ram): when a request diverges from what a
+        # slot holds, the server parks the slot's state so a return to that
+        # conversation is a copy, not a re-read. Its 8 GiB default ignores the
+        # Mac; size it from the memory free now (localcode.prompt_cache). The
+        # supervisor sizes it again, with the disk tier, right before launch.
+        self.apply_prompt_cache(cmd, model_path)
         # Single slot, disable fit check (we manage memory via sysctl)
         cmd.extend(["-np", "1", "-fit", "off"])
         # Tuned launch params: a stored model-opt recommendation applies first,
@@ -1119,6 +1107,29 @@ class LocalCodeRuntimeGateway:
                 "--ctx-checkpoints", _ckpts,
                 "--checkpoint-min-step", "2048",
             ])
+
+    def apply_prompt_cache(self, cmd: list[str], model_path: str | None, signature: str | None = None) -> list[str]:
+        """Size the prompt cache tiers for this launch from the memory and disk free now and the
+        launch's own footprint (localcode.prompt_cache); with ``signature`` the disk tier is on."""
+        from . import prompt_cache
+        from .model_config import KV_FIT_RESERVE_FRACTION, KV_FIT_RESERVE_GB
+        total = self._system_ram_gb() * 1024 ** 3
+        ctx = int(cmd[cmd.index("--ctx-size") + 1]) if "--ctx-size" in cmd else 0
+        bpt = self._kv_bytes_per_token(model_path) or 0.0
+        weights = self._model_file_bytes(model_path)
+        for flag in ("--mmproj", "--model-draft"):
+            if flag in cmd:
+                try:
+                    weights += os.path.getsize(cmd[cmd.index(flag) + 1])
+                except OSError:
+                    pass
+        footprint = weights + int(bpt * ctx) + self._kv_fixed_bytes(model_path)
+        reserve = max(KV_FIT_RESERVE_GB * 1024 ** 3, int(total * KV_FIT_RESERVE_FRACTION))
+        # The smallest state worth keeping in RAM: a prompt as long as the checkpoint spacing.
+        step = int(cmd[cmd.index("--checkpoint-min-step") + 1]) if "--checkpoint-min-step" in cmd else ctx // 16
+        min_state = int(bpt * step) + self._checkpoint_bytes(model_path)
+        return prompt_cache.apply(cmd, footprint_bytes=footprint, ram_total_bytes=total, reserve_bytes=reserve,
+                                  min_state_bytes=min_state, signature=signature)
 
     def _checkpoint_bytes(self, model_path: str | None = None, *, dtypes: tuple[str, str] | None = None) -> int:
         """Size of one context checkpoint: the recurrent state of a hybrid model, or the

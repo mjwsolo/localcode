@@ -3,8 +3,11 @@
 #include "server-common.h"
 #include "server-task.h"
 
+#include <cstdint>
+#include <functional>
 #include <list>
 #include <memory>
+#include <string>
 #include <vector>
 
 // which prompt goes to which slot: slot prompt state, prompt cache and slot selection
@@ -77,13 +80,92 @@ struct server_prompt_cache_state {
     }
 };
 
+// the disk tier of the prompt cache (LocalCode patch 0025)
+// a state too big for the RAM limit, evicted from RAM, or held by a slot when the server stops is written to a file in
+// `dir` instead of being dropped: a slot save file (tokens, llama state, context checkpoints, draft state). The files are
+// matched by their tokens like the RAM states, so a state comes back for any client and after a restart. `dir` must be
+// private to one model file and launch configuration: a file that does not load is deleted.
+struct server_prompt_disk_entry {
+    std::string   path;
+    server_tokens tokens;
+    size_t        size = 0; // bytes on disk
+};
+
+struct server_prompt_disk_cache {
+    std::string dir;          // empty: no disk tier
+    size_t limit_size = 0;    // bytes the tier may hold
+    size_t keep_free  = 0;    // bytes of free space always left on the volume of `dir`
+
+    std::list<server_prompt_disk_entry> entries; // least recently used first
+
+    // measured on this machine, 0 until known: restore speed in bytes/s and prompt processing speed in tokens/s
+    double read_bps = 0.0;
+    double pp_tps   = 0.0;
+    uint64_t pp_n   = 0;   // prompt tokens processed so far
+    double   pp_ms  = 0.0; // and the time they took
+
+    // free bytes on the volume of `dir`, replaceable in tests
+    std::function<uint64_t()> free_space;
+
+    bool enabled() const {
+        return !dir.empty() && limit_size > 0;
+    }
+
+    size_t size() const;
+
+    // index the state files in `dir`, least recently used first, and delete partial writes and unreadable files
+    void scan(bool has_mtmd);
+
+    // make room for `n_bytes` by deleting the least recently used entries
+    // false if it cannot fit under limit_size or without going below keep_free
+    bool reserve(size_t n_bytes);
+
+    // a new file name in `dir`, write to `<path>.tmp` and rename
+    std::string new_path();
+
+    // index a written file as the most recently used entry, and delete the entries whose tokens are a prefix of it
+    void add(const std::string & path, server_tokens && tokens);
+
+    // an entry holds `tokens` as a prefix of its own tokens
+    bool contains(const server_tokens & tokens) const;
+
+    // the entry that is worth reading instead of starting from `lcp_base` cached tokens: more tokens in common with
+    // `tokens_new`, and (once both speeds are measured) faster to read than processing the extra tokens
+    // entries.end() if none; lcp: the common prefix of that entry with `tokens_new`
+    std::list<server_prompt_disk_entry>::const_iterator find_better(int lcp_base, const server_tokens & tokens_new, int & lcp) const;
+
+    void touch(std::list<server_prompt_disk_entry>::const_iterator it);
+    void remove(std::list<server_prompt_disk_entry>::const_iterator it);
+
+    // a complete file ends with a footer that records its size: a cut file is never read (the llama state reader asserts)
+    static bool seal(const std::string & path);
+    static bool sealed(const std::string & path);
+
+    void note_read(size_t n_bytes, int64_t t_us);
+    void note_prefill(uint64_t n_tokens, double t_ms);
+};
+
 struct server_prompt_cache {
     server_prompt_cache(int32_t limit_size_mib, size_t limit_tokens) {
         this->limit_size   = 1024ull*1024ull*(limit_size_mib < 0 ? 0 : limit_size_mib);
         this->limit_tokens = limit_tokens;
+        this->ram_off      = limit_size_mib == 0; // only the disk tier
     }
 
     std::list<server_prompt_cache_state> states;
+
+    // no RAM states, every save goes to the disk tier
+    bool ram_off = false;
+
+    // the last alloc() declined because the state does not fit in RAM (not because it is cached already)
+    bool last_too_big = false;
+
+    server_prompt_disk_cache disk;
+
+    // receives the states evicted from RAM, for the disk tier; they are dropped without it
+    std::function<void(server_prompt_cache_state &&)> on_evict;
+
+    void evict_front();
 
     // in bytes, 0 = no limit
     size_t limit_size = 0;

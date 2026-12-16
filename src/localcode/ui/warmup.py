@@ -245,11 +245,13 @@ def _state_files(alias: str) -> tuple[Path, Path]:
 
 
 def launch_signature(cmd: list[str]) -> str:
-    """What a saved slot state depends on: the server binary and every launch flag except the
-    per-launch port, host, key and alias. A different context size, cache type, checkpoint
-    count, projector or drafter makes a saved state unusable."""
+    """What a saved slot state depends on: the server binary, the model file and every launch flag
+    except the per-launch port, host, key and alias and the prompt cache sizes (measured at each
+    launch). A different context size, cache type, checkpoint count, projector or drafter makes a
+    saved state unusable."""
     import hashlib
-    skip = {"--port", "--host", "--api-key", "--alias"}
+    from localcode.prompt_cache import FLAGS as _cache_flags
+    skip = {"--port", "--host", "--api-key", "--alias", *_cache_flags}
     kept: list[str] = []
     it = iter(range(len(cmd)))
     for i in it:
@@ -258,11 +260,14 @@ def launch_signature(cmd: list[str]) -> str:
             continue
         kept.append(cmd[i])
     ident: list = kept
-    try:
-        st = Path(cmd[0]).stat()
-        ident = [*kept, st.st_size, st.st_mtime_ns]
-    except (OSError, IndexError):
-        pass
+    for flag in ("", "--model", "-m"):
+        try:
+            # the server binary, then the model file: a rebuilt binary or a re-downloaded model changes it
+            path = cmd[0] if not flag else cmd[cmd.index(flag) + 1]
+            st = Path(path).stat()
+            ident = [*ident, st.st_size, st.st_mtime_ns]
+        except (OSError, IndexError, ValueError):
+            pass
     return hashlib.sha256(json.dumps(ident).encode()).hexdigest()
 
 

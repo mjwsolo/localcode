@@ -1716,6 +1716,28 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ).set_env("LLAMA_ARG_CACHE_RAM").set_examples({LLAMA_EXAMPLE_SERVER, LLAMA_EXAMPLE_CLI}));
     add_opt(common_arg(
+        {"--cache-disk"}, "PATH",
+        "keep prompt cache states that do not fit in --cache-ram (or are evicted from it) as files in PATH, and restore them "
+        "when a request shares their prefix, also after a restart (default: none)",
+        [](common_params & params, const std::string & value) {
+            params.cache_disk_path = value;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--cache-disk-mib"}, "N",
+        "the most the --cache-disk tier may hold, in MiB (default: 0 = no disk tier)",
+        [](common_params & params, int value) {
+            params.cache_disk_mib = value;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
+        {"--cache-disk-keep-free-mib"}, "N",
+        "free space the --cache-disk tier always leaves on its volume, checked before every write, in MiB (default: 0)",
+        [](common_params & params, int value) {
+            params.cache_disk_keep_free_mib = value;
+        }
+    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+    add_opt(common_arg(
         {"-kvu", "--kv-unified"},
         {"-no-kvu", "--no-kv-unified"},
         "use single unified KV buffer shared across all sequences (default: enabled if number of slots is auto)",
