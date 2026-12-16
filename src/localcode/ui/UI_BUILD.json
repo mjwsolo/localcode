@@ -1,6 +1,6 @@
 {
   "binaries": {
-    "localcode-ui": "6d06aea7c1222449eb752ecfc2a256a377a2f0fee586ceb76f9552b7822f56e5",
+    "localcode-ui": "05df5557504a75f6b3879043f895a2c8cb92a997de22bd38875caed0d845eb6f",
     "localcode-web.bin": "ead0a06fda8af33d21a72ca56bf4f6f3b954f5e9b666920df9b8536dfd688a39"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
@@ -30,6 +30,7 @@
     "0025-permission-mode.patch": "de00ea6774590b5e18519f09f09c446a4a8ca6cae981ca6231c962f71eb8fb74",
     "0026-sandbox-mcp-picker.patch": "2885abda942f75c397cb7451bc4e8b6baf56070078da9ee21390409d65287d27",
     "0027-manage-and-driver-launch.patch": "8e4b0ad28e7ded7e551e6831cda1ad5b18215636e3403f61a19c63307d39c308",
-    "0028-clean-menu.patch": "34613e7f3f940f53e114af0bddd6760410b1d014e4262d5e2e94a02ab69661fa"
+    "0028-clean-menu.patch": "34613e7f3f940f53e114af0bddd6760410b1d014e4262d5e2e94a02ab69661fa",
+    "0029-highlight-only.patch": "cad84356f97c0f40867198cba353f95103022854226be78dcf6e9562254e342d"
   }
 }

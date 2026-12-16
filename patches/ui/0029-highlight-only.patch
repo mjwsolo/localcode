@@ -1,0 +1,44 @@
+--- a/packages/tui/src/ui/dialog-select.tsx
++++ b/packages/tui/src/ui/dialog-select.tsx
+@@ -933,8 +933,6 @@
+ }) {
+   const theme = useTheme().surface("dialog")
+   const newDesigns = useNewDesigns()
+-  const pointer = () => props.active
+-  const marked = () => pointer()
+   const text = createMemo(() => {
+     if (props.active) return props.activeColor ?? theme.text.action.primary.focused
+     return theme.text.base
+@@ -945,12 +943,11 @@
+   }
+ 
+   const row = () => (
+-    // A marker or gutter takes its cell plus the row gap out of the left padding,
+-    // so titles line up with unmarked rows: scroll pad (1) + marker (1) + gap (1).
++    // Keep titles aligned when a custom gutter takes a cell plus the row gap.
+     <box
+       flexDirection="row"
+       flexGrow={newDesigns() ? 1 : undefined}
+-      paddingLeft={marked() || props.gutter ? 0 : 2}
++      paddingLeft={props.gutter ? 0 : 2}
+       paddingRight={DIALOG_LIST_INSET - (newDesigns() ? 0 : 1)}
+       gap={1}
+       backgroundColor={
+@@ -959,16 +956,11 @@
+           : RGBA.fromInts(0, 0, 0, 0)
+       }
+     >
+-      <Show when={!marked() && props.margin}>
++      <Show when={!props.active && props.margin}>
+         <box position="absolute" left={0} flexShrink={0}>
+           {props.margin}
+         </box>
+       </Show>
+-      <Show when={marked() && !props.gutter}>
+-        <text flexShrink={0} fg={text()}>
+-          {pointer() ? "›" : " "}
+-        </text>
+-      </Show>
+       <Show when={props.gutter}>
+         <box flexShrink={0}>{props.gutter?.(text())}</box>
+       </Show>
