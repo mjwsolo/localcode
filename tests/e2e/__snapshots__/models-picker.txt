@@ -18,18 +18,18 @@
 
 
 
-    Select a model                                                                                                ✕
-    Search models…
 
-    Official models
-  ❯ Alpha 4 12B ★             Text & Images     on this Mac
-    Beta 3 8B                 Text & Images +1.2 GB
-    Gamma 2 30B               Text
 
-    Any model
-    Search Hugging Face… Any GGUF model. Not checked by LocalCode.
 
-    Settings
-    Models folder ~/models
+  Select a model                                                                                                    ✕
 
-    ★ best fit for your 32 GB Mac  enter choose size
+  On this Mac
+› 1. Alpha 4 12B           Images · Recommended
+
+  Available
+  2. Beta 3 8B             Images +1.2 GB
+  3. Gamma 2 30B
+  4. Search Hugging Face…
+  5. Models folder         ~/models
+
+  enter select · esc back · / search

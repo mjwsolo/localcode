@@ -152,7 +152,16 @@ def quants(key):
 QUERY = ""
 
 
+HANDOFF = "idle"
+
+
 def status():
+    if HANDOFF != "idle":
+        # Deliberately put the UI's hint poll ahead of the provider catalog.
+        ready = HANDOFF == "ready" or (HANDOFF == "ui" and "hint=1" in QUERY)
+        return {"state": "ready" if ready else "loading", "current": ALIAS if ready else None,
+                "model": ALIAS, "server_ready": ready, "port": PORT, "ctx": 32768}
+
     return {"computer_enabled": plugins()["plugins"][0]["enabled"], "state": "idle" if NO_MODEL else "ready", "model": None if NO_MODEL else ALIAS,
             "detail": "", "pct": None, "server_running": not NO_MODEL, "server_ready": not NO_MODEL,
             "version": "0.0.0", "process_id": 1, "warmup": "idle",
@@ -302,6 +311,10 @@ class H(http.server.BaseHTTPRequestHandler):
         ln = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(ln) if ln else b"{}"
         LOG.append(self.path)
+        if self.path in ("/_loading", "/_ui", "/_ready"):
+            global HANDOFF
+            HANDOFF = self.path[2:]
+            return self._json({"ok": True})
         if os.environ.get("E2E_DUMP") and self.path.endswith("/chat/completions"):
             with open(os.environ["E2E_DUMP"], "ab") as f:   # the exact requests the UI sends, for size checks
                 f.write(raw + b"\n")

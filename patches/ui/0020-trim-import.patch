@@ -1,0 +1,16 @@
+diff --git a/packages/tui/src/component/localcode-import.tsx b/packages/tui/src/component/localcode-import.tsx
+index f36888fa28..f9e0ef87bb 100644
+--- a/packages/tui/src/component/localcode-import.tsx
++++ b/packages/tui/src/component/localcode-import.tsx
+@@ -217,11 +217,6 @@ export function DialogImport(props: { kind?: "mcp" | "skill" }) {
+                   )}
+                 </For>
+               </scrollbox>
+-              <Show when={servers}>
+-                <text fg={theme.text.muted} wrapMode="word">
+-                  Imported servers connect straight away. Switch one off in /mcps.
+-                </text>
+-              </Show>
+             </Show>
+           </Show>
+         </Show>
