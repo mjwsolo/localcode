@@ -51,25 +51,20 @@ Nothing LocalCode records is stored in your project: sessions, state and logs li
 
 ### Saved chat states
 
-When a chat's model state has to make room (another chat or window uses the model, you switch
-models, or LocalCode stops), the model server writes that state to
-`~/.local/share/localcode-agent/prompt-cache/` (under `$XDG_DATA_HOME` when it is set) instead of
-dropping it. When you come back to the chat, from this Mac or from your phone, the state is read
-back in about a second instead of the model re-reading the whole conversation, which takes minutes
-for a long chat on a small Mac. A state is found by the conversation's text, not by a chat id.
+LocalCode can resume a long chat faster by reusing work the model already did. When you
+switch chats or restart the model, the server looks for a saved state that matches the start
+of the conversation. Savings depend on the match, model and drive speed.
 
-- Contents: the model's processed form of the conversation (it can be turned back into the text).
-  It never leaves the Mac, is never written into a project, and the folder and files are readable
-  by your user only.
-- Size: measured at every model launch, nothing to set. The memory part is half of what is free
-  once the model is loaded and macOS keeps its reserve, and nothing on a Mac without that room
-  (a 16 GB Mac running a 27B model keeps every state on disk). The disk part may use a quarter of
-  the free space above a floor of 10% of the disk, which is always left free; the oldest states
-  are deleted first, and nothing is written when the disk is below the floor.
-- Lifetime: one folder per model file and launch setting; a different model or setting starts a
-  new folder, and only the current and the previous one are kept. A file that is incomplete or
-  does not load is deleted. Deleting a chat does not delete its state right away; it is removed
-  as newer states take its place, or delete the folder yourself at any time.
+LocalCode sizes the cache automatically at launch. The RAM budget is half the estimated
+space left after the model and macOS reserve. If a state won't fit, LocalCode can save it
+on disk. The disk budget for a launch is a quarter of the space above a 10% free-space
+reserve. With too little room, LocalCode skips the save and processes the chat again as needed.
+
+**Saved states can reveal chat text.** LocalCode stores them in owner-only files under
+`~/.local/share/localcode-agent/prompt-cache/` or the corresponding absolute
+`$XDG_DATA_HOME` location. LocalCode normally keeps the two most recent launch folders.
+Deleting a chat can leave its cached state on disk until eviction. To clear all saved
+states, stop the model server and delete the prompt-cache folder.
 
 To watch a session as it runs:
 

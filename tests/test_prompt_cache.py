@@ -129,3 +129,56 @@ def test_launch_signature_ignores_cache_sizes_and_follows_the_model_file(tmp_pat
     before = warmup.launch_signature(b)
     model.write_bytes(b"xyz")
     assert warmup.launch_signature(b) != before
+
+
+def test_no_server_probe_when_disk_cache_cannot_fit(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    monkeypatch.setattr(pc, "free_ram_bytes", lambda: None)
+    monkeypatch.setattr(pc, "disk_space", lambda p: (10 * GiB, 1000 * GiB))
+    monkeypatch.setattr(pc, "server_has_disk_tier", lambda _: pytest.fail("unnecessary process launch"))
+    cmd = pc.apply(["server"], footprint_bytes=8 * GiB, ram_total_bytes=16 * GiB,
+                   reserve_bytes=3 * GiB, min_state_bytes=MiB, signature="sig")
+    assert cmd == ["server", "--cache-ram", "1024"]
+
+
+def test_private_cache_never_follows_redirected_folders(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_DATA_HOME", "project")
+    assert pc.cache_root().is_relative_to(tmp_path)
+    monkeypatch.setattr(pc, "free_ram_bytes", lambda: 8 * GiB)
+    monkeypatch.setattr(pc, "disk_space", lambda p: (500 * GiB, 1000 * GiB))
+    root = pc.cache_root()
+    root.mkdir(parents=True)
+    other = tmp_path / "other"
+    other.mkdir()
+    pc.launch_dir("sig").symlink_to(other)
+    cmd = pc.apply(["server"], footprint_bytes=GiB, ram_total_bytes=16 * GiB,
+                   reserve_bytes=3 * GiB, min_state_bytes=MiB, signature="sig")
+    assert "--cache-disk" not in cmd
+    (root / "unrelated").mkdir()
+    pc.launch_dir("second").mkdir()
+    pc.launch_dir("third").mkdir()
+    pc.prune(pc.launch_dir("third"))
+    assert (root / "unrelated").exists() and pc.launch_dir("sig").is_symlink()
+
+
+def test_native_disk_reservations(tmp_path):
+    """Link the scheduler from the macOS release build, without loading a model."""
+    import shlex
+    import subprocess
+    from pathlib import Path
+
+    tests = Path(__file__).resolve().parent
+    build = tests.parent / "llama-cpp-turboquant/build-ci/tools/server"
+    link_file = build / "CMakeFiles/llama-server.dir/link.txt"
+    if not link_file.is_file():
+        pytest.skip("requires a static Makefiles llama-server build")
+    flags = build / "CMakeFiles/server-context.dir/flags.make"
+    includes = [arg for line in flags.read_text().splitlines()
+                if line.startswith(("CXX_INCLUDES =", "CXX_DEFINES ="))
+                for arg in shlex.split(line.split(" = ")[1])]
+    link = shlex.split(link_file.read_text())
+    exe = tmp_path / "reserve-test"
+    subprocess.run([link[0], "-std=c++17", *includes, tests / "cache_reserve.cpp", "-o", exe,
+                    *link[link.index("-o") + 2:]], cwd=build, check=True, timeout=60)
+    subprocess.run([exe], check=True, timeout=10)

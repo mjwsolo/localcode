@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -50,7 +51,9 @@ FLAGS = ("--cache-ram", "--cache-disk", "--cache-disk-mib", "--cache-disk-keep-f
 
 def cache_root() -> Path:
     base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
-    return Path(base) / "localcode-agent" / "prompt-cache"
+    # XDG requires an absolute path. Never write chat states into the working tree.
+    data = Path(base) if Path(base).is_absolute() else Path.home() / ".local" / "share"
+    return data / "localcode-agent" / "prompt-cache"
 
 
 def ram_tier_mib(free_bytes: int, footprint_bytes: int, reserve_bytes: int, min_state_bytes: int) -> int:
@@ -143,10 +146,11 @@ def prune(keep: Path) -> None:
     """Delete the cache folders of older launches, keeping ``keep`` and the most recent others."""
     root = cache_root()
     try:
-        others = [d for d in root.iterdir() if d.is_dir() and d != keep]
+        others = [d for d in root.iterdir() if d != keep and re.fullmatch(r"[a-f0-9]{24}", d.name)
+                  and not d.is_symlink() and d.is_dir()]
+        others.sort(key=lambda d: d.stat().st_mtime, reverse=True)
     except OSError:
         return
-    others.sort(key=lambda d: d.stat().st_mtime, reverse=True)
     for d in others[max(0, KEEP_LAUNCHES - 1):]:
         shutil.rmtree(d, ignore_errors=True)
 
@@ -158,22 +162,27 @@ def apply(cmd: list[str], *, footprint_bytes: int, ram_total_bytes: int, reserve
     cmd[:] = strip(cmd)
     free = free_ram_bytes()
     if free is None:
-        free = ram_total_bytes - footprint_bytes   # unknown: as if nothing else ran
+        free = min(ram_total_bytes, footprint_bytes + reserve_bytes + ram_total_bytes // 8)  # cap at 1/16 when unknown
     cmd += ["--cache-ram", str(ram_tier_mib(free, footprint_bytes, reserve_bytes, min_state_bytes))]
-    if signature and cmd and server_has_disk_tier(cmd[0]):
-        d = launch_dir(signature)
+    if not signature or not cmd:
+        return cmd
+    root = cache_root()
+    d = launch_dir(signature)
+    try:
+        if root.is_symlink() or d.is_symlink():
+            return cmd
         free_disk, capacity = disk_space(d)
         limit, keep_free = disk_tier_mib(free_disk, capacity, dir_bytes(d))
-        if limit > 0:
-            try:
-                cache_root().mkdir(parents=True, exist_ok=True)
-                os.chmod(cache_root(), 0o700)
-                d.mkdir(mode=0o700, exist_ok=True)
-                os.utime(d)
-            except OSError:
-                return cmd
-            prune(d)
-            cmd += ["--cache-disk", str(d), "--cache-disk-mib", str(limit),
-                    "--cache-disk-keep-free-mib", str(keep_free)]
+        if limit <= 0 or not server_has_disk_tier(cmd[0]):
+            return cmd
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        root.chmod(0o700)
+        d.mkdir(mode=0o700, exist_ok=True)
+        d.chmod(0o700)
+        os.utime(d)
+        prune(d)
+    except OSError:
+        return cmd
+    cmd += ["--cache-disk", str(d), "--cache-disk-mib", str(limit),
+            "--cache-disk-keep-free-mib", str(keep_free)]
     return cmd
-

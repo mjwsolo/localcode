@@ -3074,9 +3074,13 @@ private:
 
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
+        if (ec || std::filesystem::is_symlink(dir, ec) || ec) {
+            SRV_WRN("%s", "prompt disk cache: cannot create private directory, the disk tier is off\n");
+            return;
+        }
         // the states hold the processed chats: owner only
         std::filesystem::permissions(dir, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, ec);
-        if (!std::filesystem::is_directory(dir, ec)) {
+        if (ec || !std::filesystem::is_directory(dir, ec)) {
             SRV_WRN("prompt disk cache: cannot use '%s', the disk tier is off\n", dir.c_str());
             return;
         }

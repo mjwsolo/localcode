@@ -58,11 +58,11 @@ index 6c19289..988e81d 100644
 +    std::string cache_disk_path;           // directory of the prompt cache's disk tier, empty = no disk tier
 +    int32_t cache_disk_mib           = 0; // most the disk tier may hold, in MiB
 +    int32_t cache_disk_keep_free_mib = 0; // free space the disk tier always leaves on its volume, in MiB
- 
+
      // llama-connect params
      bool        server_connect      = false;
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index b6050da..4ffa86c 100644
+index 60b61980..573b4e30 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
 @@ -1209,6 +1209,7 @@ private:
@@ -82,7 +82,7 @@ index b6050da..4ffa86c 100644
 +                    prompt_cache->disk.note_prefill(slot.stats.n_prompt_processed, slot.stats.t_prompt_ms());
 +                }
              };
- 
+
              slot.reset();
 @@ -1661,9 +1666,12 @@ private:
              SRV_INF("%s", "decision model: prompt cache disabled by default, use `--cache-ram N` to enable it\n");
@@ -90,7 +90,7 @@ index b6050da..4ffa86c 100644
              params_base.cache_idle_slots = false;
 +            params_base.cache_disk_path.clear();
          }
- 
+
 -        if (params_base.cache_ram_mib != 0) {
 +        const bool cache_disk_on = !params_base.cache_disk_path.empty() && params_base.cache_disk_mib > 0;
 +
@@ -100,7 +100,7 @@ index b6050da..4ffa86c 100644
              } else {
 @@ -1672,6 +1680,10 @@ private:
              SRV_TRC("%s", "use `--cache-ram 0` to disable the prompt cache\n");
- 
+
              prompt_cache = std::make_unique<server_prompt_cache>(params_base.cache_ram_mib, n_ctx);
 +
 +            if (cache_disk_on) {
@@ -111,7 +111,7 @@ index b6050da..4ffa86c 100644
          }
 @@ -1724,7 +1736,7 @@ private:
          metrics.init();
- 
+
          if (params_base.cache_idle_slots) {
 -            if (params_base.cache_ram_mib == 0) {
 +            if (!prompt_cache) {
@@ -121,7 +121,7 @@ index b6050da..4ffa86c 100644
 @@ -1878,7 +1890,8 @@ private:
              if (slot.id != id_slot_keep && !slot.is_processing()) {
                  SLT_TRC(slot, "%s", "saving idle slot to prompt cache\n");
- 
+
 -                if (slot.prompt_save(*prompt_cache)) {
 +                // a state too big for RAM goes to disk only when the slot is cleared, otherwise the slot keeps it
 +                if (prompt_save_tiered(slot, params_base.kv_unified)) {
@@ -129,14 +129,14 @@ index b6050da..4ffa86c 100644
                      prompt_cache->update();
                  }
 @@ -1897,10 +1910,21 @@ private:
- 
+
          const int64_t t_start = ggml_time_us();
- 
+
 -        slot.prompt_save(*prompt_cache);
 +        prompt_save_tiered(slot, true);
- 
+
          const auto lora = get_task_lora(task);
- 
+
 +        // a state on disk that starts the task further than the slot and every RAM state
 +        {
 +            int lcp_best = 0;
@@ -150,11 +150,11 @@ index b6050da..4ffa86c 100644
 +
          if (!slot.prompt_load(*prompt_cache, task.tokens, lora)) {
              slot.prompt_clear();
- 
-@@ -3039,6 +3063,297 @@ private:
+
+@@ -3039,6 +3063,301 @@ private:
          return n_read;
      }
- 
+
 +    //
 +    // prompt cache disk tier (LocalCode patch 0025)
 +    // the files use the slot save format: tokens + llama state, then the checkpoint and draft appendices
@@ -166,9 +166,13 @@ index b6050da..4ffa86c 100644
 +
 +        std::error_code ec;
 +        std::filesystem::create_directories(dir, ec);
++        if (ec || std::filesystem::is_symlink(dir, ec) || ec) {
++            SRV_WRN("%s", "prompt disk cache: cannot create private directory, the disk tier is off\n");
++            return;
++        }
 +        // the states hold the processed chats: owner only
 +        std::filesystem::permissions(dir, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace, ec);
-+        if (!std::filesystem::is_directory(dir, ec)) {
++        if (ec || !std::filesystem::is_directory(dir, ec)) {
 +            SRV_WRN("prompt disk cache: cannot use '%s', the disk tier is off\n", dir.c_str());
 +            return;
 +        }
@@ -449,7 +453,7 @@ index b6050da..4ffa86c 100644
      // returns false to decline the task, it is offered again after the decode is done
      bool process_single_task(server_task && task, bool is_yielding) {
          // while yielding, an encode / decode is running and only reading the server state is safe
-@@ -5586,6 +5901,10 @@ bool server_context::load_model(common_params & params) {
+@@ -5586,6 +5905,10 @@ bool server_context::load_model(common_params & params) {
  void server_context::start_loop() {
      auto & params = impl->params_base;
      impl->queue_tasks.start_loop(params.sleep_idle_seconds * 1000);
@@ -458,26 +462,26 @@ index b6050da..4ffa86c 100644
 +        impl->persist_slots();
 +    }
  }
- 
+
  void server_context::terminate() {
 diff --git a/tools/server/server-slot-sched.cpp b/tools/server/server-slot-sched.cpp
-index 526a144..5ca2489 100644
+index 526a144c..613b4d2f 100644
 --- a/tools/server/server-slot-sched.cpp
 +++ b/tools/server/server-slot-sched.cpp
 @@ -5,6 +5,9 @@
  #include "log.h"
- 
+
  #include <algorithm>
 +#include <atomic>
 +#include <filesystem>
 +#include <fstream>
- 
+
  //
  // server_prompt
 @@ -81,7 +84,22 @@ size_t server_prompt_cache::n_tokens() const {
      return res;
  }
- 
+
 +void server_prompt_cache::evict_front() {
 +    if (on_evict) {
 +        on_evict(std::move(states.front()));
@@ -498,9 +502,9 @@ index 526a144..5ca2489 100644
      for (auto it = states.begin(); it != states.end(); ++it) {
          const int cur_lcp_len = it->prompt.tokens.get_common_prefix(prompt.tokens);
 @@ -100,8 +118,14 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
- 
+
      const size_t state_size_new = state_size_tgt + state_size_dft + checkpoints_size;
- 
+
 +    if (ram_off) {
 +        last_too_big = true;
 +        return nullptr;
@@ -515,16 +519,16 @@ index 526a144..5ca2489 100644
 @@ -126,7 +150,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
              SRV_WRN(" - making room for prompt cache entry, removing oldest entry (size = %.3f MiB)\n",
                      states.front().size() / (1024.0 * 1024.0));
- 
+
 -            states.pop_front();
 +            evict_front();
          }
      }
- 
+
 @@ -215,7 +239,18 @@ std::list<server_prompt_cache_state>::const_iterator server_prompt_cache::find_b
  bool server_prompt_cache::has_better(const server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new) const {
      int lcp = 0;
- 
+
 -    return find_better(prompt, tokens_new, lora_new, lcp) != states.cend();
 +    if (find_better(prompt, tokens_new, lora_new, lcp) != states.cend()) {
 +        return true;
@@ -539,30 +543,30 @@ index 526a144..5ca2489 100644
 +
 +    return disk.find_better(lcp_base, tokens_new, lcp) != disk.entries.cend();
  }
- 
+
  bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tokens_new, const std::vector<common_adapter_lora_info> & lora_new, llama_context * ctx_tgt, llama_context * ctx_dft, int32_t id_slot) {
 @@ -279,7 +314,7 @@ void server_prompt_cache::update() {
          while (!states.empty() && size() > limit_size) {
              SRV_WRN(" - cache size limit reached, removing oldest entry (size = %.3f MiB)\n", states.front().size() / (1024.0 * 1024.0));
- 
+
 -            states.pop_front();
 +            evict_front();
          }
      }
- 
+
 @@ -294,7 +329,7 @@ void server_prompt_cache::update() {
              SRV_WRN(" - cache token limit (%zu, est: %zu) reached, removing oldest entry (size = %.3f MiB)\n",
                      limit_tokens, limit_tokens_cur, states.front().size() / (1024.0 * 1024.0));
- 
+
 -            states.pop_front();
 +            evict_front();
          }
      }
- 
-@@ -307,6 +342,250 @@ void server_prompt_cache::update() {
+
+@@ -307,6 +342,264 @@ void server_prompt_cache::update() {
      }
  }
- 
+
 +//
 +// server_prompt_disk_cache
 +//
@@ -694,23 +698,37 @@ index 526a144..5ca2489 100644
 +}
 +
 +bool server_prompt_disk_cache::reserve(size_t n_bytes) {
-+    if (!enabled()) {
++    if (!enabled() || n_bytes > limit_size) {
 +        return false;
 +    }
-+    const uint64_t avail = free_space ? free_space() : disk_free_bytes(dir);
-+    // what may still be written before the volume reaches keep_free; deleting an entry gives its bytes back
-+    uint64_t room = avail > keep_free ? avail - keep_free : 0;
++    const auto available = [&]() { return free_space ? free_space() : disk_free_bytes(dir); };
 +    size_t cur = size();
-+    while (!entries.empty() && (cur + n_bytes > limit_size || n_bytes > room)) {
-+        const auto & e = entries.front();
-+        SRV_INF("prompt disk cache: deleting the least recently used state (%d tokens, %.1f MiB)\n",
-+                (int) e.tokens.size(), e.size / (1024.0*1024.0));
-+        cur  -= e.size;
-+        room += e.size;
-+        disk_remove_file(e.path);
-+        entries.pop_front();
++    uint64_t avail = available();
++    // Do not evict other chats for a write that cannot fit even after reclaiming every file.
++    if (n_bytes) {
++        const uint64_t deficit = avail < keep_free ? keep_free - avail : 0;
++        const uint64_t room = avail > keep_free ? avail - keep_free : 0;
++        const uint64_t extra = n_bytes > room ? n_bytes - room : 0;
++        if (deficit > cur || extra > cur - deficit) {
++            return false;
++        }
 +    }
-+    return n_bytes == 0 || (cur + n_bytes <= limit_size && n_bytes <= room);
++    while (cur > limit_size - n_bytes || (n_bytes && (avail < keep_free || avail - keep_free < n_bytes))) {
++        if (entries.empty()) {
++            return false;
++        }
++        const auto & e = entries.front();
++        std::error_code ec;
++        std::filesystem::remove(e.path, ec);
++        if (ec) {
++            return false;
++        }
++        cur -= e.size;
++        entries.pop_front();
++        // APFS snapshots, open handles and concurrent writers can keep deleted space unavailable.
++        avail = available();
++    }
++    return true;
 +}
 +
 +std::string server_prompt_disk_cache::new_path() {
@@ -817,19 +835,19 @@ index f1be0fe..7622743 100644
 @@ -3,8 +3,11 @@
  #include "server-common.h"
  #include "server-task.h"
- 
+
 +#include <cstdint>
 +#include <functional>
  #include <list>
  #include <memory>
 +#include <string>
  #include <vector>
- 
+
  // which prompt goes to which slot: slot prompt state, prompt cache and slot selection
 @@ -77,14 +80,93 @@ struct server_prompt_cache_state {
      }
  };
- 
+
 +// the disk tier of the prompt cache (LocalCode patch 0025)
 +// a state too big for the RAM limit, evicted from RAM, or held by a slot when the server stops is written to a file in
 +// `dir` instead of being dropped: a slot save file (tokens, llama state, context checkpoints, draft state). The files are
@@ -901,9 +919,9 @@ index f1be0fe..7622743 100644
          this->limit_tokens = limit_tokens;
 +        this->ram_off      = limit_size_mib == 0; // only the disk tier
      }
- 
+
      std::list<server_prompt_cache_state> states;
- 
+
 +    // no RAM states, every save goes to the disk tier
 +    bool ram_off = false;
 +
@@ -919,7 +937,7 @@ index f1be0fe..7622743 100644
 +
      // in bytes, 0 = no limit
      size_t limit_size = 0;
- 
+
 diff --git a/tools/server/tests/unit/test_prompt_cache_disk.py b/tools/server/tests/unit/test_prompt_cache_disk.py
 new file mode 100644
 index 0000000..64916e7

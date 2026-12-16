@@ -473,23 +473,37 @@ void server_prompt_disk_cache::scan(bool has_mtmd) {
 }
 
 bool server_prompt_disk_cache::reserve(size_t n_bytes) {
-    if (!enabled()) {
+    if (!enabled() || n_bytes > limit_size) {
         return false;
     }
-    const uint64_t avail = free_space ? free_space() : disk_free_bytes(dir);
-    // what may still be written before the volume reaches keep_free; deleting an entry gives its bytes back
-    uint64_t room = avail > keep_free ? avail - keep_free : 0;
+    const auto available = [&]() { return free_space ? free_space() : disk_free_bytes(dir); };
     size_t cur = size();
-    while (!entries.empty() && (cur + n_bytes > limit_size || n_bytes > room)) {
-        const auto & e = entries.front();
-        SRV_INF("prompt disk cache: deleting the least recently used state (%d tokens, %.1f MiB)\n",
-                (int) e.tokens.size(), e.size / (1024.0*1024.0));
-        cur  -= e.size;
-        room += e.size;
-        disk_remove_file(e.path);
-        entries.pop_front();
+    uint64_t avail = available();
+    // Do not evict other chats for a write that cannot fit even after reclaiming every file.
+    if (n_bytes) {
+        const uint64_t deficit = avail < keep_free ? keep_free - avail : 0;
+        const uint64_t room = avail > keep_free ? avail - keep_free : 0;
+        const uint64_t extra = n_bytes > room ? n_bytes - room : 0;
+        if (deficit > cur || extra > cur - deficit) {
+            return false;
+        }
     }
-    return n_bytes == 0 || (cur + n_bytes <= limit_size && n_bytes <= room);
+    while (cur > limit_size - n_bytes || (n_bytes && (avail < keep_free || avail - keep_free < n_bytes))) {
+        if (entries.empty()) {
+            return false;
+        }
+        const auto & e = entries.front();
+        std::error_code ec;
+        std::filesystem::remove(e.path, ec);
+        if (ec) {
+            return false;
+        }
+        cur -= e.size;
+        entries.pop_front();
+        // APFS snapshots, open handles and concurrent writers can keep deleted space unavailable.
+        avail = available();
+    }
+    return true;
 }
 
 std::string server_prompt_disk_cache::new_path() {
