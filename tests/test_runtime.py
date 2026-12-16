@@ -191,6 +191,30 @@ class TestLlamaServerCommand:
         assert "--spec-type" in cmd
         assert "ngram-mod" in cmd
 
+    @pytest.mark.parametrize("kind,flag", [
+        ("ngram-simple", "--spec-ngram-simple-size-m"),
+        ("ngram-map-k", "--spec-ngram-map-k-size-m"),
+        ("ngram-map-k4v", "--spec-ngram-map-k4v-size-m"),
+        ("ngram-mod", "--spec-ngram-mod-n-max"),
+    ])
+    def test_standalone_lookup_length_and_split_fallback(self, kind, flag):
+        from localcode.ui.server_cmd import split_experts
+        gw = self._make_gw(llama_cpp_spec_type=kind, llama_cpp_draft_max=6)
+        cmd = gw.llama_server_command("/path/model.gguf")
+        assert cmd[cmd.index(flag) + 1] == "6"
+        assert "--spec-draft-n-max" not in cmd
+        if kind == "ngram-simple":
+            assert cmd[cmd.index("--spec-ngram-simple-size-n") + 1] == "6"
+        stripped = split_experts(cmd, 2)
+        assert not any(arg.startswith("--spec-") for arg in stripped)
+        assert "6" not in stripped
+
+    @pytest.mark.parametrize("length", [-1, 0, 1025])
+    def test_invalid_lookup_length(self, length):
+        gw = self._make_gw(llama_cpp_spec_type="ngram-simple", llama_cpp_draft_max=length)
+        with pytest.raises(ValueError, match="draft length"):
+            gw.llama_server_command("/path/model.gguf")
+
     def test_default_emits_no_speculative_decoding(self) -> None:
         """Regression: an empty spec_type (the default, force-disabled in
         config.py to prevent n-gram repetition loops) must NOT silently emit

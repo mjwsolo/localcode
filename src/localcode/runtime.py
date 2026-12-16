@@ -239,6 +239,29 @@ def _log_disconnect_context(stage: str, error: Any, *, mid_stream: bool = False)
 # token is verified by the target model.
 COPY_DRAFT = ",ngram-mod"
 
+# Standalone prompt lookup uses a separate length field per algorithm.
+# Mixed vendor + lookup configurations keep the vendor's own draft length.
+NGRAM_LENGTH_FLAGS = {
+    "ngram-simple": "--spec-ngram-simple-size-m",
+    "ngram-map-k": "--spec-ngram-map-k-size-m",
+    "ngram-map-k4v": "--spec-ngram-map-k4v-size-m",
+    "ngram-mod": "--spec-ngram-mod-n-max",
+}
+NGRAM_SIMPLE_MATCH = "--spec-ngram-simple-size-n"
+
+
+def _explicit_spec_args(kind: str, length: int) -> list[str]:
+    args = ["--spec-type", kind]
+    if kind not in NGRAM_LENGTH_FLAGS:
+        return args + ["--spec-draft-n-max", str(length)]
+    if not 1 <= length <= 1024:
+        raise ValueError("N-gram draft length must be between 1 and 1024.")
+    # common_ngram_simple_draft rejects every proposal shorter than the
+    # lookup window (12 by default), including when M itself is smaller.
+    if kind == "ngram-simple" and length < 12:
+        args.extend([NGRAM_SIMPLE_MATCH, str(length)])
+    return args + [NGRAM_LENGTH_FLAGS[kind], str(length)]
+
 
 # Context checkpoints the server keeps for sliding-window and hybrid models
 # (--ctx-checkpoints). Each one is a full copy of the sliding-window cache or
@@ -563,9 +586,7 @@ class LocalCodeRuntimeGateway:
         if self.config.llama_cpp_cache_reuse and self.config.llama_cpp_cache_reuse > 0:
             cmd.extend(["--cache-reuse", str(self.config.llama_cpp_cache_reuse)])
         # Speculative decoding (mutual exclusion: draft model > lookup > ngram).
-        # Speculative decoding is LOSSLESS — every drafted token is verified
-        # against the real model, so output is identical, just faster.
-        # `--draft-max` was removed upstream (2026); the flag is `--spec-draft-n-max`.
+        # The target verifies proposals. Speed depends on acceptance and workload.
         spec_type = (self.config.llama_cpp_spec_type or "").strip()
         if self.config.llama_cpp_draft_model:
             draft_path = self.config.llama_cpp_draft_model
@@ -575,8 +596,7 @@ class LocalCodeRuntimeGateway:
             # Prompt lookup decoding: matches n-grams from input in output (2-4x on edits)
             cmd.extend(["--lookup-cache-dynamic", "/tmp/localcode-lookup.bin"])
         elif spec_type and spec_type != "none":
-            cmd.extend(["--spec-type", spec_type,
-                        "--spec-draft-n-max", str(self.config.llama_cpp_draft_max)])
+            cmd.extend(_explicit_spec_args(spec_type, self.config.llama_cpp_draft_max))
         elif (not spec_type and self.config.llama_cpp_mtp_draft > 0
               and self._catalog_drafter_path(model_path) is not None):
             # A vendor-trained drafter shipped with the model (catalog

@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 from localcode.config import load_config
-from localcode.runtime import LocalCodeRuntimeGateway
+from localcode.runtime import NGRAM_LENGTH_FLAGS, NGRAM_SIMPLE_MATCH, LocalCodeRuntimeGateway
 
 
 def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draft: Path | None = None) -> list[str]:
@@ -274,7 +274,8 @@ def launch_plan(gguf: str, ram_gb: float):
 
 # Flags that turn on speculative drafting. With experts on the CPU every drafted token makes the CPU
 # run more experts: the Qwen 4 MTP drafter took that setup from 51 to 26-33 tok/s (localcode.placement).
-_DRAFT_FLAGS = ("--model-draft", "--spec-type", "--spec-draft-n-max", "--lookup-cache-dynamic")
+_DRAFT_FLAGS = ("--model-draft", "--spec-type", "--spec-draft-n-max", "--lookup-cache-dynamic",
+                NGRAM_SIMPLE_MATCH, *NGRAM_LENGTH_FLAGS.values())
 
 
 def _without_drafter(cmd: list[str]) -> list[str]:
