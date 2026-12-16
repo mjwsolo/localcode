@@ -1267,3 +1267,16 @@ test("a numbered plan shares rounds with independent tools and verifies the edit
     assert.equal(results[6], JSON.stringify("0 open, 3 done."))
   })
 })
+
+test("empty Node discovery reports missing verification even with exit zero", async () => {
+  const dump = `/tmp/lce-empty-node-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("empty-node", { autoApprove: true, dump }, async (s) => {
+    await s.waitFor("auto E2e Model")
+    await shellRun(s, "unset NODE_TEST_CONTEXT && node --test --test-reporter=tap")
+    const last = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
+      .filter(b => b.tools?.length).at(-1).messages.at(-1)
+    assert.match(JSON.stringify(last.content), /# tests 0/)
+    assert.match(JSON.stringify(last.content), /No tests ran/)
+  })
+})

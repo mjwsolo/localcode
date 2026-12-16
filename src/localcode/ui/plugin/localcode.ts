@@ -674,11 +674,24 @@ function checkUnfinished(ev: ToolEvent): boolean {
 
 // Only use the runner's final summary. A test may print another run's
 // output as a fixture, including a misleading "Ran 0 tests ... OK".
-function pythonSuite(ev: ToolEvent): "empty" | "skipped" | "ran" | undefined {
+function testSuite(ev: ToolEvent): "empty" | "skipped" | "ran" | undefined {
   const command = String(ev.args?.command ?? "");
-  if (ev.tool !== "bash" || !/\b(?:pytest|unittest)\b/.test(command) ||
+  if (ev.tool !== "bash" || !/\b(?:pytest|unittest|test|vitest|jest)\b/.test(command) ||
       !isCheckCommand(command) || filteredCheck(command) || checkUnfinished(ev) || ev.metadata?.error) return;
-  const out = String(ev.output ?? "").replace(ANSI_RE, "").trimEnd().replace(/\nExit code: \d+$/, "").trimEnd();
+  const out = String(ev.output ?? "").replace(ANSI_RE, "").replace(/\r\n/g, "\n").trimEnd().replace(/\nExit code: \d+$/, "").trimEnd();
+  if (/\b(?:test|vitest|jest)\b/.test(command)) {
+    // Node TAP and spec reporters. A cancelled or failed test is not a skip.
+    const node = /(?:^|\n)[#ℹ] tests (\d+)\n[#ℹ] suites \d+\n[#ℹ] pass 0\n[#ℹ] fail 0\n[#ℹ] cancelled 0\n[#ℹ] skipped (\d+)\n[#ℹ] todo (\d+)\n[#ℹ] duration_ms [\d.]+$/.exec(out);
+    if (node && Number(node[1]) === Number(node[2]) + Number(node[3])) return node[1] === "0" ? "empty" : "skipped";
+    // Jest and Vitest --passWithNoTests. Vitest also lists its discovery filters.
+    if (/(?:^|\n)No test(?:s| files) found, exiting with code 0(?:\n+(?:include|exclude):[^\n]*)*$/.test(out)) return "empty";
+    const jest = /(?:^|\n)Tests: +((?:\d+ (?:skipped|todo), )+)(\d+) total\nSnapshots: [^\n]*\nTime: [^\n]*\nRan [^\n]+$/.exec(out);
+    const vitest = /(?:^|\n) *Tests +((?:\d+ (?:skipped|todo)(?: \| )?)+) \((\d+)\)\n +Start at [^\n]+\n +Duration [^\n]+$/.exec(out);
+    const bun = /(?:^|\n) +0 pass\n((?: +\d+ (?:skip|todo)\n)+) +0 fail\nRan (\d+) tests? across [^\n]+$/.exec(out);
+    const summary = jest ?? vitest ?? bun;
+    if (summary && Number(summary[2]) > 0 &&
+        summary[1].match(/\d+/g)?.reduce((sum, n) => sum + Number(n), 0) === Number(summary[2])) return "skipped";
+  }
   if (/\bunittest\b/.test(command)) {
     const ran = /(?:^|\n)Ran (\d+) tests? in [\d.]+s\s+(?:OK(?: \(([^\n]*)\))?|NO TESTS RAN)$/.exec(out);
     if (ran) {
@@ -696,14 +709,14 @@ function pythonSuite(ev: ToolEvent): "empty" | "skipped" | "ran" | undefined {
 }
 
 export function emptySuiteHint(ev: ToolEvent): string | undefined {
-  const suite = pythonSuite(ev);
+  const suite = testSuite(ev);
   if (suite === "skipped") return "LocalCode: All tests were skipped. Check the skip reasons or report the verification gap. Do not count this as a pass.";
   if (suite !== "empty") return;
   return "LocalCode: No tests ran. Check the test directory and discovery pattern before claiming a pass. If no tests exist, report that limitation.";
 }
 
 /** Pass/fail of a check from the bash tool result: metadata.exit when present, else output heuristics. */
-function checkPassed(ev: ToolEvent, suite = pythonSuite(ev)): boolean {
+function checkPassed(ev: ToolEvent, suite = testSuite(ev)): boolean {
   if (ev.metadata?.error === true) return false;
   if (checkUnfinished(ev) || suite === "empty" || suite === "skipped") return false;
   const out = String(ev.output ?? "");
@@ -818,7 +831,7 @@ function progressOf(ev: ToolEvent, mem: ProgressMemory, directory?: string): str
   }
   if (ev.tool === "bash" && isCheckCommand(String(ev.args?.command ?? ""))) {
     if (checkUnfinished(ev)) return null;
-    const suite = pythonSuite(ev);
+    const suite = testSuite(ev);
     mem.passedUnitSuite = false;
     if (suite === "empty" || suite === "skipped") {
       if (mem.lastCheckPassed === true) mem.lastCheckPassed = null;
@@ -914,7 +927,7 @@ class RepeatedCheckTracker {
     const single = runners.length === 1;
     const { key, kind } = single ? checkIdentity(root, runners[0]) :
       { key: JSON.stringify([root, callSignature(ev)]), kind: "combined check" };
-    const suite = pythonSuite(ev);
+    const suite = testSuite(ev);
     if (checkUnfinished(ev) || suite === "empty" || suite === "skipped") return "none";
     if (checkPassed(ev, suite)) {
       this.checks.delete(key);
