@@ -251,7 +251,10 @@ def test_install_without_a_desktop_session_uses_cron(monkeypatch, tmp_path, caps
     monkeypatch.setattr(serve, "_crontab_write", lambda lines: table.update(lines=list(lines)) or True)
     monkeypatch.setattr(serve, "_serve_pids", lambda: [])
     started = []
-    monkeypatch.setattr(serve.subprocess, "Popen", lambda args, **kw: started.append(args))
+    # Only intercept the launcher. Other threads can still use subprocess
+    # (for example the memory guard polling sysctl).
+    launcher = SimpleNamespace(Popen=lambda args, **kw: started.append(args), DEVNULL=subprocess.DEVNULL)
+    monkeypatch.setattr(serve, "subprocess", launcher)
 
     def launchctl(*args):
         if args[0] == "bootstrap":
