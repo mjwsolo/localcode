@@ -20,6 +20,7 @@
  *   client.tui.showToast                ->  an RPC event the terminal UI entry (`tui.ts`) shows
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name
  */
+import { resolve } from "node:path";
 import LocalcodePlugin, { emptySuiteHint, pythonImportHint, pythonTestHint } from "./localcode";
 import { applyPruned, leanMessages, pruneCandidates, pruneLimits, turnStartIndices, turnStarts } from "./context";
 import { LocalcodeRpc } from "./rpc";
@@ -588,13 +589,39 @@ export default {
       if (typed || added.length) event.metadata = { ...event.metadata, [CONTEXT_KEY]: { ...event.metadata?.[CONTEXT_KEY], ...(added.length ? { context: added } : {}), ...mark } };
     });
 
+    // A summary can omit most of a recent implementation. Keep only sizes, scoped
+    // to this execution, so a blind rewrite cannot silently drop half a file.
+    const writes = new Map<string, Map<string, { size: number; stale: boolean }>>();
+    function toolPath(args: any) {
+      const path = args?.path ?? args?.filePath ?? args?.file_path;
+      return typeof path === "string" && path ? resolve(adapter.directory, path) : undefined;
+    }
     await ctx.tool.hook("execute.before", async (event: any) => {
       adapter.setAgent(event.sessionID, event.agent);
       const output = { args: event.input && typeof event.input === "object" ? event.input : {} };
       await hooks["tool.execute.before"]({ tool: engineTool(event.tool), sessionID: event.sessionID }, output);
       event.input = output.args;
+      if (event.tool === "write" && typeof event.input.content === "string") {
+        const path = toolPath(event.input);
+        const prior = path && writes.get(event.sessionID)?.get(path);
+        if (prior && prior.stale && event.input.content.length * 2 <= prior.size) {
+          throw new Error("This rewrite would remove at least half of a file written before compaction. Read the current file first, then edit only what needs changing.");
+        }
+      }
     });
     await ctx.tool.hook("execute.after", async (event: any) => {
+      if (event.sessionID && event.status === "completed" && !event.result?.metadata?.error &&
+          (event.tool === "read" || event.tool === "write")) {
+        const path = toolPath(event.input);
+        if (path && event.tool === "write" && typeof event.input.content === "string") {
+          const files = writes.get(event.sessionID) ?? new Map();
+          files.set(path, { size: event.input.content.length, stale: false });
+          writes.set(event.sessionID, files);
+        } else if (path && event.tool === "read") {
+          const prior = writes.get(event.sessionID)?.get(path);
+          if (prior) prior.stale = false;
+        }
+      }
       const result = event.status === "completed" ? event.result : { content: event.error?.message ?? "", metadata: { error: true } };
       const input = { tool: engineTool(event.tool), args: event.input, sessionID: event.sessionID };
       const observed = { output: resultText(result), metadata: result?.metadata ?? {}, verificationHint: undefined as string | undefined };
@@ -633,6 +660,10 @@ export default {
             delay = SUBSCRIBE_RETRY_MS;
             const sessionID = event?.data?.sessionID;
             if (event?.type === "session.execution.started" && sessionID && typeof event.created === "number") started.set(sessionID, event.created);
+            if (sessionID && event.type === "session.compaction.ended") {
+              for (const file of writes.get(sessionID)?.values() ?? []) file.stale = true;
+            }
+            if (sessionID && ["session.execution.succeeded", "session.execution.interrupted", "session.execution.failed", "session.deleted"].includes(event.type)) writes.delete(sessionID);
             if (sessionID) trackBusy(event.type, sessionID);
             for (const translated of engineEvents(event, adapter.agent(sessionID), sessionID ? started.get(sessionID) : undefined)) {
               await hooks.event({ event: translated }).catch((e: any) => log(`event handler failed for ${translated.type}: ${e?.message ?? e}`));

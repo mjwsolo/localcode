@@ -475,3 +475,29 @@ test("only a matching project read header loses the absolute prefix", async () =
     await dispose();
   }
 });
+
+test("a large replacement after compaction needs a fresh read in the same session", async () => {
+  const rt = fakeRuntime();
+  const dispose = await plugin.setup(rt.ctx);
+  try {
+    const before = rt.toolHooks.get("execute.before")!;
+    const after = rt.toolHooks.get("execute.after")!;
+    const write = { sessionID: "a", tool: "write", input: { path: "app.py", content: "a".repeat(13021) } };
+    const shorter = { ...write, input: { path: "./app.py", content: "b".repeat(6158) } };
+    const result = { content: [{ type: "text", text: "ok" }] };
+    await after({ ...write, status: "completed", result });
+    await before(shorter);
+    rt.publish({ type: "session.compaction.ended", data: { sessionID: "a" } });
+    await Bun.sleep(10);
+    await before({ ...shorter, sessionID: "b" });
+    await before(write);
+    const read = { tool: "read", sessionID: "a", input: { path: join(rt.directory, "app.py") } };
+    await after({ ...read, status: "error" });
+    await after({ ...read, sessionID: "b", status: "completed", result });
+    await expect(before(shorter)).rejects.toThrow("Read the current file");
+    await after({ ...read, status: "completed", result });
+    await before(shorter);
+  } finally {
+    await dispose();
+  }
+});
