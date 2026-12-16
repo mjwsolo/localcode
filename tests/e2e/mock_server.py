@@ -86,7 +86,7 @@ def bench_status():
                "sizes": {"1024": {"prompt_tokens": 1000, "ttft_s": 1.1, "prefill_tps": 500.0, "gen_tps": 36.3},
                          "8192": {"prompt_tokens": 8000, "ttft_s": 9.0, "prefill_tps": 450.0, "gen_tps": 34.0}}}
         return {"state": "done", "model": ALIAS, "report": rep, "power": None, "compare": cmp, "current": row}
-    return {"state": "running", "model": ALIAS, "progress": f"  {ALIAS}: ~1K prompt, run {step + 1}/4", "step": step,
+    return {"state": "running", "model": ALIAS, "progress": f"  ~1K prompt, run {step + 1}/4", "step": step,
             "total": BENCH_STEPS, "started_at": BENCH["t0"], "elapsed_s": round(el, 1)}
 
 
