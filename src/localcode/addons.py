@@ -161,6 +161,29 @@ def permissions() -> dict:
             "screen_recording": flag("screen_recording", "screenRecording", "screen_recording_granted")}
 
 
+def screen_session() -> str:
+    """Who is signed in at this Mac's screen: "self", "other" (another account), "none" (the login window, as on a
+    Mac serving with nobody logged in) or "unknown". Computer use drives the apps of the signed-in session, so it
+    can only work in "self"."""
+    try:
+        owner = os.stat("/dev/console").st_uid
+    except OSError:
+        return "unknown"
+    return session_kind(owner, os.getuid())
+
+
+def session_kind(console_uid: int, uid: int) -> str:
+    if console_uid == 0:
+        return "none"
+    return "self" if console_uid == uid else "other"
+
+
+SESSION_DETAIL = {
+    "none": "Nobody is signed in at this Mac's screen. Computer use needs a signed-in session: sign in at the Mac, then try again.",
+    "other": "Another account is signed in at this Mac's screen. Computer use works only in your own signed-in session: switch to your account at the Mac.",
+}
+
+
 def installed(addon: Addon = COMPUTER_USE) -> bool:
     # Opted in through LocalCode (the marker), not merely present: a Cua Driver someone
     # installed for another agent is not LocalCode's to use until they turn it on here.
@@ -191,6 +214,12 @@ def status(addon: Addon = COMPUTER_USE, *, check_permissions: bool = True) -> di
                enabled=enabled(addon))
     if not row["enabled"]:
         row["detail"] = "Off."
+        return row
+    session = screen_session()
+    row["session"] = session
+    if session in SESSION_DETAIL:
+        # The permission check runs in a session nobody can see; its answer would mislead.
+        row["detail"] = SESSION_DETAIL[session]
         return row
     if check_permissions:
         perms = permissions()
