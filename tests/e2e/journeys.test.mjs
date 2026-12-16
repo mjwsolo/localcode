@@ -1184,3 +1184,20 @@ test("empty unittest discovery reports missing verification across Python versio
     assert.match(JSON.stringify(last.content), /No tests ran/)
   })
 })
+
+test("all-skipped unittest discovery sends a verification warning to the model", async () => {
+  const dump = `/tmp/lce-skipped-check-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("skipped-check", { autoApprove: true, dump }, async (s) => {
+    wf(pj(s.ws, "test_example.py"), `import unittest
+class Example(unittest.TestCase):
+    @unittest.skip("optional dependency")
+    def test_optional(self): pass
+`)
+    await shellRun(s, "python3 -m unittest discover")
+    const last = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
+      .filter(b => b.tools?.length).at(-1).messages.at(-1)
+    assert.match(JSON.stringify(last.content), /OK \(skipped=1\)/)
+    assert.match(JSON.stringify(last.content), /All tests were skipped/)
+  })
+})
