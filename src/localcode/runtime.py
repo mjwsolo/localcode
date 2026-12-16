@@ -273,6 +273,25 @@ SWA_CHECKPOINT_COPIES = 4
 MAX_CHECKPOINT_COPIES = 16
 CHECKPOINT_RAM_SHARE = 0.02
 
+# Host prompt cache (--cache-ram): 1/16 of RAM, so 1 GiB on a 16 GB Mac and the
+# server's own 8 GiB default from 128 GB up. It lives in the memory the launch
+# keeps back for macOS (max(3 GB, 15%)), so it must stay a small part of that.
+PROMPT_CACHE_RAM_SHARE = 1 / 16
+PROMPT_CACHE_MAX_MIB = 8192
+
+
+def prompt_cache_mib(ram_gb: float) -> int:
+    """--cache-ram for a Mac with ``ram_gb`` of memory."""
+    return max(0, min(PROMPT_CACHE_MAX_MIB, int(ram_gb * 1024 * PROMPT_CACHE_RAM_SHARE)))
+
+
+def kv_shift_supported(cmd: list[str], checkpoint_bytes: int) -> bool:
+    """Whether llama-server keeps --cache-reuse and --context-shift for this launch. Both move
+    cached tokens to new positions, and the server switches both off with an image projector
+    and for caches it cannot shift: hybrid/recurrent (Qwen 3.5+) and sliding-window (Gemma 4)
+    models, i.e. the ones that need context checkpoints (``checkpoint_bytes`` > 0)."""
+    return "--mmproj" not in cmd and not checkpoint_bytes
+
 def _kv_layers(n_layers: int, n_kv_heads: int, head_dim: int, value_head_dim: int, found: dict) -> list[tuple[int, int, int, bool]]:
     """(kv_heads, key_dim, value_dim, sliding) for every layer that keeps a KV cache.
 
@@ -566,16 +585,23 @@ class LocalCodeRuntimeGateway:
             cmd.extend(["--cache-type-k", ctk])
         if ctv and ctv != "f16":
             cmd.extend(["--cache-type-v", ctv])
-        # Prefix-cache reuse: llama-server already reuses the longest common
-        # prefix of the KV cache per slot, so an unchanged system-prompt prefix
-        # is free across turns. But this agent mutates mid-context (compaction,
-        # read/write redaction in agent/context.py) which shifts every token
-        # after the edit point and defeats naive prefix matching. --cache-reuse
-        # lets llama-server salvage KV chunks AFTER such a gap instead of
-        # re-prefilling the whole tail — directly cuts time-to-first-token on
-        # turns that follow a compaction. 0 disables.
-        if self.config.llama_cpp_cache_reuse and self.config.llama_cpp_cache_reuse > 0:
+        # --cache-reuse N salvages KV chunks after a gap in the prompt (a
+        # compaction or a rewritten turn) by shifting them into place. The
+        # server turns it off for any launch with an image projector and for
+        # any cache it cannot shift: hybrid/recurrent models (Qwen 3.5+) and
+        # sliding-window ones (Gemma 4). Every launch in a day of 16 GB logs
+        # printed "cache_reuse is not supported ... it will be disabled", so
+        # pass it only to a plain-attention, text-only launch where it works;
+        # elsewhere a gap is a re-read from the last checkpoint before it.
+        if (self.config.llama_cpp_cache_reuse and self.config.llama_cpp_cache_reuse > 0
+                and kv_shift_supported(cmd, self._checkpoint_bytes(model_path))):
             cmd.extend(["--cache-reuse", str(self.config.llama_cpp_cache_reuse)])
+        # Host prompt cache (--cache-ram): when a request diverges from what a
+        # slot holds, the server parks the slot's state in system memory so a
+        # return to that conversation is a copy, not a re-read. Its default is
+        # 8 GiB whatever the Mac, outside every budget here; on 16 GB that is
+        # half the machine. Size it from this Mac's memory instead.
+        cmd.extend(["--cache-ram", str(prompt_cache_mib(self._system_ram_gb()))])
         # Speculative decoding (mutual exclusion: draft model > lookup > ngram).
         # The target verifies proposals. Speed depends on acceptance and workload.
         spec_type = (self.config.llama_cpp_spec_type or "").strip()
@@ -648,7 +674,11 @@ class LocalCodeRuntimeGateway:
         # (_compact_messages in agent.py) is the primary defence, but when
         # a turn's own payload blows past the budget mid-decode, shifting is
         # the safety net. Cost is effectively zero (only fires on overflow).
-        cmd.extend(["--context-shift"])
+        # Like --cache-reuse, the server switches it off ("KV cache shifting is
+        # not supported for this context") for multimodal launches and for
+        # hybrid and sliding-window caches, so it is passed only where it works.
+        if kv_shift_supported(cmd, self._checkpoint_bytes(model_path)):
+            cmd.extend(["--context-shift"])
         # No --defrag-thold: llama.cpp v1.0 removed the flag (the server rejects
         # it at startup). The KV cache no longer needs a defragmentation pass.
         # SSM context checkpoints — critical for hybrid-memory models like

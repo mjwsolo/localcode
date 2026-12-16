@@ -105,3 +105,20 @@ def test_checkpoint_count_tracks_resized_context(monkeypatch):
     assert cmd.count("--ctx-checkpoints") == 1
     assert cmd[cmd.index("--ctx-checkpoints")+1] == "8"
     assert cmd.count("--checkpoint-min-step") == 1
+
+
+def test_prompt_cache_scales_with_ram():
+    from localcode.runtime import prompt_cache_mib
+    # 1/16 of RAM, never above the server's own 8 GiB default.
+    assert prompt_cache_mib(16) == 1024
+    assert prompt_cache_mib(24) == 1536
+    assert prompt_cache_mib(64) == 4096
+    assert prompt_cache_mib(128) == 8192
+    assert prompt_cache_mib(512) == 8192
+
+
+def test_kv_shift_only_where_the_server_keeps_it():
+    from localcode.runtime import kv_shift_supported
+    assert kv_shift_supported(["server"], 0)
+    assert not kv_shift_supported(["server", "--mmproj", "p.gguf"], 0)       # multimodal
+    assert not kv_shift_supported(["server"], 86 * 1024**2)                  # hybrid / sliding window

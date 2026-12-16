@@ -127,6 +127,13 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     mm = mmproj_for(gguf)
     if mm is not None and "--mmproj" not in cmd:
         cmd += ["--mmproj", str(mm)]
+    if "--mmproj" in cmd:
+        # The server switches both off for any launch with a projector (runtime.kv_shift_supported).
+        if "--cache-reuse" in cmd:
+            i = cmd.index("--cache-reuse")
+            del cmd[i:i + 2]
+        if "--context-shift" in cmd:
+            cmd.remove("--context-shift")
     if turbo_draft is not None:
         from localcode.ui.turbo import prepare
         prepare(cmd, turbo_draft, g._gguf_kv_meta(gguf) or {}, Path(gguf))

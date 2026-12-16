@@ -128,3 +128,22 @@ def test_reported_qwen_q5_24gib_load_is_refused_before_inference(tmp_path, monke
     monkeypatch.setattr(server_cmd, "catalog_choice", lambda _: None)
     with pytest.raises(ValueError, match="Insufficient RAM"):
         server_cmd.validate_model_memory(str(model), 24)
+
+
+def test_kv_shift_flags_dropped_with_an_image_projector(tmp_path, monkeypatch):
+    """The server disables chunk reuse for any multimodal launch; never pass a flag it ignores."""
+    config = AppConfig(runtime=RuntimeConfig(), ui=UIConfig())
+    config.runtime.llama_cpp_binary = str(tmp_path / 'llama-server')
+    Path(config.runtime.llama_cpp_binary).touch()
+    config.runtime.llama_cpp_cache_reuse = 256
+    monkeypatch.setattr(server_cmd, 'load_config', lambda: config)
+    monkeypatch.setattr(LocalCodeRuntimeGateway, '_system_ram_gb', lambda _: 64)
+    monkeypatch.setenv('LOCALCODE_AGENT_RUN_DIR', str(tmp_path / 'run'))
+    monkeypatch.setenv('LOCALCODE_PROMPT_WARMUP', '0')
+    monkeypatch.setattr(server_cmd, 'mmproj_for', lambda _: None)
+    cmd = server_cmd.server_command(str(tmp_path / 'plain.gguf'), 8123, 'plain')
+    assert cmd[cmd.index('--cache-reuse') + 1] == '256' and '--context-shift' in cmd
+    assert cmd[cmd.index('--cache-ram') + 1] == '4096'
+    monkeypatch.setattr(server_cmd, 'mmproj_for', lambda _: tmp_path / 'mmproj.gguf')
+    cmd = server_cmd.server_command(str(tmp_path / 'plain.gguf'), 8123, 'plain')
+    assert '--mmproj' in cmd and '--cache-reuse' not in cmd and '--context-shift' not in cmd

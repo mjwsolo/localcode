@@ -549,6 +549,8 @@ class Supervisor:
                 return False
             self.stop()
             cmd[0] = self.server_bin
+            from localcode.ui import warmup
+            self._launch_sig = warmup.launch_signature(cmd)   # a saved prefix state is valid for this launch only
             self.ctx = self.ctx_total = int(cmd[cmd.index("--ctx-size") + 1])
             self.slots = int(cmd[cmd.index("--parallel") + 1]) if "--parallel" in cmd else 1
             from localcode.ui.auth import redact_command
@@ -636,6 +638,23 @@ class Supervisor:
             if stop.is_set():
                 return
             self._warm_status = "warming" if toks else "cold"
+            signature = getattr(self, "_launch_sig", "")
+            if toks and signature and warmup.state_matches(alias, signature, toks):
+                # The prefix-only state saved after an earlier replay: one read from disk instead
+                # of prefilling thousands of tokens. Only into an empty, idle slot (see slot_is_fresh).
+                t0 = time.time()
+                try:
+                    if not stop.is_set() and warmup.slot_is_fresh(port):
+                        ms = warmup.restore_state(port, alias, toks)
+                        if not stop.is_set():
+                            self._warm_status = "warm"
+                            self._context_ready = True
+                        log(f"warmup: restored {len(toks)} tokens for {alias} from disk in {time.time() - t0:.1f}s "
+                            f"(server restore_ms={ms:.0f})")
+                        toks = None   # nothing left to replay
+                except Exception as e:  # noqa: BLE001
+                    log(f"warmup: restore failed for {alias}, replaying instead: {e}")
+                    warmup.drop_state(alias)
             if toks:
                 t0 = time.time()
                 rp = warmup.Replay(port)
@@ -653,6 +672,14 @@ class Supervisor:
                             self.pp_prior = len(toks) / (ms / 1000.0)
                     except (TypeError, ValueError):
                         pass
+                    # Keep the prefix-only state for the next load of this model.
+                    if signature and not stop.is_set() and not rp.cancelled:
+                        try:
+                            t1 = time.time()
+                            size = warmup.save_state(port, alias, toks, signature)
+                            log(f"warmup: saved the prefix state for {alias} ({size / 1e6:.0f} MB, {time.time() - t1:.1f}s)")
+                        except Exception as e:  # noqa: BLE001
+                            log(f"warmup: prefix state not saved for {alias}: {e}")
                 except Exception as e:  # noqa: BLE001
                     if rp.cancelled or stop.is_set():
                         if not stop.is_set():

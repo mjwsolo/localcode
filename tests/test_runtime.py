@@ -113,6 +113,22 @@ class TestLlamaServerCommand:
         cmd = gw.llama_server_command("/path/model.gguf")
         assert "--defrag-thold" not in cmd
 
+    def test_cache_ram_sized_from_ram(self) -> None:
+        """The host prompt cache is a share of this Mac's memory, not the server's fixed 8 GiB."""
+        gw = self._make_gw()
+        gw._system_ram_gb = lambda: 16  # type: ignore[assignment]
+        cmd = gw.llama_server_command("/path/model.gguf")
+        assert cmd[cmd.index("--cache-ram") + 1] == "1024"
+
+    def test_cache_reuse_left_out_where_the_server_disables_it(self) -> None:
+        gw = self._make_gw(llama_cpp_cache_reuse=256)
+        gw._checkpoint_bytes = lambda *a, **k: 0  # type: ignore[assignment]
+        cmd = gw.llama_server_command("/path/model.gguf")
+        assert cmd[cmd.index("--cache-reuse") + 1] == "256" and "--context-shift" in cmd
+        gw._checkpoint_bytes = lambda *a, **k: 150 * 1024**2  # type: ignore[assignment]  # hybrid / SWA
+        cmd = gw.llama_server_command("/path/model.gguf")
+        assert "--cache-reuse" not in cmd and "--context-shift" not in cmd
+
     def test_ctx_checkpoints_disabled_at_256k(self) -> None:
         """-9 crash mitigation: at 262144 ctx, checkpoint creation serializes a
         multi-GB Metal buffer that can breach the wired working-set cap, so we
