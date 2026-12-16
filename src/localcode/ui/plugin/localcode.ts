@@ -41,7 +41,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realp
 import { readdir as readdirAsync, lstat as lstatAsync } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { leanMessages } from "./context";
+import { leanMessages, leanMinimum } from "./context";
 import { isImagePart, needsVision } from "./vision";
 
 /** What the engine needs from its host: nudges, aborts and notifications. */
@@ -391,6 +391,7 @@ const CHECK_CMD = new RegExp(
   String.raw`|cargo\s+(?:test|build|check|clippy)\b|go\s+(?:test|build|vet)\b)`,
   "i",
 );
+const PIPEFAIL = "set -o pipefail; ";
 // Inspection commands may exit zero without exercising any code. Ignore
 // them for verification and loop detection, even after an earlier failure.
 const INSPECT_ONLY = /(?:^|\s)(?:-h|--(?:version|help|co|collect-?only|listTests|showConfig|listFilesOnly|dry-run))(?=[\s;&|]|$)/;
@@ -401,6 +402,18 @@ function checkShape(cmd: string): string {
 }
 const DISPLAY_PIPE = /(?:^|[^|])\|\s*(?:head|tail|tee|cat|grep|sed|awk|wc)\b/;
 function isCheckCommand(cmd: string): boolean {
+  if (cmd.startsWith(PIPEFAIL)) {
+    // Only the filter can ignore an empty grep result. A fallback on the
+    // entire pipeline or a later independent command can mask the check.
+    const inner = checkShape(cmd.slice(PIPEFAIL.length)).replace(
+      /\|\s*\{\s+([ef]?grep\b[^|;&{}]*)\|\| true; \}/g, "| $1");
+    if (inner.includes("||") || /[;\n]/.test(inner)) return false;
+    const lines = pipelines(inner);
+    if (!lines?.length) return false;
+    const last = lines[lines.length - 1];
+    const first = inner.slice(...last[0]).trim();
+    return !first.startsWith(PIPEFAIL) && isCheckCommand(first);
+  }
   if (!CHECK_CMD.test(cmd)) return false;
   const shape = checkShape(cmd);
   const check = CHECK_CMD.exec(shape);
@@ -413,7 +426,7 @@ function isCheckCommand(cmd: string): boolean {
   return shape.split(/&&|[;\n]/).some(part => CHECK_CMD.test(part.trim()) && !INSPECT_ONLY.test(part));
 }
 function filteredCheck(cmd: string): boolean {
-  if (!cmd.includes("|")) return false;
+  if (cmd.startsWith(PIPEFAIL) || !cmd.includes("|")) return false;
   const shape = checkShape(cmd);
   const pipe = DISPLAY_PIPE.exec(shape);
   if (!pipe) return false;
@@ -421,18 +434,103 @@ function filteredCheck(cmd: string): boolean {
   return prefix.split(/&&|[;\n]/).some(step => CHECK_CMD.test(step.trim()) && !INSPECT_ONLY.test(step));
 }
 
-// A final "tail -N" drains the check but masks its exit status. Drop just
-// this display filter before the normal permission and sandbox checks. Keep
-// stderr redirection, paths and arguments exactly as requested. Never try to
-// parse shell syntax, file operands, multiple commands or early-closing head.
-function directCheck(cmd: string): string | undefined {
-  const pipe = cmd.indexOf("|");
-  if (pipe < 1 || cmd.length > 4096 || /[\r\n]/.test(cmd)) return;
-  if (!/^\|[ \t]*tail(?:[ \t]+-(?:n[ \t]*)?[1-9]\d*)?[ \t]*$/.test(cmd.slice(pipe))) return;
-  const check = cmd.slice(0, pipe).trimEnd();
-  if (!/^[a-zA-Z0-9_./:@=+ \t-]+(?:[ \t]2>&1)?$/.test(check)) return;
-  if (!isCheckCommand(check)) return;
-  return check;
+// The fewest lines a check's tail shows: a shorter tail hides the failure and costs a rerun.
+const CHECK_TAIL_MIN = 30;
+const FILTERS = new Set(["tail", "head", "grep", "egrep", "fgrep", "sed", "awk", "wc", "cat", "tee", "sort", "uniq", "cut", "tr"]);
+
+/** Top-level pipelines of a simple command line: [start, end) of each stage, or undefined when the
+ *  line has anything this does not read safely (substitutions, here-docs, newlines, backgrounding). */
+function pipelines(cmd: string): [number, number][][] | undefined {
+  const out: [number, number][][] = [];
+  let stages: [number, number][] = [];
+  let start = 0;
+  let quote = "";
+  for (let i = 0; i < cmd.length; i++) {
+    const c = cmd[i];
+    if (quote) {
+      if (c === "\\" && quote === '"') i++;
+      else if (c === quote) quote = "";
+      continue;
+    }
+    if (c === "\\") { i++; continue; }
+    if (c === "'" || c === '"') { quote = c; continue; }
+    if (c === "`" || c === "\n" || c === "\r" || c === "(" || c === ")" || (c === "$" && cmd[i + 1] === "(")) return;
+    if (c === "<" && cmd[i + 1] === "<") return;
+    const two = cmd.slice(i, i + 2);
+    if (two === "&&" || two === "||" || c === ";") {
+      stages.push([start, i]); out.push(stages); stages = [];
+      start = i + (c === ";" ? 1 : 2); i = start - 1;
+      continue;
+    }
+    if (c === "&") {
+      if (cmd[i - 1] === ">" || cmd[i + 1] === ">") continue;   // 2>&1, &>file
+      return;                                                  // a background job
+    }
+    if (c === "|") {
+      if (cmd[i + 1] === "&") return;                          // |& (bash only)
+      stages.push([start, i]); start = i + 1;
+    }
+  }
+  if (quote) return;
+  stages.push([start, cmd.length]); out.push(stages);
+  return out;
+}
+
+/** A display filter after a check, rewritten so the pipeline's status stays the check's. */
+function checkFilter(stage: string): string | undefined {
+  const words = stage.trim().split(/\s+/);
+  const prog = words[0];
+  if (!FILTERS.has(prog)) return;
+  const count = (args: string[]): number | undefined => {
+    if (!args.length) return 10;
+    const joined = args.join(" ");
+    const m = /^-(?:n\s*)?(\d+)$/.exec(joined) ?? /^--lines(?:=|\s+)(\d+)$/.exec(joined);
+    return m ? Number(m[1]) : undefined;
+  };
+  if (prog === "tail") {
+    const n = count(words.slice(1));
+    if (n === undefined) return;
+    return n >= CHECK_TAIL_MIN ? stage.trim() : `tail -n ${CHECK_TAIL_MIN}`;
+  }
+  // head would close the pipe early and kill the check mid-run; sed reads it all and prints the same lines.
+  if (prog === "head") {
+    const n = count(words.slice(1));
+    return n === undefined ? undefined : `sed -n '1,${Math.max(n, CHECK_TAIL_MIN)}p'`;
+  }
+  // grep finding nothing (a passing run with no failure lines) must not fail the pipeline.
+  if (/grep$/.test(prog)) return words.some((w) => /^-[a-zA-Z]*q/.test(w) || w === "--quiet") ? undefined : `{ ${stage.trim()} || true; }`;
+  return stage.trim();
+}
+
+/**
+ * A check piped through display filters (`pytest -q 2>&1 | tail -20`, `npm test | grep FAIL`): the
+ * pipeline's status was the filter's, so a failing check read as passed. It is run with pipefail
+ * instead, keeping the model's filter: the output stays as short as it asked (a tail is never
+ * shorter than CHECK_TAIL_MIN lines, a head never kills the check early, a grep that matches
+ * nothing does not fail it). `undefined` when nothing needs to change; `refuse` when the line is
+ * too complex to rewrite safely.
+ */
+export function checkPipeline(cmd: string): { command?: string; refuse?: boolean } | undefined {
+  if (cmd.startsWith(PIPEFAIL) || cmd.length > 4096 || !CHECK_CMD.test(cmd)) return;
+  const lines = pipelines(cmd);
+  if (!lines) return filteredCheck(cmd) ? { refuse: true } : undefined;
+  let out = "";
+  let at = 0;
+  let changed = false;
+  for (const stages of lines) {
+    if (stages.length < 2 || !isCheckCommand(cmd.slice(...stages[0]).trim())) continue;
+    for (const [from, to] of stages.slice(1)) {
+      const filter = checkFilter(cmd.slice(from, to));
+      if (filter === undefined) return filteredCheck(cmd) ? { refuse: true } : undefined;
+      const lead = /^\s*/.exec(cmd.slice(from, to))![0];
+      const tail = /\s*$/.exec(cmd.slice(from, to))![0];
+      out += cmd.slice(at, from) + lead + filter + tail;
+      at = to;
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  return { command: PIPEFAIL + out + cmd.slice(at) };
 }
 
 const TEMP_RE = /(?:^|\/)(?:tmp|private\/tmp|var\/folders|node_modules|\.localcode-agent|\.opencode|\.git)(?:\/|$)|^\/dev\//;
@@ -1155,6 +1253,16 @@ function workspaceLayout(directory: string): string {
   return "WORKSPACE SNAPSHOT AT SESSION START (top two levels" + (truncated ? ", truncated" : "") + "; files you or the user add later are reported at the start of each turn):\n" + body;
 }
 
+/**
+ * LocalCode's own state and log for one project, kept per user and outside the project folder:
+ * <XDG_DATA_HOME or ~/.local/share>/localcode-agent/projects/<hash of the project's real path>.
+ */
+export function projectStateDir(directory: string): string {
+  const base = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
+  const key = createHash("sha256").update(real(resolve(directory))).digest("hex").slice(0, 16);
+  return join(base, "localcode-agent", "projects", key);
+}
+
 const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   // Opt in once at launch; ordinary chat must not scan or attach the project.
   const workspaceContext = process.env.LOCALCODE_CONTEXT === "full" || process.env.LOCALCODE_WORKSPACE_CONTEXT === "1";
@@ -1162,17 +1270,26 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   // Per-session workspace state lives on disk, not in memory: a headless `run`
   // is one process per turn, and a user may close and reopen the UI mid-session.
   // Without this the snapshot was re-sent on every turn and no change was ever reported.
-  const wsStateDir = join(directory, ".localcode-agent");
-  const wsStatePath = (sessionID: string) => join(wsStateDir, `ws-${sessionID.replace(/[^A-Za-z0-9_-]/g, "_")}.json`);
+  // It is kept per user, outside the project: a project folder is the user's own (often a public
+  // repository), and session IDs and paths written into it were published by a `git add .`.
+  const wsStateDir = projectStateDir(directory);
+  // Where earlier versions kept it: still read (never written or deleted) so a session keeps its state.
+  const legacyStateDir = join(directory, ".localcode-agent");
+  const stateFile = (prefix: string, sessionID: string) => `${prefix}-${sessionID.replace(/[^A-Za-z0-9_-]/g, "_")}.json`;
+  const readState = (file: string): any => {
+    for (const dir of [wsStateDir, legacyStateDir]) { try { return JSON.parse(readFileSync(join(dir, file), "utf8")); } catch {} }
+    return undefined;
+  };
+  const wsStatePath = (sessionID: string) => join(wsStateDir, stateFile("ws", sessionID));
   type WsState = { sent: boolean; tree: Record<string, number>; touched: string[] };
-  const loadWs = (sessionID: string): WsState | undefined => { try { return JSON.parse(readFileSync(wsStatePath(sessionID), "utf8")); } catch { return undefined; } };
+  const loadWs = (sessionID: string): WsState | undefined => readState(stateFile("ws", sessionID));
   const saveWs = (sessionID: string, st: WsState) => { try { mkdirSync(wsStateDir, { recursive: true }); writeFileSync(wsStatePath(sessionID), JSON.stringify(st)); } catch {} };
   const touchWs = (sessionID: string, rel: string) => { const st = loadWs(sessionID); if (!st) return; if (!st.touched.includes(rel)) { st.touched.push(rel); saveWs(sessionID, st); } };
   // Other per-session state that must survive a restart or a one-process-per-turn headless run:
   // the session's todo list, and the model name its system prompt was first sent with.
-  const sessionStatePath = (sessionID: string) => join(wsStateDir, `session-${sessionID.replace(/[^A-Za-z0-9_-]/g, "_")}.json`);
-  type SessionState = { todos?: Todo[]; model?: string | null };
-  const loadSession = (sessionID: string): SessionState => { try { return JSON.parse(readFileSync(sessionStatePath(sessionID), "utf8")) ?? {}; } catch { return {}; } };
+  const sessionStatePath = (sessionID: string) => join(wsStateDir, stateFile("session", sessionID));
+  type SessionState = { todos?: Todo[]; model?: string | null; toolOrder?: string[] };
+  const loadSession = (sessionID: string): SessionState => readState(stateFile("session", sessionID)) ?? {};
   const saveSession = (sessionID: string, patch: SessionState) => {
     try { mkdirSync(wsStateDir, { recursive: true }); writeFileSync(sessionStatePath(sessionID), JSON.stringify({ ...loadSession(sessionID), ...patch })); } catch {}
   };
@@ -1262,9 +1379,9 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   // The plugin runs inside the TUI's own process: anything written to stderr is
   // painted over the screen ("rounds — nudging to deliver" leaked into the prompt).
   // Log to a file in the project's state dir, including headless runs.
-  const logFile = join(directory, ".localcode-agent", "localcode-plugin.log");
+  const logFile = join(wsStateDir, "localcode-plugin.log");
   const emit = (line: string) => {
-    try { mkdirSync(join(directory, ".localcode-agent"), { recursive: true }); appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`); } catch {}
+    try { mkdirSync(wsStateDir, { recursive: true }); appendFileSync(logFile, `${new Date().toISOString()} ${line}\n`); } catch {}
   };
   const log = (msg: string) => emit(`[localcode gate] ${msg}`);
   const plog = (msg: string) => emit(`[localcode plateau] ${msg}`);
@@ -1397,6 +1514,36 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     return decision;
   }
 
+  // A new typed turn: every per-turn gate and counter starts again.
+  function beginTurn(sessionID: string, text: string) {
+    // A real turn is about to hit the model: if the supervisor is still
+    // pre-reading the prompt prefix (warm-up), stop it so this request runs next.
+    const control = process.env.LOCALCODE_CONTROL_URL;
+    if (control) fetch(`${control}/warmup/cancel`, { method: "POST", headers: controlHeaders(), body: "{}" }).catch(() => {});
+    workspaceActive = false;
+    toolsUsed = false;
+    computerUsed = printedCallNudged = false;
+    callsSincePlan = 0;
+    loopSteered = false;
+    // Each session keeps its own plan: switching back to a session restores its todos.
+    // An interrupted turn's plan is dropped, as before.
+    if (interrupted.has(sessionID)) { todos = []; storeTodos(sessionID, []); }
+    else if (activeSession !== sessionID) todos = todosFor(sessionID);
+    activeSession = sessionID;
+    interrupted.delete(sessionID);
+    turnStartedAt.set(sessionID, Date.now());
+    bashThisTurn = false; removedThisTurn = new Set();
+    todosThisTurn = false;
+    continueCount = 0; stuckCount = 0; lastRemaining = Number.MAX_SAFE_INTEGER;
+    todoNudged = false; toolsSinceTodoNudge = false;
+    stubNudgeDone = false; verificationRequested = false;
+    outputLimited = false; lengthContinuations = 0;
+    answerSinceTool = true; emptyAnswerNudged = false; lastAnswer = ""; citationsNudged = false; userText = text;
+    firstToolAt = 0; preexisting = undefined;
+    agentStubs = new Map();
+    g = newGuard(); loopGuards.set(sessionID, g); seenSteps.clear();
+  }
+
   // A turn that ran shell commands: whatever changed in the project during it is the agent's.
   // The baseline for the next turn's change report is retaken now, so only changes made after
   // the turn ended are reported as made outside the session.
@@ -1410,6 +1557,13 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
   return {
     "localcode.todos": todosFor,
+    "localcode.loadSession": loadSession,
+    "localcode.saveSession": saveSession,
+    /** A message typed during a turn was queued and now runs as its own turn. */
+    "localcode.beginTurn": (input: { sessionID: string; text: string; agent?: string }) => {
+      if (input.agent) currentAgent = input.agent;
+      beginTurn(input.sessionID, input.text.trim());
+    },
     "localcode.requestedStep": (id: string) => id === activeSession ? requestedStep(userText) : undefined,
 
     /** Log a line to the plugin log (for the runtime adapter, which has no log of its own). */
@@ -1420,10 +1574,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     // was interrupted, and the turn ended with no answer at all.
     "localcode.stopReason": (sessionID: string) => stopReasonFor(sessionID),
 
-    "experimental.chat.messages.transform": async (input: { inputBudget?: number }, output: { messages: any[] }) => {
+    "experimental.chat.messages.transform": async (input: { inputBudget?: number } | undefined, output: { messages: any[] }) => {
       omitFailedCalls(output.messages);
       if (process.env.LOCALCODE_CONTEXT !== "minimal") return;
-      const messages = leanMessages(output.messages, workspaceContext, input?.inputBudget);
+      const messages = leanMessages(output.messages, workspaceContext, { inputBudget: input?.inputBudget, minimum: leanMinimum(input?.inputBudget ?? 0) });
       output.messages.splice(0, output.messages.length, ...messages);
     },
 
@@ -1466,39 +1620,19 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       }
     },
 
-    "chat.message": async (input: { sessionID: string; agent?: string; messageID?: string }, output: { parts: any[] }) => {
+    "chat.message": async (input: { sessionID: string; agent?: string; messageID?: string; continuation?: boolean }, output: { parts: any[] }) => {
       if (input.agent) currentAgent = input.agent;
       await stripUnseeableImages(output.parts);
       const text = output.parts.map((p: any) => (p.type === "text" ? p.text : "")).join(" ");
-      if (!text.startsWith(NUDGE_PREFIX)) {
-        // A real turn is about to hit the model: if the supervisor is still
-        // pre-reading the prompt prefix (warm-up), stop it so this request runs next.
-        const control = process.env.LOCALCODE_CONTROL_URL;
-        if (control) fetch(`${control}/warmup/cancel`, { method: "POST", headers: controlHeaders(), body: "{}" }).catch(() => {});
-        workspaceActive = false;
-        toolsUsed = false;
-        computerUsed = printedCallNudged = false;
-        callsSincePlan = 0;
-        loopSteered = false;
-        // Each session keeps its own plan: switching back to a session restores its todos.
-        // An interrupted turn's plan is dropped, as before.
-        if (interrupted.has(input.sessionID)) { todos = []; storeTodos(input.sessionID, []); }
-        else if (activeSession !== input.sessionID) todos = todosFor(input.sessionID);
-        activeSession = input.sessionID;
-        interrupted.delete(input.sessionID);
-        turnStartedAt.set(input.sessionID, Date.now());
-        bashThisTurn = false; removedThisTurn = new Set();
-        todosThisTurn = false;
-        continueCount = 0; stuckCount = 0; lastRemaining = Number.MAX_SAFE_INTEGER;
-        todoNudged = false; toolsSinceTodoNudge = false;
-        stubNudgeDone = false; verificationRequested = false;
-        outputLimited = false; lengthContinuations = 0;
-        answerSinceTool = true; emptyAnswerNudged = false; lastAnswer = ""; citationsNudged = false; userText = text.trim();
-        firstToolAt = 0; preexisting = undefined;
-        agentStubs = new Map();
-        g = newGuard(); loopGuards.set(input.sessionID, g); seenSteps.clear();
-      }
-      if (workspaceContext && !text.startsWith(NUDGE_PREFIX)) {
+      const nudged = text.startsWith(NUDGE_PREFIX);
+      // Typed while the agent was working: it joins the running turn (steered in at the next step),
+      // so the turn's gates, counters and tool data stay. The adapter starts a turn for it later
+      // only if it was queued to run after this one (localcode.beginTurn).
+      const continuation = input.continuation === true && !nudged;
+      if (continuation) {
+        if (input.sessionID === activeSession && text.trim()) userText = `${userText}\n${text.trim()}`.trim();
+      } else if (!nudged) beginTurn(input.sessionID, text.trim());
+      if (workspaceContext && !nudged && !continuation) {
         const st = loadWs(input.sessionID);
         const now = scanTree(directory);
         if (!st || !st.sent) {
@@ -1511,15 +1645,15 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         saveWs(input.sessionID, { sent: true, tree: Object.fromEntries(now), touched: [] });
         agentTouched.delete(input.sessionID);
       }
-      if (!text.startsWith(NUDGE_PREFIX)) {
-        for (const skill of namedSkills(text)) {
+      if (!nudged) {
+        for (const skill of namedSkills(text, manualSkills())) {
           output.parts.push({ type: "text", text: skillPart(skill), synthetic: true, sessionID: input.sessionID, messageID: input.messageID } as any);
         }
       }
       // Open todos travel with the turn (user message or nudge), never in the
       // system prompt, so the cached prefix stays stable across todo updates.
       // Nudges already carry them (see nudge()).
-      const open = text.startsWith(NUDGE_PREFIX) ? "" : renderTodos(todos, true);
+      const open = nudged || continuation ? "" : renderTodos(todos, true);
       if (open) output.parts.push({ type: "text", text: open, synthetic: true, sessionID: input.sessionID, messageID: input.messageID } as any);
     },
 
@@ -1616,13 +1750,14 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       }
       if (input.tool !== "bash") return;
       const original = String(output.args?.command ?? "");
-      const cmd = output.args?.background ? original : directCheck(original) ?? original;
+      const piped = output.args?.background ? undefined : checkPipeline(original);
+      if (piped?.refuse) {
+        throw new Error("Run the project check without piping it through output filters in this form. Such pipes hide the check's exit code. Use a plain `check 2>&1 | tail -n 40`, or run the check directly; the tool already limits displayed output.");
+      }
+      const cmd = piped?.command ?? original;
       if (cmd !== original) {
         output.args.command = cmd;
-        log("Running the check directly to preserve its exit status");
-      }
-      if (filteredCheck(cmd)) {
-        throw new Error("Run the project check without piping it through head, tail, or other output filters. Those pipes hide the check's exit code and diagnostics. Run the check directly; the tool already limits displayed output.");
+        log("Running the filtered check with pipefail to keep its exit status");
       }
       if (referenceOnlyTypecheck(cmd, directory, output.args?.workdir)) {
         throw new Error("This tsc invocation checks zero source files: the root tsconfig has an empty files list and project references. Fix the package script to use tsc -b instead of plain tsc, then rerun the same npm/pnpm/yarn/bun script. Package scripts use the project-local compiler; a missing global tsc does not mean TypeScript needs installing. For a direct command, use the existing node_modules/.bin/tsc -b or check a child project with node_modules/.bin/tsc -p. A zero-file check is not verification.");
@@ -1850,5 +1985,5 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
 
 // Tests read the helpers from `default`.
-Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, filesCreatedSinceAsync, removedPaths, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, hardFailure, checkPassed, checkUnfinished, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills });
+Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, filesCreatedSinceAsync, removedPaths, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, checkPipeline, projectStateDir, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, hardFailure, checkPassed, checkUnfinished, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills });
 export default LocalcodePlugin;

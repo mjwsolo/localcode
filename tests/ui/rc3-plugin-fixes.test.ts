@@ -3,7 +3,7 @@ import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Plugin, { filesCreatedSince, filesCreatedSinceAsync, missingCitations, removedPaths } from "../../src/localcode/ui/plugin/localcode";
+import Plugin, { filesCreatedSince, filesCreatedSinceAsync, missingCitations, projectStateDir, removedPaths } from "../../src/localcode/ui/plugin/localcode";
 import server, { engineEvents } from "../../src/localcode/ui/plugin/server";
 
 const P = Plugin as any;
@@ -255,7 +255,7 @@ test("8. a failed event subscription is reopened and logged", async () => {
   try {
     await settle(() => calls >= 2, 200);
     expect(calls).toBeGreaterThanOrEqual(2);
-    const log = join(rt.directory, ".localcode-agent", "localcode-plugin.log");
+    const log = join(projectStateDir(rt.directory), "localcode-plugin.log");
     await settle(() => existsSync(log) && readFileSync(log, "utf8").includes("event stream failed"));
     expect(readFileSync(log, "utf8")).toContain("event stream failed: stream reset");
   } finally { await dispose(); }
