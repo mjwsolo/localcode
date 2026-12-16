@@ -195,3 +195,14 @@ test("a passing check stays valid after a non-code edit, and goes stale after a 
   progressOf({ tool: "edit", args: { filePath: "app.py" }, metadata: { diff: "b" } }, mem, "/p");
   expect(mem.lastCheckPassed).toBe(null);
 });
+
+test("minimal environment shortens only identical roots and leaves other instructions alone", () => {
+  const text = "  Working directory: /repo/a b\n  Workspace root folder: /repo/a b"
+  const split = (value: string, minimal: boolean, key = "core/environment") =>
+    splitSessionInstructions([{ metadata: { experimental: { instructions: [{ key, text: value }] } } }], minimal).session
+  expect(split(text, true)).toBe("  Working directory: . (workspace root)\n  Absolute path: /repo/a b")
+  expect(split(text, false)).toBe(text)
+  expect(split(text, true, "core/date")).toBe(text)
+  expect(split(text + "-other", true)).toBe(text + "-other")
+  expect(split(text.replace("a b\n", "a b/src\n"), true)).toBe(text.replace("a b\n", "a b/src\n"))
+})

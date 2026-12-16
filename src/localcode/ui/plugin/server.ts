@@ -211,13 +211,22 @@ const SESSION_INSTRUCTIONS = new Set(["core/date", "core/environment"]);
  * on the conversation's first user message instead (see withSessionContext), where they are just as
  * fixed for the session.
  */
-export function splitSessionInstructions(system: any[]): { system: any[]; session: string } {
+export function splitSessionInstructions(system: any[], minimal = false): { system: any[]; session: string } {
   const session: string[] = [];
   const kept = system.flatMap((part) => {
     const items = part?.metadata?.experimental?.instructions;
     if (typeof part !== "object" || !Array.isArray(items) || !items.some((item: any) => SESSION_INSTRUCTIONS.has(item?.key))) return [part];
     const rest = items.filter((item: any) => !SESSION_INSTRUCTIONS.has(item?.key));
-    for (const item of items) if (SESSION_INSTRUCTIONS.has(item?.key) && typeof item.text === "string") session.push(item.text);
+    for (const item of items) {
+      if (!SESSION_INSTRUCTIONS.has(item?.key) || typeof item.text !== "string") continue;
+      // Keep the real path available for questions about location. Give tools
+      // the short spelling when both directories are exactly the same.
+      const text = minimal && item.key === "core/environment"
+        ? item.text.replace(/^  Working directory: (\/[^\r\n]*)\n  Workspace root folder: \1$/m,
+          "  Working directory: . (workspace root)\n  Absolute path: $1")
+        : item.text;
+      session.push(text);
+    }
     // Same joining as the runtime's own (Instructions.join).
     const text = rest.map((item: any) => String(item?.text ?? "")).join("\n\n");
     return text ? [{ ...part, text, metadata: { ...part.metadata, experimental: { ...part.metadata.experimental, instructions: rest } } }] : [];
@@ -473,7 +482,7 @@ export default {
 
     const shape = async (event: any, kind: "context" | "compaction" | "generate") => {
       adapter.setAgent(event.sessionID, event.agent);
-      const split = splitSessionInstructions(event.system ?? []);
+      const split = splitSessionInstructions(event.system ?? [], process.env.LOCALCODE_CONTEXT === "minimal");
       event.system = await transformSystem(hooks, event.agent, split.system, event.sessionID);
       if (kind === "context") await startQueuedTurns(event.sessionID, event.messages ?? []);
       let messages = withSessionContext(withTurnContext(event.messages ?? []), split.session);

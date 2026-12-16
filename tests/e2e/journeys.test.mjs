@@ -1266,6 +1266,8 @@ test("a numbered plan shares rounds with independent tools and verifies the edit
     await s.waitFor("Calculation verified.", 45_000)
     const requests = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse).filter(b => b.tools?.length)
     assert.equal(requests.length, 5)
+    assert.match(JSON.stringify(requests[0].messages), /Working directory: \. \(workspace root\)/)
+    assert.equal(JSON.stringify(requests[0].messages).split(s.ws).length - 1, 1)
     assert.match(JSON.stringify(requests[0].messages), /relative paths like src\/app.py/)
     assert.match(JSON.stringify(requests[0].messages), /relative workdir for subfolders/)
     assert.match(JSON.stringify(requests[0].messages), /short assertion for an uncovered failure case/)
