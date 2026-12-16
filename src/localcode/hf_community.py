@@ -246,11 +246,25 @@ def _registry_path() -> Path:
 _reg_lock = threading.Lock()
 
 
-def _read_registry() -> dict:
+@lru_cache(maxsize=8)
+def _registry_snapshot(path: Path, inode: int, modified: int, size: int) -> dict:
+    # Immutable snapshot. The picker looks up every filename on every refresh.
+    data = json.loads(path.read_text())
+    if not isinstance(data, dict) or not all(isinstance(data.get(k, {}), dict) for k in ("repos", "files")):
+        raise ValueError("Invalid community model registry")
+    return data
+
+
+def _read_registry(*, strict: bool = False) -> dict:
+    path = _registry_path()
     try:
-        data = json.loads(_registry_path().read_text())
-        return data if isinstance(data, dict) else {}
+        stat = path.stat()
+        return _registry_snapshot(path, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    except FileNotFoundError:
+        return {}
     except (OSError, ValueError):
+        if strict:
+            raise
         return {}
 
 
@@ -280,22 +294,25 @@ def remember(g, filename: str) -> None:
                      "total": gguf.get("total"), "tools": True}}
     mm = ({"path": g.mmproj_hf_filename, "size": int(round(g.mmproj_size_gb * 1e9))}
           if g.mmproj_hf_filename else None)
-    with _reg_lock:
-        data = _read_registry()
-        data.setdefault("repos", {})[repo.lower()] = {"repo": repo, "meta": keep, "mmproj": mm}
-        data.setdefault("files", {})[filename] = repo
-        path = _registry_path()
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data, indent=1))
-            tmp.replace(path)
-        except OSError:
-            pass
+    # A second window may finish a download concurrently. Serialize the
+    # read/modify/replace across supervisors and report any persistence failure.
+    import fcntl
+    path = _registry_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _reg_lock, path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        old = _read_registry(strict=True)
+        data = {**old,
+                "repos": {**old.get("repos", {}), repo.lower(): {"repo": repo, "meta": keep, "mmproj": mm}},
+                "files": {**old.get("files", {}), filename: repo}}
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1))
+        tmp.replace(path)
 
 
 def repo_for_file(filename: str) -> str | None:
-    return _read_registry().get("files", {}).get(filename)
+    repo = _read_registry().get("files", {}).get(filename)
+    return repo if isinstance(repo, str) and valid_repo(repo) else None
 
 
 def installed_repos() -> list[str]:

@@ -940,7 +940,7 @@ class LocalCodeRuntimeGateway:
             name = _P(str(model_path or "")).name
             choice = by_filename(name)
             drafter = getattr(choice, "drafter", None) if choice is not None else None
-            if drafter is None:
+            if choice is None:
                 # a browsed quant of a group that ships a drafter
                 for g in MODEL_GROUPS:
                     if getattr(g, "drafter", None) is not None and self._gguf_in_group(name, g):

@@ -285,7 +285,7 @@ def test_supervisor_refuses_a_file_that_would_run_on_the_cpu(sup, home, monkeypa
 
     monkeypatch.setattr(hf_community, "check_file", lambda *a: {"ok": True, "reason": "", "cpu_types": [], "arch": "llama"})
     assert sup._check_community_file(g, "Tiny-Coder-Q4_K_M.gguf") is None
-    assert hf_community.repo_for_file("Tiny-Coder-Q4_K_M.gguf") == "someone/Tiny-Coder-GGUF"
+    assert hf_community.repo_for_file("Tiny-Coder-Q4_K_M.gguf") is None  # not installed yet
 
 
 def test_search_failure_is_an_answer_not_a_dropped_connection(monkeypatch):
@@ -379,3 +379,76 @@ def test_nested_gguf_files_keep_repo_path_but_download_flat(tmp_path, monkeypatc
     assert set(rows) == {"model-Q4_K_M.gguf", "model-Q8_0.gguf"}
     assert rows["model-Q4_K_M.gguf"].shards == ((names[0], 10**9),)
     assert not rows["model-Q8_0.gguf"].shards
+
+
+def test_downloaded_variant_wins_over_cached_catalog_prefix(sup, home, monkeypatch):
+    from localcode import models_catalog
+    from localcode.ui.server_cmd import mmproj_for
+    name = "Qwen4-35B-A3B-Variant-Q4_K_M.gguf"
+    repo = "someone/Qwen4-35B-A3B-Variant"
+    assert models_catalog.by_filename(name).hf_repo != repo
+    monkeypatch.setattr(hf_community, "repo_meta", lambda *a, **kw: META)
+    monkeypatch.setattr(hf_community, "_tree", lambda *a: [])
+    hf_community.remember(hf_community.group("hf:" + repo), name)
+    hf_community._groups.clear()
+    sup.ram_gb = 64
+    sup.models_dir.mkdir(exist_ok=True, parents=True)
+    path = sup.models_dir / name
+    path.write_bytes(gguf())
+    monkeypatch.setattr(sup, "_installed_models", lambda: {name: path})
+    row, = [r for r in sup.catalog()["groups"] if r["hf_repo"] == repo]
+    assert row["section"] == "community" and row["installed_count"] == 1
+    choice = models_catalog.by_filename(name)
+    assert choice.hf_repo == repo and not choice.drafter
+    assert mmproj_for(str(path)) is None
+
+
+def test_forced_thinking_only_closes_generation_prefix(tmp_path):
+    from localcode.ui.server_cmd import _community_template
+    file = tmp_path / "variant.gguf"
+    prefix = "old <think> history {% if add_generation_prompt %}\n<|im_start|>assistant\n<think>"
+    file.write_bytes(gguf(tensors=[], template=prefix + "\n{%- endif %}\n"))
+    assert _community_template(file, thinking=False) == prefix + "\n\n</think>\n\n\n{%- endif %}\n"
+    assert _community_template(file, thinking=True) is None
+    history = "<|im_start|>assistant\n{%- if message.get('content') %}{{ message.content }}{% endif %}"
+    file.write_bytes(gguf(tensors=[], template=history))
+    for thinking in (True, False):
+        assert _community_template(file, thinking=thinking) == history.replace("{%-", "{%")
+    for template in ("enable_thinking " + prefix + "{% endif %}", prefix + "</think>{% endif %}", "hello"):
+        file.write_bytes(gguf(tensors=[], template=template))
+        assert _community_template(file, thinking=False) is None
+
+
+def test_successful_download_records_source_and_cancel_does_not(sup, monkeypatch):
+    from localcode.ui import supervisor
+    monkeypatch.setattr(hf_community, "repo_meta", lambda *a, **kw: META)
+    monkeypatch.setattr(hf_community, "_tree", lambda *a: [])
+    group = hf_community.group("hf:fixture/MyVariant")
+    name = "MyVariant.gguf"
+    sup.current = "another"
+    sup.download_cancel = threading.Event()
+    sup.download = {}
+    sup.models_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(sup, "_quant_for", lambda *a: None)
+    monkeypatch.setattr(sup, "_fetch_vision", lambda *a: None)
+    monkeypatch.setattr(supervisor.bootstrap, "download_model", lambda *a, **kw: (True, str(sup.models_dir / name)))
+    sup.download_cancel.set()
+    sup._download_worker(group, name, "MyVariant")
+    assert sup.download["state"] == "cancelled"
+    assert hf_community.repo_for_file(name) is None
+    sup.download_cancel.clear()
+    (sup.models_dir / name).write_bytes(gguf())
+    sup._download_worker(group, name, "MyVariant")
+    assert sup.download["state"] == "done", sup.download
+    assert hf_community.repo_for_file(name) == group.hf_repo
+
+
+def test_registry_refreshes_after_other_window_replaces_it(home):
+    path = hf_community._registry_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"files":{"shared.gguf":"a/one"}}')
+    assert hf_community.repo_for_file("shared.gguf") == "a/one"
+    tmp = path.with_suffix(".next")
+    tmp.write_text('{"files":{"shared.gguf":"b/two"}}')
+    tmp.replace(path)
+    assert hf_community.repo_for_file("shared.gguf") == "b/two"

@@ -1099,27 +1099,15 @@ def by_key(key: str) -> ModelChoice | None:
 
 
 def by_filename(filename: str) -> ModelChoice | None:
+    # An explicit source outranks a filename guess, even after a cached
+    # catalog lookup before download. Never inherit a base model's sidecars.
+    community = _registered_group(filename)
+    if community is not None:
+        return _choice_with_cached_size(community, filename)
     for c in CHOICES:
         if c.filename == filename:
             return c
-    # Not one of the curated CHOICES — maybe a quant the user browsed via
-    # the HF-style picker (which can select ANY quant of a MODEL_GROUPS
-    # repo). Unsloth GGUF filenames are `<repo-stem>-<QUANT>.gguf`, so a
-    # prefix match on the repo stem identifies the group; mint a choice so
-    # downstream consumers (status bar, fit checks, and CRITICALLY the
-    # runtime's architecture dispatch for diffusion models) see correct
-    # metadata instead of None.
-    minted = _minted_for_filename(filename)
-    if minted is not None:
-        return minted
-    # A community download (Experimental features). Not cached: the registry
-    # gains the file when its download starts, after earlier lookups said None.
-    try:
-        from .hf_community import group_for_filename as community_group
-        g = community_group(filename)
-    except Exception:  # noqa: BLE001
-        g = None
-    return _choice_with_cached_size(g, filename) if g is not None else None
+    return _minted_for_filename(filename)
 
 
 @lru_cache(maxsize=64)
@@ -1162,11 +1150,10 @@ def _catalog_group_for_filename(filename: str) -> ModelGroup | None:
 
 
 def group_for_filename(filename: str) -> ModelGroup | None:
-    """Match a GGUF filename to the MODEL_GROUPS repo it came from, else to the
-    community repo it was downloaded from (hf_community's local registry)."""
-    g = _catalog_group_for_filename(filename)
-    if g is not None:
-        return g
+    return _registered_group(filename) or _catalog_group_for_filename(filename)
+
+
+def _registered_group(filename: str) -> ModelGroup | None:
     try:
         from .hf_community import group_for_filename as community_group
         return community_group(filename)

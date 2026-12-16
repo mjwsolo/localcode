@@ -1114,6 +1114,8 @@ class Supervisor:
         listed = {q.filename for q in rows}
         for filename, path in installed.items():
             label = _parse_label(filename)
+            if not label and getattr(g, "community", False):
+                label = "GGUF"
             if label and filename not in listed and group_for_filename(filename) == g:
                 try:
                     rows.append(Quant(filename, total_bytes(path) / 1e9, label, False))
@@ -1222,6 +1224,14 @@ class Supervisor:
         queued = False
         previous = None
         try:
+            from localcode.hf_community import repo_for_file
+            source = repo_for_file(filename)
+            if getattr(g, "community", False):
+                from localcode.models_catalog import CHOICES
+                if any(c.filename == filename and c.hf_repo.lower() != g.hf_repo.lower() for c in CHOICES):
+                    return {"error": f"{filename} conflicts with a catalog file. Choose a different file."}
+            if source and source.lower() != g.hf_repo.lower() and (self.models_dir / filename).is_file():
+                return {"error": f"{filename} already belongs to {source}. Choose a different file."}
             # Check liveness before disk/network access: the loaded file may
             # have moved, and reselecting it must never trigger a download.
             process = getattr(self, "proc", None)
@@ -1282,7 +1292,7 @@ class Supervisor:
     def _check_community_file(self, g, filename: str) -> str | None:
         """Read the chosen file's header from Hugging Face before downloading it:
         the architecture must load here and every weight type needs a Metal kernel.
-        Returns the reason to refuse, or None (and records the file as community)."""
+        Returns the reason to refuse, or None. Record provenance only once the download succeeds."""
         from localcode import hf_community
         quant = self._quant_for(g, filename)
         shards = getattr(quant, "shards", None) or ()
@@ -1294,7 +1304,6 @@ class Supervisor:
         if verdict["cpu_types"]:
             return (f"{g.display_name} {filename} would run partly on the CPU ({', '.join(verdict['cpu_types'])} "
                     "weights have no GPU kernel), which is much slower. Pick another size.")
-        hf_community.remember(g, filename)
         return None
 
     def _start_download(self, g, filename: str, alias: str) -> dict:
@@ -1347,6 +1356,9 @@ class Supervisor:
                 return finish("cancelled", "download cancelled")
             if not ok:
                 return finish("error", str(res))
+            if getattr(g, "community", False):
+                from localcode import hf_community
+                hf_community.remember(g, filename)
             got = Path(res)
             if got.parent != self.models_dir and not (self.models_dir / filename).exists():
                 # download_model saved under localcode's model_dir(); link it here.
@@ -1408,6 +1420,9 @@ class Supervisor:
                 if not ok:
                     self.state = {"state": "error", "model": alias, "detail": res, "pct": None}
                     return
+                if getattr(g, "community", False):
+                    from localcode import hf_community
+                    hf_community.remember(g, filename)
                 got = Path(res)
                 if got.parent != self.models_dir and not (self.models_dir / filename).exists():
                     # download_model saved under localcode's model_dir(); link it here.

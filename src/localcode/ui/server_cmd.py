@@ -8,11 +8,39 @@ flash-attn, batch sizes, checkpoints. Nothing hardcoded in the front ends.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
 from localcode.config import load_config
 from localcode.runtime import NGRAM_LENGTH_FLAGS, NGRAM_SIMPLE_MATCH, LocalCodeRuntimeGateway
+
+
+def _community_template(path: Path, *, thinking: bool) -> str | None:
+    """Close an unconditional generation prefix without rewriting chat history."""
+    from localcode.gguf_header import GGUFError, read_header
+    try:
+        with path.open("rb") as stream:
+            def fetch(start, end):
+                stream.seek(start)
+                return stream.read(end - start)
+            template = read_header(fetch, path.stat().st_size).chat_template
+    except (GGUFError, OSError):
+        return None
+    if "\0" in template or len(template.encode()) > 65536:
+        return None
+    # Left trimming after the role token turns e.g. "assistant\nOK" into
+    # "assistantOK". Keep the separator even for a tool-only prior turn.
+    fixed = re.sub(
+        r"(<\|im_start\|>assistant\r?\n){%-(?=\s*if\s+message\.get\(['\"]content['\"]\))",
+        r"\1{%", template)
+    if not thinking and "enable_thinking" not in fixed:
+        suffix = re.search(
+            r"{%-?\s*if\s+add_generation_prompt\s*-?%}\s*<\|im_start\|>assistant\s*"
+            r"<think>(?=\s*{%-?\s*endif\s*-?%}\s*\Z)", fixed)
+        if suffix:
+            fixed = fixed[:suffix.end()] + "\n\n</think>\n\n" + fixed[suffix.end():]
+    return fixed if fixed != template else None
 
 
 def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draft: Path | None = None) -> list[str]:
@@ -100,6 +128,11 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     from localcode.thinking import thinking_mode_on
     if control in ("server", "chat_template") and not thinking_mode_on(mode):
         cmd += ["--reasoning", "off", "--reasoning-budget", "0"]
+    from localcode.hf_community import repo_for_file
+    if control in ("server", "chat_template") and repo_for_file(Path(gguf).name) and not {"--chat-template", "--chat-template-file"}.intersection(cmd):
+        template = _community_template(Path(gguf), thinking=thinking_mode_on(mode))
+        if template:
+            cmd += ["--chat-template", template]
     if control == "reasoning_effort":
         # The template reads its own `reasoning_effort` (Inkling 2: "none" to
         # "max", default "high") and ignores enable_thinking, so `--reasoning
