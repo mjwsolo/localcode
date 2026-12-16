@@ -347,9 +347,9 @@ def _resume_args(resume: str | None) -> list[str]:
     return ["--continue"] if resume == "last" else ["--session", resume]
 
 
-def _session_directory(session_id: str) -> Path | None:
+def _saved_session(session_id: str) -> tuple[str, Path] | None:
     """Find the project recorded for a session in the local runtime database."""
-    if not session_id.startswith("ses_"):
+    if session_id != "last" and not session_id.startswith("ses_"):
         return None
     data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
     for db in (data_home / "localcode-agent" / "opencode.db",
@@ -361,14 +361,29 @@ def _session_directory(session_id: str) -> Path | None:
         for table in ("session_v2", "session"):
             try:
                 with sqlite3.connect(f"file:{quote(str(db))}?mode=ro", uri=True) as conn:
-                    row = conn.execute(f"SELECT directory FROM {table} WHERE id = ?", (session_id,)).fetchone()
+                    if session_id == "last":
+                        # Skip new empty tabs, archived sessions and background subagents.
+                        message = "session_message" if table == "session_v2" else "message"
+                        row = conn.execute(f"""
+                            SELECT s.id, s.directory FROM {table} s
+                            WHERE s.parent_id IS NULL AND s.time_archived IS NULL
+                              AND EXISTS (SELECT 1 FROM {message} m WHERE m.session_id = s.id)
+                            ORDER BY s.time_updated DESC, s.id DESC LIMIT 1
+                        """).fetchone()
+                    else:
+                        row = conn.execute(f"SELECT id, directory FROM {table} WHERE id = ?", (session_id,)).fetchone()
             except sqlite3.Error:
                 continue
-            if row and row[0]:
-                directory = Path(row[0]).expanduser()
+            if row and row[1]:
+                directory = Path(row[1]).expanduser()
                 if directory.is_dir():
-                    return directory.resolve()
+                    return row[0], directory.resolve()
     return None
+
+
+def _session_directory(session_id: str) -> Path | None:
+    match = _saved_session(session_id)
+    return match[1] if match else None
 
 
 def runtime_env(config_path: Path, ctrl: int, *, trust_project: bool = False) -> dict[str, str]:
@@ -709,9 +724,17 @@ def main(model: str | None = None, project: str | None = None,
     if model and alias is None:
         print(f"localcode: no downloaded model named {model!r} in the model folders; opening the picker instead.",
               file=sys.stderr)
-    project_dir = Path(project).expanduser().resolve() if project else (
-        _session_directory(resume) if resume and resume != "last" else None
-    ) or Path.cwd()
+    if resume == "last" and not project and not trust_project:
+        # The UI's --continue only searches cwd. Resolve the exact chat first.
+        saved = _saved_session("last")
+        if not saved:
+            print("localcode: no resumable chat found in this profile. Open /resume to browse chats.", file=sys.stderr)
+            return 1
+        resume, project_dir = saved
+    else:
+        project_dir = Path(project).expanduser().resolve() if project else (
+            _session_directory(resume) if resume and resume != "last" else None
+        ) or Path.cwd()
 
     # A session already open in another terminal: attach to its model server
     # instead of refusing. One llama-server per machine, any number of windows.
