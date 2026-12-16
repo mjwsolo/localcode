@@ -691,7 +691,7 @@ test("a gate's fresh instruction resets the no-progress budget instead of stoppi
   expect(tracker.stopped).toBe(false);
   // without the reset the same rounds would have stopped it
   const control = new PlateauTracker();
-  const c = (n: number) => { const out: string[] = []; for (let k = 0; k < n; k++) { control.observe(noop); out.push(control.endRound()); } return out; };
+  const c = (n: number) => { const out: string[] = []; for (let k = 0; k < n; k++) { control.observe(noop()); out.push(control.endRound()); } return out; };
   expect(c(PLATEAU_MIN_ROUND + PLATEAU_NUDGE_AFTER + 2 + PLATEAU_STOP_AFTER + PLATEAU_STOP_AFTER)).toContain("stop");
 });
 
@@ -784,4 +784,34 @@ test("a compact todo update counts only the completed items confirmed by the too
   expect(progressOf({tool: "todowrite", args: {done: 1, todos: [{status: "completed"}]}, metadata: {error: true}}, mem)).toBeNull();
   expect(progressOf(event, mem)).toBe("todos completed: 2");
   expect(progressOf(event, mem)).toBeNull();
+});
+
+test("desktop actions count once across snapshots, without marking files or checks complete", () => {
+  const mem = newProgressMemory();
+  const action = (element_token: string, value = "abc"): ToolEvent => ({
+    tool: "computer_set_value", args: { window_id: 1, element_token, value }, output: "Sent",
+  });
+  expect(progressOf({...action("s01:2"), metadata: {error: true}}, mem)).toBeNull();
+  expect(progressOf(action("s02:2"), mem)).toBeTruthy();
+  expect(progressOf(action("s03:2"), mem)).toBeNull();
+  expect(progressOf(action("s04:3"), mem)).toBeTruthy();
+  expect(progressOf(action("s05:3", "fixed"), mem)).toBeTruthy();
+  expect(progressOf({...action("s06:4"), tool:"computer_get_window_state"}, mem)).toBeNull();
+  expect(mem.changedPaths.size).toBe(0);
+  expect(mem.lastCheckPassed).toBeNull();
+});
+
+test("progress through a long form survives a completed todo, looping on the same target still stops", () => {
+  const tracker = new PlateauTracker();
+  const step = (ev: ToolEvent) => { tracker.observe(ev); return tracker.endRound(); };
+  step(todo(1));
+  const click = (n: number, target: number) => ({
+    tool: "computer_click", args: { element_token: "s" + n + ":" + target }, output: "Sent " + n,
+  });
+  for (let i=0; i<25; i++) {
+    expect(step(click(i, i))).toBe("none");
+    expect(step({tool: "computer_get_window_state", args: {}, output: String(i)})).toBe("none");
+  }
+  for (let i=25; i<50; i++) step(click(i, 24));
+  expect(tracker.stopped).toBe(true);
 });

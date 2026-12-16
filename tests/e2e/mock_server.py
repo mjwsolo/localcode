@@ -191,6 +191,14 @@ def plan(done):
 
 def script(body):
     msgs = body.get("messages", [])
+    if "reviewer for the session's goal" in json.dumps(msgs[-1:]):
+        first = "Continue working toward the active goal" not in json.dumps(msgs)
+        if "goal fixture" in json.dumps(msgs):
+            verdict = "continue" if first else "done"
+            return {"text": json.dumps({"verdict": verdict, "reason": "fixture evidence", "next_step": "Check again"})}
+        return {"text": json.dumps({"verdict": "blocked", "reason": "Need input"})}
+    if "slow goal test" in json.dumps(msgs[-1:]) and body.get("tools"):
+        return {"text": "Slow task finished", "delay": 4}
     if not body.get("tools"):
         return {"text": "E2E title"}
     last = msgs[-1] if msgs else {}
@@ -201,6 +209,12 @@ def script(body):
         if done < len(PLAN_STEPS):
             return {"tool": "todowrite", "args": {"todos": plan(done)}, "delay": 2 if done else 0}
         return {"text": "Plan finished.", "delay": 2}
+    if "recover printed search" in json.dumps(users):
+        if "printed a tool call" in json.dumps(last):
+            return {"text": "Recovered with existing evidence."}
+        if last.get("role") == "tool":
+            return {"text": "<websearch>\n<parameter=query>UNSENT_FIXTURE</parameter>\n</function>\n</tool_call>"}
+        return {"tool": "read", "args": {"path": os.path.join(os.environ["E2E_WS"], "README.md")}}
     if last.get("role") == "tool":
         return {"text": "The command finished."}
     # `e2e-tool: {"tool": ..., "args": {...}}` makes the model call exactly that tool.

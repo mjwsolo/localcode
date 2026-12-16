@@ -1,7 +1,7 @@
 {
   "binaries": {
-    "localcode-ui": "05217c2480bb76318062bb409a101f0c03d285ce837485291f76c16e0d796721",
-    "localcode-web.bin": "76d71919de17fcbd3e877ce3acad79c8c59a2f9c0b8ac7d0bc6efecfd9edc885"
+    "localcode-ui": "6d42a23f357c905e5e52d874307a4be77a8537a1721a24ca1039a8307dcaf876",
+    "localcode-web.bin": "2302f9aeed753af4c93c113f2a0b56d030b7245e254332671a21034e56dea475"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
   "patches": {
@@ -38,6 +38,9 @@
     "0033-community-section.patch": "bbc56a3be3755b1ddf25f80cf8ceb9fff4aef9687c3e70bdaeec001acef4408d",
     "0034-computer-window-owner.patch": "145e27b70028c1347d05de719d7aabe7d8ebfc7798168b2794333721a0baf520",
     "0035-retain-task.patch": "01aea0398558f9862fb8c671cba858692cf4481e75a935169fea77d8e9d01a75",
-    "0036-phone-and-headless.patch": "90c83e00edec66871daf0532eb67a6e8129372bb7c1d25dd847100d2faf96cbc"
+    "0036-phone-and-headless.patch": "90c83e00edec66871daf0532eb67a6e8129372bb7c1d25dd847100d2faf96cbc",
+    "0037-session-goals.patch": "68c8c96329a554dbdd57d19a0f99ad2800b95389ebb1c3c37f7f8e04e25cb333",
+    "0038-phone-command-parity.patch": "158bae3087a28dba0e5f23480f1ed9eab183d32ebcbf0c7abf2525ce9c8308a7",
+    "0038-phone-commands.patch": "d5ab70d040e4e22273bfea5dae5b79e012c543fcb5607f328f6da5aba4927f24"
   }
 }

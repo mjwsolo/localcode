@@ -64,6 +64,16 @@ stay short. With a real model the steps are the same; how long they take depends
 on the model and your Mac. The scratch project's test fails before the turn and
 passes after it.</small>
 
+## Keep working toward a goal
+
+Try `/goal Fix the failing tests and rerun the suite`. After each turn, the
+local model reviews the evidence and can continue working. Your usual permissions
+still apply. Keep LocalCode open while it works.
+
+Use `/goal` to check progress, `/goal edit` to revise the objective, or
+`/goal pause` and `/goal resume` to control it. Pausing prevents another round.
+Press Esc to interrupt the current turn. Use `/goal clear` to remove the goal.
+
 ## Key commands
 
 | Command | What it does |

@@ -672,12 +672,77 @@ function checkPassed(ev: ToolEvent): boolean {
   return failureSignatures(out).length === 0 && !/build failed|tests? failed|command failed/i.test(out);
 }
 
+// Credit distinct interaction targets, never every snapshot. The driver can
+// report delivery before the effect is verified, so this resets the stall
+// counter only. It never completes a todo or counts as a passing check.
+function desktopRevision(ev: ToolEvent): string | undefined {
+  const click = /^computer_(?:click|double_click|right_click)$/.test(ev.tool);
+  if (!click && ev.tool !== "computer_set_value" && ev.tool !== "computer_type_text") return;
+  if (ev.metadata?.error || ev.metadata?.isError || !ev.output?.trim() ||
+      /^(?:error|failed|denied|rejected|element_token is stale)\b/i.test(ev.output.trim())) return;
+  const { pid, window_id, element_token, text, value } = ev.args ?? {};
+  const body = ev.tool === "computer_type_text" ? text : value;
+  if (click ? !element_token : body == null) return;
+  const field = String(element_token ?? "").replace(/^s[\da-f]+:/i, "");
+  return createHash("sha256").update(JSON.stringify([ev.tool, pid, window_id, field, body])).digest("hex");
+}
+
+// An assistant can finish with tool markup after a sentence. Identify the
+// tool family only. Never deserialize or replay model-printed arguments.
+function printedTool(answer: string, truncated = false) {
+  if (answer.includes("```") || answer.includes("~~~")) return;
+  // Some templates lose the opening envelope or emit <websearch> in
+  // place of <function=websearch>. Require the remaining protocol markers.
+  const start = /<tool_call>\s*(?:<function=([\w.-]+)>|\{\s*"name"\s*:\s*"([\w.-]+)"|<([\w.-]+)>)|<(?:function=)?([\w.-]+)>\s*<parameter=[\w.-]+>/;
+  const match = start.exec(answer);
+  if (!match) return;
+  const prefix = answer.slice(0, match.index).trimEnd();
+  if (prefix && !/[.:!?。！？：]$/.test(prefix)) return;
+  if (/\b(?:example|sample|syntax|literal|illustration)\b/i.test(prefix)) return;
+  const tool = match[1] ?? match[2] ?? match[3] ?? match[4];
+  if (!tool || (!truncated && !answer.trimEnd().endsWith("</tool_call>"))) return;
+  if (tool.startsWith("computer_")) return { kind: "desktop", prefix };
+  if (/^(?:websearch|webfetch|web_search|web_fetch)$/.test(tool)) return { kind: "web", prefix };
+  if (/^(?:bash|shell|write|edit|read|glob|grep|apply_patch|patch|todowrite|todoprogress)$/.test(tool)) return { kind: "workspace", prefix };
+}
+
+export function printedToolKind(answer: string, truncated = false) {
+  return printedTool(answer, truncated)?.kind;
+}
+
+const PRINTED_CALL_NOTICE = NUDGE_PREFIX + " The last reply printed a tool call without running it.";
+
+// Only remove a failed protocol example from the outgoing context when
+// followed by our recovery. Keep the original saved message intact.
+function omitFailedCalls(messages: any[]) {
+  for (let i = 1; i < messages.length; i++) {
+    const notice = messages[i];
+    if (notice?.role !== "user") continue;
+    const text = typeof notice.content === "string" ? notice.content : notice.content?.[0]?.text;
+    if (!text?.startsWith(PRINTED_CALL_NOTICE)) continue;
+    const prior = messages[i - 1];
+    if (prior?.role !== "assistant" || !Array.isArray(prior.content)) continue;
+    const part = prior.content.at(-1);
+    if (part?.type !== "text" || typeof part.text !== "string") continue;
+    const failed = printedTool(part.text, true);
+    if (!failed) continue;
+    const content = [...prior.content.slice(0, -1), { ...part, text: failed.prefix || "[Tool call did not run]" }];
+    messages[i - 1] = Object.assign(Object.create(Object.getPrototypeOf(prior)), prior, { content });
+  }
+}
+
 /**
  * Classify one tool call. Mutates `mem`. Returns a short reason when the call is
  * progress, null otherwise. Reads, greps, repeated identical edits, checks that
  * pass again or fail identically are not progress.
  */
 function progressOf(ev: ToolEvent, mem: ProgressMemory, directory?: string): string | null {
+  const desktop = desktopRevision(ev);
+  if (desktop) {
+    if (mem.revisions.has(desktop)) return null;
+    mem.revisions.add(desktop);
+    return "distinct desktop interaction";
+  }
   const paths = editedPaths(ev).filter((p) => !isTempPath(p, directory));
   if (paths.length) {
     // Repairs to existing files count; repeating the same edit does not.
@@ -831,14 +896,15 @@ class PlateauTracker {
     const r = progressOf(ev, this.mem, this.directory);
     if (r) this.reasons.push(r);
     const sig = callSignature(ev);
-    if (!this.callSigs.has(sig)) { this.callSigs.add(sig); this.novel = true; }
+    // A new snapshot token on a stale click is not a new line of inquiry.
+    if ((!ev.tool.startsWith("computer_") || (ev.tool === "computer_get_window_state" && !ev.metadata?.error)) && !this.callSigs.has(sig)) { this.callSigs.add(sig); this.novel = true; }
     const result = String(ev.output ?? "");
     if (ev.tool !== "todowrite") {
       // A call with no result to compare is a different call: it breaks the run.
       const key = result.trim() ? sig + "\n" + createHash("sha256").update(result).digest("hex") : "";
       this.sameCall = key && key === this.sameCall.key ? { key, count: this.sameCall.count + 1 } : { key, count: key ? 1 : 0 };
       if (this.sameCall.count === SAME_CALL_NUDGE_AFTER || this.sameCall.count >= SAME_CALL_STOP_AFTER) {
-        const args = ev.tool === "bash" ? String(ev.args?.command ?? "") : JSON.stringify(ev.args ?? null);
+        const args = ev.tool.startsWith("computer_") ? "[desktop arguments omitted]" : ev.tool === "bash" ? String(ev.args?.command ?? "") : JSON.stringify(ev.args ?? null);
         this.sameCallEvidence = `${ev.tool} was called ${this.sameCall.count} times in a row with the same arguments and got the same result each time.\nCall: ${args.slice(0, 300)}`;
         this.pend(this.sameCall.count >= SAME_CALL_STOP_AFTER ? "stop" : "same-call-nudge", "same-call");
       }
@@ -1039,7 +1105,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   let emptyAnswerNudged = false;
   // The turn's latest answer text, and whether its citations were already checked this turn.
   let lastAnswer = "";
-  let computerUsed = false, computerRetry = false;
+  let computerUsed = false, printedCallNudged = false;
   let userText = "";
   let citationsNudged = false;
   // When the agent's first tool call of the turn started: files born before it were already
@@ -1169,7 +1235,9 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     }
     if (decision === "nudge") {
       plog(`round ${g.plateau.round}: ${PLATEAU_NUDGE_AFTER} no-progress rounds — nudging to deliver`);
-      nudgeAsync(sessionID, plateauNudgeText(open));
+      nudgeAsync(sessionID, computerUsed
+        ? `${NUDGE_PREFIX} Desktop progress is unclear. Check the current window once. Use fresh element tokens and continue only with a concrete next step. Do not repeat a submitted action. If blocked, explain what you still need.`
+        : plateauNudgeText(open));
       return decision;
     }
     if (decision === "pass-nudge") {
@@ -1233,6 +1301,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     "localcode.stopReason": (sessionID: string) => stopReasonFor(sessionID),
 
     "experimental.chat.messages.transform": async (_input: unknown, output: { messages: any[] }) => {
+      omitFailedCalls(output.messages);
       if (process.env.LOCALCODE_CONTEXT !== "minimal") return;
       const messages = leanMessages(output.messages, workspaceContext);
       output.messages.splice(0, output.messages.length, ...messages);
@@ -1288,7 +1357,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         if (control) fetch(`${control}/warmup/cancel`, { method: "POST", headers: controlHeaders(), body: "{}" }).catch(() => {});
         workspaceActive = false;
         toolsUsed = false;
-        computerUsed = computerRetry = false;
+        computerUsed = printedCallNudged = false;
         callsSincePlan = 0;
         loopSteered = false;
         // Each session keeps its own plan: switching back to a session restores its todos.
@@ -1508,7 +1577,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         // Round boundary: the runtime publishes one step-finish part per LLM step.
         const part = (event.properties as any).part;
         if (part?.sessionID === activeSession) {
-          if (part.type === "tool") answerSinceTool = false;
+          if (part.type === "tool") {
+            answerSinceTool = false;
+            lastAnswer = "";
+          }
           else if (part.type === "text" && !part.synthetic && String(part.text ?? "").trim()) {
             answerSinceTool = true;
             // User and nudge text can arrive as parts too: only the model's own words are its answer.
@@ -1527,6 +1599,29 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       if (interrupted.has(sessionID) || (activeSession && sessionID !== activeSession)) return;
       rebaseline(sessionID);
 
+      // A token cutoff inside markup must not ask the model to finish the
+      // XML as prose. A printed call is never authorization to run it.
+      if (answerSinceTool && !planMode() && !g.stopped) {
+        const kind = printedToolKind(lastAnswer, outputLimited);
+        if ((kind === "desktop" && computerUsed) || (kind === "workspace" && workspaceActive) || (kind === "web" && toolsUsed)) {
+          lastAnswer = "";
+          outputLimited = false;
+          if (printedCallNudged) {
+            try {
+              await client.tui?.showToast?.({ body: { title: "Task incomplete", message: "The model printed a tool call again. The action did not run.", variant: "warning", duration: 12000 } });
+            } catch { /* The terminal may have disconnected. */ }
+            return;
+          }
+          printedCallNudged = true;
+          const inspect = kind === "desktop"
+            ? "Use the actual computer_get_window_state tool to check the target window before continuing. Use fresh element tokens."
+            : kind === "web"
+              ? "Use existing results first. If more evidence is needed, use an available search tool for the user's request. Never include private form data."
+              : "Inspect the current project state with the real tools before continuing the requested work.";
+          await nudge(sessionID, `${PRINTED_CALL_NOTICE} ${inspect} Do not repeat completed actions or bypass a refusal. If blocked, explain what is missing.`);
+          return;
+        }
+      }
       // Actual provider finish reason, never a model's guess. One continuation
       // per user turn; interruption and explicit Plan mode retain control.
       if (outputLimited && lengthContinuations < 1 && !planMode() && !g.stopped) {
@@ -1535,20 +1630,13 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         await nudge(sessionID, `${NUDGE_PREFIX} The runtime reported an output-token limit. Continue the unfinished answer exactly where it stopped, without repeating it. Finish the requested deliverable. Do not claim to have counted tokens.`);
         return;
       }
-      // A literal call is text. Never execute its arguments or replay a desktop action.
-      if (computerUsed && answerSinceTool && !computerRetry && !planMode() && !g.stopped &&
-          /^<tool_call>\s*<function=computer_\w+>[\s\S]*?<\/function>\s*<\/tool_call>$/.test(lastAnswer)) {
-        computerRetry = true;
-        await nudge(sessionID, `${NUDGE_PREFIX} The last reply printed a tool call without running it. Use the actual computer_get_window_state tool to check the target window before continuing. Use fresh element tokens. Do not repeat completed actions or bypass a refusal.`);
-        return;
-      }
       if (!answerSinceTool && !emptyAnswerNudged && !planMode() && !g.stopped) {
         emptyAnswerNudged = true;
         answerSinceTool = true;
         await nudge(sessionID, `${NUDGE_PREFIX} You ran tools but ended without answering. Reply to the user now with your answer, based on what the tools returned.`);
         return;
       }
-      if (lastAnswer && !citationsNudged && !planMode() && !g.stopped) {
+      if ((!computerUsed || workspaceActive) && lastAnswer && !citationsNudged && !planMode() && !g.stopped) {
         const missing = missingCitations(directory, lastAnswer, undefined, { gone: removedThisTurn, files: () => (turnFiles ??= projectFiles(directory)) });
         if (missing.length) {
           citationsNudged = true;

@@ -319,7 +319,7 @@ test("commands LocalCode dropped are not offered in the / menu", () =>
 // The menu is an allowlist (UI fork: packages/tui/src/util/localcode-menu.ts). Scroll the
 // whole real menu, on the home screen and in a session, and fail on anything else, so an
 // upstream UI update cannot add commands without someone choosing them.
-const MENU = new Set(["bench", "cd", "compact", "exit", "export", "mcps", "models", "new", "permissions", "plugins", "remote", "rename",
+const MENU = new Set(["bench", "cd", "compact", "exit", "export", "goal", "mcps", "models", "new", "permissions", "plugins", "remote", "rename",
   "resume", "server", "settings", "skills", "thinking"])
 
 async function menuNames(s) {
@@ -349,7 +349,7 @@ test("the / menu offers only LocalCode's allowlist", () =>
     const session = await menuNames(s)
     const extra = [...home, ...session].filter((name) => !MENU.has(name))
     assert.deepEqual(extra, [], `not on the allowlist: ${extra.join(", ")}`)
-    for (const name of ["models", "resume", "exit", "settings", "permissions"]) assert.ok(session.has(name), `/${name} is offered`)
+    for (const name of ["models", "resume", "exit", "settings", "permissions", "goal"]) assert.ok(session.has(name), `/${name} is offered`)
   }))
 
 // #259: an image bound for a model that cannot see it is never sent silently.
@@ -1100,5 +1100,75 @@ test("Python write reports a misplaced continue to the model without executing t
     const messages = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
       .filter(b => b.tools?.length).at(-1).messages
     assert.match(JSON.stringify(messages.filter(m => m.role === "tool")), /SyntaxError on line 3: .*continue/)
+  })
+})
+
+test("/goal continues after a review, completes and clears", async () => {
+  const dump = `/tmp/lce-goal-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("goal", { dump }, async (s) => {
+    await s.waitFor("Ask anything")
+    await s.type("/goal goal fixture")
+    await s.key("Enter")
+    await s.waitFor("goal met", 12000)
+    const requests = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
+    assert.ok(requests.some(r => r.tools?.length && JSON.stringify(r.messages).includes("Continue working toward the active goal")))
+    await s.type("/goal")
+    await s.key("Enter")
+    await s.waitFor("Clear goal", 3500)
+    await s.waitFor("goal fixture")
+    await s.key("Escape")
+    await s.gone("Clear goal")
+    await s.type("/goal clear")
+    await s.key("Enter")
+    await s.gone("goal met")
+  })
+})
+
+test("/goal pauses on a blocker, edits the objective and resumes", () =>
+  journey("goal-blocked", {}, async (s) => {
+    await s.waitFor("Ask anything")
+    await s.type("/goal Check deployment")
+    await s.key("Enter")
+    await s.waitFor("goal paused", 10000)
+    await s.type("/goal edit")
+    await s.key("Enter")
+    await s.waitFor("/goal Check deployment")
+    await s.key("Ctrl+c")
+    await s.gone("/goal Check deployment")
+    await s.type("/goal resume")
+    await s.key("Enter")
+    await s.waitFor(/Hello from the mock model[\s\S]*Hello from the mock model/)
+    await s.waitFor("goal paused")
+  }))
+
+test("/goal pause takes effect while the model is replying", () =>
+  journey("goal-pause", {}, async (s) => {
+    await s.waitFor("Ask anything")
+    await s.type("/goal slow goal test")
+    await s.key("Enter")
+    await s.waitFor("◎ goal")
+    await s.type("/goal pause")
+    await s.key("Enter")
+    await s.waitFor("goal paused", 3000)
+    await s.waitFor("Slow task finished")
+    await s.type("/goal")
+    await s.key("Enter")
+    await s.waitFor("Paused by the user")
+    await s.waitFor("Resume goal")
+  }))
+
+test("a malformed websearch after a real tool gets one recovery without replaying its query", async () => {
+  const dump = `/tmp/lce-recovery-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("recover-printed", { dump }, async (s) => {
+    await s.waitFor("Ask anything")
+    await s.type("recover printed search")
+    await s.key("Enter")
+    await s.waitFor("Recovered with existing evidence.", 9000)
+    const requests = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse).filter(r => r.tools?.length)
+    const recovery = requests.filter(r => JSON.stringify(r.messages.at(-1)).includes("printed a tool call"))
+    assert.equal(recovery.length, 1)
+    assert.doesNotMatch(JSON.stringify(recovery[0].messages), /UNSENT_FIXTURE/)
   })
 })
