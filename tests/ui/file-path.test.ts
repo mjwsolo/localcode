@@ -144,7 +144,17 @@ test("restore a missing leading slash only on unambiguous in-project reads", asy
     for (const value of ["tests", ref + "/missing", ref + "/../tests", root.slice(1) + "/outside"]) {
       expect(await before("read", value)).toBe(value)
     }
+    await fs.writeFile(path.join(directory, "tests/app.py"), "original")
+    for (const tool of ["write", "edit", "multiedit"]) {
+      for (const file of ["app.py", "new.py"]) {
+        await expect(before(tool, ref + "/" + file)).rejects.toThrow("tests/" + file)
+      }
+      const outside = root.slice(1) + "/outside/file"
+      expect(await before(tool, outside)).toBe(outside)
+      expect(await before(tool, "tests/app.py")).toBe("tests/app.py")
+    }
     await fs.mkdir(path.join(directory, ref), { recursive: true })
+    expect(await before("write", ref + "/app.py")).toBe(ref + "/app.py")
     expect(await before("read", ref)).toBe(ref)
   } finally {
     await fs.rm(parent, { recursive: true, force: true })

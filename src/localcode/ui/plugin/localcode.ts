@@ -593,13 +593,19 @@ function mentionPath(value: string, directory: string): string | undefined {
   return bare && existsSync(resolve(root, bare)) ? bare : undefined;
 }
 // Some models copy the complete workspace path without the initial slash.
-// Only repair a read when the literal relative path has no local first component.
-function missingRootSlash(value: string, directory: string): string | undefined {
+// Only consider a missing first component. Never redirect a mutation silently.
+function missingRootSlash(value: string, directory: string, mutation: boolean): string | undefined {
   if (isAbsolute(value) || !value.includes(sep) || value.split(sep).includes("..")) return;
   const root = resolve(directory);
   const target = sep + value;
   if (!isInside(root, target) && !isInside(real(root), target)) return;
   if (existsSync(join(root, value.split(sep, 1)[0]))) return;
+  if (mutation) {
+    const base = real(root);
+    const resolved = realAhead(target);
+    if (!isInside(base, resolved) || resolved === base || isDir(resolved)) return;
+    throw new Error("This path repeats the workspace without its leading slash. Nothing was written. Retry with " + JSON.stringify(relative(base, resolved)) + " relative to the workspace.");
+  }
   try {
     if (isInside(realpathSync(root), realpathSync(target))) return target;
   } catch { /* let the original tool report a missing or inaccessible path */ }
@@ -1793,12 +1799,11 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
             output.args[name] = unmentioned;
             continue;
           }
-          if (input.tool === "read" || input.tool === "glob" || input.tool === "grep") {
-            const restored = missingRootSlash(value, directory);
-            if (restored) {
-              output.args[name] = restored;
-              continue;
-            }
+          const mutation = ["write", "edit", "multiedit"].includes(input.tool);
+          const restored = missingRootSlash(value, directory, mutation);
+          if (restored) {
+            output.args[name] = restored;
+            continue;
           }
           const fixed = repairProjectPath(value, directory, input.tool !== "write");
           if (fixed.error) throw new Error(fixed.error);
