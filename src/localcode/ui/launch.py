@@ -577,9 +577,10 @@ def mcp_main(argv: list[str]) -> int:
     return code
 
 
-def attach(ctrl: int, status: dict, ui_bin: Path, project_dir: Path, alias: str | None,
-           resume: str | None = None, *, trust_project: bool = False) -> int:
-    """Open another UI window on the model server a running session owns."""
+def attached_config(ctrl: int, status: dict, config_path: Path) -> str | None:
+    """Join the session a running supervisor serves: take its secrets from the
+    run directory and write a runtime config for its model. Returns the model
+    it has loaded (None when idle)."""
     # The running session's secrets, left owner-only in the run directory.
     auth = read_auth_file(run_dir())
     if auth:
@@ -592,16 +593,76 @@ def attach(ctrl: int, status: dict, ui_bin: Path, project_dir: Path, alias: str 
     if not ctx:
         ctx = _context_size(_models_dir(), ctrl)
     current = status.get("current") or None
+    write_config(config_path, port=port, ctx=ctx, alias=current)
+    return current
+
+
+def start_supervisor(server: Path, models_dir: Path, alias: str | None, *,
+                     trust_project: bool = False) -> tuple[subprocess.Popen, int, int, object]:
+    """Start a supervisor for this user with fresh session secrets.
+
+    Returns (process, model port, control port, its open log file). Raises
+    RuntimeError when no ports are free or one is already running. The
+    calling process holds the supervisor's first window lease (its parent)."""
+    port, ctrl = choose_ports()
+    # Fresh secrets for this session; the supervisor and the UI inherit them.
+    os.environ[TOKEN_ENV] = new_secret()
+    os.environ[KEY_ENV] = new_secret()
+    # The supervisor's load_config() must honour --trust-project like the UI does
+    # (config.project_trusted reads this; runtime_env sets the same value for the UI).
+    os.environ["LOCALCODE_DISABLE_PROJECT_CONFIG"] = "0" if trust_project else "1"
+
+    rd = run_dir()
+    rd.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(rd, 0o700)   # server.log, warm-up token files and auth.json live here
+    except OSError:
+        pass
+    sup_log = (rd / "supervisor.log").open("ab")
+    sup = subprocess.Popen(
+        [sys.executable, "-m", "localcode.ui.supervisor",
+         "--model", alias or "", "--port", str(port), "--control-port", str(ctrl),
+         "--server", str(server), "--models-dir", str(models_dir), "--parent-pid", str(os.getpid())],
+        stdout=sup_log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+        # Its own session: closing this terminal or Ctrl-C here must not signal a
+        # model other windows still use. The caller decides when to stop it, and
+        # the supervisor stops by itself if its parent dies without cleaning up.
+        start_new_session=True,
+    )
+    return sup, port, ctrl, sup_log
+
+
+def owned_config(sup, alias: str | None, port: int, ctrl: int, models_dir: Path,
+                 config_path: Path) -> bool:
+    """Wait for a supervisor this process started (and its model, when one was
+    named), then write the runtime config for it. False, with the reason
+    printed, when it failed."""
+    rd = run_dir()
+    ready_url = f"http://127.0.0.1:{port}/health" if alias else f"http://127.0.0.1:{ctrl}/status"
+    if not _wait_ready(sup, ready_url, f"http://127.0.0.1:{ctrl}/status", rd):
+        return False
+    status = _get_json(f"http://127.0.0.1:{ctrl}/status", timeout=2)
+    if not status or not status.get("inference_port"):
+        print("localcode: could not discover the model endpoint; relaunch LocalCode", file=sys.stderr)
+        return False
+    ctx = _context_size(models_dir, ctrl)
+    write_config(config_path, port=int(status["inference_port"]), ctx=ctx, alias=alias)
+    return True
+
+
+def attach(ctrl: int, status: dict, ui_bin: Path, project_dir: Path, alias: str | None,
+           resume: str | None = None, *, trust_project: bool = False) -> int:
+    """Open another UI window on the model server a running session owns."""
+    rd = run_dir()
+    rd.mkdir(parents=True, exist_ok=True)
+    config_path = rd / f"session-{os.getpid()}.json"
+    current = attached_config(ctrl, status, config_path)
     if alias and current and alias != current:
         print(f"localcode: attaching to the running session's model {current}; use /models there to switch.",
               file=sys.stderr)
     elif alias and not current:
         print(f"localcode: the running session has no model loaded, so --model {alias} was not applied; "
               "pick one with /models.", file=sys.stderr)
-    rd = run_dir()
-    rd.mkdir(parents=True, exist_ok=True)
-    config_path = rd / f"session-{os.getpid()}.json"
-    write_config(config_path, port=port, ctx=ctx, alias=current)
     env = runtime_env(config_path, ctrl, trust_project=trust_project)
     env["PWD"] = str(project_dir)   # the runtime's non-TUI modes take their directory from PWD
     argv = [str(ui_bin)] + (["-m", f"localcode/{current}"] if current else []) + _resume_args(resume)
@@ -665,35 +726,11 @@ def main(model: str | None = None, project: str | None = None,
                       trust_project=trust_project)
 
     try:
-        port, ctrl = choose_ports()
+        sup, port, ctrl, sup_log = start_supervisor(server, models_dir, alias, trust_project=trust_project)
     except RuntimeError as error:
         print(f"localcode: {error}", file=sys.stderr)
         return 1
-
-    # Fresh secrets for this session; the supervisor and the UI inherit them.
-    os.environ[TOKEN_ENV] = new_secret()
-    os.environ[KEY_ENV] = new_secret()
-    # The supervisor's load_config() must honour --trust-project like the UI does
-    # (config.project_trusted reads this; runtime_env sets the same value for the UI).
-    os.environ["LOCALCODE_DISABLE_PROJECT_CONFIG"] = "0" if trust_project else "1"
-
     rd = run_dir()
-    rd.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(rd, 0o700)   # server.log, warm-up token files and auth.json live here
-    except OSError:
-        pass
-    sup_log = (rd / "supervisor.log").open("ab")
-    sup = subprocess.Popen(
-        [sys.executable, "-m", "localcode.ui.supervisor",
-         "--model", alias or "", "--port", str(port), "--control-port", str(ctrl),
-         "--server", str(server), "--models-dir", str(models_dir), "--parent-pid", str(os.getpid())],
-        stdout=sup_log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-        # Its own session: closing this terminal or Ctrl-C here must not signal a
-        # model other windows still use. cleanup() decides, and the supervisor
-        # stops by itself if this launcher dies without cleaning up.
-        start_new_session=True,
-    )
     frontend: subprocess.Popen | None = None
 
     def cleanup() -> None:
@@ -709,19 +746,11 @@ def main(model: str | None = None, project: str | None = None,
         signal.signal(s, on_signal)
 
     try:
-        ready_url = f"http://127.0.0.1:{port}/health" if alias else f"http://127.0.0.1:{ctrl}/status"
         if alias:
             print(f"localcode: loading {alias}; this can take a minute on the first start...", file=sys.stderr)
-        if not _wait_ready(sup, ready_url, f"http://127.0.0.1:{ctrl}/status", rd):
-            return 1
-
-        status = _get_json(f"http://127.0.0.1:{ctrl}/status", timeout=2)
-        if not status or not status.get("inference_port"):
-            print("localcode: could not discover the model endpoint; relaunch LocalCode", file=sys.stderr)
-            return 1
-        ctx = _context_size(models_dir, ctrl)
         config_path = rd / "session.json"
-        write_config(config_path, port=int(status["inference_port"]), ctx=ctx, alias=alias)
+        if not owned_config(sup, alias, port, ctrl, models_dir, config_path):
+            return 1
 
         env = runtime_env(config_path, ctrl, trust_project=trust_project)
         env["PWD"] = str(project_dir)   # the runtime's non-TUI modes take their directory from PWD

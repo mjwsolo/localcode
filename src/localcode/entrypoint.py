@@ -11,7 +11,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="localcode",
         description="LocalCode — AI coding assistant running entirely on your machine",
-        epilog="Other commands: localcode doctor diagnoses installation (--report saves a support report to send us); localcode api shows connection details; localcode bench measures model speed. Use localcode monitor to watch a log.",
+        epilog="Other commands: localcode doctor diagnoses installation (--report saves a support report to send us); localcode api shows connection details; localcode bench measures model speed; localcode serve serves this Mac to your phone or another computer (--install keeps it running); localcode remote pairs and manages those devices. Use localcode monitor to watch a log.",
     )
     parser.add_argument("--version", action="store_true", help="Print the version and exit")
     # Decisions mode is hidden for now (not in help or the menus); the option still works for existing scripts.
@@ -68,6 +68,16 @@ def main(argv: list[str] | None = None) -> None:
     # print "can't turn off malloc stack logging" into stderr.
     for var in ("MallocStackLogging", "MallocStackLoggingNoCompact", "MallocNanoZone"):
         os.environ.pop(var, None)
+    if argv and argv[0] == "remote":
+        from .ui.remote import main as remote_main
+        sys.exit(remote_main(argv[1:]))
+    if argv and argv[0] == "serve":
+        from .ui import platform_supported
+        if not platform_supported():
+            print(_unsupported_platform_message(), file=sys.stderr)
+            sys.exit(1)
+        from .ui.serve import main as serve_main
+        sys.exit(serve_main(argv[1:]))
 
     args = build_parser().parse_args(argv)
     # For the UI only (plugin modes.ts opens decisions mode from it). config.load_config does not read

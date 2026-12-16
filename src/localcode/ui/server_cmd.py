@@ -96,6 +96,7 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     #   "reasoning_effort"          -> the template's own effort switch (Inkling 2)
     #   "none"                      -> no reasoning channel at all
     control = "server"
+    choice = None
     try:
         from localcode.models_catalog import by_filename
         choice = by_filename(Path(gguf).name)
@@ -129,7 +130,8 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     if control in ("server", "chat_template") and not thinking_mode_on(mode):
         cmd += ["--reasoning", "off", "--reasoning-budget", "0"]
     from localcode.hf_community import repo_for_file
-    if control in ("server", "chat_template") and repo_for_file(Path(gguf).name) and not {"--chat-template", "--chat-template-file"}.intersection(cmd):
+    custom = choice is None or repo_for_file(Path(gguf).name)
+    if custom and control in ("server", "chat_template") and not {"--chat-template", "--chat-template-file"}.intersection(cmd):
         template = _community_template(Path(gguf), thinking=thinking_mode_on(mode))
         if template:
             cmd += ["--chat-template", template]
@@ -248,7 +250,15 @@ def catalog_choice(gguf: str):
 
 def mmproj_for(gguf: str) -> Path | None:
     choice = catalog_choice(gguf)
-    if choice is None or not getattr(choice, "supports_vision", False):
+    if choice is None:
+        # A model file found on this Mac (no catalog entry, no community download): the projector
+        # that obviously belongs to it, beside it, gives it vision.
+        try:
+            from localcode.local_models import projector_for
+            return projector_for(Path(gguf))
+        except Exception:  # noqa: BLE001
+            return None
+    if not getattr(choice, "supports_vision", False):
         return None
     current = getattr(choice, "mmproj_path", None)
     names = [choice.mmproj_filename or "", *getattr(choice, "mmproj_previous", ())]

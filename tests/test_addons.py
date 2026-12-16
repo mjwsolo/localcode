@@ -39,6 +39,7 @@ def env(tmp_path, monkeypatch):
                         if (a / "Contents/Info.plist").is_file() else "")
     monkeypatch.setattr(addons, "signed_by_cua", lambda a: True)
     monkeypatch.setattr(addons, "permissions", lambda: {"accessibility": False, "screen_recording": True})
+    monkeypatch.setattr(addons, "screen_session", lambda: "self")
     calls = []
     monkeypatch.setattr(addons, "_driver", lambda args, timeout=30: calls.append(args))
     monkeypatch.setattr(addons.subprocess, "run", lambda cmd, **k: __import__("shutil").copytree(cmd[1], cmd[2]))
@@ -235,3 +236,21 @@ def test_experimental_switch_gates_driver_without_losing_install(env, tmp_path, 
         assert addons.mcp_server(register=True)["disabled"] is not on
     addons.set_enabled(addon, False)
     assert not addons.computer_active()
+
+
+def test_screen_session_kinds():
+    assert addons.session_kind(0, 501) == "none"
+    assert addons.session_kind(501, 501) == "self"
+    assert addons.session_kind(502, 501) == "other"
+
+
+def test_status_says_when_nobody_is_signed_in(env, monkeypatch):
+    addon, app, *_ = env
+    addons.install(addon, confirmed=True)
+    addons.set_enabled(addon, True)
+    monkeypatch.setattr(addons, "screen_session", lambda: "none")
+    row = addons.status(addon)
+    assert row["session"] == "none" and row["permissions"] is None
+    assert row["detail"].startswith("Nobody is signed in at this Mac's screen.")
+    monkeypatch.setattr(addons, "screen_session", lambda: "self")
+    assert addons.status(addon)["detail"] == "Needs Accessibility permission"

@@ -332,3 +332,69 @@ def test_crash_watchdog_ignores_a_stopped_server(sup, monkeypatch):
     calls = []
     monkeypatch.setattr(module.time, "sleep", lambda _: (calls.append(1), len(calls) >= 3 and sup._closing.set()))
     sup.crash_watchdog(interval=0)
+
+
+@pytest.mark.parametrize('phase', ['generating', 'reading', 'unknown'])
+def test_switch_during_a_reply_needs_force_then_stops_the_reply(sup, phase):
+    from localcode.ui.supervisor import MODEL_GROUPS
+    sup.progress = lambda: {'phase': phase}
+    (sup.models_dir / 'another-model.gguf').write_bytes(b'GGUF')
+    result = sup.select(MODEL_GROUPS[0].key, 'another-model.gguf')
+    assert result['force_required'] is True and result['phase'] == phase and not sup.lock.locked()
+    calls = []
+    def worker(group, filename, alias, **options):
+        calls.append(options)
+        sup.lock.release()
+    sup._select_worker = worker
+    assert sup.select(MODEL_GROUPS[0].key, 'another-model.gguf', force=True)['ok']
+    done(sup)
+    assert calls == [{'force': True}]
+
+
+def test_forced_switch_worker_loads_over_an_active_reply(sup):
+    from types import SimpleNamespace as NS
+    (sup.models_dir / 'another-model.gguf').write_bytes(b'GGUF')
+    sup.progress = lambda: {'phase': 'generating'}
+    started = []
+    sup.start = lambda alias: started.append(alias) or True
+    sup.lock.acquire()
+    sup._select_worker(NS(drafter=None), 'another-model.gguf', 'another-model')
+    assert sup.state['state'] == 'error' and 'another request is active' in sup.state['detail'] and not started
+    sup.lock.acquire()
+    sup._select_worker(NS(drafter=None), 'another-model.gguf', 'another-model', force=True)
+    assert started == ['another-model'] and sup.state['state'] == 'ready' and not sup.lock.locked()
+
+
+def test_on_disk_model_fetches_missing_image_support_only_when_asked(sup):
+    from types import SimpleNamespace as NS
+    (sup.models_dir / 'another-model.gguf').write_bytes(b'GGUF')
+    g = NS(drafter=None, key='x', hf_repo='o/r', mmproj_filename='mmproj-x.gguf', mmproj_size_gb=0.9)
+    fetched = []
+    sup._fetch_vision = lambda group, filename, on_progress: fetched.append(filename)
+    sup._vision_missing = lambda group, alias, path=None: True
+    sup.start = lambda alias: True
+    for vision in (False, True):
+        sup.lock.acquire()
+        sup._select_worker(g, 'another-model.gguf', 'another-model', vision=vision)
+    assert fetched == ['another-model.gguf']
+
+
+def test_select_endpoint_validates_force_and_vision(sup, monkeypatch):
+    import io, json
+    from localcode.ui import supervisor as module
+    seen = []
+    sup.select = lambda key, filename, force=False, vision=False: seen.append((force, vision)) or {'ok': True}
+    monkeypatch.setattr(module, 'request_allowed', lambda *a, **k: None)
+    sup.control_token, sup.control_port = 't', 1
+    handler = module.make_handler(sup)
+    for body, code in (({'force': 'yes'}, 400), ({'vision': 1}, 400), ({'force': True, 'vision': True}, 200), ({}, 200)):
+        h = handler.__new__(handler)
+        raw = json.dumps({'group': 'g', 'filename': 'f.gguf', **body}).encode()
+        h.path = '/select'
+        h.headers = {'Content-Length': str(len(raw))}
+        h.rfile = io.BytesIO(raw)
+        out = {}
+        h._json = lambda obj, code=200: out.update(obj=obj, code=code)
+        h.do_POST()
+        assert out.get('code') == code, (body, out)
+    assert seen == [(True, True), (False, False)]

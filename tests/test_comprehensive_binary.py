@@ -276,9 +276,20 @@ def test_mtp_layers_read_from_a_real_gguf_header(tmp_path):
         _u32("qwen35.attention.key_length", 128),
         _u32("qwen35.nextn_predict_layers", 1),
     ]
-    p = tmp_path / "m.gguf"
-    p.write_bytes(b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", 0) + struct.pack("<Q", len(kv)) + b"".join(kv))
+    def _tensor(name: str) -> bytes:
+        return _s(name) + struct.pack("<I", 1) + struct.pack("<Q", 16) + struct.pack("<I", 0) + struct.pack("<Q", 0)
+
+    def _gguf(name: str, tensors: list[str]):
+        p = tmp_path / name
+        p.write_bytes(b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", len(tensors)) + struct.pack("<Q", len(kv))
+                      + b"".join(kv) + b"".join(_tensor(t) for t in tensors))
+        return p
+
+    p = _gguf("m.gguf", ["blk.0.attn_q.weight", "blk.64.nextn.eh_proj.weight"])
     g = LocalCodeRuntimeGateway(RuntimeConfig())
     assert g._gguf_mtp_layers(str(p)) == 1
     cmd = g.llama_server_command(str(p), 8081)
     assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp,ngram-mod"
+    # A re-packed file that keeps the count but dropped the head's tensors: no MTP (the server would abort).
+    stripped = _gguf("stripped.gguf", ["blk.0.attn_q.weight", "blk.63.ffn_down.weight"])
+    assert LocalCodeRuntimeGateway(RuntimeConfig())._gguf_mtp_layers(str(stripped)) == 0

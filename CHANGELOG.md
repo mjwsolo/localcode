@@ -3,9 +3,11 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## 0.6.0 - 2026-12-14
+## 0.6.0 - 2026-12-16
 
 ### Added
+- `localcode serve` serves this Mac's LocalCode to your phone or another computer with no terminal open, through the same Tailscale-only phone app and pairing as /remote. `localcode serve --install` keeps it running in the background (it starts at login and after a crash), `--status` shows the address, model and paired devices, and `--uninstall` removes it. It serves the model you used last, or the best one already downloaded, and never downloads anything by itself. A LocalCode window opened on the same Mac shares the served model, and closing it never stops it.
+- `localcode remote pair | devices | signout` pairs a phone from the terminal (also over `ssh -t`), lists paired devices and signs them out.
 - DeepSeek V4.1 Flash 1214 (DeepSeek's Dec 14 release), Unsloth's 1-bit quant: a 233 GB download, of which 111 GB is the Engram table that stays on disk and is read as needed. It loads on 96 GB Macs and up with part of its experts on the CPU. It is never picked automatically.
 - On 128 GB Macs DeepSeek V4.1 Flash streams its experts from the SSD into a 75 GB expert cache instead of keeping some of them on the CPU: prompts are read about 6x faster (about 190 vs 30 tokens/s) and replies are about 1.7x faster (11 vs 6.6). This uses llama.cpp's open expert-streaming change (PR #25294), carried as a patch.
 

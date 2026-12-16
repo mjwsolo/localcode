@@ -842,7 +842,8 @@ class LocalCodeRuntimeGateway:
             if _Path(path).is_file():
                 with open(path, "rb") as f:
                     if f.read(4) == b"GGUF":
-                        f.read(4); f.read(8)
+                        f.read(4)
+                        n_tensors, = struct.unpack("<Q", f.read(8))
                         n_kv, = struct.unpack("<Q", f.read(8))
                         _S = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I",
                               5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
@@ -898,6 +899,20 @@ class LocalCodeRuntimeGateway:
                                 found["ssm_state"] = v
                             elif k.endswith(".ssm.conv_kernel") and isinstance(v, int):
                                 found["ssm_conv"] = v
+                        if found.get(".nextn_predict_layers"):
+                            # Some re-packed files keep the MTP count in their metadata but drop the head's
+                            # tensors; the server then aborts at load ("MTP block missing nextn.eh_proj").
+                            # Count MTP only when its tensors are really there.
+                            has_nextn = False
+                            for _ in range(min(n_tensors, 100_000)):
+                                name = _rs()
+                                n_dims, = struct.unpack("<I", f.read(4))
+                                f.read(8 * n_dims + 4 + 8)
+                                if ".nextn." in name:
+                                    has_nextn = True
+                                    break
+                            if not has_nextn:
+                                found[".nextn_predict_layers"] = 0
                         n_layers = found.get(".block_count")
                         n_heads = found.get(".attention.head_count")
                         heads_list = found.get("kv_heads_list")
@@ -936,16 +951,10 @@ class LocalCodeRuntimeGateway:
         on disk with its exact size, else None."""
         try:
             from pathlib import Path as _P
-            from .models_catalog import by_filename, MODEL_GROUPS, choice_for_quant
+            from .models_catalog import by_filename
             name = _P(str(model_path or "")).name
             choice = by_filename(name)
             drafter = getattr(choice, "drafter", None) if choice is not None else None
-            if choice is None:
-                # a browsed quant of a group that ships a drafter
-                for g in MODEL_GROUPS:
-                    if getattr(g, "drafter", None) is not None and self._gguf_in_group(name, g):
-                        drafter = g.drafter
-                        break
             if drafter is None:
                 return None
             path = drafter.local_path
@@ -954,13 +963,6 @@ class LocalCodeRuntimeGateway:
             return drafter, path
         except Exception:
             return None
-
-    @staticmethod
-    def _gguf_in_group(name: str, group) -> bool:
-        """Does a (browsed) quant filename belong to this group's repo listing?
-        Cheap heuristic on the repo's model name prefix."""
-        stem = group.hf_repo.split("/", 1)[-1].removesuffix("-GGUF").lower()
-        return name.lower().startswith(stem.lower())
 
     def _gguf_mtp_layers(self, model_path: str | None = None) -> int:
         """Number of multi-token-prediction (MTP) draft layers stored in the

@@ -386,7 +386,7 @@ def test_downloaded_variant_wins_over_cached_catalog_prefix(sup, home, monkeypat
     from localcode.ui.server_cmd import mmproj_for
     name = "Qwen4-35B-A3B-Variant-Q4_K_M.gguf"
     repo = "someone/Qwen4-35B-A3B-Variant"
-    assert models_catalog.by_filename(name).hf_repo != repo
+    assert models_catalog.by_filename(name) is None
     monkeypatch.setattr(hf_community, "repo_meta", lambda *a, **kw: META)
     monkeypatch.setattr(hf_community, "_tree", lambda *a: [])
     hf_community.remember(hf_community.group("hf:" + repo), name)
