@@ -3,6 +3,12 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+- `localcode serve` serves this Mac's LocalCode to your phone or another computer with no terminal open, through the same Tailscale-only phone app and pairing as /remote. `localcode serve --install` keeps it running in the background (it starts at login and after a crash), `--status` shows the address, model and paired devices, and `--uninstall` removes it. It serves the model you used last, or the best one already downloaded, and never downloads anything by itself. A LocalCode window opened on the same Mac shares the served model, and closing it never stops it.
+- `localcode remote pair | devices | signout` pairs a phone from the terminal (also over `ssh -t`), lists paired devices and signs them out.
+
 ## 0.6.0 - 2026-12-14
 
 ### Added

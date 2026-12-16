@@ -33,6 +33,26 @@ localcode
 To use the running model from another local app, open `/server` or run `localcode api` for its
 OpenAI compatible endpoint. See the [Local API guide](https://mjwsolo.github.io/localcode/guides/local-api/).
 
+## Use LocalCode from your phone or another computer
+
+Any Mac can serve LocalCode by itself, with no one at the keyboard, and you use it from your
+phone or laptop in the browser. It works over [Tailscale](https://tailscale.com/download): install
+it on the Mac and on the phone, and sign in to the same account on both.
+
+```bash
+localcode serve --install   # keep serving in the background: starts now, at every login and after a crash
+localcode remote pair       # shows a code: scan it with the phone, then type the six digits it shows
+```
+
+Bookmark the address the phone opens (in Safari: Share, then Add to Home Screen). `localcode serve --status`
+shows the address, the model and the paired devices. `localcode remote devices` lists the devices and
+`localcode remote signout` signs them all out. Pairing also works over `ssh -t`.
+
+The Mac serves the model you used last, or the best one already downloaded; with none, pick and download
+one from the phone. Opening and closing LocalCode in a terminal on the same Mac shares that model and
+never stops it. While it shares, the Mac does not go to sleep on its own, also on battery. Stop serving
+with `localcode serve --uninstall`.
+
 ## What it does
 
 - Reads and edits files in your project
@@ -96,7 +116,7 @@ Quality
 
 ## Network
 
-Inference is local. Three features use the network: model downloads, the `web_search` and `web_fetch` tools, and any MCP servers you add. `/remote` listens on your Tailscale address only while you have it on. See [Network Boundary](https://mjwsolo.github.io/localcode/concepts/network-boundary/) for the full list.
+Inference is local. Three features use the network: model downloads, the `web_search` and `web_fetch` tools, and any MCP servers you add. `/remote` and `localcode serve` listen on your Tailscale address only while they are on. See [Network Boundary](https://mjwsolo.github.io/localcode/concepts/network-boundary/) for the full list.
 
 ## Why local?
 
