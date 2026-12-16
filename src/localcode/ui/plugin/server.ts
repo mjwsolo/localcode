@@ -20,7 +20,7 @@
  *   client.tui.showToast                ->  an RPC event the terminal UI entry (`tui.ts`) shows
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name
  */
-import LocalcodePlugin, { emptySuiteHint, pythonImportHint } from "./localcode";
+import LocalcodePlugin, { emptySuiteHint, pythonImportHint, pythonTestHint } from "./localcode";
 import { applyPruned, leanMessages, pruneCandidates, pruneLimits, turnStartIndices, turnStarts } from "./context";
 import { LocalcodeRpc } from "./rpc";
 
@@ -603,7 +603,12 @@ export default {
         if (input.tool === "read" && result.content[0]?.type === "text") {
           const [first, ...rest] = result.content;
           const text = projectReadHeader(adapter.directory, input.args?.path, first.text);
-          if (text) event.result = { ...result, content: [{ ...first, text }, ...rest] };
+          const hint = pythonTestHint(adapter.directory, input.args?.path, first.text);
+          if (text || hint) {
+            const content = [text ? { ...first, text } : first, ...rest];
+            if (hint) content.push({ type: "text", text: hint });
+            event.result = { ...result, content };
+          }
           return;
         }
         const hint = emptySuiteHint({ ...input, ...observed })

@@ -1415,3 +1415,26 @@ test("manual compaction keeps the previous coding request prefix with abbreviate
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("a test read exposes the local Python import root before the first check", async () => {
+  const dump = `/tmp/lce-python-root-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("python-root", { autoApprove: true, minimalContext: true, dump }, async (s) => {
+    md(pj(s.ws, "src"))
+    md(pj(s.ws, "tests"))
+    wf(pj(s.ws, "src", "example_local.py"), "value = 42\n")
+    wf(pj(s.ws, "tests", "test_value.py"), "import unittest\nfrom example_local import value\nclass Example(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(value, 42)\n")
+    const result = () => JSON.stringify(readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
+      .filter(b => b.tools?.length).at(-1).messages.at(-1).content)
+    await submitReadyPrompt(s, 'e2e-tool: {"tool":"read","args":{"path":"tests/test_value.py"}}')
+    await s.waitFor("The command finished.")
+    assert.match(result(), /2: from example_local import value/)
+    assert.match(result(), /PYTHONPATH=src/)
+    await shellRun(s, "PYTHONPATH=src python3 -m unittest discover -s tests")
+    const deadline = Date.now() + 15000
+    while (Date.now() < deadline && !result().includes("OK")) await new Promise(resolve => setTimeout(resolve, 50))
+    assert.match(result(), /Ran 1 test/)
+    assert.match(result(), /OK/)
+    assert.doesNotMatch(result(), /ModuleNotFoundError/)
+  })
+})

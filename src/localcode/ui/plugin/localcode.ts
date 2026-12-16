@@ -986,6 +986,43 @@ function commandRoot(command: string, directory = ".", workdir = "."): string {
   return resolve(directory, workdir, cd?.[1] ?? cd?.[2] ?? cd?.[3] ?? ".");
 }
 
+// Inspect filenames only. Never import modules or alter the test environment.
+function localPythonSource(src: string, name: string): string | undefined {
+  for (const file of [name + ".py", name + "/__init__.py"]) {
+    const target = join(src, file);
+    if (existsSync(target) && isInside(src, realpathSync(target)) && statSync(target).isFile()) return file;
+  }
+}
+
+export function pythonTestHint(directory: string, path: unknown, text: unknown): string | undefined {
+  if (typeof path !== "string" || typeof text !== "string" || !/^(?:test(?:_.*)?|.+_test)\.py$/.test(basename(path))) return;
+  if (!text.startsWith("Read file ") || /\b(?:sys\.path|PYTHONPATH)\b/.test(text)) return;
+  try {
+    const base = realpathSync(directory);
+    const test = realpathSync(resolve(base, path));
+    if (!isInside(base, test)) return;
+    const folder = dirname(test);
+    const root = /^(tests?|spec)$/.test(basename(folder)) && folder !== base ? dirname(folder) : folder;
+    const cwd = relative(base, root);
+    if (cwd && !/^[a-zA-Z0-9._ /-]{1,100}$/.test(cwd)) return;
+    const src = join(root, "src");
+    if (!existsSync(src) || realpathSync(src) !== src) return;
+    const names = new Set<string>();
+    for (const match of text.matchAll(/^\d+: (?:from|import) +([a-zA-Z_]\w*)\b/gm)) {
+      const name = match[1];
+      if (names.has(name)) continue;
+      if (names.size >= 16) break;
+      names.add(name);
+      if (existsSync(join(root, name + ".py")) || existsSync(join(root, name))) continue;
+      const file = localPythonSource(src, name);
+      if (file) {
+        const where = cwd ? " with workdir " + JSON.stringify(cwd) : "";
+        return "LocalCode: Found src/" + file + ". For direct Python checks" + where + ", use PYTHONPATH=src unless already configured.";
+      }
+    }
+  } catch { /* A missing or inaccessible source is not evidence for a hint. */ }
+}
+
 /** Only advise on a failed Python check with a matching workspace module.
  * Never change the command, its exit status, or the project's environment. */
 export function pythonImportHint(ev: ToolEvent, directory: string): string | undefined {
@@ -1001,11 +1038,8 @@ export function pythonImportHint(ev: ToolEvent, directory: string): string | und
     if (!isInside(base, root)) return;
     const src = realpathSync(join(root, "src"));
     if (!isInside(root, src)) return;
-    for (const file of [name[1] + ".py", name[1] + "/__init__.py"]) {
-      const target = join(src, file);
-      if (!existsSync(target) || !isInside(src, realpathSync(target)) || !statSync(target).isFile()) continue;
-      return "LocalCode: Found src/" + file + ". Retry the same check from this project with PYTHONPATH=src before the Python command. If it passes, report the exact command and the original import failure. Avoid changing tests or the environment just to make the original command pass.";
-    }
+    const file = localPythonSource(src, name[1]);
+    if (file) return "LocalCode: Found src/" + file + ". Retry the same check from this project with PYTHONPATH=src before the Python command. If it passes, report the exact command and the original import failure. Avoid changing tests or the environment just to make the original command pass.";
   } catch { /* Missing, inaccessible or changing workspace. */ }
 }
 
