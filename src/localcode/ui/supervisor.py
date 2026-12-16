@@ -118,7 +118,35 @@ def _network_failure(message: str) -> bool:
                                 "nodename", "urlopen error", "unreachable", "temporarily", "offline"))
 
 
+# GET /status is polled by every open window. Its two costly parts, the server.log read behind the
+# context budget and the HTTP /health probe, are reused for this long unless the state changes.
+STATUS_CACHE_S = 1.0
+
+
 class Supervisor:
+    # Assigning any of these is a state change: the cached status parts are recomputed at the next read.
+    _STATUS_FIELDS = frozenset({"state", "download", "proc", "current", "ctx", "ctx_total", "slots"})
+
+    def __setattr__(self, name: str, value) -> None:
+        object.__setattr__(self, name, value)
+        if name in Supervisor._STATUS_FIELDS:
+            self._invalidate_status()
+
+    def _invalidate_status(self) -> None:
+        object.__setattr__(self, "_status_gen", self.__dict__.get("_status_gen", 0) + 1)
+
+    def _status_part(self, name: str, compute):
+        """``compute()``, reused for STATUS_CACHE_S while no state change happened."""
+        gen = self.__dict__.get("_status_gen", 0)
+        now = time.monotonic()
+        cache = self.__dict__.setdefault("_status_cache", {})
+        hit = cache.get(name)
+        if hit is not None and hit[0] == gen and now - hit[1] < STATUS_CACHE_S:
+            return hit[2]
+        value = compute()
+        cache[name] = (gen, now, value)   # stored under the generation read before computing
+        return value
+
     def __init__(self, server_bin: str, port: int, models_dir: Path, ctx: int) -> None:
         self.server_bin, self.port, self.models_dir, self.ctx = server_bin, port, models_dir, ctx
         self.proc: subprocess.Popen | None = None
@@ -826,7 +854,11 @@ class Supervisor:
                 self._bench_intervals.discard(token)
 
     def context_info(self) -> dict:
-        """Return per-slot context and the timing-based budget for real work."""
+        """Return per-slot context and the timing-based budget for real work (reused for
+        STATUS_CACHE_S between state changes: every /status poll would read server.log)."""
+        return dict(self._status_part("context", self._context_info))
+
+    def _context_info(self) -> dict:
         from localcode.ui import context_budget as cb
         with self._budget_lock:
             table = self._timing
@@ -924,7 +956,7 @@ class Supervisor:
         state = dict(self.state)
         process = self.proc
         running = process is not None and process.poll() is None
-        ready = running and state["state"] == "ready" and self.healthy()
+        ready = running and state["state"] == "ready" and self._status_part("health", self.healthy)
         failure = self._server_failure()
         if failure:
             state.update(state="error", **failure)

@@ -109,6 +109,7 @@ def test_launch_config_leaves_the_reserve_to_the_supervisor(tmp_path):
 def test_supervisor_status_reports_per_slot_context_and_budget(tmp_path, monkeypatch):
     from localcode.ui import supervisor as sv
     monkeypatch.setattr(sv, "HERE", tmp_path)
+    monkeypatch.setattr(sv, "STATUS_CACHE_S", 0.0)   # every poll reads the log (the 1 s reuse is in test_ui_status_cache)
     (tmp_path / "server.log").write_bytes(b"")
     sup = sv.Supervisor.__new__(sv.Supervisor)
     sup.port, sup.ctx, sup.ctx_total, sup.slots = 8123, 262144, 262144, 1
