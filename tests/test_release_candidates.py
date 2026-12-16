@@ -305,3 +305,38 @@ def test_speed_is_compared_only_on_like_for_like_tasks():
     # Same outcome, much slower: blocked.
     slow = E.compare(run(a=(1.0, True, 100.0), b=(0.2, False, 50.0)), run(a=(1.0, True, 200.0), b=(0.8, True, 60.0)))
     assert not slow["ok"] and slow["speed_tasks"] == 1 and any("slower" in r for r in slow["reasons"])
+
+
+def test_fast_failures_do_not_mask_slower_successes_in_gate():
+    prev, cand = run([1, 0], 100), run([1, 0], 10)
+    cand["tasks"]["t0"]["wall_s"] = 150
+    result = release_eval.compare(prev, cand)
+    assert result["slowdown"] == pytest.approx(-0.2)  # existing release budget
+    assert result["successful_pairs"] == {"tasks": 1, "previous_s": 100, "candidate_s": 150, "slowdown": 0.5}
+    assert "100.0s → 150.0s   time change +50.0%" in release_eval.render(result)
+    assert not result["ok"]
+    assert any("passed both runs" in reason for reason in result["reasons"])
+    assert release_eval.compare(prev, cand, max_slowdown=0.5)["ok"]
+    cand["tasks"]["t0"]["wall_s"] = 125
+    assert release_eval.compare(prev, cand)["ok"]
+
+
+def test_completion_time_requires_the_same_verified_success():
+    result = release_eval.compare(run([1, 0, 0], 90), run([0, 1, 0], 10))
+    assert result["successful_pairs"]["tasks"] == 0
+    assert result["successful_pairs"]["slowdown"] is None
+    assert "No task passed both runs" in release_eval.render(result)
+    prev = run([1, 1], 30)
+    prev["tasks"]["t0"]["error"] = True
+    assert release_eval.compare(prev, run([1, 1], 20))["successful_pairs"]["tasks"] == 1
+
+
+@pytest.mark.parametrize("bad", [None, 0, -1, True, float("nan"), float("inf")])
+def test_incomplete_success_times_never_produce_a_speed_claim(bad):
+    cand = run([1, 1], 15)
+    cand["tasks"]["t0"]["wall_s"] = bad
+    result = release_eval.compare(run([1, 1], 30), cand)
+    assert result["successful_pairs"]["slowdown"] is None
+    assert "Missing or invalid timing" in release_eval.render(result)
+    assert not result["ok"]
+    assert result["slowdown"] is None

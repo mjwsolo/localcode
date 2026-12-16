@@ -398,7 +398,7 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
     _write(ev / "ui_errors.txt", "\n".join(ui_errors))
     lengths = prompt_lengths()[lengths_before:]
     with server_log_path.open("rb") as stream:
-        stream.seek(log_offset); performance = summarize(events, stream.read().decode(errors="replace"))
+        stream.seek(log_offset); performance = summarize(events, stream.read().decode(errors="replace"), workspace=ws)
     # Tool-call validity: of the calls the model meant to make, how many executed.
     counted = tool_calls + narrated - rejected - guarded
     metrics = {

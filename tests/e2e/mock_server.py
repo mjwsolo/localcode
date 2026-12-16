@@ -203,11 +203,29 @@ def script(body):
         return {"text": "E2E title"}
     last = msgs[-1] if msgs else {}
     users = [m for m in msgs if m.get("role") == "user"]
+    if "numbered plan fixture" in json.dumps(users):
+        project = "nested project"
+        path = project + "/calc.py"
+        tasks = ["Inspect the existing calculation", "Correct the addition operator", "Verify the arithmetic tests"]
+        todos = [{"content": task, "status": "pending" if i else "in_progress"} for i, task in enumerate(tasks)]
+        steps = [
+            [{"tool": "todowrite", "args": {"todos": todos}},
+             {"tool": "read", "args": {"path": path}}],
+            [{"tool": "todoprogress", "args": {"done": 1, "start": 2}},
+             {"tool": "edit", "args": {"path": path, "oldString": "return a - b", "newString": "return a + b"}}],
+            [{"tool": "todoprogress", "args": {"done": 2, "start": 3}},
+             {"tool": "shell", "args": {"command": "python3 -m unittest discover", "workdir": project, "description": "Check arithmetic"}}],
+            [{"tool": "todoprogress", "args": {"done": 3}}],
+        ]
+        index = sum(1 for m in msgs if m.get("tool_calls"))
+        return {"calls": steps[index]} if index < len(steps) else {"text": "Calculation verified."}
     if users and "make a plan" in json.dumps(users[-1].get("content")).lower():
         start = max(i for i, m in enumerate(msgs) if m.get("role") == "user")
         done = sum(1 for m in msgs[start:] if m.get("role") == "tool")
         if done < len(PLAN_STEPS):
-            return {"tool": "todowrite", "args": {"todos": plan(done)}, "delay": 2 if done else 0}
+            if done:
+                return {"tool": "todoprogress", "args": {"done": done, "start": done + 1}, "delay": 2}
+            return {"tool": "todowrite", "args": {"todos": plan(0)}}
         return {"text": "Plan finished.", "delay": 2}
     if "recover printed search" in json.dumps(users):
         if "printed a tool call" in json.dumps(last):

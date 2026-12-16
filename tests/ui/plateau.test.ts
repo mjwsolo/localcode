@@ -938,3 +938,90 @@ describe("verification after unit tests", () => {
     expect(checkPassed({...suite, output: "Ran 0 tests in 0.00s\n\nOK\n" + suite.output})).toBe(true);
   });
 });
+
+describe("verification across checks", () => {
+  test("a passing lint cannot finish a changed project with an unresolved build", async () => {
+    const h = await boot();
+    await h.userMessage("Fix the code and verify the build");
+    const source = join(h.dir, "app.ts");
+    writeFileSync(source, "export const value = 1");
+    await h.toolRound(write(source));
+    await h.toolRound(check("build failed", 1, "npm run build"));
+    await h.toolRound(check("ok", 0, "npm run lint"));
+    await h.idle();
+    await h.idle();
+    expect(h.prompts.filter(p => p.includes("unresolved build"))).toHaveLength(1);
+  });
+
+  test("only the same project can clear a failed check, without replaying raw commands", async () => {
+    const h = await boot();
+    await h.userMessage("Fix the code and verify both projects");
+    const source = join(h.dir, "app.ts");
+    writeFileSync(source, "export const value = 1");
+    await h.toolRound(write(source));
+    await h.toolRound(check("failed", 1, "cd frontend && npm run build"));
+    await h.toolRound(check("ok", 0, "cd backend && npm run build"));
+    await h.toolRound(check("ok", 0, "cd frontend && npm run build"));
+    await h.idle();
+    expect(h.prompts).toEqual([]);
+  });
+});
+
+test("passing only the first step cannot clear a failed chain", () => {
+  const tracker = new PlateauTracker();
+  const chain = "npm test && npm run build";
+  tracker.observe(check("failed", 1, chain));
+  tracker.observe(check("ok", 0, "npm test"));
+  expect(tracker.repeated.unresolved).toBe("combined check");
+  tracker.observe(check("failed", 1, "npm run build"));
+  tracker.observe(check("ok", 0, chain));
+  expect(tracker.repeated.unresolved).toBe("");
+});
+
+describe("JavaScript test discovery", () => {
+  const node = (total: number, passed: number, skipped: number, todo: number) =>
+    `# tests ${total}\n# suites 0\n# pass ${passed}\n# fail 0\n# cancelled 0\n# skipped ${skipped}\n# todo ${todo}\n# duration_ms 3.15`;
+  test("zero-exit empty or skipped summaries cannot clear a failure", () => {
+    for (const [command, output, hint] of [
+      ["node --test", node(0,0,0,0), "No tests ran"],
+      ["npm test", node(2,0,1,1).replaceAll("#", "ℹ"), "All tests were skipped"],
+      ["bun test", " 0 pass\n 1 skip\n 1 todo\n 0 fail\nRan 2 tests across 1 file. [4.00ms]", "All tests were skipped"],
+      ["npx jest --passWithNoTests", "No tests found, exiting with code 0", "No tests ran"],
+      ["vitest run --passWithNoTests", "No test files found, exiting with code 0\n\ninclude: **/*.ts\nexclude: node_modules", "No tests ran"],
+      ["npm test", "Tests:       1 skipped, 1 todo, 2 total\nSnapshots:   0 total\nTime:        0.198 s\nRan all test suites.", "All tests were skipped"],
+      ["pnpm test", "      Tests  1 skipped | 1 todo (2)\n   Start at  16:59:47\n   Duration  165ms", "All tests were skipped"],
+    ]) {
+      const ev = check(output, 0, command);
+      expect(checkPassed(ev)).toBe(false);
+      expect(emptySuiteHint(ev)).toContain(hint);
+      const mem = newProgressMemory();
+      progressOf(check(FAIL_A, 1, command), mem);
+      expect(progressOf(ev, mem)).toBeNull();
+      expect(mem.lastCheckPassed).toBe(false);
+    }
+  });
+  test("partial skips and printed fixtures are not mistaken for empty suites", () => {
+    for (const output of [
+      node(0,0,0,0) + "\n" + node(2,1,1,0),
+      "No tests found, exiting with code 0\nTests: 1 passed, 1 total",
+      " 0 pass\n 1 skip\n 0 fail\nRan 3 tests across 2 files. [3ms]",
+    ]) {
+      expect(checkPassed(check(output, 0))).toBe(true);
+      expect(emptySuiteHint(check(output, 0))).toBeUndefined();
+    }
+    expect(emptySuiteHint(check(node(0,0,0,0), 0, "npm run build"))).toBeUndefined();
+  });
+});
+
+test("empty Node discovery requests one real check before a code task can finish", async () => {
+  const h = await boot();
+  await h.userMessage("Fix the addition function and verify it");
+  const path = join(h.dir, "calc.js");
+  writeFileSync(path, "export const add = (a,b) => a+b");
+  await h.toolRound(write(path));
+  await h.toolRound(check("# tests 0\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 1", 0, "node --test"));
+  await h.idle();
+  await h.toolRound(check("# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 4", 0, "node --test tests/add.js"));
+  await h.idle();
+  expect(h.prompts.filter(p => p.includes("smallest relevant existing check"))).toHaveLength(1);
+});

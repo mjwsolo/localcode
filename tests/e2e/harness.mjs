@@ -98,7 +98,7 @@ export function expectSnapshot(name, text) {
  * Open a session. opts.model false starts with no model loaded.
  * Returns { term, screen(), type(), key(), waitFor(), settle(), snap(), ws, close() }.
  */
-export async function open(name, { model = true, files, mockArgs = [], autoApprove = false, plugins = [], experimental = plugins.length > 0, dump } = {}) {
+export async function open(name, { model = true, files, mockArgs = [], autoApprove = false, plugins = [], experimental = plugins.length > 0, minimalContext = false, dump } = {}) {
   const root = join("/tmp", `lce-${process.pid}-${name.replace(/\W+/g, "_")}`)
   rmSync(root, { recursive: true, force: true })
   const home = join(root, "home")
@@ -158,6 +158,7 @@ export async function open(name, { model = true, files, mockArgs = [], autoAppro
     LOCALCODE_CONTROL_URL: `http://127.0.0.1:${mockPort}`,
     LOCALCODE_CONTROL_TOKEN: "e2e-token",
     LOCALCODE_TEST_HOME: home,
+    ...(minimalContext ? { LOCALCODE_CONTEXT: "minimal" } : {}),
     LOCALCODE_AGENT_RUN_DIR: join(home, "run"),
     OPENCODE_DISABLE_LSP_DOWNLOAD: "1",
     OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: "1",

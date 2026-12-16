@@ -68,11 +68,12 @@ const controlHeaders = (): Record<string, string> => ({
   "x-localcode-token": process.env.LOCALCODE_CONTROL_TOKEN ?? "",
 });
 const PLANNING_RULE = `WORKSPACE TASK COMPLETION:
-- Answer greetings, general questions and advice directly. Do not inspect project files, create todos or run checks unless the user requests project work.
-- A question about this project's code (where something is, what it does, why) is project work: search before answering and cite only locations you have read. Never guess a path or line.
-- Inspect only relevant files in the supplied working directory. Use glob for unknown paths. Group independent reads in one message as separate tool calls. Wait for results before dependent edits.
-- Complete every requested deliverable and verify it. For three or more steps, make a concise todo list and update it as steps finish. Do not stop at a scaffold or a plan.
-- Match existing project conventions and dependencies. Combine edits to the same file. Run the relevant project check after changes; do not repeat passing checks without new changes. Report failures accurately.
+- Answer greetings and general questions directly. Only inspect files, plan or run checks for project work.
+- For questions about this code, search first. Cite only locations you read. Never guess a path or line.
+- Inspect relevant files. Use relative paths like src/app.py from the working directory and relative workdir for subfolders. Use glob for unknown paths. Group independent reads in one message as separate tool calls. Wait for results before dependent edits.
+- Complete and verify each requested deliverable. For 3+ steps, keep a short todo list current. Do not stop at a plan or scaffold.
+- Follow project conventions and dependency limits. Prefer focused edits over rewriting unchanged code.
+- Run requested checks after changes. Otherwise use the smallest relevant check. For logic changes, cover a likely failure case from the requirements, such as invalid input or a boundary value. Avoid repeating passing checks without changes. Report actual commands and outcomes.
 - Preserve the user's changes. Do not run destructive git commands or commit without permission. Never expose secrets. Background persistent servers and verify their endpoint.
 - Old tool results may be abbreviated in history. Reread a specific file only when needed; never scan the whole project to answer an unrelated question.
 - Use measured limits and timings; do not invent token counts or inference speed. If blocked, state the specific blocker.`;
@@ -129,45 +130,41 @@ export function filesCreatedSince(root: string, since: number, limit = 200): str
 export async function filesCreatedSinceAsync(
   root: string, since: number, limit = 200, existing?: ReadonlySet<string>,
 ): Promise<string[]> {
+  return walkFiles(root, limit, { since, existing });
+}
+
+// The citation index includes hidden directories and non-source files.
+// Only the shell change detector needs a source filter and birth times.
+async function walkFiles(root: string, limit: number, source?: {
+  since: number; existing?: ReadonlySet<string>;
+}): Promise<string[]> {
   const out: string[] = [];
   const stack = [root];
   let seen = 0;
   while (stack.length && out.length < limit) {
-    const dir = stack.pop()!;
-    let entries: import("node:fs").Dirent[];
-    try { entries = await readdirAsync(dir, { withFileTypes: true }); } catch { continue; }
-    for (const entry of entries) {
-      if (++seen > 20000 || out.length >= limit) return out;
-      const name = entry.name;
-      if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(name) && !name.startsWith(".")) stack.push(join(dir, name));
-        continue;
+    // Bound concurrent reads and process results in stack order so races
+    // between directories never decide which files count against the cap.
+    const dirs = stack.splice(-8).reverse();
+    const batches = await Promise.all(dirs.map(dir =>
+      readdirAsync(dir, { withFileTypes: true }).catch(() => [])));
+    for (const [index, entries] of batches.entries()) {
+      const dir = dirs[index];
+      for (const entry of entries) {
+        if (++seen > 20000 || out.length >= limit) return out;
+        const name = entry.name;
+        if (entry.isDirectory()) {
+          if (!SKIP_DIRS.has(name) && (!source || !name.startsWith("."))) stack.push(join(dir, name));
+          continue;
+        }
+        if (!entry.isFile() || (source && !SRC_RE.test(name))) continue;
+        const file = join(dir, name);
+        if (source?.existing?.has(file)) continue;
+        if (source && source.since > 0) {
+          const stat = await lstatAsync(file).catch(() => undefined);
+          if (!stat?.isFile() || stat.birthtimeMs < source.since) continue;
+        }
+        out.push(file);
       }
-      if (!entry.isFile() || !SRC_RE.test(name)) continue;
-      const file = join(dir, name);
-      if (existing?.has(file)) continue;
-      if (since > 0) {
-        const stat = await lstatAsync(file).catch(() => undefined);
-        if (!stat?.isFile() || stat.birthtimeMs < since) continue;
-      }
-      out.push(file);
-    }
-  }
-  return out;
-}
-
-/** Every file under the project (bounded), for matching shortened citations. */
-function projectFiles(root: string): string[] {
-  const out: string[] = [];
-  const stack = [root];
-  while (stack.length && out.length < 20000) {
-    const dir = stack.pop()!;
-    let entries: string[] = [];
-    try { entries = readdirSync(dir); } catch { continue; }
-    for (const name of entries) {
-      const p = join(dir, name);
-      let st; try { st = statSync(p); } catch { continue; }
-      if (st.isDirectory()) { if (!SKIP_DIRS.has(name)) stack.push(p); } else out.push(p);
     }
   }
   return out;
@@ -230,7 +227,7 @@ export function removedPaths(ev: ToolEvent, directory: string): string[] {
   return out;
 }
 const REMOVED_WORDS = /\b(?:removed|deleted|deleting|removing|renamed|renaming|moved|moving|no longer exists?|was dropped)\b/i;
-export function missingCitations(root: string, text: string, home = process.env.HOME ?? "", options: { gone?: Iterable<string>; files?: () => string[] } = {}): string[] {
+export async function missingCitations(root: string, text: string, home = process.env.HOME ?? "", options: { gone?: Iterable<string> } = {}): Promise<string[]> {
   const body = text.replace(/[a-z][\w+.-]*:\/\/\S+/gi, " ");
   const found = new Map<string, number>();
   const withLine = /(?<![\w/.~-])((?:~\/|\.{1,2}\/|\/)?[\w.~-]+(?:\/[\w.~-]+)*):(\d+)(?:-\d+)?/g;
@@ -253,8 +250,8 @@ export function missingCitations(root: string, text: string, home = process.env.
       if (gone.some((g) => g === full || g.endsWith(tail))) continue;
       if (textLines.some((l) => l.includes(path) && REMOVED_WORDS.test(l))) continue;
       // Shortened paths are not made up: `runtime.py:12`, `ui/launch.py` or `/src/x.py` for a file in the project.
-      files ??= options.files ? options.files() : projectFiles(root);
-      const hit = files.find((f) => (f + "/").endsWith(tail + "/") || f.endsWith(tail));
+      files ??= await walkFiles(root, 20000);
+      const hit = files.find((f) => f.endsWith(tail));
       if (hit) { full = hit; try { st = statSync(full); } catch {} }
     }
     if (!st) { out.push(path); continue; }
@@ -339,7 +336,7 @@ function bashDescription(original: string): string {
   const timeout = /time out after (\d+)ms/.exec(original)?.[1];
   const limits = /exceeds (\d+) lines or (\d+) bytes/.exec(original);
   const lines: string[] = [
-    "Runs a bash command in a persistent shell. Commands run in the project directory; pass `workdir` to run elsewhere instead of `cd`.",
+    "Run a shell command in the project directory. For subfolders use relative `workdir` instead of `cd`.",
     tmp ? `Use \`${tmp}\` for temporary files; it exists and is pre-approved.` : "",
     "For file work use the dedicated tools (read, edit, write, glob, grep), not cat/sed/find/grep.",
     timeout ? `Default timeout ${Math.round(Number(timeout) / 1000)} s; set \`timeout\` (ms) for longer runs.` : "",
@@ -594,8 +591,17 @@ function skillPart(s: NamedSkill): string {
 }
 
 const EDIT_TOOLS = new Set(["edit", "write", "multiedit", "apply_patch", "patch"]);
-/** Tools that can create or rewrite files in the project. */
-const FILE_TOOLS = new Set([...EDIT_TOOLS, "bash"]);
+/** Only scan the tree when the tool may change unreported paths. */
+function needsSourceSnapshot(tool: string, args: any): boolean {
+  if (tool === "bash") return true;
+  if (!EDIT_TOOLS.has(tool)) return false;
+  // Named writes and edits supply both the path and the added lines. The
+  // after hook already tracks these, including placeholders and verification.
+  if (!editedPaths({ tool, args }).length) return true;
+  if (tool === "write") return typeof args.content !== "string";
+  if (tool === "edit") return typeof args.newString !== "string" && typeof args.new_string !== "string";
+  return true;
+}
 function editedPaths(ev: ToolEvent): string[] {
   if (!EDIT_TOOLS.has(ev.tool)) return [];
   // A failed or refused edit changed nothing: counting it as progress kept a model that
@@ -668,11 +674,24 @@ function checkUnfinished(ev: ToolEvent): boolean {
 
 // Only use the runner's final summary. A test may print another run's
 // output as a fixture, including a misleading "Ran 0 tests ... OK".
-function pythonSuite(ev: ToolEvent): "empty" | "skipped" | "ran" | undefined {
+function testSuite(ev: ToolEvent): "empty" | "skipped" | "ran" | undefined {
   const command = String(ev.args?.command ?? "");
-  if (ev.tool !== "bash" || !/\b(?:pytest|unittest)\b/.test(command) ||
+  if (ev.tool !== "bash" || !/\b(?:pytest|unittest|test|vitest|jest)\b/.test(command) ||
       !isCheckCommand(command) || filteredCheck(command) || checkUnfinished(ev) || ev.metadata?.error) return;
-  const out = String(ev.output ?? "").replace(ANSI_RE, "").trimEnd().replace(/\nExit code: \d+$/, "").trimEnd();
+  const out = String(ev.output ?? "").replace(ANSI_RE, "").replace(/\r\n/g, "\n").trimEnd().replace(/\nExit code: \d+$/, "").trimEnd();
+  if (/\b(?:test|vitest|jest)\b/.test(command)) {
+    // Node TAP and spec reporters. A cancelled or failed test is not a skip.
+    const node = /(?:^|\n)[#ℹ] tests (\d+)\n[#ℹ] suites \d+\n[#ℹ] pass 0\n[#ℹ] fail 0\n[#ℹ] cancelled 0\n[#ℹ] skipped (\d+)\n[#ℹ] todo (\d+)\n[#ℹ] duration_ms [\d.]+$/.exec(out);
+    if (node && Number(node[1]) === Number(node[2]) + Number(node[3])) return node[1] === "0" ? "empty" : "skipped";
+    // Jest and Vitest --passWithNoTests. Vitest also lists its discovery filters.
+    if (/(?:^|\n)No test(?:s| files) found, exiting with code 0(?:\n+(?:include|exclude):[^\n]*)*$/.test(out)) return "empty";
+    const jest = /(?:^|\n)Tests: +((?:\d+ (?:skipped|todo), )+)(\d+) total\nSnapshots: [^\n]*\nTime: [^\n]*\nRan [^\n]+$/.exec(out);
+    const vitest = /(?:^|\n) *Tests +((?:\d+ (?:skipped|todo)(?: \| )?)+) \((\d+)\)\n +Start at [^\n]+\n +Duration [^\n]+$/.exec(out);
+    const bun = /(?:^|\n) +0 pass\n((?: +\d+ (?:skip|todo)\n)+) +0 fail\nRan (\d+) tests? across [^\n]+$/.exec(out);
+    const summary = jest ?? vitest ?? bun;
+    if (summary && Number(summary[2]) > 0 &&
+        summary[1].match(/\d+/g)?.reduce((sum, n) => sum + Number(n), 0) === Number(summary[2])) return "skipped";
+  }
   if (/\bunittest\b/.test(command)) {
     const ran = /(?:^|\n)Ran (\d+) tests? in [\d.]+s\s+(?:OK(?: \(([^\n]*)\))?|NO TESTS RAN)$/.exec(out);
     if (ran) {
@@ -690,14 +709,14 @@ function pythonSuite(ev: ToolEvent): "empty" | "skipped" | "ran" | undefined {
 }
 
 export function emptySuiteHint(ev: ToolEvent): string | undefined {
-  const suite = pythonSuite(ev);
+  const suite = testSuite(ev);
   if (suite === "skipped") return "LocalCode: All tests were skipped. Check the skip reasons or report the verification gap. Do not count this as a pass.";
   if (suite !== "empty") return;
   return "LocalCode: No tests ran. Check the test directory and discovery pattern before claiming a pass. If no tests exist, report that limitation.";
 }
 
 /** Pass/fail of a check from the bash tool result: metadata.exit when present, else output heuristics. */
-function checkPassed(ev: ToolEvent, suite = pythonSuite(ev)): boolean {
+function checkPassed(ev: ToolEvent, suite = testSuite(ev)): boolean {
   if (ev.metadata?.error === true) return false;
   if (checkUnfinished(ev) || suite === "empty" || suite === "skipped") return false;
   const out = String(ev.output ?? "");
@@ -812,7 +831,7 @@ function progressOf(ev: ToolEvent, mem: ProgressMemory, directory?: string): str
   }
   if (ev.tool === "bash" && isCheckCommand(String(ev.args?.command ?? ""))) {
     if (checkUnfinished(ev)) return null;
-    const suite = pythonSuite(ev);
+    const suite = testSuite(ev);
     mem.passedUnitSuite = false;
     if (suite === "empty" || suite === "skipped") {
       if (mem.lastCheckPassed === true) mem.lastCheckPassed = null;
@@ -880,27 +899,54 @@ function referenceOnlyTypecheck(command: string, directory: string, workdir = ".
   } catch { return false; }
 }
 
+// Classify the runner, ignoring directory names and arguments such as "pytest tests/build".
+function checkIdentity(root: string, runner: string) {
+  const kind = /\bbuild$/i.test(runner) ? "build" : /\b(?:test|pytest|vitest|jest|unittest)$/i.test(runner) ? "test" :
+    /\b(?:lint|eslint|ruff)$/i.test(runner) ? "lint" : "typecheck";
+  const scope = /\b(?:npm|pnpm|bun|yarn)\s+(--prefix|workspace|--filter)\s+(\S+)/.exec(runner);
+  return { key: JSON.stringify([root, scope?.[1], scope?.[2], kind]), kind };
+}
+
 // File edits are activity, but repeated identical check failures are not repair
 // progress. Track each project/check separately so a passing lint or empty tsc
 // invocation cannot clear a failed production build.
 class RepeatedCheckTracker {
-  private checks = new Map<string, { signature: string; count: number }>();
+  private checks = new Map<string, { signature: string; count: number; kind: string }>();
+  // Expose only fixed labels. Never replay raw commands or tool output.
+  get unresolved(): string {
+    return [...new Set(Array.from(this.checks.values(), check => check.kind))].join(", ");
+  }
   evidence = "";
   observe(ev: ToolEvent, directory = "."): PlateauDecision {
     const command = String(ev.args?.command ?? "");
     if (ev.tool !== "bash" || !isCheckCommand(command)) return "none";
     const root = commandRoot(command, directory, ev.args?.workdir);
-    const kind = /\bbuild\b/.test(command) ? "build" : /\b(?:test|pytest|vitest|jest|unittest)\b/.test(command) ? "test" : /\b(?:lint|eslint)\b/.test(command) ? "lint" : "typecheck";
-    const key = `${root}:${kind}`;
-    const suite = pythonSuite(ev);
+    // A failed chain has one exit code. A later pass of just the first
+    // command cannot prove that the remaining commands succeeded.
+    const runners = Array.from(command.matchAll(new RegExp(CHECK_CMD.source, "gi")), m => m[0]);
+    const single = runners.length === 1;
+    const { key, kind } = single ? checkIdentity(root, runners[0]) :
+      { key: JSON.stringify([root, callSignature(ev)]), kind: "combined check" };
+    const suite = testSuite(ev);
     if (checkUnfinished(ev) || suite === "empty" || suite === "skipped") return "none";
-    if (checkPassed(ev, suite)) { this.checks.delete(key); return "none"; }
+    if (checkPassed(ev, suite)) {
+      this.checks.delete(key);
+      // Only a simple && chain in one directory proves each component ran.
+      if (!single && /^[a-zA-Z0-9_./:@=+ &-]+$/.test(command) && !command.replaceAll("&&", "").includes("&") &&
+          !/(?:^|\s)cd\s/.test(command)) {
+        for (const step of command.split("&&")) {
+          const runner = CHECK_CMD.exec(step.trim())?.[0];
+          if (runner && isCheckCommand(step.trim())) this.checks.delete(checkIdentity(root, runner).key);
+        }
+      }
+      return "none";
+    }
     const signatures = failureSignatures(ev.output ?? "");
     const primary = signatures.filter((line) => /Could not resolve|Cannot find module|Module not found|error TS|TypeError|ReferenceError|SyntaxError|AssertionError/.test(line));
     const signature = (primary.length ? primary : signatures).join("\n") || "check exited unsuccessfully";
     const previous = this.checks.get(key);
     const count = previous?.signature === signature ? previous.count + 1 : 1;
-    this.checks.set(key, { signature, count });
+    this.checks.set(key, { signature, count, kind });
     if (count !== 3 && count < 8) return "none";
     this.evidence = `${kind} failed with the same diagnostics ${count} times despite intervening work.\nCommand: ${command.slice(0, 400)}\n${String(ev.output ?? "").replace(ANSI_RE, "").split("\n").filter((line) => FAIL_LINE_RE.test(line) || /^file:/i.test(line)).join("\n").slice(0, 1800)}`;
     return count >= 8 ? "stop" : "repair-nudge";
@@ -1015,7 +1061,7 @@ class PlateauTracker {
         this.passNudged = true;
         this.noProgress = PLATEAU_STOP_AFTER - PLATEAU_PASS_GRACE;
         // Preserve the grace period, but never describe a superseded pass as current.
-        return this.mem.lastCheckPassed === true ? "pass-nudge" : "verification-nudge";
+        return this.mem.lastCheckPassed === true && !this.repeated.unresolved ? "pass-nudge" : "verification-nudge";
       }
       this.stopped = true;
       this.stopKind = "plateau";
@@ -1129,8 +1175,6 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   let bashThisTurn = false;
   // Paths this turn deleted or moved away; an answer that cites them is reporting the change.
   let removedThisTurn = new Set<string>();
-  // One project walk per turn for citation matching.
-  let turnFiles: string[] | undefined;
   // When each session's current typed turn started: an interrupt from before it is stale.
   const turnStartedAt = new Map<string, number>();
   let todos: Todo[] = [];
@@ -1165,12 +1209,12 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   let computerUsed = false, printedCallNudged = false;
   let userText = "";
   let citationsNudged = false;
-  // When the agent's first tool call of the turn started: files born before it were already
+  // When the first tool needing a project snapshot started: files born before it were already
   // there (an eval harness or git can create the whole project a moment before the turn).
   let firstToolAt = 0;
   // Whether the plan was written or updated during the current typed message's turn.
   let todosThisTurn = false;
-  // Source files that existed when the turn's first tool ran. sed -i and similar rewrite a file by
+  // Source files that existed before the first untracked change. sed -i and similar rewrite a file by
   // rename, which gives it a new birth time: without this the user's own TODOs in it were sent back
   // as placeholders the agent wrote.
   let preexisting: Promise<Set<string>> | undefined;
@@ -1361,10 +1405,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     // was interrupted, and the turn ended with no answer at all.
     "localcode.stopReason": (sessionID: string) => stopReasonFor(sessionID),
 
-    "experimental.chat.messages.transform": async (_input: unknown, output: { messages: any[] }) => {
+    "experimental.chat.messages.transform": async (input: { inputBudget?: number }, output: { messages: any[] }) => {
       omitFailedCalls(output.messages);
       if (process.env.LOCALCODE_CONTEXT !== "minimal") return;
-      const messages = leanMessages(output.messages, workspaceContext);
+      const messages = leanMessages(output.messages, workspaceContext, input?.inputBudget);
       output.messages.splice(0, output.messages.length, ...messages);
     },
 
@@ -1428,7 +1472,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         activeSession = input.sessionID;
         interrupted.delete(input.sessionID);
         turnStartedAt.set(input.sessionID, Date.now());
-        bashThisTurn = false; removedThisTurn = new Set(); turnFiles = undefined;
+        bashThisTurn = false; removedThisTurn = new Set();
         todosThisTurn = false;
         continueCount = 0; stuckCount = 0; lastRemaining = Number.MAX_SAFE_INTEGER;
         todoNudged = false; toolsSinceTodoNudge = false;
@@ -1464,13 +1508,17 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       if (open) output.parts.push({ type: "text", text: open, synthetic: true, sessionID: input.sessionID, messageID: input.messageID } as any);
     },
 
-    "tool.execute.after": async (input: { tool: string; args: any; sessionID?: string }, output: { output?: string; metadata?: any }) => {
+    "tool.execute.after": async (input: { tool: string; args: any; sessionID?: string }, output: { output?: string; metadata?: any; verificationHint?: string }) => {
       if (activeSession && input.sessionID !== activeSession) return;
       toolsUsed = true;
       if (input.tool.startsWith("computer_")) computerUsed = true;
       toolsSinceTodoNudge = true;
       if (["read", "glob", "grep", "bash", "write", "edit", "multiedit", "apply_patch"].includes(input.tool)) workspaceActive = true;
       g.plateau.observe({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata });
+      if (input.tool === "bash" && output && g.plateau.mem.lastCheckPassed && g.plateau.repeated.unresolved &&
+          isCheckCommand(String(input.args?.command ?? "")) && !checkUnfinished({ tool: input.tool, args: input.args, ...output })) {
+        output.verificationHint = `LocalCode: Earlier ${g.plateau.repeated.unresolved} failure still unresolved. Recheck the affected project if relevant, or report the gap.`;
+      }
       if (input.tool === "todowrite") callsSincePlan = 0;
       else if (++callsSincePlan >= PLAN_REMINDER_AFTER && input.sessionID && !g.stopped && !loopSteered &&
                todos.some((t) => t.status !== "completed" && t.status !== "cancelled")) {
@@ -1500,16 +1548,12 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     },
 
     "tool.execute.before": async (input: { tool: string; sessionID?: string }, output: { args: any }) => {
-      // Only a tool that can create files needs the list of files that were already there; a
-      // turn of reads, searches or web calls never walks the project.
-      if (FILE_TOOLS.has(input.tool)) {
-        // Concurrent writes must all wait for the same pre-edit snapshot.
-        if (!preexisting) {
-          firstToolAt = Date.now();
-          preexisting = filesCreatedSinceAsync(directory, 0, 20000).then(files => new Set(files));
-        }
-        await preexisting;
+      if (!preexisting && needsSourceSnapshot(input.tool, output.args)) {
+        firstToolAt = Date.now();
+        preexisting = filesCreatedSinceAsync(directory, 0, 20000).then(files => new Set(files));
       }
+      // A concurrent named edit must also wait for a shell snapshot in flight.
+      if (preexisting && (input.tool === "bash" || EDIT_TOOLS.has(input.tool))) await preexisting;
       const refusal = stopReasonFor(input.sessionID);
       if (refusal) {
         const guard = (input.sessionID && loopGuards.get(input.sessionID)) || g;
@@ -1658,6 +1702,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       if (event.type !== "session.idle") return;
       const sessionID = (event.properties as any).sessionID as string;
       if (interrupted.has(sessionID) || (activeSession && sessionID !== activeSession)) return;
+      const idleGuard = g;
       rebaseline(sessionID);
 
       // A token cutoff inside markup must not ask the model to finish the
@@ -1698,7 +1743,8 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         return;
       }
       if ((!computerUsed || workspaceActive) && lastAnswer && !citationsNudged && !planMode() && !g.stopped) {
-        const missing = missingCitations(directory, lastAnswer, undefined, { gone: removedThisTurn, files: () => (turnFiles ??= projectFiles(directory)) });
+        const missing = await missingCitations(directory, lastAnswer, undefined, { gone: removedThisTurn });
+        if (g !== idleGuard || interrupted.has(sessionID)) return;
         if (missing.length) {
           citationsNudged = true;
           log(`answer cites ${missing.length} location(s) that are not there — sending back`);
@@ -1744,6 +1790,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       }
 
       const created = preexisting ? await filesCreatedSinceAsync(directory, firstToolAt, 200, await preexisting) : [];
+      if (g !== idleGuard || interrupted.has(sessionID)) return;
       const changed = [...new Set([...created, ...g.plateau.mem.changedPaths].map((file) => resolve(directory, file)))].filter((file) => existsSync(file));
       if (!changed.length) return;
 
@@ -1768,11 +1815,17 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       // runtime permissions. Never execute a new check outside those permissions.
       // Only code changes need a check: a README or notes edit asked for one cost a turn or a test run.
       const codeChanged = changed.some((file) => SRC_RE.test(file));
-      if (codeChanged && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" && g.plateau.mem.lastCheckPassed === null) {
+      const unresolved = g.plateau.repeated.unresolved;
+      if (codeChanged && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" &&
+          (g.plateau.mem.lastCheckPassed === null || (g.plateau.mem.lastCheckPassed && unresolved))) {
         verificationRequested = true;
         // Obeying this (finding the tests, running them) is a fresh instruction, as for the other
         // gates: without the reset the first round spent on it could trip "no new progress".
         g.plateau.freshInstruction();
+        if (unresolved) {
+          await nudge(sessionID, `${NUDGE_PREFIX} There are unresolved ${unresolved} results. A different check or project cannot verify them. If relevant and permitted, address the failure and rerun the affected check in its original project. Otherwise report the gap and finish. Do not repeat unrelated passing checks.`);
+          return;
+        }
         await nudge(sessionID, `${NUDGE_PREFIX} Before finishing, run the smallest relevant existing check for your changes through the normal tools, subject to permissions. If it fails, make one focused repair and rerun that check. Do not install dependencies or broaden testing without a concrete reason. If verification is unavailable or denied, state that limitation and finish; do not claim success.`);
         return;
       }

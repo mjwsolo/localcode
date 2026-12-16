@@ -49,17 +49,31 @@ function briefContent(items: any[], limit: number): any[] {
   });
 }
 
-function briefResult(part: any): any {
+function briefResult(part: any, reads: { remaining: number }): any {
   const result = part.result;
   if (!result || typeof result !== "object") return part;
   if (part.resultType === "error" || "error" in result) {
     return { ...part, result: {
       ...result,
+      ...(typeof result.value === "string" ? { value: brief(result.value, 800) } : {}),
+      ...(result.type === "content" && Array.isArray(result.value) ? { value: briefContent(result.value, 800) } : {}),
       ...(typeof result.error === "string" ? { error: brief(result.error, 400) } : {}),
       ...(result.error && typeof result.error === "object" && typeof result.error.message === "string"
         ? { error: { ...result.error, message: brief(result.error.message, 400) } } : {}),
       ...(Array.isArray(result.content) ? { content: briefContent(result.content, 800) } : {}),
     } };
+  }
+  if (reads.remaining && part.name === "read") {
+    const text = result.type === "text" ? result.value :
+      result.type === "content" && Array.isArray(result.value) && result.value.length === 1 &&
+      result.value[0]?.type === "text" ? result.value[0].text : undefined;
+    if (typeof text === "string" && text.length > 800 && text.length <= reads.remaining + 800) {
+      const extra = Buffer.byteLength(text) - 800;
+      if (extra <= reads.remaining) {
+        reads.remaining -= extra;
+        return part;
+      }
+    }
   }
   if (result.type === "text" && typeof result.value === "string") return { ...part, result: { ...result, value: brief(result.value, 800) } };
   if (result.type === "content" && Array.isArray(result.value)) return { ...part, result: { ...result, value: briefContent(result.value, 800) } };
@@ -93,7 +107,12 @@ export function turnStarts(messages: any[]): (message: any) => boolean {
   return (message: any) => isTurnStart(message, marked);
 }
 
-export function leanMessages(messages: any[], workspaceContext = false): any[] {
+export function leanMessages(messages: any[], workspaceContext = false, inputBudget = 0): any[] {
+  // Spend a small, fixed byte allowance in chronological order. Later reads
+  // cannot evict the earlier prefix. Unknown and small windows stay lean.
+  const reads = {
+    remaining: Number.isFinite(inputBudget) && inputBudget >= 16384 ? Math.min(16384, Math.floor(inputBudget / 8)) : 0,
+  };
   const lastUser = messages.findLastIndex(turnStarts(messages));
   return messages.map((message, index) => {
     if (!Array.isArray(message?.content)) return message;
@@ -116,7 +135,7 @@ export function leanMessages(messages: any[], workspaceContext = false): any[] {
     }
     if (message.role === "tool") {
       return withContent(message, message.content.map((part: any) =>
-        part?.type !== "tool-result" || KEEP_TOOLS.has(part.name) ? part : briefResult(part)));
+        part?.type !== "tool-result" || KEEP_TOOLS.has(part.name) ? part : briefResult(part, reads)));
     }
     return message;
   });

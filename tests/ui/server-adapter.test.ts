@@ -407,6 +407,11 @@ test("progress updates cannot clear a checklist or overwrite task descriptions",
       await expect(Promise.resolve().then(() => progress.execute(bad, ctx))).rejects.toThrow();
     }
     const result = await progress.execute({done: 1, start: 2}, ctx);
+    expect(result.content).toContain("2. [>] test");
+    expect(result.content).not.toContain("create");
+    const retry = await progress.execute({done: 1, start: 2}, ctx);
+    expect(retry.content).toContain("1. [x] create");
+    expect(retry.metadata.todos).toEqual(result.metadata.todos);
     expect(result.metadata.todos).toEqual([
       {content: "create", status: "completed"}, {content: "test", status: "in_progress"},
     ]);
@@ -422,4 +427,23 @@ test("checklist retries preserve the active item and accept a previously complet
   for (const retry of [{done:1,start:2},{done:1},{start:2}]) expect(parseTodos(retry,next)).toEqual(next);
   expect(() => parseTodos({start:1}, next)).toThrow();
   expect(() => parseTodos({done:2,start:2}, next)).toThrow();
+});
+
+test("a different passing check carries an inline reminder until the affected project passes", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    await runtime.sessionHooks.get("prompt")!({ sessionID: "ses", messageID: "msg", prompt: { text: "verify both packages" }, metadata: {} });
+    const run = async (command: string, exit: number) => {
+      const event = { tool: "shell", sessionID: "ses", input: { command }, status: "completed",
+        result: { content: [{ type: "text", text: exit ? "failed" : "ok" }], metadata: { exit } } };
+      await runtime.toolHooks.get("execute.after")!(event);
+      return event.result.content.map(p => p.text).join(" ");
+    };
+    expect(await run("npm --prefix client run build", 1)).toBe("failed");
+    expect(await run("npm --prefix server run build", 0)).toContain("Earlier build failure");
+    expect(await run("npm --prefix client test -- build", 0)).toContain("Earlier build failure");
+    expect(await run("npm --prefix client run build", 0)).toBe("ok");
+    expect(runtime.synthetic).toHaveLength(0);
+  } finally { await dispose?.(); }
 });

@@ -1122,6 +1122,7 @@ test("/goal continues after a review, completes and clears", async () => {
     const requests = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
     assert.ok(requests.some(r => r.tools?.length && JSON.stringify(r.messages).includes("Continue working toward the active goal")))
     await s.type("/goal")
+    await s.waitFor(/\/goal\s+Work toward a goal/)
     await s.key("Enter")
     await s.waitFor("Clear goal", 3500)
     await s.waitFor("goal fixture")
@@ -1157,6 +1158,7 @@ test("/goal pause takes effect while the model is replying", () =>
     await s.waitFor("goal paused", 3000)
     await s.waitFor("Slow task finished")
     await s.type("/goal")
+    await s.waitFor(/\/goal\s+Work toward a goal/)
     await s.key("Enter")
     await s.waitFor("Paused by the user")
     await s.waitFor("Resume goal")
@@ -1207,8 +1209,8 @@ class Example(unittest.TestCase):
 test("independent file reads reach the model together in one follow-up", async () => {
   const dump = `/tmp/lce-read-group-${process.pid}.jsonl`
   wf(dump, "")
-  await journey("read-group", { autoApprove: true, dump }, async (s) => {
-    for (let i = 0; i < 3; i++) wf(pj(s.ws, `sample-${i}.txt`), `evidence-${i}`)
+  await journey("read-group", { autoApprove: true, minimalContext: true, dump }, async (s) => {
+    for (let i = 0; i < 3; i++) wf(pj(s.ws, `sample-${i}.txt`), `evidence-${i}\n` + "const value = 42;\n".repeat(50))
     await s.waitFor("auto E2e Model")
     await s.type("read three independent fixtures")
     await s.key("Enter")
@@ -1225,5 +1227,56 @@ test("independent file reads reach the model together in one follow-up", async (
     const system = requests.map(r => r.messages.filter(m => m.role === "system"))
     assert.match(JSON.stringify(system[0]), /Group independent reads in one message/)
     assert.deepEqual(system[1], system[0])
+    await s.type("summarize those fixtures")
+    await s.key("Enter")
+    await s.waitFor("Hello from the mock model.")
+    const next = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse).filter(b => b.tools?.length).at(-1)
+    assert.deepEqual(next.messages.slice(0, messages.length), messages)
+  })
+})
+
+test("a numbered plan shares rounds with independent tools and verifies the edit", async () => {
+  const dump = `/tmp/lce-plan-code-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("plan-code", { autoApprove: true, minimalContext: true, dump }, async (s) => {
+    const project = pj(s.ws, "nested project")
+    md(project)
+    wf(pj(s.ws, "calc.py"), "# unrelated file")
+    wf(pj(project, "calc.py"), "def add(a, b):\n    return a - b\n")
+    wf(pj(project, "test_calc.py"), [
+      "import unittest", "from calc import add", "class Arithmetic(unittest.TestCase):",
+      "    def test_add(self):", "        self.assertEqual(add(3, 4), 7)", "        self.assertEqual(add(1, -2), -1)", "",
+    ].join("\n"))
+    await s.waitFor("auto E2e Model")
+    await s.type("Fix addition in the numbered plan fixture and verify it")
+    await s.key("Enter")
+    await s.waitFor("Calculation verified.", 45_000)
+    const requests = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse).filter(b => b.tools?.length)
+    assert.equal(requests.length, 5)
+    assert.match(JSON.stringify(requests[0].messages), /relative paths like src\/app.py/)
+    assert.match(JSON.stringify(requests[0].messages), /relative workdir for subfolders/)
+    assert.equal(readFileSync(pj(s.ws, "calc.py"), "utf8"), "# unrelated file")
+    assert.match(readFileSync(pj(project, "calc.py"), "utf8"), /return a \+ b/)
+    const results = requests.at(-1).messages.filter(m => m.role === "tool").map(m => JSON.stringify(m.content))
+    assert.equal(results.length, 7)
+    assert.match(results[5], /Ran 1 test.*OK/)
+    assert.match(results[0], /Inspect the existing calculation/)
+    assert.match(results[2], /2\. \[>\] Correct the addition operator/)
+    assert.doesNotMatch(results[2], /Inspect the existing calculation/)
+    assert.match(results[4], /3\. \[>\] Verify the arithmetic tests/)
+    assert.equal(results[6], JSON.stringify("0 open, 3 done."))
+  })
+})
+
+test("empty Node discovery reports missing verification even with exit zero", async () => {
+  const dump = `/tmp/lce-empty-node-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("empty-node", { autoApprove: true, dump }, async (s) => {
+    await s.waitFor("auto E2e Model")
+    await shellRun(s, "unset NODE_TEST_CONTEXT && node --test --test-reporter=tap")
+    const last = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
+      .filter(b => b.tools?.length).at(-1).messages.at(-1)
+    assert.match(JSON.stringify(last.content), /# tests 0/)
+    assert.match(JSON.stringify(last.content), /No tests ran/)
   })
 })
