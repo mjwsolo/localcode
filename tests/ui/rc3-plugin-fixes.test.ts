@@ -97,17 +97,17 @@ describe("1. an explicit exit 0 is trusted unless the output has a real failure 
 });
 
 describe("2. citations: hosts with ports and files the turn removed are not missing", () => {
-  test("host:port is not a file:line; files with a citable extension still are", () => {
+  test("host:port is not a file:line; files with a citable extension still are", async () => {
     const dir = tempDir();
-    expect(missingCitations(dir, "Connect to db.example.com:5432 or api.local.dev:8080")).toEqual([]);
-    expect(missingCitations(dir, "see config.py:12")).toEqual(["config.py"]);
-    expect(missingCitations(dir, "see notes.md:3")).toEqual(["notes.md"]);
+    expect(await missingCitations(dir, "Connect to db.example.com:5432 or api.local.dev:8080")).toEqual([]);
+    expect(await missingCitations(dir, "see config.py:12")).toEqual(["config.py"]);
+    expect(await missingCitations(dir, "see notes.md:3")).toEqual(["notes.md"]);
   });
-  test("paths the turn deleted or moved, or that the answer says were removed, are skipped", () => {
+  test("paths the turn deleted or moved, or that the answer says were removed, are skipped", async () => {
     const dir = tempDir();
-    expect(missingCitations(dir, "I cleaned up src/old_mod.py:4", "", { gone: [join(dir, "src/old_mod.py")] })).toEqual([]);
-    expect(missingCitations(dir, "Removed src/legacy/util.py since nothing imports it.")).toEqual([]);
-    expect(missingCitations(dir, "See src/legacy/util.py for details.")).toEqual(["src/legacy/util.py"]);
+    expect(await missingCitations(dir, "I cleaned up src/old_mod.py:4", "", { gone: [join(dir, "src/old_mod.py")] })).toEqual([]);
+    expect(await missingCitations(dir, "Removed src/legacy/util.py since nothing imports it.")).toEqual([]);
+    expect(await missingCitations(dir, "See src/legacy/util.py for details.")).toEqual(["src/legacy/util.py"]);
   });
   test("removedPaths reads rm, mv, git rm, git mv and patch deletions and moves", () => {
     const d = "/proj";
@@ -328,6 +328,47 @@ describe("11. project walks", () => {
     expect(existing.has(join(root, "link", "outside.ts"))).toBe(false);
     writeFileSync(join(root, "z.ts"), "new");
     expect(await filesCreatedSinceAsync(root, 1, 1, existing)).toEqual([join(root, "z.ts")]);
+  });
+  test("a named write ignores unrelated files but still verifies its own code", async () => {
+    const e = await engine();
+    await e.user("s", "write the module");
+    const args = { path: "module.py", content: "x = 1" };
+    await e.hooks["tool.execute.before"]({ tool: "write", sessionID: "s" }, { args });
+    writeFileSync(join(e.directory, args.path), args.content);
+    await e.hooks["tool.execute.after"]({ tool: "write", sessionID: "s", args }, { metadata: {} });
+    await Bun.sleep(5);
+    writeFileSync(join(e.directory, "external.py"), "# TODO in another project");
+    await e.hooks.event({ event: { type: "message.part.updated", properties: { part: { type: "text", text: "Done.", sessionID: "s" } } } });
+    await e.idle("s");
+    expect(e.prompts.join(" ")).toContain("smallest relevant existing check");
+    expect(e.prompts.join(" ")).not.toContain("external.py");
+  });
+  test("named edits and shell-created files both retain placeholder checks", async () => {
+    for (const tool of ["write", "edit", "bash"]) {
+      const e = await engine();
+      await e.user("s", "implement a module");
+      const text = "raise NotImplementedError";
+      const args = tool === "bash" ? { command: "generate" } : tool === "edit"
+        ? { filePath: "module.py", oldString: "pass", newString: text }
+        : { path: "module.py", content: text };
+      if (tool === "edit") writeFileSync(join(e.directory, "module.py"), "pass");
+      await e.hooks["tool.execute.before"]({ tool, sessionID: "s" }, { args });
+      await Bun.sleep(5);
+      writeFileSync(join(e.directory, "module.py"), text);
+      await e.hooks["tool.execute.after"]({ tool, sessionID: "s", args }, { metadata: { exit: 0 } });
+      await e.hooks.event({ event: { type: "message.part.updated", properties: { part: { type: "text", text: "Done.", sessionID: "s" } } } });
+      await e.idle("s");
+      expect(e.prompts.join(" ")).toContain("module.py: raise NotImplementedError");
+    }
+  });
+  test("citation lookup resolves nested files without following directory links", async () => {
+    const root = tempDir(), outside = tempDir();
+    for (let i = 0; i < 20; i++) mkdirSync(join(root, "dir" + i));
+    writeFileSync(join(root, "dir10", "note.md"), "a\nb");
+    writeFileSync(join(outside, "external.ts"), "a");
+    symlinkSync(outside, join(root, "external"), "dir");
+    symlinkSync(root, join(root, "cycle"), "dir");
+    expect(await missingCitations(root, "note.md:2 external.ts:1")).toEqual(["external.ts"]);
   });
   test("a turn of reads only never treats files that appear as the agent's", async () => {
     const e = await engine();

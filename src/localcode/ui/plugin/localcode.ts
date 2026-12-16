@@ -130,45 +130,41 @@ export function filesCreatedSince(root: string, since: number, limit = 200): str
 export async function filesCreatedSinceAsync(
   root: string, since: number, limit = 200, existing?: ReadonlySet<string>,
 ): Promise<string[]> {
+  return walkFiles(root, limit, { since, existing });
+}
+
+// The citation index includes hidden directories and non-source files.
+// Only the shell change detector needs a source filter and birth times.
+async function walkFiles(root: string, limit: number, source?: {
+  since: number; existing?: ReadonlySet<string>;
+}): Promise<string[]> {
   const out: string[] = [];
   const stack = [root];
   let seen = 0;
   while (stack.length && out.length < limit) {
-    const dir = stack.pop()!;
-    let entries: import("node:fs").Dirent[];
-    try { entries = await readdirAsync(dir, { withFileTypes: true }); } catch { continue; }
-    for (const entry of entries) {
-      if (++seen > 20000 || out.length >= limit) return out;
-      const name = entry.name;
-      if (entry.isDirectory()) {
-        if (!SKIP_DIRS.has(name) && !name.startsWith(".")) stack.push(join(dir, name));
-        continue;
+    // Bound concurrent reads and process results in stack order so races
+    // between directories never decide which files count against the cap.
+    const dirs = stack.splice(-8).reverse();
+    const batches = await Promise.all(dirs.map(dir =>
+      readdirAsync(dir, { withFileTypes: true }).catch(() => [])));
+    for (const [index, entries] of batches.entries()) {
+      const dir = dirs[index];
+      for (const entry of entries) {
+        if (++seen > 20000 || out.length >= limit) return out;
+        const name = entry.name;
+        if (entry.isDirectory()) {
+          if (!SKIP_DIRS.has(name) && (!source || !name.startsWith("."))) stack.push(join(dir, name));
+          continue;
+        }
+        if (!entry.isFile() || (source && !SRC_RE.test(name))) continue;
+        const file = join(dir, name);
+        if (source?.existing?.has(file)) continue;
+        if (source && source.since > 0) {
+          const stat = await lstatAsync(file).catch(() => undefined);
+          if (!stat?.isFile() || stat.birthtimeMs < source.since) continue;
+        }
+        out.push(file);
       }
-      if (!entry.isFile() || !SRC_RE.test(name)) continue;
-      const file = join(dir, name);
-      if (existing?.has(file)) continue;
-      if (since > 0) {
-        const stat = await lstatAsync(file).catch(() => undefined);
-        if (!stat?.isFile() || stat.birthtimeMs < since) continue;
-      }
-      out.push(file);
-    }
-  }
-  return out;
-}
-
-/** Every file under the project (bounded), for matching shortened citations. */
-function projectFiles(root: string): string[] {
-  const out: string[] = [];
-  const stack = [root];
-  while (stack.length && out.length < 20000) {
-    const dir = stack.pop()!;
-    let entries: string[] = [];
-    try { entries = readdirSync(dir); } catch { continue; }
-    for (const name of entries) {
-      const p = join(dir, name);
-      let st; try { st = statSync(p); } catch { continue; }
-      if (st.isDirectory()) { if (!SKIP_DIRS.has(name)) stack.push(p); } else out.push(p);
     }
   }
   return out;
@@ -231,7 +227,7 @@ export function removedPaths(ev: ToolEvent, directory: string): string[] {
   return out;
 }
 const REMOVED_WORDS = /\b(?:removed|deleted|deleting|removing|renamed|renaming|moved|moving|no longer exists?|was dropped)\b/i;
-export function missingCitations(root: string, text: string, home = process.env.HOME ?? "", options: { gone?: Iterable<string>; files?: () => string[] } = {}): string[] {
+export async function missingCitations(root: string, text: string, home = process.env.HOME ?? "", options: { gone?: Iterable<string> } = {}): Promise<string[]> {
   const body = text.replace(/[a-z][\w+.-]*:\/\/\S+/gi, " ");
   const found = new Map<string, number>();
   const withLine = /(?<![\w/.~-])((?:~\/|\.{1,2}\/|\/)?[\w.~-]+(?:\/[\w.~-]+)*):(\d+)(?:-\d+)?/g;
@@ -254,8 +250,8 @@ export function missingCitations(root: string, text: string, home = process.env.
       if (gone.some((g) => g === full || g.endsWith(tail))) continue;
       if (textLines.some((l) => l.includes(path) && REMOVED_WORDS.test(l))) continue;
       // Shortened paths are not made up: `runtime.py:12`, `ui/launch.py` or `/src/x.py` for a file in the project.
-      files ??= options.files ? options.files() : projectFiles(root);
-      const hit = files.find((f) => (f + "/").endsWith(tail + "/") || f.endsWith(tail));
+      files ??= await walkFiles(root, 20000);
+      const hit = files.find((f) => f.endsWith(tail));
       if (hit) { full = hit; try { st = statSync(full); } catch {} }
     }
     if (!st) { out.push(path); continue; }
@@ -595,8 +591,17 @@ function skillPart(s: NamedSkill): string {
 }
 
 const EDIT_TOOLS = new Set(["edit", "write", "multiedit", "apply_patch", "patch"]);
-/** Tools that can create or rewrite files in the project. */
-const FILE_TOOLS = new Set([...EDIT_TOOLS, "bash"]);
+/** Only scan the tree when the tool may change unreported paths. */
+function needsSourceSnapshot(tool: string, args: any): boolean {
+  if (tool === "bash") return true;
+  if (!EDIT_TOOLS.has(tool)) return false;
+  // Named writes and edits supply both the path and the added lines. The
+  // after hook already tracks these, including placeholders and verification.
+  if (!editedPaths({ tool, args }).length) return true;
+  if (tool === "write") return typeof args.content !== "string";
+  if (tool === "edit") return typeof args.newString !== "string" && typeof args.new_string !== "string";
+  return true;
+}
 function editedPaths(ev: ToolEvent): string[] {
   if (!EDIT_TOOLS.has(ev.tool)) return [];
   // A failed or refused edit changed nothing: counting it as progress kept a model that
@@ -1130,8 +1135,6 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   let bashThisTurn = false;
   // Paths this turn deleted or moved away; an answer that cites them is reporting the change.
   let removedThisTurn = new Set<string>();
-  // One project walk per turn for citation matching.
-  let turnFiles: string[] | undefined;
   // When each session's current typed turn started: an interrupt from before it is stale.
   const turnStartedAt = new Map<string, number>();
   let todos: Todo[] = [];
@@ -1166,12 +1169,12 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   let computerUsed = false, printedCallNudged = false;
   let userText = "";
   let citationsNudged = false;
-  // When the agent's first tool call of the turn started: files born before it were already
+  // When the first tool needing a project snapshot started: files born before it were already
   // there (an eval harness or git can create the whole project a moment before the turn).
   let firstToolAt = 0;
   // Whether the plan was written or updated during the current typed message's turn.
   let todosThisTurn = false;
-  // Source files that existed when the turn's first tool ran. sed -i and similar rewrite a file by
+  // Source files that existed before the first untracked change. sed -i and similar rewrite a file by
   // rename, which gives it a new birth time: without this the user's own TODOs in it were sent back
   // as placeholders the agent wrote.
   let preexisting: Promise<Set<string>> | undefined;
@@ -1429,7 +1432,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         activeSession = input.sessionID;
         interrupted.delete(input.sessionID);
         turnStartedAt.set(input.sessionID, Date.now());
-        bashThisTurn = false; removedThisTurn = new Set(); turnFiles = undefined;
+        bashThisTurn = false; removedThisTurn = new Set();
         todosThisTurn = false;
         continueCount = 0; stuckCount = 0; lastRemaining = Number.MAX_SAFE_INTEGER;
         todoNudged = false; toolsSinceTodoNudge = false;
@@ -1501,16 +1504,12 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     },
 
     "tool.execute.before": async (input: { tool: string; sessionID?: string }, output: { args: any }) => {
-      // Only a tool that can create files needs the list of files that were already there; a
-      // turn of reads, searches or web calls never walks the project.
-      if (FILE_TOOLS.has(input.tool)) {
-        // Concurrent writes must all wait for the same pre-edit snapshot.
-        if (!preexisting) {
-          firstToolAt = Date.now();
-          preexisting = filesCreatedSinceAsync(directory, 0, 20000).then(files => new Set(files));
-        }
-        await preexisting;
+      if (!preexisting && needsSourceSnapshot(input.tool, output.args)) {
+        firstToolAt = Date.now();
+        preexisting = filesCreatedSinceAsync(directory, 0, 20000).then(files => new Set(files));
       }
+      // A concurrent named edit must also wait for a shell snapshot in flight.
+      if (preexisting && (input.tool === "bash" || EDIT_TOOLS.has(input.tool))) await preexisting;
       const refusal = stopReasonFor(input.sessionID);
       if (refusal) {
         const guard = (input.sessionID && loopGuards.get(input.sessionID)) || g;
@@ -1659,6 +1658,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       if (event.type !== "session.idle") return;
       const sessionID = (event.properties as any).sessionID as string;
       if (interrupted.has(sessionID) || (activeSession && sessionID !== activeSession)) return;
+      const idleGuard = g;
       rebaseline(sessionID);
 
       // A token cutoff inside markup must not ask the model to finish the
@@ -1699,7 +1699,8 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         return;
       }
       if ((!computerUsed || workspaceActive) && lastAnswer && !citationsNudged && !planMode() && !g.stopped) {
-        const missing = missingCitations(directory, lastAnswer, undefined, { gone: removedThisTurn, files: () => (turnFiles ??= projectFiles(directory)) });
+        const missing = await missingCitations(directory, lastAnswer, undefined, { gone: removedThisTurn });
+        if (g !== idleGuard || interrupted.has(sessionID)) return;
         if (missing.length) {
           citationsNudged = true;
           log(`answer cites ${missing.length} location(s) that are not there — sending back`);
@@ -1745,6 +1746,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       }
 
       const created = preexisting ? await filesCreatedSinceAsync(directory, firstToolAt, 200, await preexisting) : [];
+      if (g !== idleGuard || interrupted.has(sessionID)) return;
       const changed = [...new Set([...created, ...g.plateau.mem.changedPaths].map((file) => resolve(directory, file)))].filter((file) => existsSync(file));
       if (!changed.length) return;
 

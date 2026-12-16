@@ -11,16 +11,16 @@ function project() {
   return dir;
 }
 
-test("citations that are not there are found; real ones, prose and web addresses are not", () => {
+test("citations that are not there are found; real ones, prose and web addresses are not", async () => {
   const dir = project();
   try {
-    expect(missingCitations(dir, "src/ports.py:2-4\nsrc/ports.py")).toEqual([]);
-    expect(missingCitations(dir, "/proc/pid/status:176-190\n.localcode-agent/rules.toml:1-200")).toEqual(["/proc/pid/status", ".localcode-agent/rules.toml"]);
-    expect(missingCitations(dir, "see src/ports.py:40-42")).toEqual(["src/ports.py:40 (the file has 6 lines)"]);
-    expect(missingCitations(dir, "~/.nope-folder/x.toml:3", "/nonexistent-home")).toEqual(["~/.nope-folder/x.toml"]);
-    expect(missingCitations(dir, "At 10:30 we ran v1.2:3, e.g. see https://example.com/a/b.js:12 and ratio 3.5:1")).toEqual([]);
-    expect(missingCitations(dir, "I created src/new_file.py for you")).toEqual(["src/new_file.py"]);
-    expect(missingCitations(dir, "./src:1-1")).toEqual(["./src:1 (a folder, not a file)"]);
+    expect(await missingCitations(dir, "src/ports.py:2-4\nsrc/ports.py")).toEqual([]);
+    expect(await missingCitations(dir, "/proc/pid/status:176-190\n.localcode-agent/rules.toml:1-200")).toEqual(["/proc/pid/status", ".localcode-agent/rules.toml"]);
+    expect(await missingCitations(dir, "see src/ports.py:40-42")).toEqual(["src/ports.py:40 (the file has 6 lines)"]);
+    expect(await missingCitations(dir, "~/.nope-folder/x.toml:3", "/nonexistent-home")).toEqual(["~/.nope-folder/x.toml"]);
+    expect(await missingCitations(dir, "At 10:30 we ran v1.2:3, e.g. see https://example.com/a/b.js:12 and ratio 3.5:1")).toEqual([]);
+    expect(await missingCitations(dir, "I created src/new_file.py for you")).toEqual(["src/new_file.py"]);
+    expect(await missingCitations(dir, "./src:1-1")).toEqual(["./src:1 (a folder, not a file)"]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
