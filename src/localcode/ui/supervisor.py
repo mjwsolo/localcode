@@ -10,8 +10,9 @@ through bootstrap.download_model — the same code the Textual picker uses.
     GET  /quants?group=KEY   level 2: every quant the HF repo ships
     POST /select {"group","filename"}   download if needed, then restart the
                                         server on the SAME port with that gguf
-    GET  /status             {"state": idle|downloading|loading|ready|error, ...}
-    POST /cancel             stop the download in progress (the .part is discarded)
+    GET  /status             {"state": idle|downloading|loading|ready|error, ..., "downloads": [unfinished]}
+    POST /cancel             pause the download in progress (what is downloaded is kept; it does not
+                             resume by itself). {"filename", "remove": true} deletes an unfinished one.
     POST /warmup/cancel      stop the prompt warm-up prefill (the user just sent a turn)
     GET  /models_dir         {"path", "free_gb"}
     GET  /progress           prompt-fill progress of the running request (from llama-server /slots)
@@ -90,6 +91,31 @@ def _bandwidth() -> float:
 
 def _alias(filename: str) -> str:
     return display_alias(filename)
+
+
+# A download the user asked for leaves `<file>.intent.json` beside its partial until it finishes: what was being
+# fetched, and whether it loads when done. A restarted supervisor resumes those (never a new download), and the
+# pickers list them, so a download interrupted by a restart neither disappears nor has to be found again.
+INTENT_SUFFIX = ".intent.json"
+OFFLINE_DETAIL = "Download paused: no internet. It resumes when the Mac is back online."
+OFFLINE_RETRY_S = 20.0
+NETWORK_RETRIES = 3   # tries while online but the download keeps losing its connection
+
+
+def _online(timeout: float = 5.0) -> bool:
+    """Whether Hugging Face can be reached (a plain TCP connect, no request is sent)."""
+    import socket
+    try:
+        with socket.create_connection(("huggingface.co", 443), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _network_failure(message: str) -> bool:
+    m = (message or "").lower()
+    return any(w in m for w in ("network error", "timed out", "timeout", "connection", "name resolution",
+                                "nodename", "urlopen error", "unreachable", "temporarily", "offline"))
 
 
 class Supervisor:
@@ -1033,7 +1059,27 @@ class Supervisor:
                 "downloading": self.downloading() and self.download.get("group") == key,
                 "pct": self.download.get("pct") if self.downloading() and self.download.get("group") == key else None,
             })
-        return {"ram_gb": self.ram_gb, "current": self.current, "groups": groups,
+        # Unfinished downloads (running, waiting for the network, or paused): their group says so, and one the
+        # list would not show (a Hugging Face search result) is added, so a started download is never lost.
+        downloads = self.unfinished_downloads()
+        by_key = {g["key"]: g for g in groups}
+        for d in downloads:
+            row = by_key.get(d["key"])
+            if row is None:
+                hf = d["key"].startswith(hf_community.KEY_PREFIX)
+                row = {"community": hf, "section": "community" if hf else "official", "key": d["key"],
+                       "display_name": d["display_name"], "maker": "", "license": "",
+                       "hf_repo": d["key"][len(hf_community.KEY_PREFIX):] if hf else "",
+                       "recommended": False, "current": False, "loaded": False, "installed_count": 0,
+                       "vision": "none", "vision_size_gb": 0.0, "downloading": False, "pct": None}
+                groups.append(row)
+                by_key[d["key"]] = row
+            row["download"] = d
+            if d["running"]:
+                row["downloading"], row["pct"] = True, d["pct"]
+            elif not row.get("downloading"):
+                row["paused"], row["pct"] = True, d["pct"]
+        return {"ram_gb": self.ram_gb, "current": self.current, "groups": groups, "downloads": downloads,
                 "models_dir": str(self.models_dir), "experimental": True}
 
     def _local_groups(self, files: list[Path], loaded: bool) -> list[dict]:
@@ -1418,15 +1464,234 @@ class Supervisor:
                     "weights have no GPU kernel), which is much slower. Pick another size.")
         return None
 
-    def _start_download(self, g, filename: str, alias: str) -> dict:
+    def _start_download(self, g, filename: str, alias: str, intent: dict | None = None) -> dict:
         if self.downloading():
             if self.downloading(filename):
                 return {"ok": True, "model": alias, "state": "downloading", "background": True}
             return {"error": f"{self.download.get('model')} is still downloading. Cancel it in /models first, or wait for it to finish."}
         self.download_cancel.clear()
         self.download = {"group": g.key, "filename": filename, "model": alias, "state": "downloading", "detail": "", "pct": None}
+        if intent is None:
+            intent = self._new_intent(g, filename, alias)
+        else:
+            intent = {**intent, "paused": False, "error": ""}
+        self._write_intent(intent)
         threading.Thread(target=self._download_worker, args=(g, filename, alias), daemon=True).start()
         return {"ok": True, "model": alias, "state": "downloading", "background": True}
+
+    # ---- unfinished downloads: restart-safe and listed ------------------------
+    def _new_intent(self, g, filename: str, alias: str) -> dict:
+        """What the user asked to download, kept beside the partial until it is done."""
+        from localcode.hf_quants import local_name
+        try:
+            quant = self._quant_for(g, filename)
+        except Exception:  # noqa: BLE001 - the record is still useful without sizes
+            quant = None
+        shards = tuple(getattr(quant, "shards", None) or ())
+        weights_gb = float(getattr(quant, "size_gb", 0.0) or 0.0)
+        return {
+            "key": g.key, "filename": filename, "model": alias,
+            "display_name": getattr(g, "display_name", "") or alias,
+            # As a live download does: it loads when done only if no model was loaded when it started.
+            "load_when_done": not getattr(self, "current", None),
+            "started_at": time.time(),
+            "parts": [local_name(str(p)) for p, _ in shards] or [filename],
+            "size_bytes": sum(int(n) for _, n in shards) or int(weights_gb * 1000 ** 3),
+            "size_gb": round(footprint_gb(weights_gb, g), 1) if weights_gb else 0.0,
+            "paused": False, "error": "",
+        }
+
+    def _intent_path(self, filename: str) -> Path:
+        return self.models_dir / f"{filename}{INTENT_SUFFIX}"
+
+    def _write_intent(self, intent: dict) -> None:
+        path = self._intent_path(intent["filename"])
+        try:
+            self.models_dir.mkdir(parents=True, exist_ok=True)
+            if path.is_symlink():
+                return
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(intent))
+            os.replace(tmp, path)
+        except OSError as exc:
+            log(f"supervisor: could not record the download of {intent.get('filename')}: {exc}")
+
+    def _update_intent(self, filename: str, **fields) -> None:
+        intent = self._read_intent(self._intent_path(filename))
+        if intent is not None:
+            self._write_intent({**intent, **fields})
+
+    def _drop_intent(self, filename: str) -> None:
+        try:
+            self._intent_path(filename).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _read_intent(path: Path) -> dict | None:
+        try:
+            if path.is_symlink():
+                return None
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict) or not isinstance(data.get("key"), str) or not _safe_filename(str(data.get("filename", ""))):
+            return None
+        parts = data.get("parts")
+        if not isinstance(parts, list) or not parts or not all(isinstance(p, str) and _safe_filename(p) for p in parts):
+            data["parts"] = [data["filename"]]
+        return data
+
+    def _intents(self) -> list[dict]:
+        try:
+            paths = list(self.models_dir.glob(f"*{INTENT_SUFFIX}"))
+        except OSError:
+            return []
+        found = [i for i in (self._read_intent(p) for p in paths) if i is not None]
+        return sorted(found, key=lambda i: float(i.get("started_at") or 0))
+
+    def _partial_dirs(self) -> list[Path]:
+        """Where a download's partial can be: this supervisor's models folder and localcode's download folder."""
+        dirs = [self.models_dir]
+        try:
+            from localcode.models_catalog import model_dir
+            other = model_dir()
+            if other not in dirs:
+                dirs.append(other)
+        except Exception:  # noqa: BLE001
+            pass
+        return dirs
+
+    def _intent_bytes(self, intent: dict) -> tuple[int, bool]:
+        """(bytes already on disk, every part finished) for an unfinished download."""
+        done, complete = 0, True
+        for name in intent["parts"]:
+            got = 0
+            for d in self._partial_dirs():
+                f = d / name
+                if f.is_file() and not (d / f"{name}.part").exists():
+                    got = f.stat().st_size
+                    break
+            else:
+                complete = False
+                for d in self._partial_dirs():
+                    got = max(got, bootstrap._download_done_bytes(d / name))
+            done += got
+        return done, complete
+
+    def _disk_pct(self, intent: dict) -> int | None:
+        total = int(intent.get("size_bytes") or 0)
+        if total <= 0:
+            return None
+        return max(0, min(99, self._intent_bytes(intent)[0] * 100 // total))
+
+    def unfinished_downloads(self) -> list[dict]:
+        """Every download the user started that has not finished: running, waiting for the network, or paused
+        (stopped by the user, or failed). The pickers list these at the top so a download is never lost."""
+        dl = getattr(self, "download", None) if self.downloading() else None
+        out = []
+        for intent in self._intents():
+            filename = intent["filename"]
+            running = dl is not None and dl.get("filename") == filename
+            if not running and self._intent_bytes(intent)[1]:
+                continue   # finished (it is listed as on this Mac); its record goes when it next loads
+            pct = dl.get("pct") if running and dl.get("pct") is not None else self._disk_pct(intent)
+            size_gb = float((dl or {}).get("size_gb") or intent.get("size_gb") or 0.0) if running else float(intent.get("size_gb") or 0.0)
+            offline = bool(running and dl.get("offline"))
+            out.append({
+                "key": intent["key"], "filename": filename, "model": intent.get("model") or _alias(filename),
+                "display_name": intent.get("display_name") or _alias(filename),
+                "state": "downloading" if running and not offline else "paused",
+                "running": running, "offline": offline,
+                "pct": pct, "size_gb": round(size_gb, 1) if size_gb else None,
+                "left_gb": round(size_gb * (100 - pct) / 100, 1) if size_gb and pct is not None else None,
+                "eta_s": dl.get("eta_s") if running else None,
+                "detail": OFFLINE_DETAIL if offline else ("" if running else str(intent.get("error") or "")),
+            })
+        return out
+
+    def resume_interrupted(self) -> dict | None:
+        """At start (and after each download finishes): continue the oldest download the user asked for that a restart
+        or a lost connection interrupted. Never starts a download the user did not ask for, nor one they stopped."""
+        if self.downloading() or self._closing.is_set():
+            return None
+        for intent in self._intents():
+            if intent.get("paused"):
+                continue
+            if self._intent_bytes(intent)[1]:
+                self._drop_intent(intent["filename"])   # it finished before the restart
+                continue
+            filename, alias = intent["filename"], intent.get("model") or _alias(intent["filename"])
+            log(f"supervisor: resuming the interrupted download of {alias}")
+            self.download_cancel.clear()
+            self.download = {"group": intent["key"], "filename": filename, "model": alias, "state": "downloading",
+                             "detail": "Resuming", "pct": self._disk_pct(intent),
+                             "size_gb": intent.get("size_gb") or None, "resumed": True}
+            threading.Thread(target=self._resume_worker, args=(intent,), daemon=True).start()
+            return dict(self.download)
+        return None
+
+    def _wait_online(self) -> bool:
+        """Wait for the network to come back. False when the download was stopped meanwhile."""
+        self.download = {**self.download, "offline": True, "detail": OFFLINE_DETAIL, "eta_s": None}
+        while not self.download_cancel.wait(OFFLINE_RETRY_S):
+            if _online():
+                self.download = {**self.download, "offline": False, "detail": "Resuming"}
+                return True
+        return False
+
+    def _resume_worker(self, intent: dict) -> None:
+        filename, alias = intent["filename"], intent.get("model") or _alias(intent["filename"])
+        while True:
+            try:
+                g = self._group(intent["key"])
+            except Exception:  # noqa: BLE001 - offline lookups of a Hugging Face repo
+                g = None
+            if g is not None:
+                break
+            if not _online():
+                if not self._wait_online():
+                    self.download = {**self.download, "state": "cancelled", "detail": "download cancelled", "pct": None}
+                    return
+                continue
+            msg = f"{intent.get('display_name') or alias} is no longer available on Hugging Face."
+            self._update_intent(filename, paused=True, error=msg)
+            self.download = {**self.download, "state": "error", "detail": msg, "pct": None, "eta_s": None}
+            return
+        self._download_worker(g, filename, alias)
+
+    def remove_download(self, filename: str) -> dict:
+        """Delete an unfinished download: its partial files and its record (the user tapped Remove)."""
+        if not _safe_filename(filename):
+            return {"error": "invalid filename"}
+        intent = self._read_intent(self._intent_path(filename))
+        if self.downloading(filename):
+            self.download_cancel.set()
+            end = time.monotonic() + 10
+            while self.downloading(filename) and time.monotonic() < end:
+                time.sleep(0.05)
+        parts = intent["parts"] if intent else [filename]
+        unfinished = bool(intent) and not self._intent_bytes(intent)[1]
+        for name in parts:
+            for d in self._partial_dirs():
+                for suffix in (".part", ".resume.json", ".resume.tmp", ".download.lock"):
+                    try:
+                        (d / f"{name}{suffix}").unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                # A finished shard of a split that never completed is of no use without the rest.
+                if len(parts) > 1 and unfinished:
+                    f = d / name
+                    if f.is_file() and not f.is_symlink() and _alias(name) != getattr(self, "current", None):
+                        try:
+                            f.unlink()
+                        except OSError:
+                            pass
+        self._drop_intent(filename)
+        self._model_file_cache = None
+        if getattr(self, "download", None) and self.download.get("filename") == filename and not self.downloading():
+            self.download = None
+        return {"ok": True, "removed": filename}
 
     def _download_worker(self, g, filename: str, alias: str) -> None:
         """Fetch the model (and the drafter that ships with it) without touching the loaded one."""
@@ -1450,23 +1715,58 @@ class Supervisor:
                     done, spent = pct - first["pct"], now - first["t"]
                     if done >= 1 and spent >= 5:
                         eta = int(spent * (100 - pct) / done)
-                self.download = {**self.download, "detail": prefix + msg, "pct": pct, "eta_s": eta}
+                size = self.download.get("size_gb")
+                left = round(float(size) * (100 - pct) / 100, 1) if size and pct is not None and not prefix else None
+                self.download = {**self.download, "detail": prefix + msg, "pct": pct, "eta_s": eta, "left_gb": left,
+                                 "offline": False}
             return on_progress
 
         def finish(state: str, detail: str) -> None:
-            self.download = {**self.download, "state": state, "detail": detail, "pct": None, "eta_s": None}
+            self.download = {**self.download, "state": state, "detail": detail, "pct": None, "eta_s": None,
+                             "left_gb": None, "offline": False}
             self._model_file_cache = None
             log(f"supervisor: download of {alias} -> {state}")
 
+        def fetch(run):
+            """One download step, retried while the Mac is offline. (ok, result), or None when stopped."""
+            tries = 0
+            while True:
+                try:
+                    ok, res = run()
+                except Exception as exc:  # noqa: BLE001 - a lookup that needs the network
+                    if _online():
+                        raise
+                    ok, res = False, f"Network error: {exc}"
+                if self.download_cancel.is_set():
+                    return None
+                if ok:
+                    return ok, res
+                if not _online():
+                    if not self._wait_online():
+                        return None
+                    continue
+                if _network_failure(str(res)) and tries < NETWORK_RETRIES:
+                    tries += 1
+                    if self.download_cancel.wait(OFFLINE_RETRY_S):
+                        return None
+                    continue
+                return ok, res
+
+        intent = self._read_intent(self._intent_path(filename)) or {}
         try:
-            quant = self._quant_for(g, filename)
+            got_quant = fetch(lambda: (True, self._quant_for(g, filename)))
+            if got_quant is None:
+                return finish("cancelled", "download cancelled")
+            quant = got_quant[1]
             if quant is not None:
                 self.download = {**self.download, "size_gb": round(footprint_gb(float(quant.size_gb), g), 1)}
             choice = choice_for_quant(g, filename, quant.size_gb if quant else 0.0, getattr(quant, "shards", ()))
-            ok, res = bootstrap.download_model(choice, on_progress=progress(""), cancel_event=self.download_cancel)
-            if self.download_cancel.is_set():
+            result = fetch(lambda: bootstrap.download_model(choice, on_progress=progress(""), cancel_event=self.download_cancel))
+            if result is None or self.download_cancel.is_set():
                 return finish("cancelled", "download cancelled")
+            ok, res = result
             if not ok:
+                self._update_intent(filename, paused=True, error=str(res))
                 return finish("error", str(res))
             if getattr(g, "community", False):
                 from localcode import hf_community
@@ -1478,6 +1778,8 @@ class Supervisor:
                     link_split(got, self.models_dir)
                 else:
                     _link_into(got, self.models_dir / filename)
+            # The weights are complete: nothing is left to resume after a restart.
+            self._drop_intent(filename)
             # The drafter that ships with this model (its size was part of the figure the
             # user picked). Missing it is not fatal: the model runs without speculation.
             drafter = getattr(g, "drafter", None)
@@ -1494,14 +1796,19 @@ class Supervisor:
             if self.download_cancel.is_set():
                 return finish("cancelled", "download cancelled")
             finish("done", "downloaded")
-            # Nothing loaded yet (first run): there is no model to keep using, so load this one.
-            if not self.current and self.state["state"] in ("idle", "stopped", "error") and not self._closing.is_set():
+            # Loaded when done only if that was the request: nothing was loaded when it started (first run),
+            # and nothing has been loaded since.
+            want = intent.get("load_when_done", True)
+            if want and not self.current and self.state["state"] in ("idle", "stopped", "error") and not self._closing.is_set():
                 res = self.select(g.key, filename)
                 if res.get("error"):
                     log(f"supervisor: could not load {alias} after its download: {res['error']}")
+            elif not self._closing.is_set():
+                self.resume_interrupted()
         except Exception as e:  # noqa: BLE001
             import traceback
             log(traceback.format_exc())
+            self._update_intent(filename, paused=True, error=str(e))
             finish("error", str(e))
 
     def _select_worker(self, g, filename: str, alias: str, *, force: bool = False, vision: bool = False) -> None:
@@ -1876,8 +2183,12 @@ class Supervisor:
         self.speech_proc = subprocess.Popen(["say", "--", text[:4000]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return {"ok": True, "speaking": True}
 
-    def cancel_download(self) -> dict:
+    def cancel_download(self, filename: str | None = None, remove: bool = False) -> dict:
+        if remove:
+            return self.remove_download(filename or "")
         if self.downloading():
+            # Stopped by the user: what is downloaded is kept and listed as paused, but it never resumes by itself.
+            self._update_intent(self.download.get("filename", ""), paused=True, error="")
             self.download_cancel.set()
             return {"ok": True}
         if self.state["state"] != "downloading":
@@ -2117,7 +2428,7 @@ def make_handler(sup: Supervisor):
                                        port=sup.gateway.port if getattr(sup, "gateway", None) else sup.port,
                                        inference_port=sup.port,
                                        group=sup.active.get("group"), filename=sup.active.get("filename"),
-                                       download=sup.download,
+                                       download=sup.download, downloads=sup.unfinished_downloads(),
                                        supports_systemone=supported(sup.current),
                                        import_hint=sup.import_hint() if "hint=1" in u.query else None,
                                        bench_running=sup.bench_status().get("state") == "running",
@@ -2149,7 +2460,7 @@ def make_handler(sup: Supervisor):
             if u.path == "/voice/partial":
                 return self._json(sup.voice_partial())
             if u.path == "/progress":
-                return self._json(sup.progress())
+                return self._json(dict(sup.progress(), downloads=sup.unfinished_downloads()))
             if u.path == "/bench":
                 return self._json(sup.bench_status())
             if u.path == "/bench/history":
@@ -2249,7 +2560,9 @@ def make_handler(sup: Supervisor):
             if u.path == "/warmup/cancel":
                 return self._json(sup.cancel_warmup())
             if u.path == "/cancel":
-                res = sup.cancel_download()
+                # {"filename", "remove": true}: delete an unfinished download (the pickers' Remove).
+                remove = isinstance(body, dict) and body.get("remove") is True
+                res = sup.cancel_download(str(body.get("filename", "")) if remove else None, remove=remove)
                 return self._json(res, 200 if "error" not in res else 409)
             if u.path == "/models_dir":
                 res = sup.set_models_dir(str(body.get("path", "")))
@@ -2417,6 +2730,8 @@ def main() -> int:
         sup.state = {"state": "idle", "model": None, "detail": "no model loaded", "pct": None}
     log("ready")
     threading.Thread(target=sup.crash_watchdog, daemon=True).start()
+    # A download the user started before a restart picks up where it stopped (and loads if that was the request).
+    sup.resume_interrupted()
     # NOT signal.pause(): it returns on ANY signal, including the SIGCHLD from
     # a llama-server we just stopped, which made the supervisor exit mid-switch.
     threading.Event().wait()

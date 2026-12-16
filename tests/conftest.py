@@ -59,7 +59,7 @@ def tmp_repo(tmp_path: Path) -> Path:
     return repo
 
 
-_DOWNLOAD_TARGETS = {"_download_worker", "_select_worker", "_run_download", "_warmup_worker"}
+_DOWNLOAD_TARGETS = {"_download_worker", "_resume_worker", "_select_worker", "_run_download", "_warmup_worker"}
 
 
 @pytest.fixture(autouse=True)
