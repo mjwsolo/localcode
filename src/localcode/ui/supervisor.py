@@ -212,8 +212,10 @@ class Supervisor:
             return {"vision": False, "vision_available": False, "vision_size_gb": 0.0}
         from localcode.ui.server_cmd import catalog_choice, mmproj_for
         choice = catalog_choice(str(self._model_path(self.current)))
-        available = bool(choice is not None and getattr(choice, "supports_vision", False))
-        return {"vision": mmproj_for(str(self._model_path(self.current))) is not None,
+        ready = mmproj_for(str(self._model_path(self.current))) is not None
+        # A model found on this Mac has no catalog entry: its projector, when one sits beside it, is all there is.
+        available = bool(choice is not None and getattr(choice, "supports_vision", False)) or ready
+        return {"vision": ready,
                 "vision_available": available,
                 "vision_size_gb": round(float(getattr(choice, "mmproj_size_gb", 0.0) or 0.0), 2) if available else 0.0}
 
@@ -974,6 +976,7 @@ class Supervisor:
         installed: dict[str, int] = {}
         dirs: dict[str, set[Path]] = {}
         community: dict[str, object] = {}
+        unknown: list[Path] = []
         for file in self._installed_models().values():
             if not file.is_file() or file.name.lower().startswith("mmproj"):
                 continue
@@ -983,6 +986,8 @@ class Supervisor:
                 dirs.setdefault(group.key, set()).add(file.parent)
                 if getattr(group, "community", False):
                     community[group.key] = group
+            else:
+                unknown.append(file)
         rec, cur = self._rec_repo(), self._current_repo()
         process = getattr(self, "proc", None)
         loaded = process is not None and process.poll() is None and self.state["state"] == "ready"
@@ -1013,6 +1018,7 @@ class Supervisor:
                 "downloading": self.downloading() and self.download.get("group") == g.key,
                 "pct": self.download.get("pct") if self.downloading() and self.download.get("group") == g.key else None,
             })
+        groups += self._local_groups(unknown, loaded)
         # Curated community picks not downloaded yet: listed from the pick alone (no network); their
         # sizes are fetched when the user opens one.
         listed = {g["hf_repo"].lower() for g in groups}
@@ -1030,6 +1036,50 @@ class Supervisor:
         return {"ram_gb": self.ram_gb, "current": self.current, "groups": groups,
                 "models_dir": str(self.models_dir), "experimental": True}
 
+    def _local_groups(self, files: list[Path], loaded: bool) -> list[dict]:
+        """Model files no catalog entry or community download knows (copied in by the user, downloaded
+        by an older LocalCode, kept by another app): listed from their own headers, as installed."""
+        from localcode import local_models
+        found = []
+        for file in files:
+            try:
+                m = local_models.describe(file)
+            except Exception as exc:  # noqa: BLE001 - one odd file must never break the picker
+                log(f"Could not read a local model header: {type(exc).__name__}")
+                continue
+            if m is not None:
+                found.append((m, local_models.group(m)))
+        names: dict[str, int] = {}
+        for m, _ in found:
+            names[m.display_name.lower()] = names.get(m.display_name.lower(), 0) + 1
+        out = []
+        for m, g in sorted(found, key=lambda pair: (pair[0].display_name.lower(), pair[0].filename)):
+            name = m.display_name if names[m.display_name.lower()] == 1 else f"{m.display_name} ({m.label})"
+            current = _alias(m.filename) == self.current
+            out.append({
+                "community": True, "section": "community", "local": True,
+                "key": m.key, "display_name": name, "maker": m.maker,
+                "license": m.license, "hf_repo": "", "filename": m.filename,
+                "architecture": m.architecture, "context_length": m.context_length, "tools": m.tools,
+                **({"unsupported": m.unsupported} if m.unsupported else {}),
+                "recommended": False, "current": current, "loaded": loaded and current,
+                "installed_count": 1,
+                # Its projector, when one belongs to it, is already beside it: nothing to download.
+                "vision": "ready" if g.mmproj_filename else "none",
+                "vision_size_gb": round(float(g.mmproj_size_gb or 0.0), 2),
+                "downloading": False, "pct": None,
+            })
+        return out
+
+    def _local_model(self, key: str):
+        """The local model file behind a ``file:`` key, if it is still on this Mac."""
+        from localcode import local_models
+        filename = local_models.filename_of(key)
+        if not _safe_filename(filename):
+            return None
+        path = self._installed_models().get(filename)
+        return local_models.describe(path) if path is not None else None
+
     def _group_vision(self, g, weight_dirs: set[Path]) -> dict:
         """Picker column: can this model read images, and is its vision file
         (the mmproj projector, separate from the weights) already on disk? The
@@ -1043,6 +1093,11 @@ class Supervisor:
         return {"vision": "ready" if ready else "download", "vision_size_gb": round(float(g.mmproj_size_gb or 0.0), 2)}
 
     def _quant_rows(self, g, refresh: bool = False):
+        from localcode import local_models
+        if local_models.is_key(g.key):
+            # A file found on this Mac: its one row, never a listing from Hugging Face.
+            m = local_models.known(g.key) or self._local_model(g.key)
+            return [local_models.quant(m)] if m is not None else []
         from localcode.hf_quants import Quant, _parse_label, _read_cache
         from localcode.models_catalog import CHOICES
         cached = _read_cache(g.hf_repo)
@@ -1092,7 +1147,10 @@ class Supervisor:
         """A catalog group, or a Hugging Face community repo (``hf:owner/repo``) when
         Experimental features is on (or it is the model already loaded)."""
         g = next((g for g in MODEL_GROUPS if g.key == key), None)
-        from localcode import hf_community
+        from localcode import hf_community, local_models
+        if g is None and local_models.is_key(key):
+            m = self._local_model(key)
+            return local_models.group(m) if m is not None else None
         if g is not None or not key.startswith(hf_community.KEY_PREFIX):
             return g
         current = self._current_group()
@@ -1118,16 +1176,18 @@ class Supervisor:
         g = self._group(key)
         if g is None:
             return {"error": f"unknown group {key}"}
+        from localcode import local_models
         from localcode.hf_quants import _read_cache
-        cold = not _read_cache(g.hf_repo) and g.hf_repo not in self.__dict__.get("_quant_memory", {})
-        rows = self._quant_rows(g, refresh=True)
-        done = self.__dict__.get("_quant_done", {}).get(g.hf_repo)
+        local = local_models.known(g.key) if local_models.is_key(g.key) else None
+        cold = local is None and not _read_cache(g.hf_repo) and g.hf_repo not in self.__dict__.get("_quant_memory", {})
+        rows = self._quant_rows(g, refresh=local is None)
+        done = self.__dict__.get("_quant_done", {}).get(g.hf_repo) if local is None else None
         if cold and done is not None:
             done.wait(QUANT_COLD_WAIT_SEC)
         # Snapshot pending BEFORE reading the final rows. If the fetch finishes
         # between these operations the UI may poll once more, but it can never
         # stop polling with the pre-fetch empty list.
-        listing = g.hf_repo in self.__dict__.get("_quant_pending", set())
+        listing = local is None and g.hf_repo in self.__dict__.get("_quant_pending", set())
         if done is not None and not listing:
             rows = self._quant_rows(g)
         # Local weights remain selectable even when HF is offline, or its
@@ -1138,7 +1198,7 @@ class Supervisor:
         listed = {q.filename for q in rows}
         for filename, path in installed.items():
             label = _parse_label(filename)
-            if label and filename not in listed and group_for_filename(filename) == g:
+            if local is None and label and filename not in listed and group_for_filename(filename) == g:
                 try:
                     rows.append(Quant(filename, total_bytes(path) / 1e9, label, False))
                 except OSError:
@@ -1180,7 +1240,9 @@ class Supervisor:
                 "largest_fit_idx": max_idx,
                 "listing": listing,
                 "drafter_size_gb": round(draft_gb, 2),
-                "vision_size_gb": round(float(getattr(g, "mmproj_size_gb", 0.0) or 0.0), 2) if getattr(g, "mmproj_filename", None) else 0.0}
+                "vision_size_gb": round(float(getattr(g, "mmproj_size_gb", 0.0) or 0.0), 2) if getattr(g, "mmproj_filename", None) else 0.0,
+                **({"local": True, "architecture": local.architecture, "context_length": local.context_length,
+                    "tools": local.tools} if local is not None else {})}
 
     def _row_layout(self, q):
         """Where a quant row's bytes can live (localcode.placement): exact once downloaded."""
@@ -1240,6 +1302,15 @@ class Supervisor:
             return {"error": f"unknown group {key}"}
         if not _safe_filename(filename):
             return {"error": "invalid filename"}
+        from localcode import local_models
+        local = local_models.is_key(g.key)
+        if local:
+            # A file found on this Mac loads from where it is; nothing is downloaded for it.
+            m = local_models.known(g.key)
+            if m is None or m.filename != filename:
+                return {"error": f"{filename} is not this model's file"}
+            if m.unsupported:
+                return {"error": m.unsupported}
         if not self.lock.acquire(blocking=False):
             return {"error": "a model switch is already in progress"}
         alias = _alias(filename)
@@ -1266,6 +1337,8 @@ class Supervisor:
                         target.unlink()  # a dangling link left by a moved or deleted model
                     target.symlink_to(existing.resolve())
             have = self._model_ready(filename, quant)
+            if not have and local:
+                return {"error": f"{filename} is no longer on this Mac. Open /models again to refresh the list."}
             if not have:
                 listed = {q.filename for q in self._quant_rows(g)}
                 if filename not in listed:

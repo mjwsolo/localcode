@@ -215,7 +215,15 @@ def catalog_choice(gguf: str):
 
 def mmproj_for(gguf: str) -> Path | None:
     choice = catalog_choice(gguf)
-    if choice is None or not getattr(choice, "supports_vision", False):
+    if choice is None:
+        # A model file found on this Mac (no catalog entry, no community download): the projector
+        # that obviously belongs to it, beside it, gives it vision.
+        try:
+            from localcode.local_models import projector_for
+            return projector_for(Path(gguf))
+        except Exception:  # noqa: BLE001
+            return None
+    if not getattr(choice, "supports_vision", False):
         return None
     current = getattr(choice, "mmproj_path", None)
     names = [choice.mmproj_filename or "", *getattr(choice, "mmproj_previous", ())]

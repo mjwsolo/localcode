@@ -282,9 +282,23 @@ def _write_cache(hf_repo: str, quants: list[Quant], revision: str = "main") -> N
         pass  # caching is best-effort; never fail the caller over it
 
 
+def header_label(h) -> str | None:
+    """The quant type most of a model's block weights use (``Q4_K``), read from its GGUF header."""
+    from math import prod
+    from . import hf_community as hf
+    # Mixed quants often keep embeddings at higher precision. Count parameters
+    # in transformer block matrices, ignoring norms, embeddings and output heads.
+    counts: dict[int, int] = {}
+    for t in h.tensors:
+        if t.name.startswith("blk.") and t.name.endswith(".weight") and len(t.dims) >= 2:
+            counts[t.type_id] = counts.get(t.type_id, 0) + prod(t.dims)
+    if not counts:
+        return None
+    return hf.support()["types"].get(max(counts, key=counts.__getitem__))
+
+
 def _header_quant(repo: str, revision: str, entry: dict) -> Quant | None:
     """Identify a standalone checkpoint without trusting its filename."""
-    from math import prod
     from . import hf_community as hf
     from .gguf_header import GGUFError, read_header
     path = entry.get("path", "")
@@ -305,15 +319,7 @@ def _header_quant(repo: str, revision: str, entry: dict) -> Quant | None:
     if (not h.arch or h.metadata.get("general.type", "model") != "model"
             or h.metadata.get("split.count", 1) != 1):
         return None
-    # Mixed quants often keep embeddings at higher precision. Count parameters
-    # in transformer block matrices, ignoring norms, embeddings and output heads.
-    counts: dict[int, int] = {}
-    for t in h.tensors:
-        if t.name.startswith("blk.") and t.name.endswith(".weight") and len(t.dims) >= 2:
-            counts[t.type_id] = counts.get(t.type_id, 0) + prod(t.dims)
-    if not counts:
-        return None
-    label = hf.support()["types"].get(max(counts, key=counts.__getitem__))
+    label = header_label(h)
     if not label:
         return None
     check = hf.judge_header(h)
