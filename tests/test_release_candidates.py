@@ -307,13 +307,18 @@ def test_speed_is_compared_only_on_like_for_like_tasks():
     assert not slow["ok"] and slow["speed_tasks"] == 1 and any("slower" in r for r in slow["reasons"])
 
 
-def test_fast_failures_do_not_mask_slower_successes_in_report():
+def test_fast_failures_do_not_mask_slower_successes_in_gate():
     prev, cand = run([1, 0], 100), run([1, 0], 10)
     cand["tasks"]["t0"]["wall_s"] = 150
     result = release_eval.compare(prev, cand)
     assert result["slowdown"] == pytest.approx(-0.2)  # existing release budget
     assert result["successful_pairs"] == {"tasks": 1, "previous_s": 100, "candidate_s": 150, "slowdown": 0.5}
     assert "100.0s → 150.0s   time change +50.0%" in release_eval.render(result)
+    assert not result["ok"]
+    assert any("passed both runs" in reason for reason in result["reasons"])
+    assert release_eval.compare(prev, cand, max_slowdown=0.5)["ok"]
+    cand["tasks"]["t0"]["wall_s"] = 125
+    assert release_eval.compare(prev, cand)["ok"]
 
 
 def test_completion_time_requires_the_same_verified_success():
@@ -326,10 +331,12 @@ def test_completion_time_requires_the_same_verified_success():
     assert release_eval.compare(prev, run([1, 1], 20))["successful_pairs"]["tasks"] == 1
 
 
-@pytest.mark.parametrize("bad", [None, 0, -1])
+@pytest.mark.parametrize("bad", [None, 0, -1, True, float("nan"), float("inf")])
 def test_incomplete_success_times_never_produce_a_speed_claim(bad):
     cand = run([1, 1], 15)
     cand["tasks"]["t0"]["wall_s"] = bad
     result = release_eval.compare(run([1, 1], 30), cand)
     assert result["successful_pairs"]["slowdown"] is None
     assert "Missing or invalid timing" in release_eval.render(result)
+    assert not result["ok"]
+    assert result["slowdown"] is None

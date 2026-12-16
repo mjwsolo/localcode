@@ -96,8 +96,13 @@ Harness-Bench tasks (`002-monorepo-affected-build`, `010-layered-config-resoluti
 `089-file-watcher-atomic-save-repair`, `120-http-cookie-jar-policy-repair`) twice
 with the same local model: on the candidate, then on the previous release
 installed from PyPI into a temporary venv. Each run has a fresh `HOME`. It prints
-mean score, tasks passed and total wall time for both and exits 1 if the mean
-score dropped by more than 0.05 or the run was more than 25% slower. It refuses to
+mean score, tasks passed and total wall time for both. It exits 1 if the mean
+score drops by more than 0.05. The 25% slowdown limit applies separately to
+the total time for tasks with matching outcomes and the total time for tasks
+that passed both runs without errors. This keeps faster failures from masking
+slower successes. If no task passed both runs, the report says that successful
+completion times cannot be compared. Missing or invalid times for matched
+outcomes block promotion. The script refuses to
 start while any `llama-server` is running (GPU contention ruins timings) and never
 downloads models; the Harness-Bench data must already be in `evals/data` (see
 `evals/README.md`). `--dry-run` prints the plan.
