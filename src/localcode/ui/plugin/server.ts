@@ -316,12 +316,22 @@ export default {
         const open = list.filter((todo) => todo.status !== "completed" && todo.status !== "cancelled").length;
         const activeItem = list.findIndex(t => t.status === "in_progress") + 1;
         const cancelled = list.filter(t => t.status === "cancelled").length;
+        const counts = `${open} open, ${list.length - open - cancelled} done.${cancelled ? ` ${cancelled} cancelled.` : ""}`;
+        const pending = list.findIndex(t => t.status === "pending") + 1;
+        // Only the model-facing progress receipt is shortened. Keep the full
+        // checklist for initial plans, revisions, scoped requests and retries.
+        const progress = !step && !Array.isArray((input as { todos?: unknown }).todos) &&
+          list.some((item, i) => item.status !== current[i]?.status);
+        const focus = activeItem || pending;
+        const summary = progress
+          ? focus ? `${focus}. [${activeItem ? ">" : " "}] ${list[focus - 1].content}` : ""
+          : renderChecklist(list);
         const hint = !open ? "" : step && list[step - 1]?.status === "completed"
           ? " Requested step complete. Leave other items pending."
           : activeItem
-          ? ` After verification call todoprogress with {"done":${activeItem}}. Include "start" if continuing.`
+          ? ` After verification use todoprogress {"done":${activeItem}}${pending && !step ? ' with "start" if continuing' : ""}.`
           : ' To begin a pending item, call todoprogress with "start" and its number only.';
-        return { content: `${renderChecklist(list)}\n\n${open} open, ${list.length - open - cancelled} done.${cancelled ? ` ${cancelled} cancelled.` : ""}${hint}`, metadata: { todos: list } };
+        return { content: `${summary ? summary + "\n" : ""}${counts}${hint}`, metadata: { todos: list } };
       };
       // Keep the schemas stable across turns. Echoing all task descriptions
       // alongside item numbers otherwise cancels the generation savings.

@@ -407,6 +407,11 @@ test("progress updates cannot clear a checklist or overwrite task descriptions",
       await expect(Promise.resolve().then(() => progress.execute(bad, ctx))).rejects.toThrow();
     }
     const result = await progress.execute({done: 1, start: 2}, ctx);
+    expect(result.content).toContain("2. [>] test");
+    expect(result.content).not.toContain("create");
+    const retry = await progress.execute({done: 1, start: 2}, ctx);
+    expect(retry.content).toContain("1. [x] create");
+    expect(retry.metadata.todos).toEqual(result.metadata.todos);
     expect(result.metadata.todos).toEqual([
       {content: "create", status: "completed"}, {content: "test", status: "in_progress"},
     ]);
