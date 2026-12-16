@@ -1172,3 +1172,15 @@ test("a malformed websearch after a real tool gets one recovery without replayin
     assert.doesNotMatch(JSON.stringify(recovery[0].messages), /UNSENT_FIXTURE/)
   })
 })
+
+test("empty unittest discovery reports missing verification across Python versions", async () => {
+  const dump = `/tmp/lce-empty-check-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("empty-check", { autoApprove: true, dump }, async (s) => {
+    await shellRun(s, "python3 -m unittest discover")
+    const last = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
+      .filter(b => b.tools?.length).at(-1).messages.at(-1)
+    assert.match(JSON.stringify(last.content), /Ran 0 tests/)
+    assert.match(JSON.stringify(last.content), /No tests ran/)
+  })
+})

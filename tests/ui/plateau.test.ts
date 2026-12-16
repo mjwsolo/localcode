@@ -815,3 +815,58 @@ test("progress through a long form survives a completed todo, looping on the sam
   for (let i=25; i<50; i++) step(click(i, 24));
   expect(tracker.stopped).toBe(true);
 });
+
+describe("verification after unit tests", () => {
+  const suite = check("Ran 2 tests in 0.003s\n\nOK\n", 0, "python3 -m unittest discover -s tests");
+  test("writing handoff notes does not trigger another test run", async () => {
+    const h = await boot();
+    await h.userMessage("Fix the function, run the tests and record the result");
+    const source = join(h.dir, "app.py");
+    const notes = join(h.dir, "notes.md");
+    writeFileSync(source, "x = 1");
+    await h.toolRound(write(source));
+    await h.toolRound(suite);
+    writeFileSync(notes, "Two tests passed.");
+    await h.toolRound(write(notes));
+    await h.idle();
+    expect(h.prompts).toEqual([]);
+    await h.toolRound(edit(source));
+    await h.idle();
+    expect(h.prompts.filter(p => p.includes("smallest relevant existing check"))).toHaveLength(1);
+  });
+
+  test("a revert is not new progress but still invalidates a stale pass", () => {
+    const mem = newProgressMemory();
+    const original = write("/project/f.py");
+    progressOf(original, mem);
+    progressOf(edit("/project/f.py"), mem);
+    progressOf(suite, mem);
+    expect(progressOf(original, mem)).toBeNull();
+    expect(mem.lastCheckPassed).toBeNull();
+  });
+
+  test("Markdown can affect builds and doctests, and edits to fixtures still invalidate tests", () => {
+    for (const ev of [check("ok", 0, "npm run build"), check("2 passed in 0.12s", 0, "pytest --doctest-glob=*.md")]) {
+      const mem = newProgressMemory();
+      progressOf(ev, mem);
+      progressOf(write("README.md"), mem);
+      expect(mem.lastCheckPassed).toBeNull();
+    }
+    const mem = newProgressMemory();
+    progressOf(check("=== 2 passed, 1 warning in 0.12s ===", 0, "pytest -q"), mem);
+    progressOf(write("NOTES.md"), mem);
+    expect(mem.lastCheckPassed).toBe(true);
+    progressOf(write("data.json"), mem);
+    expect(mem.lastCheckPassed).toBeNull();
+  });
+
+  test("empty test discovery is never a pass even with exit zero", () => {
+    for (const empty of [check("Ran 0 tests in 0.00s\n\nOK", 0, "python -m unittest"), check("no tests ran in 0.14s", 5, "pytest")]) {
+      const mem = newProgressMemory();
+      expect(checkPassed(empty)).toBe(false);
+      expect(progressOf(empty, mem)).toBeNull();
+      expect(mem.lastCheckPassed).toBeNull();
+    }
+    expect(checkPassed({...suite, output: "Ran 0 tests in 0.00s\n\nOK\n" + suite.output})).toBe(true);
+  });
+});
