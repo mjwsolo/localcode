@@ -158,7 +158,8 @@ def test_capture_uses_unique_files(tmp_path, monkeypatch):
     monkeypatch.setattr(warmup, "slot_save_dir", lambda: tmp_path)
     names = []
     monkeypatch.setattr(warmup, "_post", lambda port, path, body, timeout: names.append(body["filename"]))
-    monkeypatch.setattr(warmup, "parse_slot_tokens", lambda path: [1])
+    monkeypatch.setattr(warmup, "parse_slot_tokens", lambda path: [1] * warmup.MIN_CAPTURE_TOKENS)
+    monkeypatch.setattr(warmup, "user_start", lambda *a: warmup.MIN_CAPTURE_TOKENS)
     for _ in range(2):
         warmup.capture(1, 0)
     assert len(set(names)) == 2

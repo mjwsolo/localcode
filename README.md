@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://mjwsolo.github.io/localcode/"><img src="https://raw.githubusercontent.com/mjwsolo/localcode/main/docs/assets/demo/localcode-demo.gif" alt="localcode: /models picks a model that fits the Mac, then the agent builds a pixel-art aquarium page, checks it, and the page runs with fish that eat the food you drop" width="900"></a>
+  <a href="https://mjwsolo.github.io/localcode/"><img src="https://raw.githubusercontent.com/mjwsolo/localcode/main/docs/assets/demo/localcode-demo.gif" alt="Illustrated LocalCode demo. Build a pixel aquarium, ask to feed the fish, and click to watch them swim toward the food." width="900"></a>
 </p>
 
 ## Install

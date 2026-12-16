@@ -43,15 +43,16 @@ supervisor, so an old process cannot silently keep the previous behavior active.
 | `~/.local/state/localcode-agent/` | Prompt history and the last model you chose |
 | `~/.cache/localcode-agent/` | The interface's cache; safe to delete |
 | `~/.localcode/` | `config.toml` for the launcher, and its own small cache |
-| `<project>/.localcode-agent/` | Per-project state: `localcode-plugin.log` (why the agent was nudged, stopped, or had a path corrected) and project skills |
+| `~/.local/share/localcode-agent/projects/<id>/` | Per-project state, one folder per project: `localcode-plugin.log` (why the agent was nudged, stopped, or had a path corrected), the session's plan and workspace snapshot |
+| `<project>/.localcode-agent/` | Project skills and settings, only if you create them |
 
-Sessions are not stored in the project. The launcher writes nothing into your project; the runtime keeps a little per-project state in `.localcode-agent/`, which you can add to `.gitignore`.
+Nothing LocalCode records is stored in your project: sessions, state and logs live under your home folder, so `git add .` never picks them up.
 
 To watch a session as it runs:
 
 ```
 tail -f ~/.local/share/localcode-agent/run/server.log
-tail -f .localcode-agent/localcode-plugin.log
+tail -f ~/.local/share/localcode-agent/projects/*/localcode-plugin.log
 ```
 
 ## `LOCALCODE.md`

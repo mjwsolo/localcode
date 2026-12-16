@@ -240,6 +240,7 @@ def sup(home):
     from localcode.ui.supervisor import Supervisor
     s = Supervisor.__new__(Supervisor)
     s.lock = threading.Lock()
+    s._closing = threading.Event()
     s.current = None
     s.models_dir = home / "models"
     s.state = {"state": "idle"}

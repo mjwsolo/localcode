@@ -21,7 +21,7 @@
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name
  */
 import LocalcodePlugin, { emptySuiteHint, pythonImportHint } from "./localcode";
-import { applyPruned, leanMessages, pruneCandidates, pruneLimits, turnStarts } from "./context";
+import { applyPruned, leanMessages, pruneCandidates, pruneLimits, turnStartIndices, turnStarts } from "./context";
 import { LocalcodeRpc } from "./rpc";
 
 // Check only the supplied write body. Never import project code, open the target
@@ -160,6 +160,21 @@ export function renderChecklist(todos: readonly Todo[]): string {
   return todos.map((todo, i) => `${i + 1}. ${mark(todo.status)} ${todo.content}`).join("\n");
 }
 
+// Shorten only the runtime's heading after a successful read. Keep tool
+// arguments, recorded paths, permission decisions and the file body intact.
+function projectReadHeader(root: string, path: unknown, text: unknown): string | undefined {
+  if (typeof path !== "string" || typeof text !== "string" || !path.startsWith("/") || root === "/") return;
+  if (/[\r\n]/.test(path) || path.split("/").includes("..")) return;
+  // macOS resolves the workspace but tools can still spell /tmp or /var.
+  const target = process.platform === "darwin" && /^\/(tmp|var)\//.test(path) && root.startsWith("/private/")
+    ? "/private" + path : path;
+  const relative = target === root ? "." : target.startsWith(root + "/") ? target.slice(root.length + 1) : "";
+  if (!relative || relative.startsWith("/")) return;
+  for (const prefix of ["Read file ", "Read directory "]) {
+    if (text.startsWith(prefix + path + ", ")) return prefix + relative + text.slice(prefix.length + path.length);
+  }
+}
+
 /** Text of a tool result the way the engine saw v1 output. */
 export function resultText(result: any): string {
   if (!result) return "";
@@ -183,6 +198,57 @@ export function withTurnContext(messages: any[]): any[] {
     const content = typeof message.content === "string" ? [{ type: "text", text: message.content }] : [...(message.content ?? [])];
     return Object.assign(Object.create(Object.getPrototypeOf(message)), message, { content: [...content, ...parts] });
   });
+}
+
+/** Instructions that differ between sessions: the date and the working directory. */
+const SESSION_INSTRUCTIONS = new Set(["core/date", "core/environment"]);
+
+/**
+ * The runtime's system parts without the per-session instructions, and those instructions' text.
+ * Left in the system message, the date and the working directory came before LocalCode's rules and
+ * the tool list, so two chats in different folders (or on different days) shared only the first part
+ * of the prompt: the server read the rules and every tool schema again for each new chat. They ride
+ * on the conversation's first user message instead (see withSessionContext), where they are just as
+ * fixed for the session.
+ */
+export function splitSessionInstructions(system: any[]): { system: any[]; session: string } {
+  const session: string[] = [];
+  const kept = system.flatMap((part) => {
+    const items = part?.metadata?.experimental?.instructions;
+    if (typeof part !== "object" || !Array.isArray(items) || !items.some((item: any) => SESSION_INSTRUCTIONS.has(item?.key))) return [part];
+    const rest = items.filter((item: any) => !SESSION_INSTRUCTIONS.has(item?.key));
+    for (const item of items) if (SESSION_INSTRUCTIONS.has(item?.key) && typeof item.text === "string") session.push(item.text);
+    // Same joining as the runtime's own (Instructions.join).
+    const text = rest.map((item: any) => String(item?.text ?? "")).join("\n\n");
+    return text ? [{ ...part, text, metadata: { ...part.metadata, experimental: { ...part.metadata.experimental, instructions: rest } } }] : [];
+  });
+  return { system: kept, session: session.join("\n\n") };
+}
+
+/** The per-session instructions as the first part of the conversation's first user message. */
+export function withSessionContext(messages: any[], text: string): any[] {
+  if (!text) return messages;
+  const index = messages.findIndex((message) => message?.role === "user");
+  if (index < 0) return messages;
+  const message = messages[index];
+  const content = typeof message.content === "string" ? [{ type: "text", text: message.content }] : [...(message.content ?? [])];
+  const copy = Object.assign(Object.create(Object.getPrototypeOf(message)), message, {
+    // Text parts can reach the model joined with nothing between them.
+    content: [{ type: "text", text: `${text}\n\n`, metadata: { localcode: "session" } }, ...content],
+  });
+  return messages.map((item, i) => (i === index ? copy : item));
+}
+
+/**
+ * The tool list in a fixed order for the session. The runtime sorts tools by name, so tools that
+ * arrive later (an MCP server that connects after the first message, computer use switched on)
+ * landed among the first ones and changed the prompt from the tool list on. Known tools keep the
+ * session's first order; new ones are added at the end; `order` is updated in place.
+ */
+export function stableTools(tools: Record<string, any>, order: string[]): Record<string, any> {
+  const names = Object.keys(tools);
+  for (const name of names) if (!order.includes(name)) order.push(name);
+  return Object.fromEntries(order.filter((name) => name in tools).map((name) => [name, tools[name]]));
 }
 
 /** Apply the engine's system rules to the runtime's system parts: one merged system message. */
@@ -291,6 +357,13 @@ export default {
     const adapter = createAdapter(ctx);
     const hooks = await LocalcodePlugin({ client: adapter.client, directory: adapter.directory });
 
+    // Sessions with an execution running, from the runtime's events.
+    const busy = new Set<string>();
+    const trackBusy = (type: string, sessionID: string) => {
+      if (type === "session.execution.started") busy.add(sessionID);
+      else if (type === "session.execution.succeeded" || type === "session.execution.failed" || type === "session.execution.interrupted") busy.delete(sessionID);
+    };
+
     try {
       adapter.setRpc(await ctx.rpc.register(LocalcodeRpc.Definition, {}));
     } catch { /* A runtime without RPC still runs every gate; only notifications are lost. */ }
@@ -372,10 +445,38 @@ export default {
         return 0;
       }
     };
+    // A message typed while the session was working, until a request shows whether it was steered
+    // into that turn or queued to run as the next one (see isTurnStart).
+    const typedMidTurn = new Map<string, { messageID: string; text: string; agent?: string }[]>();
+    const startQueuedTurns = async (sessionID: string | undefined, messages: any[]) => {
+      const pending = sessionID ? typedMidTurn.get(sessionID) : undefined;
+      if (!sessionID || !pending?.length) return;
+      const starts = new Set(turnStartIndices(messages));
+      for (const item of [...pending]) {
+        const index = messages.findIndex((message) => message?.metadata?.[CONTEXT_KEY]?.mid === item.messageID);
+        if (index < 0) continue;
+        pending.splice(pending.indexOf(item), 1);
+        if (starts.has(index)) await (hooks as any)["localcode.beginTurn"]?.({ sessionID, text: item.text, agent: item.agent });
+      }
+    };
+    // Each session's tool order (kept with its state, so a restart or a headless run keeps it too).
+    const toolOrders = new Map<string, string[]>();
+    const toolOrder = (sessionID: string): string[] => {
+      let order = toolOrders.get(sessionID);
+      if (!order) {
+        const saved = (hooks as any)["localcode.loadSession"]?.(sessionID)?.toolOrder;
+        order = Array.isArray(saved) ? saved.filter((name: unknown) => typeof name === "string") : [];
+        toolOrders.set(sessionID, order);
+      }
+      return order;
+    };
+
     const shape = async (event: any, kind: "context" | "compaction" | "generate") => {
       adapter.setAgent(event.sessionID, event.agent);
-      event.system = await transformSystem(hooks, event.agent, event.system ?? [], event.sessionID);
-      let messages = withTurnContext(event.messages ?? []);
+      const split = splitSessionInstructions(event.system ?? []);
+      event.system = await transformSystem(hooks, event.agent, split.system, event.sessionID);
+      if (kind === "context") await startQueuedTurns(event.sessionID, event.messages ?? []);
+      let messages = withSessionContext(withTurnContext(event.messages ?? []), split.session);
       const state = pruning.get(event.sessionID) ?? { pruned: new Set<string>(), users: -1, budget: 0, model: "" };
       const users = messages.filter(turnStarts(messages)).length;
       const model = JSON.stringify([event.model?.providerID, event.model?.id]);
@@ -414,6 +515,12 @@ export default {
         messages = [...messages, { role: "user", content: [{ type: "text", text: stopped }] }];
       }
       event.messages = messages;
+      if (event.sessionID && event.tools && typeof event.tools === "object") {
+        const order = toolOrder(event.sessionID);
+        const before = order.length;
+        event.tools = stableTools(event.tools, order);
+        if (order.length !== before) (hooks as any)["localcode.saveSession"]?.(event.sessionID, { toolOrder: order });
+      }
       for (const [name, tool] of Object.entries<any>(event.tools ?? {})) {
         const output = { description: tool.description };
         await hooks["tool.definition"]({ toolID: engineTool(name) }, output);
@@ -447,14 +554,24 @@ export default {
         ...files.map((file) => ({ type: "file", mime: file?.mime, filename: file?.name, file })),
       ];
       const parts: any[] = [...original];
-      await hooks["chat.message"]({ sessionID: event.sessionID, agent, messageID: event.messageID }, { parts });
+      const text = String(event.prompt?.text ?? "");
+      // Marks a message the person typed: notices and reports that also arrive as user messages do not start a turn.
+      const typed = !text.startsWith("SYSTEM:") && event.metadata?.[CONTEXT_KEY]?.nudge !== true;
+      // Typed while the agent works: it continues the running turn (its gates and tool data stay),
+      // unless it turns out to have been queued behind it (startQueuedTurns).
+      const mid = typed && busy.has(event.sessionID);
+      await hooks["chat.message"]({ sessionID: event.sessionID, agent, messageID: event.messageID, continuation: mid }, { parts });
       // Files the engine removed are removed from the prompt itself (the runtime reads event.prompt back).
       const kept = parts.filter((part) => part?.type === "file" && original.includes(part)).map((part) => part.file);
       if (files.length && kept.length !== files.length && event.prompt) event.prompt.files = kept;
       const added = parts.filter((part) => !original.includes(part) && part?.type === "text").map((part: any) => String(part.text ?? "")).filter(Boolean);
-      // Marks a message the person typed: notices and reports that also arrive as user messages do not start a turn.
-      const typed = !String(event.prompt?.text ?? "").startsWith("SYSTEM:") && event.metadata?.[CONTEXT_KEY]?.nudge !== true;
-      if (typed || added.length) event.metadata = { ...event.metadata, [CONTEXT_KEY]: { ...event.metadata?.[CONTEXT_KEY], ...(added.length ? { context: added } : {}), ...(typed ? { turn: true } : {}) } };
+      if (mid && event.messageID) {
+        const list = typedMidTurn.get(event.sessionID) ?? [];
+        list.push({ messageID: event.messageID, text, agent });
+        typedMidTurn.set(event.sessionID, list);
+      }
+      const mark = mid && event.messageID ? { mid: event.messageID } : typed ? { turn: true } : {};
+      if (typed || added.length) event.metadata = { ...event.metadata, [CONTEXT_KEY]: { ...event.metadata?.[CONTEXT_KEY], ...(added.length ? { context: added } : {}), ...mark } };
     });
 
     await ctx.tool.hook("execute.before", async (event: any) => {
@@ -469,6 +586,12 @@ export default {
       const observed = { output: resultText(result), metadata: result?.metadata ?? {}, verificationHint: undefined as string | undefined };
       await hooks["tool.execute.after"](input, observed);
       if (event.status === "completed" && Array.isArray(result?.content)) {
+        if (input.tool === "read" && result.content[0]?.type === "text") {
+          const [first, ...rest] = result.content;
+          const text = projectReadHeader(adapter.directory, input.args?.path, first.text);
+          if (text) event.result = { ...result, content: [{ ...first, text }, ...rest] };
+          return;
+        }
         const hint = emptySuiteHint({ ...input, ...observed })
           ?? pythonImportHint({ ...input, ...observed }, adapter.directory)
           ?? observed.verificationHint
@@ -491,6 +614,7 @@ export default {
             delay = SUBSCRIBE_RETRY_MS;
             const sessionID = event?.data?.sessionID;
             if (event?.type === "session.execution.started" && sessionID && typeof event.created === "number") started.set(sessionID, event.created);
+            if (sessionID) trackBusy(event.type, sessionID);
             for (const translated of engineEvents(event, adapter.agent(sessionID), sessionID ? started.get(sessionID) : undefined)) {
               await hooks.event({ event: translated }).catch((e: any) => log(`event handler failed for ${translated.type}: ${e?.message ?? e}`));
             }

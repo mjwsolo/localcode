@@ -1,30 +1,29 @@
-"""Prompt warm-up: prefill the first request's constant prefix at model load.
+"""Prompt warm-up: have the fixed prefix of the first request ready at model load.
 
 The first message of a session pays for the whole system prompt + tool
-schemas (3-9k tokens: ~3 s on an M5, far longer on a 16 GB M1). Later turns
-are free because llama-server keeps the longest common prefix per slot, and
-its host prompt cache (--cache-ram) carries that state across the
-title-generation request the runtime fires alongside the first message.
+schemas (5-7.5k tokens: ~3 s on an M5, 20-250 s on a 16 GB M4). Later turns
+are free because llama-server keeps the longest common prefix per slot.
 
 A fresh process has nothing cached. So, once per session, after the first
 turn settles, the supervisor asks llama-server to save the slot
-(--slot-save-path), reads the TOKEN IDS out of the head of that file, throws
-the multi-hundred-MB state away and keeps the ids (a few KB). On the next
-load of the same model it replays those ids through /completion with
-n_predict=1: the slot (and the host cache) then hold the exact prefix
-before the user has typed anything.
+(--slot-save-path), reads the TOKEN IDS out of the head of that file, cuts
+them at the start of the first user message (so no user text is ever kept),
+throws the state away and keeps the ids (a few KB). On the next load of the
+same model it either restores a saved state of exactly that prefix from disk
+(one read, about a second) or, when there is none, replays the ids through
+/completion with n_predict=1 and then saves that prefix-only state for the
+next load.
 
-Why tokens and not the saved state: restoring the state file skips the
-prompt-checkpoints that sliding-window models (Gemma) need for prefix reuse,
-so a restored slot re-evaluates everything; replaying tokens rebuilds the
-checkpoints (measured: 5,176-token prompt, 3,900 ms cold -> 540 ms after
-replay + an intervening title request).
+The saved state carries the context checkpoints (the server appends them to
+slot files), which hybrid and sliding-window models need to continue from
+it. The state is bound to the exact launch command, server binary and model
+file; anything else falls back to the replay.
 
 Two sessions' captures are merged to their common prefix, so the stored
-tokens converge on the part that never changes (system prompt, tool
-schemas) and drop the user's message. The environment block carries the
-date, so a capture from another day shares only the prompt before it; when
-the common prefix is under half of the new capture the new one replaces it.
+tokens converge on the part that never changes. Text that differs per
+session (a date, a folder) inside the system prompt shortens that prefix;
+when the common prefix is under half of the new capture the new one replaces
+it.
 """
 from __future__ import annotations
 
@@ -48,11 +47,15 @@ SETTLE_S = 3.0               # the slot must stay idle on the same task this lon
 CAPTURE_WINDOW_S = 20 * 60   # give up capturing if no turn happens within this
 
 
+PREFIX_REVISION = "user-cut-v1"   # captures end before the first user message
+MAX_STATE_FILES = 2              # saved prefix states kept on disk (the most recently used models)
+
+
 def enabled() -> bool:
-    # Slot captures can contain previous user turns. Do not pre-read them in
-    # minimal mode; ordinary live-session prefix caching still works normally.
-    default = "1" if os.environ.get("LOCALCODE_CONTEXT") == "full" else "0"
-    return os.environ.get("LOCALCODE_PROMPT_WARMUP", default).strip().lower() not in {"0", "false", "no", "off"}
+    # On in every context mode: a capture ends before the first user message
+    # (user_start), so it holds the instructions and tool schemas only.
+    # LOCALCODE_PROMPT_WARMUP=0 exists for the test suite's fixed launch commands.
+    return os.environ.get("LOCALCODE_PROMPT_WARMUP", "1").strip().lower() not in {"0", "false", "no", "off"}
 
 
 def slot_save_dir() -> Path:
@@ -174,7 +177,11 @@ def load(alias: str, model_path: Path | None = None) -> list[int] | None:
         return None
     if not isinstance(data, dict):
         return None
-    if data.get("prefix_revision") != "lean-v1" or data.get("context") != os.environ.get("LOCALCODE_CONTEXT", "minimal"):
+    if data.get("prefix_revision") != PREFIX_REVISION:
+        # An older capture may run past the first user message: never keep it.
+        forget(alias)
+        return None
+    if data.get("context") != os.environ.get("LOCALCODE_CONTEXT", "minimal"):
         return None
     if model_path is not None:
         try:
@@ -201,7 +208,7 @@ def store(alias: str, tokens: list[int], model_path: Path | None = None) -> None
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
     data = {"fork": fork_commit(), "saved": time.time(), "tokens": tokens,
-            "prefix_revision": "lean-v1", "context": os.environ.get("LOCALCODE_CONTEXT", "minimal")}
+            "prefix_revision": PREFIX_REVISION, "context": os.environ.get("LOCALCODE_CONTEXT", "minimal")}
     if model_path is not None:
         data["model"] = model_identity(model_path)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -214,10 +221,149 @@ def store(alias: str, tokens: list[int], model_path: Path | None = None) -> None
 
 
 def forget(alias: str) -> None:
+    for path in (_warm_file(alias), *_state_files(alias)):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+# ---- saved prefix state (restored at load instead of replaying the tokens) ----
+
+def _safe(alias: str) -> str:
+    return "".join(c if c.isalnum() or c in "-_." else "_" for c in alias)
+
+
+def state_name(alias: str) -> str:
+    """Bare file name inside --slot-save-path (the server only accepts a plain name)."""
+    return f"prefix-{_safe(alias)}.bin"
+
+
+def _state_files(alias: str) -> tuple[Path, Path]:
+    d = slot_save_dir()
+    return d / state_name(alias), d / f"prefix-{_safe(alias)}.json"
+
+
+def launch_signature(cmd: list[str]) -> str:
+    """What a saved slot state depends on: the server binary and every launch flag except the
+    per-launch port, host, key and alias. A different context size, cache type, checkpoint
+    count, projector or drafter makes a saved state unusable."""
+    import hashlib
+    skip = {"--port", "--host", "--api-key", "--alias"}
+    kept: list[str] = []
+    it = iter(range(len(cmd)))
+    for i in it:
+        if cmd[i] in skip:
+            next(it, None)
+            continue
+        kept.append(cmd[i])
+    from localcode.split_gguf import shard_paths
+
+    # A new file at the same path can produce different KV state for identical tokens.
+    files = [Path(cmd[0])]
+    for flag, value in zip(kept, kept[1:]):
+        if flag in {"--model", "-m", "--mmproj", "--model-draft"}:
+            files.extend(shard_paths(Path(value)))
+    ident = list(kept)
+    for path in files:
+        try:
+            st = path.stat()
+        except OSError:
+            ident.append(None)
+        else:
+            ident.append((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
+    return hashlib.sha256(json.dumps(ident).encode()).hexdigest()
+
+
+def state_matches(alias: str, signature: str, tokens: list[int]) -> bool:
+    """A saved state exists for exactly these tokens under this launch."""
+    data_file, meta_file = _state_files(alias)
     try:
-        _warm_file(alias).unlink()
+        meta = json.loads(meta_file.read_text())
+    except (OSError, ValueError):
+        return False
+    return (isinstance(meta, dict) and data_file.is_file() and meta.get("signature") == signature
+            and meta.get("n_tokens") == len(tokens) and meta.get("tokens_hash") == _tokens_hash(tokens))
+
+
+def _tokens_hash(tokens: list[int]) -> str:
+    import hashlib
+    return hashlib.sha256(struct.pack(f"<{len(tokens)}I", *tokens)).hexdigest()
+
+
+def drop_state(alias: str) -> None:
+    for path in _state_files(alias):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def _prune_states(keep: str) -> None:
+    """Keep the saved states of the MAX_STATE_FILES most recently used models (hundreds of MB each)."""
+    keep_stem = f"prefix-{_safe(keep)}"
+    metas = sorted(slot_save_dir().glob("prefix-*.json"), key=lambda q: q.stat().st_mtime, reverse=True)
+    others = [m for m in metas if m.stem != keep_stem]
+    for meta in others[max(0, MAX_STATE_FILES - 1):]:
+        for path in (meta, meta.with_suffix(".bin")):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
+def slot_is_fresh(port: int, slot_id: int = 0) -> bool:
+    """No request is running and the slot holds nothing yet: a restore cannot overwrite a turn.
+    (The server defers a restore aimed at a busy slot and would apply it after that turn.)"""
+    snap = slots(port)
+    if not snap:
+        return False
+    if any(s.get("is_processing") for s in snap):
+        return False
+    slot = next((s for s in snap if s.get("id") == slot_id), None)
+    return slot is not None and not int(slot.get("n_prompt_tokens") or 0)
+
+
+def restore_state(port: int, alias: str, tokens: list[int]) -> float:
+    """Load the saved prefix into slot 0. Returns the server's restore time in ms.
+    Raises when the server refuses the file or restores a different prompt."""
+    r = _post(port, "/slots/0?action=restore", {"filename": state_name(alias)}, 120)
+    if not isinstance(r, dict) or r.get("n_restored") != len(tokens):
+        raise OSError("restored a different prompt")
+    data_file, meta_file = _state_files(alias)
+    try:
+        os.utime(meta_file)   # most recently used, for _prune_states
     except OSError:
         pass
+    timings = r.get("timings") or {}
+    return float(timings.get("restore_ms") or 0.0)
+
+
+def save_state(port: int, alias: str, tokens: list[int], signature: str) -> int:
+    """Save slot 0 right after the replay, when it holds exactly ``tokens`` (the prefix and
+    nothing else). If a user turn got there first the file holds more, and it is deleted."""
+    d = slot_save_dir()
+    d.mkdir(parents=True, exist_ok=True)
+    data_file, meta_file = _state_files(alias)
+    snap = slots(port)
+    if not snap or any(s.get("is_processing") for s in snap):
+        raise OSError("a request is running")   # the user's turn comes first; the next load replays again
+    try:
+        _post(port, "/slots/0?action=save", {"filename": state_name(alias)}, 300)
+        if parse_slot_tokens(data_file) != tokens:
+            raise ValueError("the slot held more than the prefix")
+        meta = {"signature": signature, "n_tokens": len(tokens), "tokens_hash": _tokens_hash(tokens)}
+        tmp = meta_file.with_suffix(f".{uuid.uuid4().hex}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(meta, f)
+        os.replace(tmp, meta_file)
+        os.chmod(data_file, 0o600)
+    except BaseException:
+        drop_state(alias)
+        raise
+    _prune_states(alias)
+    return data_file.stat().st_size
 
 
 # ---- server I/O --------------------------------------------------------------
@@ -257,7 +403,7 @@ class Replay:
         self._lock = threading.Lock()
 
     def run(self, tokens: list[int]) -> dict:
-        body = json.dumps({"prompt": tokens, "n_predict": 1, "cache_prompt": True, "temperature": 0})
+        body = json.dumps({"prompt": tokens, "n_predict": 1, "cache_prompt": True, "temperature": 0, "id_slot": 0})
         from localcode.ui.auth import server_headers
         with self._lock:
             if self.cancelled:
@@ -292,15 +438,59 @@ def replay(port: int, tokens: list[int], timeout: float = 900.0) -> dict:
 
 
 def capture(port: int, slot_id: int) -> list[int]:
-    """Save the slot, keep its token ids, drop the state file."""
+    """Save the slot, keep its token ids up to the first user message, drop the state file."""
     d = slot_save_dir()
     d.mkdir(parents=True, exist_ok=True)
     path = d / f"warm-{uuid.uuid4().hex}.bin"
     try:
         _post(port, f"/slots/{slot_id}?action=save", {"filename": path.name}, 120)
-        return parse_slot_tokens(path)
+        toks = parse_slot_tokens(path)
     finally:
         try:
             path.unlink()
         except OSError:
             pass
+    cut = user_start(lambda body: _post(port, "/apply-template", body, 30),
+                     lambda ids: str(_post(port, "/detokenize", {"tokens": ids}, 30).get("content") or ""), toks)
+    if cut is None or cut < MIN_CAPTURE_TOKENS:
+        raise ValueError("no first user message found in the capture")
+    return toks[:cut]
+
+
+# Two marker words rendered through the model's own chat template: the text between them is
+# what the template puts between the end of a system message and the user's own words.
+_SYSTEM_MARK = "LOCALCODESYSTEMMARK"
+_USER_MARK = "LOCALCODEUSERMARK"
+
+
+def user_header(apply_template) -> str | None:
+    """The template's text from the end of the system message to the start of the user's text
+    (e.g. "<|im_end|>\n<|im_start|>user\n"). ``apply_template(body) -> {"prompt": str}``."""
+    r = apply_template({"messages": [{"role": "system", "content": _SYSTEM_MARK},
+                                     {"role": "user", "content": _USER_MARK}]})
+    prompt = str((r or {}).get("prompt") or "")
+    i, j = prompt.find(_SYSTEM_MARK), prompt.find(_USER_MARK)
+    if i < 0 or j <= i:
+        return None
+    sep = prompt[i + len(_SYSTEM_MARK):j]
+    return sep if sep.strip() else None
+
+
+def user_start(apply_template, detokenize, tokens: list[int]) -> int | None:
+    """Number of leading ``tokens`` that come before the first user message's own text: the
+    system prompt, tool schemas and the user turn's header, and nothing the user wrote.
+    None when the template's user header is not found. ``detokenize(ids) -> str``."""
+    sep = user_header(apply_template)
+    if not sep or not tokens or sep not in detokenize(tokens):
+        return None
+    lo, hi = 1, len(tokens)            # smallest k whose text contains the whole header
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if sep in detokenize(tokens[:mid]):
+            hi = mid
+        else:
+            lo = mid + 1
+    text = detokenize(tokens[:lo])
+    end = text.find(sep) + len(sep)
+    # The last token may also carry the start of the user's text (a newline merged with a word).
+    return lo - 1 if len(text) > end else lo

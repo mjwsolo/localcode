@@ -340,3 +340,71 @@ def test_incomplete_success_times_never_produce_a_speed_claim(bad):
     assert "Missing or invalid timing" in release_eval.render(result)
     assert not result["ok"]
     assert result["slowdown"] is None
+
+
+def fake_inspect(monkeypatch, tmp_path, *, metadata=None, success=1.0, wall=20.0):
+    from types import SimpleNamespace
+    sample = SimpleNamespace(id="repair", error=None, scores={
+        "harnessbench_outcome": SimpleNamespace(value={"outcome_score": 0.9, "task_success": success}),
+        "measurements": SimpleNamespace(value={"wall_s": wall}, metadata=metadata),
+    })
+    log = SimpleNamespace(samples=[sample])
+    monkeypatch.setitem(sys.modules, "inspect_ai.log", SimpleNamespace(read_eval_log=lambda path: log))
+    (tmp_path / "first.eval").touch()
+
+
+@pytest.mark.parametrize("flag", ["runtime_failed", "timed_out"])
+def test_incomplete_attempt_cannot_be_a_fast_success(tmp_path, monkeypatch, flag):
+    fake_inspect(monkeypatch, tmp_path, metadata={flag: True})
+    row = release_eval.summarize_log(tmp_path)["tasks"]["repair"]
+    assert row["score"] == 0.9 and row["error"] and not row["passed"]
+    prev, cand = run([0, 1], 100), run([0, 1], 100)
+    cand["tasks"]["t0"] = row
+    result = release_eval.compare(prev, cand)
+    assert result["speed_tasks"] == 1 and result["slowdown"] == 0
+    assert not result["ok"] and result["candidate"]["errors"] == 1
+    assert not result["fixed"] and not result["regressed"]
+
+
+def test_summary_rejects_duplicate_attempts_instead_of_picking_last(tmp_path, monkeypatch):
+    fake_inspect(monkeypatch, tmp_path)
+    (tmp_path / "second.eval").touch()
+    with pytest.raises(release_eval.Incomparable, match="duplicate"):
+        release_eval.summarize_log(tmp_path)
+
+
+def test_invalid_flags_and_boolean_times_cannot_imply_success(tmp_path, monkeypatch):
+    fake_inspect(monkeypatch, tmp_path, success="false", wall=True)
+    row = release_eval.summarize_log(tmp_path)["tasks"]["repair"]
+    assert row["error"] and not row["passed"] and row["wall_s"] is None
+
+
+@pytest.mark.parametrize("field,value", [("passed", "false"), ("error", "no"), ("score", float("nan"))])
+def test_invalid_summary_cannot_win_release_comparison(field, value):
+    candidate = run([1], 1)
+    candidate["tasks"]["t0"][field] = value
+    with pytest.raises(release_eval.Incomparable):
+        release_eval.compare(run([1], 100), candidate)
+
+
+def test_generation_counts_only_matched_successes(tmp_path, monkeypatch):
+    fake_inspect(monkeypatch, tmp_path, metadata={"usage_tokens": {"output": 1000, "input": 4000}})
+    row = release_eval.summarize_log(tmp_path)["tasks"]["repair"]
+    prev, cand = run([1, 1, 0], 20), run([1, 0, 0], 20)
+    prev["tasks"]["t0"] = row
+    cand["tasks"]["t0"]["output_tokens"] = 800
+    result = release_eval.compare(prev, cand)
+    assert result["generation"] == {"previous": 1000, "candidate": 800}
+    assert "1,000 → 800 (-20.0%)" in release_eval.render(result)
+
+
+@pytest.mark.parametrize("invalid", [None, True, 0, -1, 0.5, float("nan")])
+def test_incomplete_usage_never_claims_a_reduction(invalid):
+    prev, cand = run([1, 1], 20), run([1, 1], 20)
+    for sample in (prev, cand):
+        for row in sample["tasks"].values():
+            row["output_tokens"] = 500
+    cand["tasks"]["t1"]["output_tokens"] = invalid
+    result = release_eval.compare(prev, cand)
+    assert not result["generation"] and result["ok"]
+    assert "Output tokens" not in release_eval.render(result)

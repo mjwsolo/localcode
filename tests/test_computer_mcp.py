@@ -142,7 +142,9 @@ def test_app_policy_rechecks_pid_window_and_tokens_even_with_autoaccept(monkeypa
     assert check("launch_app", bundle_id="org.other")
     assert check("click", pid=11, window_id=101, element_token="s00000001:1") is None
     assert check("click", pid=11, window_id=101, element_token="s00000002:1")
-    for name in set(c.TOOLS) - {"get_screen_size", "check_permissions", "launch_app", "list_apps", "list_windows"}:
+    assert check("get_desktop_state")
+    assert check("get_desktop_state", pid=11, window_id=101)
+    for name in set(c.TOOLS) - {"get_desktop_state", "get_screen_size", "check_permissions", "launch_app", "list_apps", "list_windows"}:
         assert check(name, pid=11, window_id=101) is None
         assert check(name, pid=12, window_id=102)
         assert check(name, pid=11, window_id=102)

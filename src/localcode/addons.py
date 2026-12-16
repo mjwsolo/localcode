@@ -337,11 +337,12 @@ def remove(addon: Addon) -> dict:
 
 SERVER = "computer"
 # Read-only tools run without asking; every action asks. Every other driver tool
-# (browser control, scripts, clipboard, kill_app, config, recording) stays hidden:
+# (scripts, clipboard, kill_app, config, recording) stays hidden:
 # ~60 tool schemas would crowd a local model's context.
-READ_TOOLS = ("list_apps", "list_windows", "get_window_state", "get_screen_size", "zoom", "check_permissions")
+READ_TOOLS = ("list_apps", "list_windows", "get_window_state", "get_desktop_state", "get_screen_size", "zoom", "check_permissions", "get_browser_state", "verify_state")
 ACTION_TOOLS = ("launch_app", "click", "double_click", "right_click", "type_text", "set_value",
-                "press_key", "hotkey", "scroll", "drag", "invoke_menu")
+                "press_key", "hotkey", "scroll", "drag", "invoke_menu",
+                "browser_prepare", "browser_navigate", "browser_click", "browser_type", "browser_select")
 
 
 def computer_active() -> bool:

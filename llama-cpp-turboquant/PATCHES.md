@@ -760,6 +760,18 @@ under load (old build 90-118 in the same sessions), 201-232 on a quieter machine
 replies unchanged. Gate passed (auth, template, chat, vision, tool-loop, agent). **Single context only** (the cache is shared per model). Drop or rebase when
 upstream merges an expert-streaming design.
 
+### `0024-server-keep-first-checkpoint.patch` - the checkpoint after the instructions survives
+
+On hybrid and sliding-window models a rewrite can require a checkpoint before
+the first differing token. The earliest checkpoint often covers the instructions
+and tool schemas. Preserve it at capacity when at least two checkpoints fit,
+both during generation and on slot restore. Refresh an existing position before
+evicting anything for capacity. A four-entry cache then retains four positions
+when the latest one is refreshed. A new position displaces the second oldest.
+
+This trades one recent position for an earlier one. A change inside the saved
+prefix can still force a full reread. Revisit when upstream handles both cases.
+
 ## Retired at the 2026-10-27 bump
 
 **Do not resurrect these.**

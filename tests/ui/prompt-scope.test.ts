@@ -20,6 +20,8 @@ test("completion rules stay out of helper prompts and are constant for the build
     const first = { system: [] as string[] };
     await hooks["experimental.chat.system.transform"]({ agent: "build" }, first);
     expect(first.system.join("\n")).toContain("WORKSPACE TASK COMPLETION");
+    expect(first.system.join("\n")).toContain("Call tools directly");
+    expect(first.system.join("\n")).toContain("shortest unique oldString");
     expect(first.system.join("\n")).toContain("failure case from the requirements");
     expect(first.system.join("\n")).toContain("Report actual commands and outcomes");
     await hooks["tool.execute.before"]({ tool: "read" }, { args: { filePath: "." } });

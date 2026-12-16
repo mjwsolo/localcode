@@ -102,7 +102,12 @@ the total time for tasks with matching outcomes and the total time for tasks
 that passed both runs without errors. This keeps faster failures from masking
 slower successes. If no task passed both runs, the report says that successful
 completion times cannot be compared. Missing or invalid times for matched
-outcomes block promotion. The script refuses to
+outcomes block promotion. A crash, timeout or grading error also blocks
+promotion. The report keeps partial scores for diagnosis and excludes the
+affected pairs from speed comparisons. Each log directory must contain
+one attempt per task. Use a fresh directory for each repeat.
+
+The script refuses to
 start while any `llama-server` is running (GPU contention ruins timings) and never
 downloads models; the Harness-Bench data must already be in `evals/data` (see
 `evals/README.md`). `--dry-run` prints the plan.

@@ -91,29 +91,108 @@ function withContent(message: any, content: any[]): any {
  * all travel as user messages too, but they continue the same turn: treating them as a new turn
  * cut the current turn's tool results and changed the cached prefix. The prompt hook marks each
  * typed message (metadata.localcode.turn); chats saved before that mark fall back to the text.
+ *
+ * A message typed while the agent was working (metadata.localcode.mid) is a turn start only when
+ * the previous turn had ended before it was admitted: steered into the running turn, it follows a
+ * tool result and continues that turn; queued, it follows the final answer and starts a new one.
  */
-export function isTurnStart(message: any, marked = false): boolean {
+export function isTurnStart(message: any, marked = false, previous?: any): boolean {
   if (message?.role !== "user") return false;
-  if (marked) return message?.metadata?.localcode?.turn === true;
-  if (message?.metadata?.localcode?.nudge === true) return false;
+  const mark = message?.metadata?.localcode;
+  if (mark?.mid) return previous !== undefined && previous?.role !== "tool";
+  if (marked) return mark?.turn === true;
+  if (mark?.nudge === true) return false;
   const content = message.content;
   const first = typeof content === "string" ? content : Array.isArray(content) ? content.find((part: any) => part?.type === "text")?.text : "";
   return !(typeof first === "string" && first.trimStart().startsWith("SYSTEM:"));
 }
 
-/** Turn-start test for one conversation: by the mark when any message carries it. */
-export function turnStarts(messages: any[]): (message: any) => boolean {
-  const marked = messages.some((message) => message?.role === "user" && message?.metadata?.localcode?.turn === true);
-  return (message: any) => isTurnStart(message, marked);
+/** Indices of the messages that start a turn, for one conversation: by the mark when any message carries it. */
+export function turnStartIndices(messages: any[]): number[] {
+  const marked = messages.some((message) => message?.role === "user" && (message?.metadata?.localcode?.turn === true || message?.metadata?.localcode?.mid));
+  const out: number[] = [];
+  messages.forEach((message, index) => { if (isTurnStart(message, marked, index ? messages[index - 1] : undefined)) out.push(index); });
+  return out;
 }
 
-export function leanMessages(messages: any[], workspaceContext = false, inputBudget = 0): any[] {
-  // Spend a small, fixed byte allowance in chronological order. Later reads
-  // cannot evict the earlier prefix. Unknown and small windows stay lean.
-  const reads = {
-    remaining: Number.isFinite(inputBudget) && inputBudget >= 16384 ? Math.min(16384, Math.floor(inputBudget / 8)) : 0,
-  };
-  const lastUser = messages.findLastIndex(turnStarts(messages));
+/** Turn-start test for one conversation, by position (see isTurnStart). */
+export function turnStarts(messages: any[]): (message: any, index: number) => boolean {
+  const starts = new Set(turnStartIndices(messages));
+  return (_message: any, index: number) => starts.has(index);
+}
+
+/** One message in its abbreviated form: older tool data shortened, reasoning dropped. */
+function leanMessage(message: any, reads: { remaining: number }): any {
+  if (!Array.isArray(message?.content)) return message;
+  if (message.role === "assistant") {
+    return withContent(message, message.content.flatMap((part: any) => {
+      if (part?.type === "reasoning") return [];
+      // Explicitly loaded workflows and user decisions remain authoritative.
+      if (part?.type !== "tool-call" || KEEP_TOOLS.has(part.name)) return [part];
+      return [{ ...part, input: briefInput(part.input, 600) }];
+    }));
+  }
+  if (message.role === "tool") {
+    return withContent(message, message.content.map((part: any) =>
+      part?.type !== "tool-result" || KEEP_TOOLS.has(part.name) ? part : briefResult(part, reads)));
+  }
+  return message;
+}
+
+/** Turns kept whole: the current one and the one before it (a follow-up usually needs its data). */
+export const LEAN_KEEP_TURNS = 2;
+
+/**
+ * The smallest saving (characters) worth one abbreviation step. Every step changes history the
+ * server has cached, so it re-reads everything after the first changed message: a small saving is
+ * not worth that. Scaled to the input budget (an eighth, 2-8K tokens), rounded down to a power of
+ * two so a re-measured budget does not move the steps.
+ */
+export function leanMinimum(inputBudget: number): number {
+  const tokens = !Number.isFinite(inputBudget) || inputBudget <= 0 ? 8192
+    : Math.min(8192, Math.max(2048, 2 ** Math.floor(Math.log2(inputBudget / 8))));
+  return tokens * 4;
+}
+
+/**
+ * Where the abbreviated history ends (a message index; 0 = nothing abbreviated).
+ *
+ * Older turns are abbreviated in steps: walking forward from the start, a step is taken once the
+ * turns since the last step would save at least `minimum` characters, and never into the last
+ * `keep` turns. Each step depends only on the turns before it, and history only grows at the end,
+ * so a step once taken never moves: the abbreviated prefix stays byte-identical, and the cache
+ * breaks once per step instead of at every new message.
+ */
+export function leanBoundary(messages: any[], options: { minimum?: number; keep?: number; inputBudget?: number } = {}): number {
+  const reads = readAllowance(options.inputBudget);
+  const minimum = options.minimum ?? leanMinimum(0);
+  const keep = Math.max(1, options.keep ?? LEAN_KEEP_TURNS);
+  const starts = turnStartIndices(messages);
+  if (!starts.length) return 0;
+  // Segments: anything before the first typed message (a compaction summary), then each turn.
+  const edges = [...(starts[0] > 0 ? [0] : []), ...starts];
+  if (edges.length <= keep) return 0;
+  const eligible = edges.length - keep;
+  let boundary = 0;
+  let saving = 0;
+  for (let k = 0; k < eligible; k++) {
+    for (let i = edges[k]; i < edges[k + 1]; i++) {
+      const message = messages[i];
+      if (message?.role !== "assistant" && message?.role !== "tool") continue;
+      saving += JSON.stringify(message.content ?? "").length - JSON.stringify(leanMessage(message, reads).content ?? "").length;
+    }
+    if (saving >= minimum) { boundary = edges[k + 1]; saving = 0; }
+  }
+  return boundary;
+}
+
+function readAllowance(budget = 0) {
+  return { remaining: Number.isFinite(budget) && budget >= 16384 ? Math.min(16384, Math.floor(budget / 8)) : 0 };
+}
+
+export function leanMessages(messages: any[], workspaceContext = false, options: { minimum?: number; keep?: number; inputBudget?: number } = {}): any[] {
+  const reads = readAllowance(options.inputBudget);
+  const boundary = leanBoundary(messages, options);
   return messages.map((message, index) => {
     if (!Array.isArray(message?.content)) return message;
     if (message.role === "user") {
@@ -123,21 +202,8 @@ export function leanMessages(messages: any[], workspaceContext = false, inputBud
         !(part?.type === "text" && part.metadata?.localcode === true && WORKSPACE_BLOCK.test(part.text)));
       return content.length === message.content.length ? message : withContent(message, content);
     }
-    // Keep all current-turn data, including tools needed to finish the task.
-    if (index >= lastUser) return message;
-    if (message.role === "assistant") {
-      return withContent(message, message.content.flatMap((part: any) => {
-        if (part?.type === "reasoning") return [];
-        // Explicitly loaded workflows and user decisions remain authoritative.
-        if (part?.type !== "tool-call" || KEEP_TOOLS.has(part.name)) return [part];
-        return [{ ...part, input: briefInput(part.input, 600) }];
-      }));
-    }
-    if (message.role === "tool") {
-      return withContent(message, message.content.map((part: any) =>
-        part?.type !== "tool-result" || KEEP_TOOLS.has(part.name) ? part : briefResult(part, reads)));
-    }
-    return message;
+    // Recent turns keep all their data, including tools needed to finish the task.
+    return index < boundary ? leanMessage(message, reads) : message;
   });
 }
 
@@ -178,7 +244,7 @@ export function pruneCandidates(messages: any[], limits: { protect: number; mini
   const isTurn = turnStarts(messages);
   loop: for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (isTurn(message)) turns++;
+    if (isTurn(message, index)) turns++;
     if (turns < 2 || !Array.isArray(message?.content)) continue;
     for (let part = message.content.length - 1; part >= 0; part--) {
       const item = message.content[part];
