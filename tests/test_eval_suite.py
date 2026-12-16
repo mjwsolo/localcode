@@ -110,6 +110,12 @@ def test_workspace_paths_are_readable_and_unique(tmp_path, monkeypatch):
     assert not Path(first.directory.name).exists() and Path(second.directory.name).is_dir()
 
 
+def test_agent_does_not_inherit_evaluator_imports():
+    from localcode_evals.agent import clean_environ
+
+    assert clean_environ({"PATH": "/bin", "PYTHONPATH": "/evals", "LOCALCODE_CONTEXT": "custom"}) == {"PATH": "/bin"}
+
+
 def test_harnessbench_prompt_uses_actual_mount_only_for_workspace_paths(tmp_path):
     from localcode_evals.agent import benchmark_prompt
 

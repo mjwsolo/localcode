@@ -52,9 +52,9 @@ _KEEP_ENV = {"LOCALCODE_PY", "LOCALCODE_EVALS_REPO", "LOCALCODE_EVALS_KEEP_HOME"
 
 
 def clean_environ(environ=None) -> dict[str, str]:
-    """The caller's environment without its LocalCode/OpenCode settings."""
+    """Keep the evaluator's own import path and app settings out of task processes."""
     env = os.environ if environ is None else environ
-    return {k: v for k, v in env.items() if k in _KEEP_ENV or not k.startswith(("LOCALCODE_", "OPENCODE_"))}
+    return {k: v for k, v in env.items() if k in _KEEP_ENV or (k != "PYTHONPATH" and not k.startswith(("LOCALCODE_", "OPENCODE_")))}
 
 # A tool call written out as prose instead of emitted: JSON with a tool name and
 # arguments, or the XML-ish wrappers some chat templates use.
