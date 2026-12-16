@@ -117,3 +117,27 @@ def test_harnessbench_prompt_uses_actual_mount_only_for_workspace_paths(tmp_path
     assert benchmark_prompt(text, tmp_path) == (
         f"Work in `{tmp_path}/repo`. See '{tmp_path}', /workspace-old, /opt/workspace/x and https://workspace/x."
     )
+
+
+def test_harnessbench_speed_gate_uses_task_success_instead_of_partial_credit(tmp_path):
+    import subprocess
+    import sys
+
+    from inspect_ai.log import EvalConfig, EvalDataset, EvalLog, EvalSample, EvalSpec, write_eval_log
+    from inspect_ai.scorer import Score
+
+    spec = EvalSpec(created="2026-01-01T00:00:00+00:00", task="harnessbench", dataset=EvalDataset(),
+                    model="localcode/m", config=EvalConfig())
+    paths = [tmp_path / name for name in ("base.eval", "candidate.eval")]
+    for path, times in zip(paths, [(10, 80), (12, 1)]):
+        samples = [
+            EvalSample(id=str(i), epoch=1, input="x", target="t", scores={
+                "harnessbench_outcome": Score(value={"task_success": float(i == 0), "outcome_score": 0.95}),
+                "measurements": Score(value={"wall_s": float(wall)}),
+            }) for i, wall in enumerate(times)
+        ]
+        write_eval_log(EvalLog(status="success", eval=spec, samples=samples), str(path))
+    result = subprocess.run([sys.executable, str(ROOT / "evals/gate.py"), *paths,
+                             "--set", "all", "--require-task-speedup"], capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "shared pass time 10.0s -> 12.0s" in result.stdout

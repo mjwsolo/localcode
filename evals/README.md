@@ -29,6 +29,7 @@ user. Models are never downloaded for you.
 | Several models, resumable | `inspect eval-set localcode_evals/regression --model localcode/a,localcode/b --log-dir logs/x` |
 | A/B a launcher setting | `-T env='{"LOCALCODE_LLAMA_CPP_MTP_DRAFT": "0"}'`, then compare the two logs |
 | Compare two runs, apply the gate rule | `python3 evals/gate.py <baseline log or dir> <candidate log or dir>` |
+| Compare successful tasks on matching trials, including HarnessBench | `python3 evals/gate.py <baseline> <candidate> --set all --require-task-speedup` |
 | Keep the workspace of a failing sample | `--no-sandbox-cleanup` |
 
 The checkout under test is the one this directory sits in; `LOCALCODE_EVALS_REPO`

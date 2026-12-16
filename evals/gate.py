@@ -19,6 +19,8 @@ ap = argparse.ArgumentParser(); ap.add_argument("baseline"); ap.add_argument("ca
 ap.add_argument("--min-drop", type=float, default=5.0); ap.add_argument("--se-mult", type=float, default=2.0); ap.add_argument("--set", default="regression")
 ap.add_argument('--max-speed-drop', type=float, default=0.30, help='block when median decode tok/s falls by more than this fraction (default 0.30)')
 ap.add_argument('--require-performance', action='store_true', help='fail closed when any model lacks finite positive decode measurements')
+ap.add_argument('--require-task-speedup', action='store_true',
+                help='per model require no lost passes and lower total and median paired time on shared passes')
 a = ap.parse_args()
 
 def rows_of(path):
@@ -36,12 +38,26 @@ def rows_of(path):
         log = read_eval_log(str(f))
         if log.status != "success": raise ValueError(f"{f.name}: run status is {log.status}")
         for s in log.samples or []:
-            grade = (s.scores or {}).get("hidden_tests")
-            if s.error or grade is None: raise ValueError(f"{f.name}: sample {s.id} epoch {s.epoch} has no grade")
-            nums = ((s.scores or {}).get("measurements") or grade).value
-            nums = nums if isinstance(nums, dict) else {}
-            rows.append({"task": str(s.id), "model": log.eval.model, "trial": s.epoch, "purpose": (s.metadata or {}).get("purpose"),
-                         "pass": grade.value == "C", **{k: (v if isinstance(v, (int, float)) and math.isfinite(v) else None) for k, v in nums.items()}})
+            scores = s.scores or {}
+            kinds = scores.keys() & {"hidden_tests", "harnessbench_outcome"}
+            if s.error or len(kinds) != 1:
+                raise ValueError(f"{f.name}: sample {s.id} epoch {s.epoch} needs exactly one supported grade")
+            kind = kinds.pop()
+            grade = scores[kind].value
+            if kind == "harnessbench_outcome":
+                success = grade.get("task_success") if isinstance(grade, dict) else None
+                if success not in (0, 1):
+                    raise ValueError(f"invalid task_success for {s.id}")
+                passed = bool(success)
+            else:
+                if grade not in ("C", "I"):
+                    raise ValueError(f"invalid hidden_tests grade for {s.id}")
+                passed = grade == "C"
+            metrics = scores.get("measurements")
+            nums = metrics.value if metrics and isinstance(metrics.value, dict) else {}
+            rows.append({**{k: (v if type(v) in (int, float) and math.isfinite(v) else None) for k, v in nums.items()},
+                         "task": str(s.id), "model": log.eval.model, "trial": s.epoch,
+                         "purpose": (s.metadata or {}).get("purpose"), "scorer": kind, "pass": passed})
     return rows
 
 def load(path):
@@ -61,7 +77,7 @@ def load(path):
 try:
     B, C = load(a.baseline), load(a.candidate)
     def coverage(data):
-        return {(task, model, row["trial"]) for (task, model), rows in data.items() for row in rows}
+        return {(task, model, row["trial"], row.get("scorer")) for (task, model), rows in data.items() for row in rows}
     if not B or coverage(B) != coverage(C):
         raise ValueError("comparison requires identical, nonempty task/model/trial sets")
 except (OSError, ValueError, KeyError, TypeError, ImportError) as error:
@@ -87,7 +103,7 @@ for label, keys in (("regressed (all-pass -> all-fail)", regressed), ("worse", [
     if keys: print(f"  {label}: " + ", ".join(f"{t}[{m[:12]}]" for t, m in keys))
 allB = [r for k in common for r in B[k]]; allC = [r for k in common for r in C[k]]
 for key in ("steps", "wall_s"):
-    print(f"  median {key}: baseline {med(allB, key)} -> candidate {med(allC, key)}")
+    print(f"  all trials median {key}: baseline {med(allB, key)} -> candidate {med(allC, key)}")
 # Speed: a candidate that decodes much slower than the baseline on the same
 # model is a regression even when every task still passes (the Ollama 0.3x
 # upgrade halved Qwen 3.6 decode; pass rates would not have caught it).
@@ -96,6 +112,24 @@ speed_blocked = False
 for model in sorted({key[1] for key in common}):
     rows_b = [r for key in common if key[1] == model for r in B[key]]
     rows_c = [r for key in common if key[1] == model for r in C[key]]
+    # Pair by identity, even when Inspect emits samples in different orders.
+    candidates = {(r["task"], r["trial"]): r for r in rows_c}
+    pairs = [(r, candidates[r["task"], r["trial"]]) for r in rows_b]
+    lost = sum(b["pass"] and not c["pass"] for b, c in pairs)
+    gained = sum(c["pass"] and not b["pass"] for b, c in pairs)
+    shared = [(b.get("wall_s"), c.get("wall_s")) for b, c in pairs if b["pass"] and c["pass"]]
+    print(f"  {model}: shared passes {len(shared)}/{len(pairs)}, lost {lost}, gained {gained}")
+    if shared and all(type(t) in (int, float) and math.isfinite(t) and t > 0 for pair in shared for t in pair):
+        baseline, candidate = map(sum, zip(*shared))
+        ratio = statistics.median(c / b for b, c in shared)
+        print(f"  shared pass time {baseline:.1f}s -> {candidate:.1f}s, median paired change {ratio - 1:+.1%}")
+        faster = candidate < baseline and ratio < 1
+    else:
+        print("  shared pass time unavailable")
+        faster = False
+    if a.require_task_speedup and (lost or not faster):
+        print("  task speedup unproven or a previous pass was lost")
+        speed_blocked = True
     dB, dC = med(rows_b, "decode_tps"), med(rows_c, "decode_tps")
     valid = all(isinstance(v, (int, float)) and math.isfinite(v) and v > 0 for v in (dB, dC))
     if not valid:
