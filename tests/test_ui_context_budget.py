@@ -149,3 +149,25 @@ def test_step_reserve_covers_the_read_tool_result():
     # The read tool returns up to 50 KiB however small the shell preview is set.
     assert cb.TOOL_RESULT_MAX_BYTES >= 50 * 1024
     assert cb.step_reserve(131072, 8192, cb.TOOL_RESULT_MAX_BYTES) >= 8192 + 2 * (50 * 1024 // 4)
+
+
+def test_early_burst_does_not_force_a_mid_task_compaction():
+    # A power/workload slowdown was already visible in short prompts.
+    samples = [sample(6000, 5000, 145)] * 30 + [sample(12000, 5000, 76)] * 10
+    samples += [sample(19000, 5000, 50)] * 5 + [sample(32000, 5000, 45)] * 5
+    assert cb.budget(131072, 8192, samples)[0] == 131072 - 8192
+
+
+def test_isolated_slow_request_does_not_evict_context_but_sustained_slowdown_does():
+    samples = [sample(6000, 5000, 120)] * 10
+    slow = sample(30000, 5000, 30)
+    assert cb.budget(131072, 8192, samples + [slow])[0] == 131072 - 8192
+    b, info = cb.budget(131072, 8192, samples + [slow] * 5)
+    assert b == 32768 and info["limit"] == "decode"
+
+
+def test_new_fast_short_prompts_do_not_reclassify_old_deep_requests():
+    samples = [sample(5000, 5000, 75)] * 10 + [sample(32000, 5000, 50)] * 5
+    before = cb.budget(131072, 8192, samples)[0]
+    samples.extend([sample(6000, 5000, 150)] * 10)
+    assert cb.budget(131072, 8192, samples)[0] == before == 131072 - 8192
