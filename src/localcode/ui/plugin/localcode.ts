@@ -516,6 +516,19 @@ function mentionPath(value: string, directory: string): string | undefined {
   const bare = value.slice(1).replace(/#L\d+(?:-L?\d+)?$/, "");
   return bare && existsSync(resolve(root, bare)) ? bare : undefined;
 }
+// Some models copy the complete workspace path without the initial slash.
+// Only repair a read when the literal relative path has no local first component.
+function missingRootSlash(value: string, directory: string): string | undefined {
+  if (isAbsolute(value) || !value.includes(sep) || value.split(sep).includes("..")) return;
+  const root = resolve(directory);
+  const target = sep + value;
+  if (!isInside(root, target) && !isInside(real(root), target)) return;
+  if (existsSync(join(root, value.split(sep, 1)[0]))) return;
+  try {
+    if (isInside(realpathSync(root), realpathSync(target))) return target;
+  } catch { /* let the original tool report a missing or inaccessible path */ }
+}
+
 function repairProjectPath(value: string, directory: string, mustExist: boolean): { path?: string; error?: string } {
   if (!isAbsolute(value)) return {};
   const root = resolve(directory), target = resolve(value);
@@ -1402,6 +1415,13 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
             log(`@ removed from file path: ${value} -> ${unmentioned}`);
             output.args[name] = unmentioned;
             continue;
+          }
+          if (input.tool === "read" || input.tool === "glob" || input.tool === "grep") {
+            const restored = missingRootSlash(value, directory);
+            if (restored) {
+              output.args[name] = restored;
+              continue;
+            }
           }
           const fixed = repairProjectPath(value, directory, input.tool !== "write");
           if (fixed.error) throw new Error(fixed.error);
