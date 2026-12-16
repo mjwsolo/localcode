@@ -595,23 +595,25 @@ test("the project's build is never run automatically unless the user opted in", 
   expect(h.prompts.some((p: string) => p.includes("typecheck/build"))).toBe(false);
 });
 
-test("verification finds the edited app outside the launcher and runs its build", async () => {
+test("the legacy auto-check switch cannot launch a project build outside the tool permissions", async () => {
+  const previous = process.env.LOCALCODE_AUTO_CHECK;
   process.env.LOCALCODE_AUTO_CHECK = "1";
-  const root = mkdtempSync(join(tmpdir(), "verify-app-"));
-  mkdirSync(join(root, "src"));
-  writeFileSync(join(root, "package.json"), JSON.stringify({scripts: {build: "node check.cjs"}}));
-  writeFileSync(join(root, "tsconfig.json"), "{}");
-  writeFileSync(join(root, "check.cjs"), "console.error('bundle fixture failed'); process.exit(1)");
-  const file = join(root, "src", "app.ts");
-  writeFileSync(file, "export const answer = 42");
-  expect((LocalcodePluginDefault as any).checkDirectory(file)).toBe(root);
-  expect((LocalcodePluginDefault as any).projectCheck(root)).toEqual(["npm", "run", "build"]);
-  const h = await boot();
-  await h.userMessage("fix app");
-  await h.toolRound(write(relative(h.dir, file)));
-  await h.idle();
-  expect(h.prompts.some((p: string) => p.includes("bundle fixture failed") && p.includes(root))).toBe(true);
-  delete process.env.LOCALCODE_AUTO_CHECK;
+  try {
+    const h = await boot();
+    const marker = join(h.dir, "ran.txt");
+    writeFileSync(join(h.dir, "package.json"), JSON.stringify({scripts: {build: "touch ran.txt"}}));
+    const file = join(h.dir, "app.ts");
+    writeFileSync(file, "export const answer = 42");
+    await h.userMessage("fix app");
+    await h.toolRound(write(file));
+    await h.idle();
+    await h.idle();
+    expect(existsSync(marker)).toBe(false);
+    expect(h.prompts.filter((p: string) => p.includes("smallest relevant existing check"))).toHaveLength(1);
+  } finally {
+    if (previous === undefined) delete process.env.LOCALCODE_AUTO_CHECK;
+    else process.env.LOCALCODE_AUTO_CHECK = previous;
+  }
 });
 
 describe("repeated check failures", () => {

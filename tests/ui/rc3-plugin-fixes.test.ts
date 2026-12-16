@@ -7,7 +7,7 @@ import Plugin, { filesCreatedSince, filesCreatedSinceAsync, missingCitations, re
 import server, { engineEvents } from "../../src/localcode/ui/plugin/server";
 
 const P = Plugin as any;
-const { checkPassed, failureSignatures, PlateauTracker, RepeatedCheckTracker, runCheck, SAME_CALL_STOP_AFTER } = P;
+const { checkPassed, failureSignatures, PlateauTracker, RepeatedCheckTracker, SAME_CALL_STOP_AFTER } = P;
 
 const dirs: string[] = [];
 const tempDir = (prefix = "rc3-") => { const d = mkdtempSync(join(tmpdir(), prefix)); dirs.push(d); return d; };
@@ -184,22 +184,6 @@ describe("4. todos are kept per session and survive a restart", () => {
     const parts = await e.user("A", "something else");
     expect(parts.map((p) => p.text).join("\n")).not.toContain("write A");
   });
-});
-
-test("5. the automatic project check runs without blocking the host", async () => {
-  const dir = tempDir();
-  let ticks = 0;
-  const timer = setInterval(() => { ticks += 1; }, 10);
-  try {
-    const pending = runCheck(dir, ["sh", "-c", "sleep 0.3; echo 'src/a.ts: error TS1'; exit 2"]);
-    expect(pending).toBeInstanceOf(Promise);
-    const result = await pending;
-    expect(result).toContain("error TS1");
-    expect(ticks).toBeGreaterThan(5);   // the event loop kept running while the check ran
-    expect(await runCheck(dir, ["sh", "-c", "exit 0"])).toBeNull();
-    expect(await runCheck(dir, ["definitely-not-a-program-xyz"])).toBeNull();
-    expect(await runCheck(dir, ["sh", "-c", "exit 3"])).toBe("exit 3");
-  } finally { clearInterval(timer); }
 });
 
 test("6. the vision guard sees the prompt's image files and removes them from the prompt", async () => {

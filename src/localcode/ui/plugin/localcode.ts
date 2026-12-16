@@ -37,7 +37,6 @@
  * The launcher configures this directory as the plugin; it needs no node_modules.
  */
 import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { readdir as readdirAsync, lstat as lstatAsync } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -59,7 +58,6 @@ type Todo = { content: string; status: string };
 
 const MAX_TODO_CONTINUATIONS = 15;
 const MAX_TODO_STUCK = 3;
-const MAX_BUILD_VERIFY = 3;
 const NUDGE_PREFIX = "SYSTEM:";
 // Tool calls in a row without a todowrite, while the plan has open items, before
 // the model is reminded once to bring its plan up to date (the sidebar shows it).
@@ -69,12 +67,6 @@ const controlHeaders = (): Record<string, string> => ({
   "content-type": "application/json",
   "x-localcode-token": process.env.LOCALCODE_CONTROL_TOKEN ?? "",
 });
-/** The build-check gate runs the project's own build or test command. That is
- *  code from the opened repository executing outside the runtime's permission
- *  system, so it is off unless the user opts in. The model still runs checks
- *  itself through the bash tool, where permissions apply. */
-const autoCheck = () => process.env.LOCALCODE_AUTO_CHECK === "1";
-
 const PLANNING_RULE = `WORKSPACE TASK COMPLETION:
 - Answer greetings, general questions and advice directly. Do not inspect project files, create todos or run checks unless the user requests project work.
 - A question about this project's code (where something is, what it does, why) is project work: search before answering and cite only locations you have read. Never guess a path or line.
@@ -108,52 +100,6 @@ export function isStubLine(line: string): boolean {
 }
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "target", ".venv", "venv", "__pycache__", ".opencode"]);
 const SRC_RE = /\.(ts|tsx|js|jsx|py|rs|go|java|kt|swift|rb|php|vue|svelte)$/;
-
-function projectCheck(cwd: string): string[] | null {
-  const pkg = join(cwd, "package.json");
-  if (existsSync(pkg)) {
-    try { if (JSON.parse(readFileSync(pkg, "utf8")).scripts?.build) return ["npm", "run", "build"]; } catch {}
-    const tsc = join(cwd, "node_modules", ".bin", "tsc");
-    if (existsSync(join(cwd, "tsconfig.json")) && existsSync(tsc)) return [tsc, "--noEmit", "-p", "tsconfig.json"];
-    return null;
-  }
-  // Use the project's own interpreter when it made one; system python lacks its packages.
-  const py = [".venv", "venv"].map((d) => join(cwd, d, "bin", "python")).find((p) => existsSync(p)) ?? "python3";
-  if (existsSync(join(cwd, "tests"))) return [py, "-m", "pytest", "-q", "-x"];
-  if (existsSync(join(cwd, "pyproject.toml")) || existsSync(join(cwd, "setup.py"))) return [py, "-m", "compileall", "-q", "."];
-  return null;
-}
-
-function checkDirectory(file: string): string | null {
-  let dir = dirname(resolve(file));
-  while (true) {
-    if (["package.json", "pyproject.toml", "setup.py"].some((name) => existsSync(join(dir, name)))) return dir;
-    const parent = dirname(dir);
-    if (parent === dir) return null;
-    dir = parent;
-  }
-}
-
-/** The project check, run without blocking the host (it runs inside session.idle, up to 5 minutes).
- *  null when it passed or the program is missing; else the last 40 lines of its output. */
-function runCheck(cwd: string, cmd: string[], timeout = 300_000): Promise<string | null> {
-  return new Promise((done) => {
-    let child: ReturnType<typeof execFile> | undefined;
-    try {
-      child = execFile(cmd[0], cmd.slice(1), { cwd, timeout, maxBuffer: 1024 * 1024, env: { ...process.env, CI: "1" } }, (e: any, stdout, stderr) => {
-        if (!e) return done(null);
-        if (e?.code === "ENOENT") return done(null);
-        const out = `${stdout ?? ""}${stderr ?? ""}`;
-        const status = typeof e?.code === "number" ? e.code : e?.signal ?? "?";
-        done(out.split("\n").filter(Boolean).slice(-40).join("\n").slice(0, 4000) || `exit ${status}`);
-      });
-    } catch (e: any) {
-      return done(e?.code === "ENOENT" ? null : `exit ?`);
-    }
-    child.stdin?.end();   // stdin "ignore", as before: a check never waits for input
-  });
-}
-
 
 /** Source files created since `since` (birth time, not modified time): a file the agent wrote
  *  through the shell. Modified times also move when the user's editor, git or a build touches a
@@ -1058,7 +1004,6 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   let todoNudged = false;
   let toolsSinceTodoNudge = false;
   let lastRemaining = Number.MAX_SAFE_INTEGER;
-  let buildVerifyNudges = 0;
   let stubNudgeDone = false;
   // Placeholder lines the agent itself wrote this turn, by absolute path (see addedLines).
   let agentStubs = new Map<string, Set<string>>();
@@ -1334,7 +1279,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         todosThisTurn = false;
         continueCount = 0; stuckCount = 0; lastRemaining = Number.MAX_SAFE_INTEGER;
         todoNudged = false; toolsSinceTodoNudge = false;
-        buildVerifyNudges = 0; stubNudgeDone = false; verificationRequested = false;
+        stubNudgeDone = false; verificationRequested = false;
         outputLimited = false; lengthContinuations = 0;
         answerSinceTool = true; emptyAnswerNudged = false; lastAnswer = ""; citationsNudged = false; userText = text.trim();
         firstToolAt = 0; preexisting = undefined;
@@ -1651,7 +1596,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       // runtime permissions. Never execute a new check outside those permissions.
       // Only code changes need a check: a README or notes edit asked for one cost a turn or a test run.
       const codeChanged = changed.some((file) => SRC_RE.test(file));
-      if (!autoCheck() && codeChanged && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" && g.plateau.mem.lastCheckPassed === null) {
+      if (codeChanged && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" && g.plateau.mem.lastCheckPassed === null) {
         verificationRequested = true;
         // Obeying this (finding the tests, running them) is a fresh instruction, as for the other
         // gates: without the reset the first round spent on it could trip "no new progress".
@@ -1659,27 +1604,11 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         await nudge(sessionID, `${NUDGE_PREFIX} Before finishing, run the smallest relevant existing check for your changes through the normal tools, subject to permissions. If it fails, make one focused repair and rerun that check. Do not install dependencies or broaden testing without a concrete reason. If verification is unavailable or denied, state that limitation and finish; do not claim success.`);
         return;
       }
-      if (autoCheck() && buildVerifyNudges < MAX_BUILD_VERIFY) {
-        const roots = [...new Set(changed.map(checkDirectory).filter((root): root is string => Boolean(root)))];
-        if (!roots.length) roots.push(directory);
-        for (const root of roots) {
-          const cmd = projectCheck(root);
-          if (!cmd) continue;
-          const errors = await runCheck(root, cmd);
-          if (errors) {
-            buildVerifyNudges += 1;
-            g.plateau.freshInstruction();
-            log(`${cmd.join(" ")} failed in ${root} — sending errors back`);
-            await nudge(sessionID, `${NUDGE_PREFIX} the project's typecheck/build (\`${cmd.join(" ")}\`, in ${root}) was run for you and reported errors. FIX each one with targeted edits, then finish. Do not claim it works until these are gone:\n\n${errors}`);
-            return;
-          }
-        }
-      }
     },
   };
 };
 
 
 // Tests read the helpers from `default`.
-Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, filesCreatedSinceAsync, removedPaths, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, runCheck, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, hardFailure, checkPassed, checkUnfinished, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills });
+Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, filesCreatedSinceAsync, removedPaths, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, hardFailure, checkPassed, checkUnfinished, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills });
 export default LocalcodePlugin;
