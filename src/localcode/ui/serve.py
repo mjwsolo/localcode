@@ -475,6 +475,9 @@ def _importable_without_path() -> bool:
         return False
 
 
+# The serving process itself (`python -m localcode serve` or the `localcode serve` script), never a shell whose
+# command line merely mentions it (cron's own `sh -c`, an SSH command).
+SERVE_PATTERN = "^([^ ]*python[0-9.]* (-m localcode|[^ ]*/localcode)|[^ ]*/localcode) serve( |$)"
 CRON_TAG = "# localcode serve (added by `localcode serve --install`)"
 
 
@@ -485,7 +488,7 @@ def _cron_lines(workspace: Path | None, log: Path) -> list[str]:
     out = f">> {shlex.quote(str(log))} 2>&1"
     # At boot with nobody logged in, and every minute if it has stopped (crash, or a clean stop by someone else).
     return [f"@reboot {env} {cmd} {out} {CRON_TAG}",
-            f"* * * * * /usr/bin/pgrep -qf 'localcode serve( |$)' || {env} {cmd} {out} {CRON_TAG}"]
+            f"* * * * * /usr/bin/pgrep -qf '{SERVE_PATTERN}' || {env} {cmd} {out} {CRON_TAG}"]
 
 
 def _crontab_read() -> list[str]:
@@ -505,7 +508,7 @@ def cron_installed() -> bool:
 
 
 def _serve_pids() -> list[int]:
-    result = subprocess.run(["/usr/bin/pgrep", "-f", "localcode serve( |$)"], capture_output=True, text=True,
+    result = subprocess.run(["/usr/bin/pgrep", "-f", SERVE_PATTERN], capture_output=True, text=True,
                             check=False)
     return [int(p) for p in result.stdout.split() if p.isdigit() and int(p) != os.getpid()]
 
