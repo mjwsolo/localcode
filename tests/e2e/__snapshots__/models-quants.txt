@@ -25,7 +25,7 @@
   Alpha 4 12B                                                                                                       ✕
 
   Downloaded              Size      Free RAM
-› Q4_K_M ★                6.9 GB    ~19.6 GB
+  Q4_K_M ★                6.9 GB    ~19.6 GB
 
   Available to download   Size      Free RAM
   Q3_K_M                  5.1 GB    ~21.4 GB

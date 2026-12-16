@@ -22,7 +22,7 @@
   Select a model                                                                                                    ✕
 
   On this Mac
-› Alpha 4 12B           Images · Recommended
+  Alpha 4 12B           Images · Recommended
 
   Available
   Beta 3 8B             Images +1.2 GB
