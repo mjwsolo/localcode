@@ -70,7 +70,7 @@ const controlHeaders = (): Record<string, string> => ({
 const PLANNING_RULE = `WORKSPACE TASK COMPLETION:
 - Answer greetings and general questions directly. Only inspect files, plan or run checks for project work.
 - For questions about this code, search first. Cite only locations you read. Never guess a path or line.
-- Inspect relevant files in the supplied working directory. Use glob for unknown paths. Group independent reads in one message as separate tool calls. Wait for results before dependent edits.
+- Inspect relevant files. Use relative paths like src/app.py from the working directory and relative workdir for subfolders. Use glob for unknown paths. Group independent reads in one message as separate tool calls. Wait for results before dependent edits.
 - Complete and verify each requested deliverable. For 3+ steps, keep a short todo list current. Do not stop at a plan or scaffold.
 - Follow project conventions and dependency limits. Prefer focused edits over rewriting unchanged code.
 - Run requested checks after changes. Otherwise use the smallest relevant check. For logic changes, cover a likely failure case from the requirements, such as invalid input or a boundary value. Avoid repeating passing checks without changes. Report actual commands and outcomes.
@@ -336,7 +336,7 @@ function bashDescription(original: string): string {
   const timeout = /time out after (\d+)ms/.exec(original)?.[1];
   const limits = /exceeds (\d+) lines or (\d+) bytes/.exec(original);
   const lines: string[] = [
-    "Runs a bash command in a persistent shell. Commands run in the project directory; pass `workdir` to run elsewhere instead of `cd`.",
+    "Run a shell command in the project directory. For subfolders use relative `workdir` instead of `cd`.",
     tmp ? `Use \`${tmp}\` for temporary files; it exists and is pre-approved.` : "",
     "For file work use the dedicated tools (read, edit, write, glob, grep), not cat/sed/find/grep.",
     timeout ? `Default timeout ${Math.round(Number(timeout) / 1000)} s; set \`timeout\` (ms) for longer runs.` : "",

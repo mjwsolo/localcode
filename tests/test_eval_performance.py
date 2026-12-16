@@ -73,3 +73,26 @@ def test_loopback_fixture_never_uses_reverse_dns(monkeypatch):
     with fixture.LoopbackHTTPServer(('127.0.0.1', 0), BaseHTTPRequestHandler) as server:
         assert server.server_name == '127.0.0.1'
         assert server.server_port > 0
+
+
+def test_workspace_prefix_cost_is_aggregate_and_deduplicated(tmp_path):
+    summarize = module("performance").summarize
+    workspace = tmp_path / "private sample α"
+    prefix = str(workspace) + "/"
+    def event(key, tool, **args):
+        return {"type": "tool_use", "part": {"callID": key, "tool": tool,
+                "state": {"status": "completed", "input": args}}}
+    events = [
+        event("a", "read", path=prefix + "src/main.py"),
+        event("a", "read", path=prefix + "src/main.py"),
+        event("b", "shell", command=f'cd "{prefix}src" && pytest'),
+        event("c", "shell", workdir=prefix + "src", command="pytest"),
+        event("d", "write", path="src/main.py", content=prefix),
+        event("e", "shell", command="echo " + prefix),
+        event("f", "read", path=str(workspace) + "-other/src/main.py"),
+    ]
+    assert summarize(events, "")["workspace_prefix_bytes"] is None
+    result = summarize(events, "", workspace=workspace)
+    assert result["workspace_prefix_bytes"] == 3 * len(prefix.encode())
+    assert "private sample" not in str(result)
+    assert summarize(events[4:], "", workspace=workspace)["workspace_prefix_bytes"] == 0

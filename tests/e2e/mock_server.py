@@ -204,7 +204,8 @@ def script(body):
     last = msgs[-1] if msgs else {}
     users = [m for m in msgs if m.get("role") == "user"]
     if "numbered plan fixture" in json.dumps(users):
-        path = os.path.join(os.environ["E2E_WS"], "calc.py")
+        project = "nested project"
+        path = project + "/calc.py"
         tasks = ["Inspect the existing calculation", "Correct the addition operator", "Verify the arithmetic tests"]
         todos = [{"content": task, "status": "pending" if i else "in_progress"} for i, task in enumerate(tasks)]
         steps = [
@@ -213,7 +214,7 @@ def script(body):
             [{"tool": "todoprogress", "args": {"done": 1, "start": 2}},
              {"tool": "edit", "args": {"path": path, "oldString": "return a - b", "newString": "return a + b"}}],
             [{"tool": "todoprogress", "args": {"done": 2, "start": 3}},
-             {"tool": "shell", "args": {"command": "python3 -m unittest discover", "description": "Check arithmetic"}}],
+             {"tool": "shell", "args": {"command": "python3 -m unittest discover", "workdir": project, "description": "Check arithmetic"}}],
             [{"tool": "todoprogress", "args": {"done": 3}}],
         ]
         index = sum(1 for m in msgs if m.get("tool_calls"))

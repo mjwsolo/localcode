@@ -1239,8 +1239,11 @@ test("a numbered plan shares rounds with independent tools and verifies the edit
   const dump = `/tmp/lce-plan-code-${process.pid}.jsonl`
   wf(dump, "")
   await journey("plan-code", { autoApprove: true, minimalContext: true, dump }, async (s) => {
-    wf(pj(s.ws, "calc.py"), "def add(a, b):\n    return a - b\n")
-    wf(pj(s.ws, "test_calc.py"), [
+    const project = pj(s.ws, "nested project")
+    md(project)
+    wf(pj(s.ws, "calc.py"), "# unrelated file")
+    wf(pj(project, "calc.py"), "def add(a, b):\n    return a - b\n")
+    wf(pj(project, "test_calc.py"), [
       "import unittest", "from calc import add", "class Arithmetic(unittest.TestCase):",
       "    def test_add(self):", "        self.assertEqual(add(3, 4), 7)", "        self.assertEqual(add(1, -2), -1)", "",
     ].join("\n"))
@@ -1250,7 +1253,10 @@ test("a numbered plan shares rounds with independent tools and verifies the edit
     await s.waitFor("Calculation verified.", 45_000)
     const requests = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse).filter(b => b.tools?.length)
     assert.equal(requests.length, 5)
-    assert.match(readFileSync(pj(s.ws, "calc.py"), "utf8"), /return a \+ b/)
+    assert.match(JSON.stringify(requests[0].messages), /relative paths like src\/app.py/)
+    assert.match(JSON.stringify(requests[0].messages), /relative workdir for subfolders/)
+    assert.equal(readFileSync(pj(s.ws, "calc.py"), "utf8"), "# unrelated file")
+    assert.match(readFileSync(pj(project, "calc.py"), "utf8"), /return a \+ b/)
     const results = requests.at(-1).messages.filter(m => m.role === "tool").map(m => JSON.stringify(m.content))
     assert.equal(results.length, 7)
     assert.match(results[5], /Ran 1 test.*OK/)
