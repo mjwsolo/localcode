@@ -501,6 +501,7 @@ class Supervisor:
         Metal shader compile take minutes. The wait ends when the server is
         healthy, the process exits, nothing has progressed for LOAD_STALL_S,
         or the hard cap scaled from the model's size has passed."""
+        self.load_failure = ""
         if self._closing.is_set():
             return False
         gguf = self._model_path(alias)
@@ -517,6 +518,7 @@ class Supervisor:
             self.slots = int(cmd[cmd.index("--parallel") + 1]) if "--parallel" in cmd else 1
             from localcode.ui.auth import redact_command
             self.log.write(f"\n=== {time.ctime()} {' '.join(redact_command(cmd))}\n".encode())
+            launch_offset = self.log.tell()
             with self._budget_lock:
                 from localcode.ui.context_budget import TimingTable
                 self._timing = TimingTable()
@@ -532,7 +534,10 @@ class Supervisor:
             log(f"supervisor: started model process guard pid {self.proc.pid} for {alias}")
         watch = LoadWatch(self.port, self.log, _size_bytes(gguf))
         while True:
-            if self._closing.is_set() or process.poll() is not None:
+            if self._closing.is_set():
+                return False
+            if process.poll() is not None:
+                self.load_failure = self._explain_load_failure(alias, gguf, launch_offset, stalled=False)
                 return False
             if self.healthy():
                 self.load_s = round(time.monotonic() - t_launch, 1)
@@ -554,7 +559,26 @@ class Supervisor:
             with self._process_lock:
                 if self.proc is process:
                     self.stop()
+            self.load_failure = self._explain_load_failure(alias, gguf, launch_offset, stalled=True)
         return False
+
+    def _explain_load_failure(self, alias: str, gguf: Path, offset: int, *, stalled: bool) -> str:
+        """Plain words for a failed load (ui/load_failure.py), from this launch's part of server.log."""
+        from localcode.ui.load_failure import explain
+        try:
+            with open(HERE / "server.log", "rb") as f:
+                f.seek(max(offset, 0))
+                text = f.read()[-65536:].decode("utf-8", "replace")
+        except OSError:
+            text = ""
+        try:
+            from localcode.models_catalog import group_for_filename
+            group = group_for_filename(gguf.name)
+            name = getattr(group, "display_name", "") or alias or "The model"
+            need = _size_bytes(gguf) / 1e9 or None
+            return explain(text, name, need, stalled=stalled)
+        except Exception:  # noqa: BLE001 - an explanation must never break the failure path
+            return ""
 
     # ---- prompt warm-up (see ui/warmup.py) ----------------------------------
     def _start_warmup(self, alias: str) -> None:
@@ -902,7 +926,7 @@ class Supervisor:
                 self.state = {"state": "ready", "model": self.current, "detail": "", "pct": None}
             else:
                 self.stop()
-                self.state = {"state": "error", "model": self.current, "detail": "Model failed to load. Retry Start or select another model with /model.", "pct": None}
+                self.state = {"state": "error", "model": self.current, "detail": getattr(self, "load_failure", "") or "Model failed to load. Retry Start or select another model with /model.", "pct": None}
         except Exception as exc:
             log(f"Server {action} failed: {exc}")
             try:
@@ -1456,7 +1480,7 @@ class Supervisor:
                 if getattr(self, "proc", None) is not previous_process:
                     self.stop()
                 self.state = {"state": "error", "model": alias,
-                              "detail": "llama-server failed to load the model (see server.log in the localcode-agent run dir)",
+                              "detail": getattr(self, "load_failure", "") or "The model could not load. Try again, or pick another model or a smaller version.",
                               "pct": None}
         except Exception as e:  # noqa: BLE001
             if load_started and getattr(self, "proc", None) is not previous_process:
