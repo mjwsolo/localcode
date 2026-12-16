@@ -1,7 +1,15 @@
 # Demo recordings
 
-The GIFs under `docs/public/demo/` (and the README hero copy under
-`docs/assets/demo/`) are recorded from the real app with
+The README aquarium is a 13-second illustration. It uses synthetic interactions and
+shows the result of a follow-up edit. The timing is illustrative. To rebuild it on
+a Mac with Node and ffmpeg, run these commands from the repository root.
+
+    work=$(mktemp -d)
+    cp docs/demo-tapes/aquarium.cjs "$work/"
+    npm install --prefix "$work" --no-save --ignore-scripts @napi-rs/canvas@0.1.80
+    node "$work/aquarium.cjs" | ffmpeg -y -f rawvideo -pix_fmt rgba -s 960x500 -r 25 -i - -filter_complex 'split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle' -loop 0 docs/assets/demo/localcode-demo.gif
+
+The step-by-step GIFs under `docs/public/demo/` are recorded from the real app with
 [vhs](https://github.com/charmbracelet/vhs). Re-record after any change to
 the first-run flow:
 
