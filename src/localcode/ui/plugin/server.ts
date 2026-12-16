@@ -497,7 +497,12 @@ export default {
         pruning.set(event.sessionID, state);
       }
       const lean = { messages };
-      await hooks["experimental.chat.messages.transform"]({ inputBudget: kind === "context" ? state.budget : 0 }, lean);
+      // The summarizer can reuse the coding prefix only if it sees the same
+      // abbreviated turns and retained reads. Do not borrow a different model's
+      // allowance or apply session history settings to standalone generation.
+      const sameSummary = kind === "compaction" && state.model === model;
+      const budget = kind === "context" || sameSummary ? state.budget : 0;
+      await hooks["experimental.chat.messages.transform"]({ inputBudget: budget }, lean);
       // Only count savings on the history actually sent to the model.
       if (refresh) {
         for (const id of pruneCandidates(lean.messages, pruneLimits(state.budget), state.pruned)) state.pruned.add(id);

@@ -206,3 +206,34 @@ test("minimal environment shortens only identical roots and leaves other instruc
   expect(split(text + "-other", true)).toBe(text + "-other")
   expect(split(text.replace("a b\n", "a b/src\n"), true)).toBe(text.replace("a b\n", "a b/src\n"))
 })
+
+test("same-model compaction retains the coding turn's read allowance and history prefix", async () => {
+  const rt = runtime();
+  const model = { providerID: "localcode", id: "coding" };
+  const original = process.env.LOCALCODE_CONTEXT;
+  process.env.LOCALCODE_CONTEXT = "minimal";
+  const dispose = await server.setup({ ...rt.ctx, model: { list: async () => [{ ...model, limit: { input: 131072 } }] } });
+  try {
+    const request = (selected = model) => {
+      const messages = [...turn(0, 4000), ...turn(1, 40000), ...turn(2, 6000), ...turn(3, 6000)];
+      messages[1].content[1].name = "read";
+      messages[2].content[0].name = "read";
+      return { sessionID: "prefix", agent: "build", model: selected, system: [], messages, tools: {} };
+    };
+    const coding = request();
+    const summary = request();
+    await rt.sessionHooks.get("context")!(coding);
+    await rt.sessionHooks.get("compaction")!(summary);
+    expect(coding.messages[2].content[0].result.value.length).toBe(4000);
+    expect(coding.messages[6].content[0].result.value.length).toBeLessThan(1000);
+    expect(summary.messages[2].content[0].result.value.length).toBe(4000);
+    expect(JSON.stringify(summary.messages.slice(0, coding.messages.length))).toBe(JSON.stringify(coding.messages));
+    const other = request({ ...model, id: "small" });
+    await rt.sessionHooks.get("compaction")!(other);
+    expect(other.messages[2].content[0].result.value.length).toBeLessThan(1000);
+  } finally {
+    if (original === undefined) delete process.env.LOCALCODE_CONTEXT;
+    else process.env.LOCALCODE_CONTEXT = original;
+    await dispose();
+  }
+});

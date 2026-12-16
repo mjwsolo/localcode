@@ -1373,3 +1373,45 @@ test("a passing subset leaves the full suite unresolved until repair", async () 
     assert.doesNotMatch(results[4], /unresolved/)
   })
 })
+
+test("manual compaction keeps the previous coding request prefix with abbreviated reads", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const dir = mkdtempSync(pj(tmpdir(), "lce-compact-"))
+  const dump = pj(dir, "requests.jsonl")
+  wf(dump, "")
+  const files = Object.fromEntries([20, 130, 130].map((n, i) =>
+    [`sample-${i}.txt`, ("xyz".repeat(27) + "\n").repeat(n)]))
+  try {
+    await journey("summary-prefix", { autoApprove: true, minimalContext: true, files, dump }, async (s) => {
+      const requests = () => readFileSync(dump, "utf8").split("\n").slice(0, -1).map(JSON.parse).filter(b => b.tools?.length)
+      const waitRequest = async (matches) => {
+        for (let i = 0; i < 200; i++) {
+          const found = requests().find(matches)
+          if (found) return found
+          await new Promise(resolve => setTimeout(resolve, 100))
+        }
+        assert.fail("Expected model request did not arrive")
+      }
+      await submitReadyPrompt(s, "read three independent fixtures")
+      await s.waitFor("The command finished.")
+      for (const turn of ["first followup", "second followup"]) {
+        await s.type(turn)
+        await s.waitFor(turn)
+        await s.key("Enter")
+        await waitRequest(r => JSON.stringify(r.messages.at(-1)).includes(turn))
+        await s.settle()
+      }
+      const before = requests().at(-1)
+      const sizes = before.messages.filter(m => m.role === "tool").map(m => JSON.stringify(m.content).length)
+      assert.equal(sizes.filter(n => n > 1000).length, 1)
+      assert.equal(sizes.filter(n => n < 1000).length, 2)
+      await openCommand(s, "compact")
+      const summary = await waitRequest(r => JSON.stringify(r.messages).includes("Summary guidance from LocalCode"))
+      assert.deepEqual(summary.tools, before.tools)
+      assert.deepEqual(summary.messages.slice(0, before.messages.length), before.messages)
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
