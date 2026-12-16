@@ -25,7 +25,7 @@ import { applyPruned, leanMessages, pruneCandidates, pruneLimits, turnStarts } f
 import { LocalcodeRpc } from "./rpc";
 
 /** Tool names the engine was written against (opencode v1) for the v2 tools that replaced them. */
-const ENGINE_TOOL: Record<string, string> = { shell: "bash", patch: "apply_patch" };
+const ENGINE_TOOL: Record<string, string> = { shell: "bash", patch: "apply_patch", todoprogress: "todowrite" };
 export const engineTool = (name: string) => ENGINE_TOOL[name] ?? name;
 
 /** Key under which turn context (workspace snapshot, change report, open todos) is stored on a user message. */
@@ -121,7 +121,7 @@ export const TODO_DESCRIPTION = [
   "- Update as you go; do not batch completions.",
   "- If blocked, keep the item in_progress and add a follow-up describing the blocker.",
   "- Items are specific and actionable; keep the user's commands verbatim.",
-  "- Send todos to create or revise the list. For progress use item numbers only, e.g. {\"done\":1,\"start\":2}. Omit start when stopping.",
+  "- Use todowrite once to plan. Use todoprogress for status changes. Call it alongside independent work when continuing.",
 ].join("\n");
 
 export function renderChecklist(todos: readonly Todo[]): string {
@@ -267,36 +267,53 @@ export default {
 
     // The checklist tool the planning rule and the open-todo gate rely on (v2 has none built in).
     await ctx.tool.transform((tools: any) => {
+      const execute = async (input: unknown, context: { sessionID: string }) => {
+        const current: Todo[] = hooks["localcode.todos"](context.sessionID);
+        const step: number | undefined = hooks["localcode.requestedStep"](context.sessionID);
+        let list = parseTodos(input, current);
+        // A model may resend only the remaining tasks, cancelling deferred work.
+        // Keep the original numbering and only accept the requested status change.
+        if (step && current[step - 1]) {
+          const target = current[step - 1];
+          const matching = list.filter(t => t.content === target.content);
+          const item = list.length === current.length && list[step - 1].content === target.content
+            ? list[step - 1] : matching.length === 1 ? matching[0] : undefined;
+          if (!item || item.status === "cancelled") throw new Error(`Update only item ${step} by number. Leave other tasks unchanged.`);
+          list = current.map((t, i) => i === step - 1 ? { ...t, status: item.status } : t);
+        }
+        // The engine keeps each session's list (and saves it with the session's state).
+        await hooks.event({ event: { type: "todo.updated", properties: { sessionID: context.sessionID, todos: list } } });
+        const open = list.filter((todo) => todo.status !== "completed" && todo.status !== "cancelled").length;
+        const activeItem = list.findIndex(t => t.status === "in_progress") + 1;
+        const cancelled = list.filter(t => t.status === "cancelled").length;
+        const hint = !open ? "" : step && list[step - 1]?.status === "completed"
+          ? " Requested step complete. Leave other items pending."
+          : activeItem
+          ? ` After verification call todoprogress with {"done":${activeItem}}. Include "start" if continuing.`
+          : ' To begin a pending item, call todoprogress with "start" and its number only.';
+        return { content: `${renderChecklist(list)}\n\n${open} open, ${list.length - open - cancelled} done.${cancelled ? ` ${cancelled} cancelled.` : ""}${hint}`, metadata: { todos: list } };
+      };
+      // Keep the schemas stable across turns. Echoing all task descriptions
+      // alongside item numbers otherwise cancels the generation savings.
+      const { todos, done, start } = TodoInput.properties;
       tools.add({
         name: "todowrite",
         description: TODO_DESCRIPTION,
-        input: TodoInput,
+        input: { type: "object", properties: { todos }, required: ["todos"] },
         options: { codemode: false },
-        execute: async (input: unknown, context: { sessionID: string }) => {
-          const current: Todo[] = hooks["localcode.todos"](context.sessionID);
-          const step: number | undefined = hooks["localcode.requestedStep"](context.sessionID);
-          let list = parseTodos(input, current);
-          // A model may resend only the remaining tasks, cancelling deferred work.
-          // Keep the original numbering and only accept the requested status change.
-          if (step && current[step - 1]) {
-            const target = current[step - 1];
-            const matching = list.filter(t => t.content === target.content);
-            const item = list.length === current.length && list[step - 1].content === target.content
-              ? list[step - 1] : matching.length === 1 ? matching[0] : undefined;
-            if (!item || item.status === "cancelled") throw new Error(`Update only item ${step} by number. Leave other tasks unchanged.`);
-            list = current.map((t, i) => i === step - 1 ? { ...t, status: item.status } : t);
+        execute,
+      });
+      tools.add({
+        name: "todoprogress",
+        description: "Update tasks by number. Send done after verifying an item and start when beginning the next item. Do not resend the list.",
+        input: { type: "object", properties: { done, start }, additionalProperties: false },
+        options: { codemode: false },
+        execute: (input: unknown, context: { sessionID: string }) => {
+          if (!input || typeof input !== "object" || !("done" in input || "start" in input) ||
+              Object.keys(input).some(key => key !== "done" && key !== "start")) {
+            throw new Error("Send done or start with item numbers only. Use todowrite to revise the list.");
           }
-          // The engine keeps each session's list (and saves it with the session's state).
-          await hooks.event({ event: { type: "todo.updated", properties: { sessionID: context.sessionID, todos: list } } });
-          const open = list.filter((todo) => todo.status !== "completed" && todo.status !== "cancelled").length;
-          const activeItem = list.findIndex(t => t.status === "in_progress") + 1;
-          const cancelled = list.filter(t => t.status === "cancelled").length;
-          const hint = !open ? "" : step && list[step - 1]?.status === "completed"
-            ? " Requested step complete. Leave other items pending."
-            : activeItem
-            ? ` After verification send {"done":${activeItem}}. Add "start" only if continuing. Omit todos.`
-            : ' To begin a pending item, call todowrite with "start" and its number only.';
-          return { content: `${renderChecklist(list)}\n\n${open} open, ${list.length - open - cancelled} done.${cancelled ? ` ${cancelled} cancelled.` : ""}${hint}`, metadata: { todos: list } };
+          return execute(input, context);
         },
       });
     });

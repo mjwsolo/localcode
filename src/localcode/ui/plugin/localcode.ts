@@ -1325,7 +1325,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       else if (++callsSincePlan >= PLAN_REMINDER_AFTER && input.sessionID && !g.stopped && !loopSteered &&
                todos.some((t) => t.status !== "completed" && t.status !== "cancelled")) {
         callsSincePlan = 0;
-        nudgeAsync(input.sessionID, `${NUDGE_PREFIX} Plan check: ${PLAN_REMINDER_AFTER} tool calls since your last todowrite. If you finished or started an item, update the plan with todowrite now, then continue. If it is still accurate, just continue.`);
+        nudgeAsync(input.sessionID, `${NUDGE_PREFIX} Plan check: ${PLAN_REMINDER_AFTER} tool calls since your last checklist update. If you finished or started an item, use todoprogress now, then continue. If it is still accurate, just continue.`);
       }
       const stubsWritten = addedLines({ tool: input.tool, args: input.args }).map((l) => l.trim()).filter((l) => l && isStubLine(l));
       if (stubsWritten.length) for (const p of editedPaths({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata })) {
@@ -1546,7 +1546,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           const asked = userText.length > 400 ? `${userText.slice(0, 400)}…` : userText;
           // Todos from an earlier request: the user may have moved on to something else.
           const moved = todosThisTurn ? "" : ` These todos are from an earlier request: if the latest message asks for something else, cancel them with todowrite and finish.`;
-          await nudge(sessionID, `${NUDGE_PREFIX} You still have ${open.length} unfinished todo(s). Re-read the user's latest message: "${asked}".${moved} If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: ${next.content}. Mark a todo completed via todowrite only when it is genuinely done.`);
+          await nudge(sessionID, `${NUDGE_PREFIX} You still have ${open.length} unfinished todo(s). Re-read the user's latest message: "${asked}".${moved} If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: ${next.content}. Mark a todo completed via todoprogress only when it is genuinely done.`);
           return;
         }
       }

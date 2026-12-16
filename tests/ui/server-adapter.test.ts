@@ -108,7 +108,7 @@ test("the server plugin registers the todo tool, carries turn context, guards to
   process.env.LOCALCODE_CONTEXT = "full"; // workspace snapshots are opt-in
   const dispose = await plugin.setup(runtime.ctx);
   try {
-    expect(runtime.tools.map((tool) => tool.name)).toEqual(["todowrite"]);
+    expect(runtime.tools.map((tool) => tool.name)).toEqual(["todowrite", "todoprogress"]);
     expect(runtime.tools[0].options).toEqual({ codemode: false });
     expect(runtime.tools[0].input.properties.todos.items.required).toEqual(["content", "status"]);
     for (const name of ["context", "compaction", "generate", "prompt"]) expect(runtime.sessionHooks.has(name)).toBe(true);
@@ -389,5 +389,26 @@ test("a scoped update cannot renumber completed work or cancel a deferred step",
     await prompt("Now continue");
     expect((await call({start:3})).metadata.todos[2].status).toBe("in_progress");
     expect((await call({todos:[first, {...third,status:"cancelled"}]})).content).toContain("1 done. 1 cancelled.");
+  } finally { await dispose?.(); }
+});
+
+test("progress updates cannot clear a checklist or overwrite task descriptions", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    const [write, progress] = runtime.tools;
+    const ctx = { sessionID: "updates" };
+    expect(engineTool(progress.name)).toBe("todowrite");
+    expect(Object.keys(write.input.properties)).toEqual(["todos"]);
+    expect(Object.keys(progress.input.properties)).toEqual(["done", "start"]);
+    const todos = [{content: "create", status: "in_progress"}, {content: "test", status: "pending"}];
+    await write.execute({todos}, ctx);
+    for (const bad of [{}, {todos: []}, {done: 1, todos}, {start: 3}]) {
+      await expect(Promise.resolve().then(() => progress.execute(bad, ctx))).rejects.toThrow();
+    }
+    const result = await progress.execute({done: 1, start: 2}, ctx);
+    expect(result.metadata.todos).toEqual([
+      {content: "create", status: "completed"}, {content: "test", status: "in_progress"},
+    ]);
   } finally { await dispose?.(); }
 });
