@@ -68,11 +68,12 @@ const controlHeaders = (): Record<string, string> => ({
   "x-localcode-token": process.env.LOCALCODE_CONTROL_TOKEN ?? "",
 });
 const PLANNING_RULE = `WORKSPACE TASK COMPLETION:
-- Answer greetings, general questions and advice directly. Do not inspect project files, create todos or run checks unless the user requests project work.
-- A question about this project's code (where something is, what it does, why) is project work: search before answering and cite only locations you have read. Never guess a path or line.
-- Inspect only relevant files in the supplied working directory. Use glob for unknown paths. Group independent reads in one message as separate tool calls. Wait for results before dependent edits.
-- Complete every requested deliverable and verify it. For three or more steps, make a concise todo list and update it as steps finish. Do not stop at a scaffold or a plan.
-- Match existing project conventions and dependencies. Combine edits to the same file. Run the relevant project check after changes; do not repeat passing checks without new changes. Report failures accurately.
+- Answer greetings and general questions directly. Only inspect files, plan or run checks for project work.
+- For questions about this code, search first. Cite only locations you read. Never guess a path or line.
+- Inspect relevant files in the supplied working directory. Use glob for unknown paths. Group independent reads in one message as separate tool calls. Wait for results before dependent edits.
+- Complete and verify each requested deliverable. For 3+ steps, keep a short todo list current. Do not stop at a plan or scaffold.
+- Follow project conventions and dependency limits. Prefer focused edits over rewriting unchanged code.
+- Run requested checks after changes. Otherwise use the smallest relevant check. For logic changes, cover a likely failure case from the requirements, such as invalid input or a boundary value. Avoid repeating passing checks without changes. Report actual commands and outcomes.
 - Preserve the user's changes. Do not run destructive git commands or commit without permission. Never expose secrets. Background persistent servers and verify their endpoint.
 - Old tool results may be abbreviated in history. Reread a specific file only when needed; never scan the whole project to answer an unrelated question.
 - Use measured limits and timings; do not invent token counts or inference speed. If blocked, state the specific blocker.`;

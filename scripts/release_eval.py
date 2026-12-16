@@ -103,7 +103,17 @@ def compare(previous: dict, candidate: dict, score_margin: float = 0.05, max_slo
             slowdown = sum(cw) / sum(pw) - 1
             if slowdown > max_slowdown + 1e-12:
                 reasons.append(f"{slowdown * 100:.0f}% slower on {len(same)} like-for-like task(s) (limit {max_slowdown * 100:.0f}%)")
-    return {"previous": pt, "candidate": ct, "score_drop": drop, "slowdown": slowdown, "speed_tasks": len(same), "ok": not reasons, "reasons": reasons,
+    # Keep the release budget above separate from time to a verified result.
+    # Faster failures must never make the successful tasks look faster.
+    solved = [t for t in same if previous["tasks"][t]["passed"]
+              and not previous["tasks"][t].get("error") and not candidate["tasks"][t].get("error")]
+    successful = {"tasks": len(solved), "previous_s": None, "candidate_s": None, "slowdown": None}
+    if solved:
+        before = [_num(previous["tasks"][t]["wall_s"]) for t in solved]
+        after = [_num(candidate["tasks"][t]["wall_s"]) for t in solved]
+        if all(t is not None and t > 0 for t in before + after):
+            successful.update(previous_s=sum(before), candidate_s=sum(after), slowdown=sum(after) / sum(before) - 1)
+    return {"successful_pairs": successful, "previous": pt, "candidate": ct, "score_drop": drop, "slowdown": slowdown, "speed_tasks": len(same), "ok": not reasons, "reasons": reasons,
             "regressed": sorted(t for t in a if previous["tasks"][t]["passed"] and not candidate["tasks"][t]["passed"]),
             "fixed": sorted(t for t in a if candidate["tasks"][t]["passed"] and not previous["tasks"][t]["passed"])}
 
@@ -113,8 +123,17 @@ def render(result: dict, previous_label: str = "previous", candidate_label: str 
         return f"{label:<11} score {t['mean_score']:.3f}   passed {t['passed']}/{t['tasks']}   wall {t['wall_s']:.0f}s   errors {t['errors']}"
     change = f"score change {-result['score_drop']:+.3f}"
     if result["slowdown"] is not None:
-        change += f"   time change {result['slowdown'] * 100:+.0f}% (on {result.get('speed_tasks', 0)} like-for-like task(s))"
+        failed = result["speed_tasks"] - result["successful_pairs"]["tasks"]
+        change += f"   gate time change {result['slowdown'] * 100:+.0f}% ({result['speed_tasks']} pairs, {failed} unverified)"
     lines = [row(previous_label, result["previous"]), row(candidate_label, result["candidate"]), change]
+    pairs = result["successful_pairs"]
+    if not pairs["tasks"]:
+        lines.append("No task passed both runs. Successful completion times cannot be compared.")
+    elif pairs["slowdown"] is None:
+        lines.append("Missing or invalid timing for a task that passed both runs.")
+    else:
+        lines.append(f"Passed both runs ({pairs['tasks']})   {pairs['previous_s']:.1f}s → {pairs['candidate_s']:.1f}s"
+                     f"   time change {pairs['slowdown']:+.1%}")
     if result["regressed"]:
         lines.append("passed before, fails now: " + ", ".join(result["regressed"]))
     if result["fixed"]:
