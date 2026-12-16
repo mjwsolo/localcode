@@ -71,7 +71,10 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     try:
         from localcode.models_catalog import by_filename
         choice = by_filename(Path(gguf).name)
-        if choice is not None:
+        inkling = g._is_inkling_gguf(gguf)
+        if inkling:
+            control = "reasoning_effort"
+        elif choice is not None and choice.architecture != "inkling2_loop":
             control = choice.reasoning_control or "server"
         # The capability registry has the last word. DiffusionGemma's catalog
         # entry carries the default policy, but the model has no thinking
@@ -80,9 +83,9 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
         # words (found by the launcher-driven model gate, 2026-10-04).
         from localcode.reasoning_capabilities import ReasoningControl, reasoning_capabilities
         capabilities = reasoning_capabilities(Path(gguf).name)
-        if capabilities.control is ReasoningControl.NONE:
+        if not inkling and capabilities.control is ReasoningControl.NONE:
             control = "none"
-        if capabilities.family == "diffusion":
+        if not inkling and capabilities.family == "diffusion":
             # The model always opens a `<|channel>thought` block itself and
             # cannot be told not to (see above). With the parser off that
             # block leaked into every reply as literal `<|channel>thought ...`
@@ -112,7 +115,7 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
         # straight to the answer or the tool call. Measured fixes that failed:
         # --reasoning-budget 0 looped on images, a logit ban on the thought
         # token broke tool calls.
-        if str(mode).strip().lower() != "on":
+        if not thinking_mode_on(mode):
             cmd += ["--chat-template-kwargs", '{"reasoning_effort":"none"}']
             cmd += ["--chat-template-file", str(Path(__file__).parent / "templates" / "inkling2-thinking-off.jinja")]
             # Do not ban its thought marker to stop the short thought it may still open: Inkling
