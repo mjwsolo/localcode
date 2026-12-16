@@ -230,13 +230,32 @@ def test_install_and_uninstall_use_launchctl(monkeypatch, tmp_path, capsys):
     assert "Installed the LocalCode background service" in capsys.readouterr().out
     calls.clear()
     assert serve.install(tmp_path) == 0          # reinstall replaces the running one
-    assert calls[1] == ("bootout", f"gui/{os.getuid()}/{serve.LABEL}")
+    assert ("bootout", f"gui/{os.getuid()}/{serve.LABEL}") in calls
     assert "Updated" in capsys.readouterr().out
     assert serve.agent_state() == (True, 42)
     assert serve.uninstall() == 0
     assert not plist.exists() and not loaded["yes"]
     assert serve.uninstall() == 0
     assert "not installed" in capsys.readouterr().out
+
+
+def test_install_without_a_desktop_session_uses_the_user_domain(monkeypatch, tmp_path, capsys):
+    plist = tmp_path / "LaunchAgents" / "com.localcode.serve.plist"
+    monkeypatch.setattr(serve, "plist_path", lambda: plist)
+    monkeypatch.setattr(serve, "log_path", lambda: tmp_path / "logs" / "serve.log")
+    monkeypatch.setattr(serve, "_importable_without_path", lambda: True)
+    calls: list[tuple] = []
+
+    def launchctl(*args):
+        calls.append(args)
+        if args[0] == "bootstrap" and args[1].startswith("gui/"):
+            return SimpleNamespace(returncode=125, stdout="", stderr="Bootstrap failed: 125: Domain does not support specified action")
+        return SimpleNamespace(returncode=113 if args[0] == "print" else 0, stdout="", stderr="")
+
+    monkeypatch.setattr(serve, "_launchctl", launchctl)
+    assert serve.install(None) == 0
+    assert ("bootstrap", f"user/{os.getuid()}", str(plist)) in calls
+    assert "automatic login" in capsys.readouterr().out
 
 
 def test_install_refuses_an_interpreter_launchd_cannot_use(monkeypatch, tmp_path, capsys):

@@ -433,15 +433,26 @@ def _launchctl(*args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["launchctl", *args], capture_output=True, text=True, check=False)
 
 
-def _target() -> str:
-    return f"gui/{os.getuid()}/{LABEL}"
+def _domains() -> tuple[str, str]:
+    # gui/<uid> exists only while someone is logged in at the screen. Over SSH to a Mac nobody
+    # is logged in to, the service goes in user/<uid> instead, which needs no desktop session.
+    return f"gui/{os.getuid()}", f"user/{os.getuid()}"
+
+
+def _target(domain: str | None = None) -> str:
+    return f"{domain or _domains()[0]}/{LABEL}"
+
+
+def _loaded_targets() -> list[str]:
+    return [_target(d) for d in _domains() if _launchctl("print", _target(d)).returncode == 0]
 
 
 def agent_state() -> tuple[bool, int | None]:
     """(loaded in launchd, pid when running)."""
-    result = _launchctl("print", _target())
-    if result.returncode != 0:
+    targets = _loaded_targets()
+    if not targets:
         return False, None
+    result = _launchctl("print", targets[0])
     pid = None
     for line in result.stdout.splitlines():
         line = line.strip()
@@ -477,14 +488,21 @@ def install(workspace: Path | None) -> int:
     tmp.write_bytes(plistlib.dumps(plist_dict(workspace, log=log)))
     os.replace(tmp, path)
     loaded, _pid = agent_state()
-    if loaded:
-        _launchctl("bootout", _target())
-    domain = f"gui/{os.getuid()}"
+    for target in _loaded_targets():
+        _launchctl("bootout", target)
+    gui, user = _domains()
     result = None
+    headless = False
     for _ in range(10):   # bootout finishes asynchronously; bootstrap fails until it has
-        result = _launchctl("bootstrap", domain, str(path))
+        result = _launchctl("bootstrap", gui, str(path))
         if result.returncode == 0:
             break
+        if "125" in (result.stderr + result.stdout) or "Domain does not support" in (result.stderr + result.stdout):
+            # Nobody is logged in at this Mac's screen (typical over SSH): run it now without a desktop session.
+            result = _launchctl("bootstrap", user, str(path))
+            headless = result.returncode == 0
+            if headless:
+                break
         time.sleep(0.5)
     if result is None or result.returncode != 0:
         detail = (result.stderr or result.stdout).strip() if result else ""
@@ -494,6 +512,10 @@ def install(workspace: Path | None) -> int:
     print("It starts now, after every login and after a crash, and keeps the model ready for your phone.")
     print("While it shares, this Mac does not go to sleep on its own, also on battery. "
           "Stop it with `localcode serve --uninstall`.")
+    if headless:
+        print("Nobody is logged in at this Mac's screen, so it runs now without a desktop session. "
+              "To have it come back by itself after a restart or power cut, turn on automatic login "
+              "(System Settings > Users & Groups).")
     print(f"Workspace: {_home_relative(workspace or Path.home())}")
     print(f"Service file: {_home_relative(path)}")
     print(f"Log: {_home_relative(log)}")
@@ -504,8 +526,8 @@ def install(workspace: Path | None) -> int:
 def uninstall() -> int:
     path = plist_path()
     loaded, _pid = agent_state()
-    if loaded:
-        _launchctl("bootout", _target())
+    for target in _loaded_targets():
+        _launchctl("bootout", target)
     existed = path.exists()
     path.unlink(missing_ok=True)
     if not loaded and not existed:
