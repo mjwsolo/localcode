@@ -99,6 +99,10 @@ test("inspection and masked exits cannot discharge a pending verification", () =
     "cd repo && uv run pytest --version", "npx tsc --showConfig",
     "npm test -- --listTests", "cargo test --help", "make test --dry-run",
     "pytest || true", "npm test || :", "python3 -m unittest -v || true",
+    "pytest || echo failed", "true || pytest", "npm test; echo done",
+    "npm test && npm run build; git status", "pytest\necho done",
+    "pytest & wait", "pytest | sort", "pytest | python3 summarize.py",
+    "pytest; npm test", "echo 'ok; pytest'",
   ]) {
     const ev = check("1 test collected", 0, command);
     const mem = newProgressMemory();
@@ -113,6 +117,8 @@ test("inspection and masked exits cannot discharge a pending verification", () =
     "pytest --version && pytest -q", "python3.13 -B -m unittest discover",
     "uv run python -I -B -m pytest", "npx tsc --noEmit", "go test ./...",
     "pytest tests/test_version.py", "pytest -q && echo done",
+    "cd repo; pytest -q 2>&1", "pytest -k 'x;y' && echo 'a || b'",
+    `npm test -- --testNamePattern="one|two"`, "pytest; ", "pytest &&\n npm test",
   ]) {
     expect(checkPassed(check("ok", 0, command))).toBe(true);
   }
@@ -594,6 +600,7 @@ test("a final tail on a simple check keeps the real check and exit status", asyn
     ["npm run build 2>&1 | tail -40", "npm run build 2>&1"],
     ["PYTHONPATH=src pytest -q|tail -n 6", "PYTHONPATH=src pytest -q"],
     ["cargo test | tail", "cargo test"],
+    ["pytest -k 'foo | tail -1'", "pytest -k 'foo | tail -1'"],
     ["git status | tail -5", "git status | tail -5"],
   ]) {
     const args = { command, workdir: ".", timeout: 9000 };
@@ -608,7 +615,7 @@ test("other check pipelines still require an unfiltered retry", async () => {
   for (const command of [
     "npm run build | head -20", "pytest | grep PASSED", "pytest | tail -f",
     "pytest | tail -2 results", "pytest | tail -2 && echo done", "pytest | tee log | tail",
-    "cd app && npm test | tail -20", "pytest -k 'foo | tail -1'", "pytest > out | tail",
+    "cd app && npm test | tail -20", "pytest > out | tail",
     "pytest $(echo path) | tail", "pytest # skip | tail", "pytest\npytest | tail",
   ]) {
     await expect(h.hooks["tool.execute.before"]({ tool: "bash", sessionID: h.sid }, {args: {command}})).rejects.toThrow("without piping");

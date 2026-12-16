@@ -394,16 +394,31 @@ const CHECK_CMD = new RegExp(
 // Inspection commands may exit zero without exercising any code. Ignore
 // them for verification and loop detection, even after an earlier failure.
 const INSPECT_ONLY = /(?:^|\s)(?:-h|--(?:version|help|co|collect-?only|listTests|showConfig|listFilesOnly|dry-run))(?=[\s;&|]|$)/;
-const MASKED_EXIT = /\|\|\s*(?:true|:)(?=[\s;&|]|$)/;
+// Classification only. Keep quoted and escaped operators out of the shell
+// structure, including pipes in test name patterns. Never execute this text.
+function checkShape(cmd: string): string {
+  return cmd.replace(/'[^']*'|"(?:[^"\\]|\\[\s\S])*"|\\[\s\S]/g, "x").trim();
+}
+const DISPLAY_PIPE = /(?:^|[^|])\|\s*(?:head|tail|tee|cat|grep|sed|awk|wc)\b/;
 function isCheckCommand(cmd: string): boolean {
-  if (!CHECK_CMD.test(cmd) || MASKED_EXIT.test(cmd)) return false;
-  if (!INSPECT_ONLY.test(cmd)) return true;
-  // Keep a real check in a chain such as "pytest --version && pytest".
-  // Only classify these commands. Do not rewrite or execute shell text.
-  return cmd.split(/&&|[;\n]/).some(part => CHECK_CMD.test(part.trim()) && !INSPECT_ONLY.test(part));
+  if (!CHECK_CMD.test(cmd)) return false;
+  const shape = checkShape(cmd);
+  const check = CHECK_CMD.exec(shape);
+  if (!check || shape.includes("||")) return false;
+  // A later command can succeed independently of the check. Leave these
+  // results unknown, even when the shell reports zero. Preserve && chains.
+  const tail = shape.slice(check.index + check[0].length).replace(/&&\s*|>&\d+|<&\d+|&>>?/g, "");
+  if (/[;\n]\s*\S|&|\|/.test(tail)) return false;
+  if (!INSPECT_ONLY.test(shape)) return true;
+  return shape.split(/&&|[;\n]/).some(part => CHECK_CMD.test(part.trim()) && !INSPECT_ONLY.test(part));
 }
 function filteredCheck(cmd: string): boolean {
-  return isCheckCommand(cmd) && /(?:^|[^|])\|\s*(?:head|tail|tee|cat|grep|sed|awk|wc)\b/.test(cmd);
+  if (!cmd.includes("|")) return false;
+  const shape = checkShape(cmd);
+  const pipe = DISPLAY_PIPE.exec(shape);
+  if (!pipe) return false;
+  const prefix = shape.slice(0, shape.indexOf("|", pipe.index));
+  return prefix.split(/&&|[;\n]/).some(step => CHECK_CMD.test(step.trim()) && !INSPECT_ONLY.test(step));
 }
 
 // A final "tail -N" drains the check but masks its exit status. Drop just
