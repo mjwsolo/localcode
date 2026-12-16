@@ -139,7 +139,7 @@ export async function open(name, { model = true, files, mockArgs = [], autoAppro
   const cfg = join(home, "session.json")
   const gen = spawnSync(
     PYTHON,
-    ["-c", "import sys; from pathlib import Path; from localcode.ui.launch import write_config; write_config(Path(sys.argv[1]), port=int(sys.argv[2]), ctx=32768, alias=(sys.argv[3] or None))", cfg, String(mockPort), model ? "e2e-model" : ""],
+    ["-c", "import sys; from pathlib import Path; from localcode.ui.launch import runtime_env, write_config; write_config(Path(sys.argv[1]), port=int(sys.argv[2]), ctx=32768, alias=(sys.argv[3] or None)); print(runtime_env(Path(sys.argv[1]), int(sys.argv[2])).get('LOCALCODE_DIAGNOSTIC_PYTHON', ''))", cfg, String(mockPort), model ? "e2e-model" : ""],
     // Installed mode: no checkout on the path and a neutral cwd, so only the installed package can be imported.
     // The throwaway HOME here too: plugins this machine installed (computer use) must not reach the test config.
     { env: { ...process.env, HOME: home, PYTHONPATH: INSTALLED_PY ? "" : join(REPO, "src") }, cwd: INSTALLED_PY ? tmpdir() : undefined, encoding: "utf8" },
@@ -154,6 +154,7 @@ export async function open(name, { model = true, files, mockArgs = [], autoAppro
     XDG_CACHE_HOME: join(home, ".cache"),
     XDG_STATE_HOME: join(home, ".local/state"),
     LOCALCODE_CONFIG: cfg,
+    LOCALCODE_DIAGNOSTIC_PYTHON: gen.stdout.trim(),
     LOCALCODE_CONTROL_URL: `http://127.0.0.1:${mockPort}`,
     LOCALCODE_CONTROL_TOKEN: "e2e-token",
     LOCALCODE_TEST_HOME: home,

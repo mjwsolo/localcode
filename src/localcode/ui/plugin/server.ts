@@ -24,6 +24,37 @@ import LocalcodePlugin, { pythonImportHint } from "./localcode";
 import { applyPruned, leanMessages, pruneCandidates, pruneLimits, turnStarts } from "./context";
 import { LocalcodeRpc } from "./rpc";
 
+// Check only the supplied write body. Never import project code, open the target
+// path, or resolve an interpreter from the workspace. A diagnostic is advisory
+// because a project may target a different Python version.
+const CHECK_PYTHON = `
+import sys
+try:
+    compile(sys.stdin.buffer.read().decode("utf-8"), "<write>", "exec")
+except SyntaxError as error:
+    print(f"Python {sys.version_info.major}.{sys.version_info.minor} {type(error).__name__} on line {error.lineno}: {error.msg[:180]}")
+`;
+
+export async function pythonWriteHint(tool: string, args: any, python = process.env.LOCALCODE_DIAGNOSTIC_PYTHON): Promise<string | undefined> {
+  if (tool !== "write" || !python?.startsWith("/")) return;
+  const path = args?.path ?? args?.filePath ?? args?.file_path;
+  if (typeof path !== "string" || !path.endsWith(".py")) return;
+  const body = args.content;
+  if (typeof body !== "string" || !body.length || body.length > 256 * 1024) return;
+  try {
+    const proc = Bun.spawn([python, "-I", "-S", "-B", "-c", CHECK_PYTHON], {
+      cwd: "/", env: { LANG: "C" }, stdin: new Blob([body]), stdout: "pipe", stderr: "ignore",
+    });
+    const timer = setTimeout(() => proc.kill("SIGKILL"), 1500);
+    try {
+      const [exit, output] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+      if (exit === 0 && output.trim()) return "LocalCode: " + output.trim() + ". Check the affected block with edit before running tests.";
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch { /* A missing interpreter must never turn a successful write into a failure. */ }
+}
+
 /** Tool names the engine was written against (opencode v1) for the v2 tools that replaced them. */
 const ENGINE_TOOL: Record<string, string> = { shell: "bash", patch: "apply_patch", todoprogress: "todowrite" };
 export const engineTool = (name: string) => ENGINE_TOOL[name] ?? name;
@@ -440,7 +471,8 @@ export default {
       const observed = { output: resultText(result), metadata: result?.metadata ?? {} };
       await hooks["tool.execute.after"](input, observed);
       if (event.status === "completed" && Array.isArray(result?.content)) {
-        const hint = pythonImportHint({ ...input, ...observed }, adapter.directory);
+        const hint = pythonImportHint({ ...input, ...observed }, adapter.directory)
+          ?? await pythonWriteHint(input.tool, input.args);
         if (hint) event.result = { ...result, content: [...result.content, { type: "text", text: hint }] };
       }
     });

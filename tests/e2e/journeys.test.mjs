@@ -319,7 +319,7 @@ test("commands LocalCode dropped are not offered in the / menu", () =>
 // The menu is an allowlist (UI fork: packages/tui/src/util/localcode-menu.ts). Scroll the
 // whole real menu, on the home screen and in a session, and fail on anything else, so an
 // upstream UI update cannot add commands without someone choosing them.
-const MENU = new Set(["bench", "cd", "compact", "exit", "export", "mcps", "models", "new", "plugins", "remote", "rename",
+const MENU = new Set(["bench", "cd", "compact", "exit", "export", "mcps", "models", "new", "permissions", "plugins", "remote", "rename",
   "resume", "server", "settings", "skills", "thinking"])
 
 async function menuNames(s) {
@@ -335,6 +335,7 @@ async function menuNames(s) {
     await new Promise((r) => setTimeout(r, 120))
   }
   await s.key("Escape")
+  await s.settle()
   return seen
 }
 
@@ -348,7 +349,7 @@ test("the / menu offers only LocalCode's allowlist", () =>
     const session = await menuNames(s)
     const extra = [...home, ...session].filter((name) => !MENU.has(name))
     assert.deepEqual(extra, [], `not on the allowlist: ${extra.join(", ")}`)
-    for (const name of ["models", "resume", "exit", "settings"]) assert.ok(session.has(name), `/${name} is offered`)
+    for (const name of ["models", "resume", "exit", "settings", "permissions"]) assert.ok(session.has(name), `/${name} is offered`)
   }))
 
 // #259: an image bound for a model that cannot see it is never sent silently.
@@ -1083,5 +1084,21 @@ class Example(unittest.TestCase):
     assert.match(result(), /Ran 1 test/)
     assert.match(result(), /OK/)
     assert.doesNotMatch(result(), /ModuleNotFoundError/)
+  })
+})
+
+test("Python write reports a misplaced continue to the model without executing the file", async () => {
+  const dump = `/tmp/lce-compile-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("python-compile", { autoApprove: true, dump }, async (s) => {
+    await s.waitFor("Ask anything")
+    const content = "# a\n# b\ncontinue\n"
+    await s.type("e2e-tool: " + JSON.stringify({ tool: "write", args: { path: "WS/update.py", content } }))
+    await s.key("Enter")
+    await s.waitFor("The command finished.", 30_000)
+    assert.equal(readFileSync(pj(s.ws, "update.py"), "utf8"), content)
+    const messages = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
+      .filter(b => b.tools?.length).at(-1).messages
+    assert.match(JSON.stringify(messages.filter(m => m.role === "tool")), /SyntaxError on line 3: .*continue/)
   })
 })

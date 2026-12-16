@@ -382,6 +382,7 @@ def runtime_env(config_path: Path, ctrl: int, *, trust_project: bool = False) ->
     from localcode import __version__
 
     env["LOCALCODE_VERSION"] = __version__
+    env["LOCALCODE_DIAGNOSTIC_PYTHON"] = sys.executable
     # The branded alias takes precedence in the fork. Set both explicitly so
     # an inherited alias cannot accidentally reopen project code loading.
     disabled = "0" if trust_project else "1"
