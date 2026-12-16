@@ -43,10 +43,33 @@ supervisor, so an old process cannot silently keep the previous behavior active.
 | `~/.local/state/localcode-agent/` | Prompt history and the last model you chose |
 | `~/.cache/localcode-agent/` | The interface's cache; safe to delete |
 | `~/.localcode/` | `config.toml` for the launcher, and its own small cache |
+| `~/.local/share/localcode-agent/prompt-cache/` | Saved chat states, so a long chat continues without being re-read after another chat, a model switch or a restart (see below). Owner-only files; safe to delete |
 | `~/.local/share/localcode-agent/projects/<id>/` | Per-project state, one folder per project: `localcode-plugin.log` (why the agent was nudged, stopped, or had a path corrected), the session's plan and workspace snapshot |
 | `<project>/.localcode-agent/` | Project skills and settings, only if you create them |
 
 Nothing LocalCode records is stored in your project: sessions, state and logs live under your home folder, so `git add .` never picks them up.
+
+### Saved chat states
+
+When a chat's model state has to make room (another chat or window uses the model, you switch
+models, or LocalCode stops), the model server writes that state to
+`~/.local/share/localcode-agent/prompt-cache/` (under `$XDG_DATA_HOME` when it is set) instead of
+dropping it. When you come back to the chat, from this Mac or from your phone, the state is read
+back in about a second instead of the model re-reading the whole conversation, which takes minutes
+for a long chat on a small Mac. A state is found by the conversation's text, not by a chat id.
+
+- Contents: the model's processed form of the conversation (it can be turned back into the text).
+  It never leaves the Mac, is never written into a project, and the folder and files are readable
+  by your user only.
+- Size: measured at every model launch, nothing to set. The memory part is half of what is free
+  once the model is loaded and macOS keeps its reserve, and nothing on a Mac without that room
+  (a 16 GB Mac running a 27B model keeps every state on disk). The disk part may use a quarter of
+  the free space above a floor of 10% of the disk, which is always left free; the oldest states
+  are deleted first, and nothing is written when the disk is below the floor.
+- Lifetime: one folder per model file and launch setting; a different model or setting starts a
+  new folder, and only the current and the previous one are kept. A file that is incomplete or
+  does not load is deleted. Deleting a chat does not delete its state right away; it is removed
+  as newer states take its place, or delete the folder yourself at any time.
 
 To watch a session as it runs:
 

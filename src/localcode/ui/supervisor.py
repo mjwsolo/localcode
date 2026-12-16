@@ -579,6 +579,14 @@ class Supervisor:
             cmd[0] = self.server_bin
             from localcode.ui import warmup
             self._launch_sig = warmup.launch_signature(cmd)   # a saved prefix state is valid for this launch only
+            # Prompt cache tiers, sized now that the previous model has let go of its memory; the disk
+            # tier lives in a folder of this launch's own (localcode.prompt_cache).
+            try:
+                from localcode.config import load_config
+                from localcode.runtime import LocalCodeRuntimeGateway
+                LocalCodeRuntimeGateway(load_config().runtime).apply_prompt_cache(cmd, str(gguf), signature=self._launch_sig)
+            except Exception as e:  # noqa: BLE001
+                log(f"supervisor: prompt cache left at its launch size: {e}")
             self.ctx = self.ctx_total = int(cmd[cmd.index("--ctx-size") + 1])
             self.slots = int(cmd[cmd.index("--parallel") + 1]) if "--parallel" in cmd else 1
             from localcode.ui.auth import redact_command
