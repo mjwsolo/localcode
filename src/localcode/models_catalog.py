@@ -59,6 +59,19 @@ class Drafter:
         return model_dir() / self.filename
 
 
+def installed_drafter_path(drafter: Drafter | None) -> Path | None:
+    """Only complete sidecars take up launch memory and enable speculation."""
+    if drafter is None:
+        return None
+    try:
+        path = drafter.local_path
+        if path.is_file() and path.stat().st_size == drafter.size_bytes:
+            return path
+    except OSError:
+        pass
+    return None
+
+
 # Verified live 2026-10-09 (greedy, same coding prompt, bundled v0.6.0 server):
 # gemma-4-12b Q4_K_XL 55 -> 120-139 tok/s; Qwen3.6-35B IQ2_M 129 -> 224 (DFlash);
 # Muse Glimmer Q4_K_XL 30 -> 45 (DFlash). Qwen 3.8 27B carries its head inside

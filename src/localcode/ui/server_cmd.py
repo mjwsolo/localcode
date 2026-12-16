@@ -300,9 +300,8 @@ def validate_kv_cache_settings(cmd: list[str]) -> None:
 
 
 def _drafter_file(gguf: str) -> Path | None:
-    drafter = getattr(catalog_choice(gguf), "drafter", None)
-    path = Path(drafter.local_path) if drafter else None
-    return path if path is not None and path.is_file() else None
+    from localcode.models_catalog import installed_drafter_path
+    return installed_drafter_path(getattr(catalog_choice(gguf), "drafter", None))
 
 
 def _weight_bytes(paths) -> int:

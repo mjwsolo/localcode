@@ -597,11 +597,11 @@ class LocalCodeRuntimeGateway:
         elif spec_type and spec_type != "none":
             cmd.extend(_explicit_spec_args(spec_type, self.config.llama_cpp_draft_max))
         elif (not spec_type and self.config.llama_cpp_mtp_draft > 0
-              and self._catalog_drafter_path(model_path) is not None):
+              and (installed := self._catalog_drafter_path(model_path)) is not None):
             # A vendor-trained drafter shipped with the model (catalog
             # `Drafter`: Gemma 4 MTP heads, Qwen 3.6 / Muse DFlash). Downloaded
             # with the model; only used when the file is present and complete.
-            drafter, path = self._catalog_drafter_path(model_path)
+            drafter, path = installed
             cmd.extend(["--model-draft", str(path), "--spec-type", drafter.spec_type + COPY_DRAFT])
             if drafter.spec_type == "draft-mtp":
                 cmd.extend(["--spec-draft-n-max", str(self.config.llama_cpp_mtp_draft)])
@@ -969,16 +969,11 @@ class LocalCodeRuntimeGateway:
         on disk with its exact size, else None."""
         try:
             from pathlib import Path as _P
-            from .models_catalog import by_filename
-            name = _P(str(model_path or "")).name
-            choice = by_filename(name)
-            drafter = getattr(choice, "drafter", None) if choice is not None else None
-            if drafter is None:
-                return None
-            path = drafter.local_path
-            if not path.is_file() or path.stat().st_size != drafter.size_bytes:
-                return None
-            return drafter, path
+            from .models_catalog import by_filename, installed_drafter_path
+            choice = by_filename(_P(str(model_path or "")).name)
+            drafter = getattr(choice, "drafter", None)
+            path = installed_drafter_path(drafter)
+            return (drafter, path) if path else None
         except Exception:
             return None
 

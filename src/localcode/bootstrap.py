@@ -949,8 +949,9 @@ def download_drafter(
     drafter = getattr(choice, "drafter", None)
     if drafter is None:
         return True, ""
+    from .models_catalog import installed_drafter_path
     dest = drafter.local_path
-    if dest.is_file() and dest.stat().st_size == drafter.size_bytes:
+    if installed_drafter_path(drafter) is not None:
         return True, str(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     from dataclasses import replace
@@ -972,9 +973,7 @@ def download_drafter(
     downloaded = Path(result)
     if downloaded != dest:
         try:
-            if dest.exists():
-                dest.unlink()
-            downloaded.rename(dest)
+            downloaded.replace(dest)
             # the HF path may have put it in a subfolder (MTP/...); drop it if empty
             try:
                 downloaded.parent.rmdir()
