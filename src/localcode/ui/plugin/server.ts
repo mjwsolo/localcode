@@ -350,7 +350,7 @@ export default {
 
     // Old tool output pruning: decided when a new user turn starts (where opencode v1 pruned,
     // at the end of the previous turn), so the prefix stays fixed within a turn.
-    const pruning = new Map<string, { pruned: Set<string>; users: number }>();
+    const pruning = new Map<string, { pruned: Set<string>; users: number; budget: number; model: string }>();
     const inputBudget = async (model: { providerID?: string; id?: string } | undefined) => {
       if (model?.providerID !== "localcode") return 0;
       try {
@@ -362,29 +362,27 @@ export default {
         return 0;
       }
     };
-    const prune = async (event: any, messages: any[], kind: string) => {
-      const sessionID: string | undefined = event.sessionID;
-      if (!sessionID) return;
-      const state = pruning.get(sessionID) ?? { pruned: new Set<string>(), users: -1 };
-      pruning.set(sessionID, state);
-      const users = messages.filter(turnStarts(messages)).length;
-      if (kind !== "context" || users === state.users) return state;
-      state.users = users;
-      for (const id of pruneCandidates(messages, pruneLimits(await inputBudget(event.model)), state.pruned)) state.pruned.add(id);
-      return state;
-    };
-
     const shape = async (event: any, kind: "context" | "compaction" | "generate") => {
       adapter.setAgent(event.sessionID, event.agent);
       event.system = await transformSystem(hooks, event.agent, event.system ?? [], event.sessionID);
       let messages = withTurnContext(event.messages ?? []);
+      const state = pruning.get(event.sessionID) ?? { pruned: new Set<string>(), users: -1, budget: 0, model: "" };
+      const users = messages.filter(turnStarts(messages)).length;
+      const model = JSON.stringify([event.model?.providerID, event.model?.id]);
+      const refresh = event.sessionID && kind === "context" && (users !== state.users || model !== state.model);
+      if (refresh) {
+        state.budget = await inputBudget(event.model);
+        state.users = users;
+        state.model = model;
+        pruning.set(event.sessionID, state);
+      }
       const lean = { messages };
-      await hooks["experimental.chat.messages.transform"]({}, lean);
-      // Sized on the shortened history the model sees: measured on the full one, old results the
-      // shortening already cut to 800 characters passed the minimum-reclaim gate for tiny wins
-      // and moved the cache break every turn.
-      const pruned = await prune(event, lean.messages, kind);
-      messages = pruned ? applyPruned(lean.messages, pruned.pruned) : lean.messages;
+      await hooks["experimental.chat.messages.transform"]({ inputBudget: kind === "context" ? state.budget : 0 }, lean);
+      // Only count savings on the history actually sent to the model.
+      if (refresh) {
+        for (const id of pruneCandidates(lean.messages, pruneLimits(state.budget), state.pruned)) state.pruned.add(id);
+      }
+      messages = applyPruned(lean.messages, state.pruned);
       if (kind === "compaction") {
         const output = { context: [] as string[] };
         await hooks["experimental.session.compacting"]({}, output);

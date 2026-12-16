@@ -1207,8 +1207,8 @@ class Example(unittest.TestCase):
 test("independent file reads reach the model together in one follow-up", async () => {
   const dump = `/tmp/lce-read-group-${process.pid}.jsonl`
   wf(dump, "")
-  await journey("read-group", { autoApprove: true, dump }, async (s) => {
-    for (let i = 0; i < 3; i++) wf(pj(s.ws, `sample-${i}.txt`), `evidence-${i}`)
+  await journey("read-group", { autoApprove: true, minimalContext: true, dump }, async (s) => {
+    for (let i = 0; i < 3; i++) wf(pj(s.ws, `sample-${i}.txt`), `evidence-${i}\n` + "const value = 42;\n".repeat(50))
     await s.waitFor("auto E2e Model")
     await s.type("read three independent fixtures")
     await s.key("Enter")
@@ -1225,5 +1225,10 @@ test("independent file reads reach the model together in one follow-up", async (
     const system = requests.map(r => r.messages.filter(m => m.role === "system"))
     assert.match(JSON.stringify(system[0]), /Group independent reads in one message/)
     assert.deepEqual(system[1], system[0])
+    await s.type("summarize those fixtures")
+    await s.key("Enter")
+    await s.waitFor("Hello from the mock model.")
+    const next = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse).filter(b => b.tools?.length).at(-1)
+    assert.deepEqual(next.messages.slice(0, messages.length), messages)
   })
 })

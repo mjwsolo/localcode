@@ -170,3 +170,33 @@ test("pruning preserves user answers and only changes history for a net saving",
   expect(candidates(99)).toEqual([]);
   expect(candidates(50)).toEqual(["read"]);
 });
+
+test("follow-ups keep a bounded, stable prefix of small text reads only", () => {
+  const read = (value: string) => ({ type: "tool-result", name: "read", result: { type: "text", value } });
+  const text = "x".repeat(1800);
+  const wrapped = { ...read(text), result: { type: "content", value: [{ type: "text", text }] } };
+  const content = [
+    { ...read(text), name: "shell" },
+    { ...read(text), resultType: "error" },
+    { ...read(text), result: { ...read(text).result, error: "failed" } },
+    { ...read(text), result: { type: "content", value: [{ type: "text", text }, { type: "image" }] } },
+    read("界".repeat(1200)), read(text), wrapped, read(text),
+  ];
+  const history = [user("inspect"), { role: "tool", content }, user("explain")];
+  const result = leanMessages(history, false, 16384)[1].content;
+  expect(result[0].result.value.length).toBeLessThanOrEqual(800);
+  expect(result[1].result.value.length).toBeLessThanOrEqual(800);
+  expect(result[2].result.value.length).toBeLessThanOrEqual(800);
+  expect(result[3].result.value).toHaveLength(1);
+  expect(result[4].result.value.length).toBeLessThanOrEqual(800);
+  expect(result[5]).toBe(content[5]);
+  expect(result[6]).toBe(wrapped);
+  expect(result[7].result.value.length).toBeLessThanOrEqual(800);
+  for (const budget of [0, 8192, NaN, Infinity]) {
+    expect(leanMessages(history, false, budget)[1].content[5].result.value.length).toBeLessThanOrEqual(800);
+  }
+  const more = [...history, { role: "tool", content: [read(text)] }, user("again")];
+  expect(leanMessages(more, false, 16384)[1].content).toEqual(result);
+  expect(leanMessages([user("read"), { role: "tool", content: [read("x".repeat(20000))] }, user("explain")],
+    false, 1000000)[1].content[0].result.value.length).toBeLessThanOrEqual(800);
+});

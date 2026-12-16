@@ -1365,10 +1365,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     // was interrupted, and the turn ended with no answer at all.
     "localcode.stopReason": (sessionID: string) => stopReasonFor(sessionID),
 
-    "experimental.chat.messages.transform": async (_input: unknown, output: { messages: any[] }) => {
+    "experimental.chat.messages.transform": async (input: { inputBudget?: number }, output: { messages: any[] }) => {
       omitFailedCalls(output.messages);
       if (process.env.LOCALCODE_CONTEXT !== "minimal") return;
-      const messages = leanMessages(output.messages, workspaceContext);
+      const messages = leanMessages(output.messages, workspaceContext, input?.inputBudget);
       output.messages.splice(0, output.messages.length, ...messages);
     },
 
