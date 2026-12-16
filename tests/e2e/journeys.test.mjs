@@ -984,3 +984,33 @@ test("model shortcuts open a size picker, with digits reserved for active search
     await s.waitFor("Alpha 4 12B")
     assert.ok(!(await s.posts()).includes("/download"))
   }))
+
+test("a final tail filter keeps the real test failure and passes after repair", async () => {
+  for (const expected of [1, 2]) {
+    const dump = `/tmp/lce-check-${process.pid}-${expected}.jsonl`
+    wf(dump, "")
+    await journey(`tail-${expected}`, {autoApprove: true, dump}, async (s) => {
+      wf(pj(s.ws, "test_sum.py"), `import unittest
+class SumTest(unittest.TestCase):
+    def test_sum(self):
+        print("started sum check")
+        self.assertEqual(1 + 1, ${expected})
+`)
+      await shellRun(s, "python3 -m unittest test_sum 2>&1 | tail -1")
+      const calls = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse).filter(b => b.tools?.length)
+      assert.equal(calls.length, 2)
+      const result = calls[1].messages.at(-1)
+      assert.equal(result.role, "tool")
+      const text = JSON.stringify(result.content)
+      assert.match(text, /started sum check/)
+      assert.doesNotMatch(text, /without piping/)
+      if (expected === 1) {
+        assert.match(text, /AssertionError/)
+        assert.match(text, /Exit code: 1/)
+      } else {
+        assert.match(text, /OK/)
+        assert.doesNotMatch(text, /Exit code: [1-9]/)
+      }
+    })
+  }
+})

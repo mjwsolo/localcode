@@ -444,6 +444,20 @@ function filteredCheck(cmd: string): boolean {
   return isCheckCommand(cmd) && /(?:^|[^|])\|\s*(?:head|tail|tee|cat|grep|sed|awk|wc)\b/.test(cmd);
 }
 
+// A final "tail -N" drains the check but masks its exit status. Drop just
+// this display filter before the normal permission and sandbox checks. Keep
+// stderr redirection, paths and arguments exactly as requested. Never try to
+// parse shell syntax, file operands, multiple commands or early-closing head.
+function directCheck(cmd: string): string | undefined {
+  const pipe = cmd.indexOf("|");
+  if (pipe < 1 || cmd.length > 4096 || /[\r\n]/.test(cmd)) return;
+  if (!/^\|[ \t]*tail(?:[ \t]+-(?:n[ \t]*)?[1-9]\d*)?[ \t]*$/.test(cmd.slice(pipe))) return;
+  const check = cmd.slice(0, pipe).trimEnd();
+  if (!/^[a-zA-Z0-9_./:@=+ \t-]+(?:[ \t]2>&1)?$/.test(check)) return;
+  if (!isCheckCommand(check)) return;
+  return check;
+}
+
 const TEMP_RE = /(?:^|\/)(?:tmp|private\/tmp|var\/folders|node_modules|\.localcode-agent|\.opencode|\.git)(?:\/|$)|^\/dev\//;
 function isTempPath(p: string, directory?: string): boolean {
   const norm = p.replace(/\\/g, "/");
@@ -1395,7 +1409,12 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         }
       }
       if (input.tool !== "bash") return;
-      const cmd = String(output.args?.command ?? "");
+      const original = String(output.args?.command ?? "");
+      const cmd = output.args?.background ? original : directCheck(original) ?? original;
+      if (cmd !== original) {
+        output.args.command = cmd;
+        log("Running the check directly to preserve its exit status");
+      }
       if (filteredCheck(cmd)) {
         throw new Error("Run the project check without piping it through head, tail, or other output filters. Those pipes hide the check's exit code and diagnostics. Run the check directly; the tool already limits displayed output.");
       }
