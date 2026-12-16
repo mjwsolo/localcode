@@ -35,3 +35,40 @@ def test_prefill_collapse_blocks_even_when_decode_is_unchanged(tmp_path):
 
 def test_identical_runs_pass(tmp_path):
     assert _gate(tmp_path, _rows([True, True]), _rows([True, True])).returncode == 0
+
+
+def _task_speed(tmp_path, base, cand):
+    paths = [tmp_path / name for name in ("before", "after")]
+    for path, rows in zip(paths, (base, cand)):
+        path.write_text("".join(json.dumps({
+            "task": "edit", "model": model, "trial": trial, "purpose": "regression",
+            "pass": passed, "wall_s": wall,
+        }) + "\n" for model, trial, passed, wall in rows))
+    return subprocess.run([sys.executable, str(ROOT / "evals/gate.py"), *paths, "--require-task-speedup"],
+                          capture_output=True, text=True)
+
+
+def test_task_speed_pairs_epochs_and_excludes_failed_trials(tmp_path):
+    base = [("m", 1, True, 20), ("m", 2, False, 300)]
+    result = _task_speed(tmp_path, base, [("m", 2, False, 1), ("m", 1, True, 25)])
+    assert result.returncode == 1
+    assert "shared pass time 20.0s -> 25.0s" in result.stdout
+    assert _task_speed(tmp_path, base, [("m", 2, False, 400), ("m", 1, True, 15)]).returncode == 0
+
+
+def test_task_speed_blocks_missing_evidence_and_lost_passes(tmp_path):
+    failed = [("m", 1, False, 5)]
+    assert _task_speed(tmp_path, failed, failed).returncode == 1
+    base = [("m", 1, True, 40), ("m", 2, True, 50)]
+    for passed, wall in [(False, 1), (True, None), (True, 0), (True, True), (True, float("inf"))]:
+        result = _task_speed(tmp_path, base, [("m", 1, passed, wall), ("m", 2, True, 10)])
+        assert result.returncode == 1
+        assert "task speedup unproven" in result.stdout
+
+
+def test_task_speed_requires_improved_total_and_typical_time_per_model(tmp_path):
+    base = [("m", 1, True, 100), ("m", 2, True, 5), ("m", 3, True, 5)]
+    for times in [(20, 6, 6), (130, 4, 4)]:
+        assert _task_speed(tmp_path, base, [("m", i, True, t) for i, t in enumerate(times, 1)]).returncode == 1
+    assert _task_speed(tmp_path, base + [("b", 1, True, 5)],
+                       [("m", i, True, 1) for i in range(1, 4)] + [("b", 1, True, 6)]).returncode == 1
