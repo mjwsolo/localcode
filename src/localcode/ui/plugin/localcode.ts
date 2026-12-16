@@ -39,7 +39,7 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { readdir as readdirAsync, stat as statAsync } from "node:fs/promises";
+import { readdir as readdirAsync, lstat as lstatAsync } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { leanMessages } from "./context";
@@ -178,26 +178,34 @@ export function filesCreatedSince(root: string, since: number, limit = 200): str
   return out;
 }
 
-/** filesCreatedSince without blocking the host: the hooks that need it can await it. */
-export async function filesCreatedSinceAsync(root: string, since: number, limit = 200): Promise<string[]> {
+/** Snapshot source paths using directory entries. Only new paths need a birth-time
+ * check after the tools finish. Never walk a linked directory outside the project. */
+export async function filesCreatedSinceAsync(
+  root: string, since: number, limit = 200, existing?: ReadonlySet<string>,
+): Promise<string[]> {
   const out: string[] = [];
   const stack = [root];
   let seen = 0;
   while (stack.length && out.length < limit) {
     const dir = stack.pop()!;
-    let entries: string[] = [];
-    try { entries = await readdirAsync(dir); } catch { continue; }
-    const names = entries.slice(0, Math.max(0, 20000 - seen));
-    seen += entries.length;
-    const stats = await Promise.all(names.map((name) => statAsync(join(dir, name)).catch(() => undefined)));
-    names.forEach((name, i) => {
-      const st = stats[i];
-      if (!st || out.length >= limit) return;
-      const p = join(dir, name);
-      if (st.isDirectory()) { if (!SKIP_DIRS.has(name) && !name.startsWith(".")) stack.push(p); return; }
-      if (SRC_RE.test(name) && st.birthtimeMs >= since) out.push(p);
-    });
-    if (seen > 20000) return out;
+    let entries: import("node:fs").Dirent[];
+    try { entries = await readdirAsync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (++seen > 20000 || out.length >= limit) return out;
+      const name = entry.name;
+      if (entry.isDirectory()) {
+        if (!SKIP_DIRS.has(name) && !name.startsWith(".")) stack.push(join(dir, name));
+        continue;
+      }
+      if (!entry.isFile() || !SRC_RE.test(name)) continue;
+      const file = join(dir, name);
+      if (existing?.has(file)) continue;
+      if (since > 0) {
+        const stat = await lstatAsync(file).catch(() => undefined);
+        if (!stat?.isFile() || stat.birthtimeMs < since) continue;
+      }
+      out.push(file);
+    }
   }
   return out;
 }
@@ -604,10 +612,10 @@ function manualSkills(dirs: string[] = skillDirs()): NamedSkill[] {
   return out;
 }
 const SKILL_BODY_MAX = 20000;
-function namedSkills(text: string, skills: NamedSkill[]): NamedSkill[] {
+function namedSkills(text: string, skills?: NamedSkill[]): NamedSkill[] {
   if (!/\bskills?\b/i.test(text)) return [];
   const esc = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return skills.filter((s) => s.name && new RegExp(`(^|[^\\w@/-])${esc(s.name)}(?=$|[^\\w-])`, "i").test(text));
+  return (skills ?? manualSkills()).filter((s) => s.name && new RegExp(`(^|[^\\w@/-])${esc(s.name)}(?=$|[^\\w-])`, "i").test(text));
 }
 function skillPart(s: NamedSkill): string {
   const body = s.body.length > SKILL_BODY_MAX ? s.body.slice(0, SKILL_BODY_MAX) + "\n[...]" : s.body;
@@ -1060,7 +1068,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   // Source files that existed when the turn's first tool ran. sed -i and similar rewrite a file by
   // rename, which gives it a new birth time: without this the user's own TODOs in it were sent back
   // as placeholders the agent wrote.
-  let preexisting = new Set<string>();
+  let preexisting: Promise<Set<string>> | undefined;
   // The loop breaker's state, per session: typing into one session must not clear another
   // session's stop (its tool calls would be allowed again) or feed its tracker.
   type LoopGuard = {
@@ -1315,7 +1323,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         buildVerifyNudges = 0; stubNudgeDone = false; verificationRequested = false;
         outputLimited = false; lengthContinuations = 0;
         answerSinceTool = true; emptyAnswerNudged = false; lastAnswer = ""; citationsNudged = false; userText = text.trim();
-        firstToolAt = 0; preexisting = new Set();
+        firstToolAt = 0; preexisting = undefined;
         agentStubs = new Map();
         g = newGuard(); loopGuards.set(input.sessionID, g); seenSteps.clear();
       }
@@ -1333,7 +1341,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         agentTouched.delete(input.sessionID);
       }
       if (!text.startsWith(NUDGE_PREFIX)) {
-        for (const skill of namedSkills(text, manualSkills())) {
+        for (const skill of namedSkills(text)) {
           output.parts.push({ type: "text", text: skillPart(skill), synthetic: true, sessionID: input.sessionID, messageID: input.messageID } as any);
         }
       }
@@ -1382,9 +1390,13 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     "tool.execute.before": async (input: { tool: string; sessionID?: string }, output: { args: any }) => {
       // Only a tool that can create files needs the list of files that were already there; a
       // turn of reads, searches or web calls never walks the project.
-      if (!firstToolAt && FILE_TOOLS.has(input.tool)) {
-        firstToolAt = Date.now();
-        preexisting = new Set(await filesCreatedSinceAsync(directory, 0, 20000));
+      if (FILE_TOOLS.has(input.tool)) {
+        // Concurrent writes must all wait for the same pre-edit snapshot.
+        if (!preexisting) {
+          firstToolAt = Date.now();
+          preexisting = filesCreatedSinceAsync(directory, 0, 20000).then(files => new Set(files));
+        }
+        await preexisting;
       }
       const refusal = stopReasonFor(input.sessionID);
       if (refusal) {
@@ -1600,7 +1612,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         }
       }
 
-      const created = firstToolAt ? (await filesCreatedSinceAsync(directory, firstToolAt)).filter((file) => !preexisting.has(file)) : [];
+      const created = preexisting ? await filesCreatedSinceAsync(directory, firstToolAt, 200, await preexisting) : [];
       const changed = [...new Set([...created, ...g.plateau.mem.changedPaths].map((file) => resolve(directory, file)))].filter((file) => existsSync(file));
       if (!changed.length) return;
 

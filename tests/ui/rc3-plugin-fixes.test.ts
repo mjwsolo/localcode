@@ -1,6 +1,6 @@
 /** Regressions for the rc3 review of the UI plugin (engine `localcode.ts`, v2 adapter `server.ts`). */
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Plugin, { filesCreatedSince, filesCreatedSinceAsync, missingCitations, removedPaths } from "../../src/localcode/ui/plugin/localcode";
@@ -333,6 +333,17 @@ describe("11. project walks", () => {
     writeFileSync(join(dir, "b.py"), "x");
     writeFileSync(join(dir, "notes.md"), "x");
     expect((await filesCreatedSinceAsync(dir, 0)).sort()).toEqual(filesCreatedSince(dir, 0).sort());
+  });
+  test("old paths cannot exhaust the new-file limit and directory links are skipped", async () => {
+    const { directory: root } = await engine();
+    const { directory: other } = await engine();
+    writeFileSync(join(other, "outside.ts"), "external");
+    symlinkSync(other, join(root, "link"), "dir");
+    writeFileSync(join(root, "a.ts"), "old");
+    const existing = new Set(await filesCreatedSinceAsync(root, 0, 20000));
+    expect(existing.has(join(root, "link", "outside.ts"))).toBe(false);
+    writeFileSync(join(root, "z.ts"), "new");
+    expect(await filesCreatedSinceAsync(root, 1, 1, existing)).toEqual([join(root, "z.ts")]);
   });
   test("a turn of reads only never treats files that appear as the agent's", async () => {
     const e = await engine();
