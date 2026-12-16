@@ -1224,6 +1224,7 @@ test("independent file reads reach the model together in one follow-up", async (
     for (const [i, call] of calls.entries()) {
       const result = messages.find(m => m.role === "tool" && m.tool_call_id === call.id)
       assert.ok(result && JSON.stringify(result.content).includes(`evidence-${i}`))
+      assert.ok(result.content.startsWith(`Read file sample-${i}.txt, lines 1-51`))
     }
     const system = requests.map(r => r.messages.filter(m => m.role === "system"))
     assert.match(JSON.stringify(system[0]), /Group independent reads in one message/)

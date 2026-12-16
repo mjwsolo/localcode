@@ -447,3 +447,31 @@ test("a different passing check carries an inline reminder until the affected pr
     expect(runtime.synthetic).toHaveLength(0);
   } finally { await dispose?.(); }
 });
+
+test("only a matching project read header loses the absolute prefix", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    const root = runtime.directory;
+    async function read(path: string, label: string, tool = "read") {
+      const event = { tool, sessionID: "ses", input: { path }, status: "completed",
+        result: { content: [{ type: "text", text: label }], metadata: {} } };
+      await runtime.toolHooks.get("execute.after")!(event);
+      expect(event.input.path).toBe(path);
+      return event.result.content[0].text;
+    }
+    const file = root + "/nested project/app.py";
+    const body = "\n1: " + file + "\n2: Read file " + file + ", lines 1-2";
+    const header = "Read file " + file + ", lines 1-2";
+    expect(await read(file, header + body)).toBe("Read file nested project/app.py, lines 1-2" + body);
+    expect(await read(root, "Read directory " + root + ", 0 entries")).toBe("Read directory ., 0 entries");
+    expect(await read(file, header, "shell")).toBe(header);
+    expect(await read(root + "/other", header)).toBe(header);
+    for (const path of [root + "-other/app.py", root + "/link/../app.py", root + "/a\nb", "app.py"]) {
+      const text = "Read file " + path + ", 0 lines";
+      expect(await read(path, text)).toBe(text);
+    }
+  } finally {
+    await dispose();
+  }
+});

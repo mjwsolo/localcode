@@ -160,6 +160,21 @@ export function renderChecklist(todos: readonly Todo[]): string {
   return todos.map((todo, i) => `${i + 1}. ${mark(todo.status)} ${todo.content}`).join("\n");
 }
 
+// Shorten only the runtime's heading after a successful read. Keep tool
+// arguments, recorded paths, permission decisions and the file body intact.
+function projectReadHeader(root: string, path: unknown, text: unknown): string | undefined {
+  if (typeof path !== "string" || typeof text !== "string" || !path.startsWith("/") || root === "/") return;
+  if (/[\r\n]/.test(path) || path.split("/").includes("..")) return;
+  // macOS resolves the workspace but tools can still spell /tmp or /var.
+  const target = process.platform === "darwin" && /^\/(tmp|var)\//.test(path) && root.startsWith("/private/")
+    ? "/private" + path : path;
+  const relative = target === root ? "." : target.startsWith(root + "/") ? target.slice(root.length + 1) : "";
+  if (!relative || relative.startsWith("/")) return;
+  for (const prefix of ["Read file ", "Read directory "]) {
+    if (text.startsWith(prefix + path + ", ")) return prefix + relative + text.slice(prefix.length + path.length);
+  }
+}
+
 /** Text of a tool result the way the engine saw v1 output. */
 export function resultText(result: any): string {
   if (!result) return "";
@@ -469,6 +484,12 @@ export default {
       const observed = { output: resultText(result), metadata: result?.metadata ?? {}, verificationHint: undefined as string | undefined };
       await hooks["tool.execute.after"](input, observed);
       if (event.status === "completed" && Array.isArray(result?.content)) {
+        if (input.tool === "read" && result.content[0]?.type === "text") {
+          const [first, ...rest] = result.content;
+          const text = projectReadHeader(adapter.directory, input.args?.path, first.text);
+          if (text) event.result = { ...result, content: [{ ...first, text }, ...rest] };
+          return;
+        }
         const hint = emptySuiteHint({ ...input, ...observed })
           ?? pythonImportHint({ ...input, ...observed }, adapter.directory)
           ?? observed.verificationHint
