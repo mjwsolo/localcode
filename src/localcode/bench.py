@@ -437,7 +437,7 @@ def measure(report: ModelReport, base: str, key: str, name: str, sizes: list[int
     for size in sizes:
         res = []
         for n in range(runs):
-            progress(f"  {name}: ~{size // 1024}K prompt, run {n + 1}/{runs}")
+            progress(f"  ~{size // 1024}K prompt, run {n + 1}/{runs}")
             r = stream_request(base, key, name, synthetic_prompt(size, f"{size}-{n}-{time.time_ns()}"), cancel=cancel)
             res.append(r)
             if on_step:
