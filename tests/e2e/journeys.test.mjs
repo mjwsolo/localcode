@@ -176,7 +176,9 @@ test("sidebar shows the session context", () =>
     await s.key("b")
     await s.waitFor("Context")
     const screen = await s.settle()
-    assert.match(screen, /108 tokens/)
+    assert.match(screen, /Context 108 tokens/)
+    assert.match(screen, /Completed in .* · 8 tokens/)
+    assert.doesNotMatch(screen, /computer\s+Disabled/)
     await snap(s, "sidebar")
   }))
 
@@ -215,7 +217,7 @@ test("a model downloads in the background while the chat keeps working", () =>
     await s.type("Q3")
     await s.waitFor(/Q3_K_M\s+5\.1 GB/)
     await s.key("Enter")
-    await s.waitFor(/Downloading\. Keep working\./)
+    await s.waitFor(/Model downloading/)
     // The prompt is not locked while the download runs.
     await s.type("hello there")
     await s.key("Enter")
@@ -223,7 +225,7 @@ test("a model downloads in the background while the chat keeps working", () =>
     // The footer names the model being downloaded.
     assert.match(await s.screen(), /E2e Model · downloading Alpha.*\(Q3\) \d+% · about 3 min left/i)
     await s.waitFor(/Download finished/, 90_000)
-    assert.match(await s.screen(), /alpha-Q3_K_M is ready\. Open \/models to switch to it\./)
+    assert.match(await s.screen(), /Alpha \(Q3\) is ready\. Open \/models to switch to it\./)
   }))
 
 test("the first download says what is happening and when chat can start", () =>
@@ -582,9 +584,12 @@ test("a finished benchmark shows the comparison with honest condition marks", ()
     await s.waitFor("Benchmark this model?")
     await s.key("Enter")
     await s.waitFor(/step \d of 4/)
-    await s.waitFor("Saved runs (+ = faster now)", 40_000)
+    await s.waitFor("Gen tok/s", 40_000)
+    assert.doesNotMatch(await s.screen(), /Saved runs|Generation tok.s \(1K prompt\)/)
+    await s.key("c")
+    await s.waitFor("Saved runs (+ = faster now)")
     const screen = (await s.settle()).replace(/\s+/g, " ")
-    assert.match(screen, /vs alpha-Q4_K_M: gen \+10%/)
+    assert.match(screen, /vs Alpha \(Q4\): gen \+10%/)
     assert.match(screen, /\(LocalCode <version>, on/)
     await s.key("Enter")
   }))
@@ -761,7 +766,7 @@ test("/plugins is one list: computer use starts off, space switches it, enter op
     await pause(800)
   }
   // Not installed: off, and nothing of LocalCode's own internals is listed.
-  await journey("plugins-off", {}, async (s) => {
+  await journey("plugins-off", {experimental: true}, async (s) => {
     await openPlugins(s)
     const screen = await s.screen()
     assert.match(screen, /Computer use Experimental\s+off/)
@@ -778,3 +783,92 @@ test("/plugins is one list: computer use starts off, space switches it, enter op
     assert.doesNotMatch(await s.screen(), /Refresh|Restart LocalCode to use it/)
   })
 })
+
+test("server facts stay outside selection at different terminal sizes", () =>
+  journey("inline-server", {}, async (s) => {
+    await openCommand(s, "server")
+    await s.waitFor("Compaction budget")
+    const frame = await s.settle()
+    assert.match(frame, /❯ 1\. Copy base URL/)
+    assert.doesNotMatch(frame, /Search|Ask anything|╭|State ready/)
+    await s.key("Down")
+    await s.waitFor(/❯ 2\. Copy model ID/)
+    await s.term.resize(62, 16)
+    assert.match(await s.settle(), /Compaction budget/)
+    await s.key("4")
+    await s.waitFor(/❯ 4\. Copy curl example/)
+    await s.term.resize(120, 36)
+    await s.waitFor("Stop model server")
+    await s.key("Escape")
+    await s.waitFor("Ask anything")
+  }))
+
+test("Computer use stays hidden with experiments off", () =>
+  journey("plugins-hidden", {}, async (s) => {
+    await openCommand(s, "plugins")
+    await s.waitFor("Plugins")
+    assert.doesNotMatch(await s.settle(), /Computer use/)
+  }))
+
+test("computer tools connect and disconnect in one chat", {skip: !existsSync(cua)}, async () => {
+  const dump = `/tmp/lce-toggle-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("cu-mid-session", {plugins: ["computer-use"], experimental: false, dump}, async (s) => {
+    async function send(expected) {
+      const before = readFileSync(dump, "utf8").length
+      await s.type("hello there")
+      await s.key("Enter")
+      for (let i = 0; i < 80; i++) {
+        const calls = readFileSync(dump, "utf8").slice(before).trim().split("\n").filter(Boolean).map(JSON.parse)
+        const request = calls.find((b) => b.tools?.length)
+        if (request) {
+          const tools = request.tools.filter((t) => t.function?.name?.startsWith("computer_"))
+          assert.equal(tools.length, expected)
+          await s.waitFor("Completed in")
+          await s.settle()
+          return
+        }
+        await new Promise(r => setTimeout(r, 150))
+      }
+      assert.fail("No tool-bearing request")
+    }
+    await s.waitFor("E2e Model")
+    await send(0)
+    await openCommand(s, "settings")
+    await s.waitFor("Settings")
+    await s.type("experimental")
+    await s.waitFor("Experimental features")
+    await s.key("Right")
+    await s.waitFor(/Experimental features\s+on/)
+    await s.key("Escape")
+    await new Promise(r => setTimeout(r, 3000))
+    await send(17)
+    for (const count of [0, 17]) {
+      await openCommand(s, "plugins")
+      await s.waitFor("Computer use")
+      await s.settle()
+      await s.key(" ")
+      await s.waitFor(count ? /Computer use Experimental\s+on/ : /Computer use Experimental\s+off/)
+      await s.key("Escape")
+      await new Promise(r => setTimeout(r, 2500))
+      await send(count)
+    }
+  })
+})
+
+test("session picker preserves a draft and /sessions opens the same menu as /resume", () =>
+  journey("dock-draft", {}, async (s) => {
+    await s.waitFor("E2e Model")
+    await s.type("unfinished draft")
+    await s.key("Ctrl+X")
+    await s.key("l")
+    await s.waitFor("Sessions for")
+    assert.doesNotMatch(await s.settle(), /unfinished draft|╭/)
+    await s.key("Escape")
+    await s.waitFor("unfinished draft")
+    await s.key("Ctrl+U")
+    await openCommand(s, "sessions")
+    await s.waitFor("Sessions for")
+    await s.key("Escape")
+    await s.waitFor("Ask anything")
+  }))

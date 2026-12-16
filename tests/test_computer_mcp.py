@@ -70,3 +70,22 @@ def test_arguments_are_restricted_even_before_the_tool_list():
         "pid": 1, "window_id": 2, "screenshot_out_file": "/tmp/victim", "some_new_path": "/x"}}}, {})
     assert sent["params"]["arguments"] == {"pid": 1, "window_id": 2}
     assert c.restrict({"method": "tools/list", "id": 1}, {}) == {"method": "tools/list", "id": 1}
+
+
+def test_disable_takes_effect_even_before_driver_disconnects(monkeypatch, capsys):
+    import io
+    from types import SimpleNamespace
+
+    states = iter([True, False])
+    monkeypatch.setattr(addons, "computer_active", lambda: next(states))
+    monkeypatch.setattr(addons, "driver_binary", lambda: Path(__file__))
+    sent = []
+    driver = SimpleNamespace(stdin=SimpleNamespace(write=sent.append, flush=lambda: None, close=lambda: None),
+                             stdout=[], wait=lambda timeout: None, returncode=0)
+    monkeypatch.setattr(c.subprocess, "Popen", lambda *a, **kw: driver)
+    monkeypatch.setattr(c.sys, "stdin", io.StringIO(json.dumps({
+        "jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "list_apps"}
+    }) + "\n"))
+    assert c.main() == 0
+    assert not sent
+    assert json.loads(capsys.readouterr().out)["error"]["message"] == "Computer use is disabled."

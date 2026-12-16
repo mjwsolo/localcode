@@ -178,6 +178,9 @@ def restrict(message: dict, schemas: dict[str, set[str]]) -> dict:
 def main(argv: list[str] | None = None) -> int:
     from localcode import addons
 
+    if not addons.computer_active():
+        sys.stderr.write("Computer use is disabled.\n")
+        return 1
     driver = addons.driver_binary()
     if not driver.is_file():
         sys.stderr.write("Computer use is not installed.\n")
@@ -213,6 +216,10 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 message = json.loads(line)
             except ValueError:
+                continue
+            if message.get("method") == "tools/call" and not addons.computer_active():
+                write({"jsonrpc": "2.0", "id": message.get("id"),
+                       "error": {"code": -32601, "message": "Computer use is disabled."}})
                 continue
             refusal = refuse(message)
             if refusal is not None:

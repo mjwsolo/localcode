@@ -153,7 +153,7 @@ QUERY = ""
 
 
 def status():
-    return {"state": "idle" if NO_MODEL else "ready", "model": None if NO_MODEL else ALIAS,
+    return {"computer_enabled": plugins()["plugins"][0]["enabled"], "state": "idle" if NO_MODEL else "ready", "model": None if NO_MODEL else ALIAS,
             "detail": "", "pct": None, "server_running": not NO_MODEL, "server_ready": not NO_MODEL,
             "version": "0.0.0", "process_id": 1, "warmup": "idle",
             "current": None if NO_MODEL else ALIAS, "port": PORT, "inference_port": PORT,

@@ -1,6 +1,6 @@
 {
   "binaries": {
-    "localcode-ui": "943f91075d3e5c02167093c9a975c0c15ca94e14ef8aaa710daebaecaff3ea7d",
+    "localcode-ui": "3feccf17bba812b646dfa00370446cbe74a14ff0e947462db84fa4341236fce0",
     "localcode-web.bin": "ead0a06fda8af33d21a72ca56bf4f6f3b954f5e9b666920df9b8536dfd688a39"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
@@ -17,6 +17,7 @@
     "0012-rc2-feedback.patch": "29307320aef5ad041c59b4528c42ae401355dc4fc5432a0817ada76a2605d803",
     "0013-replies-fill-the-context.patch": "fec5390dfbede5d303e1423ee274048ff3f12b355abdc03500eeeda1759c3492",
     "0014-reply-footer-counts-output-tokens.patch": "2b40c1432631e6e0a25a213a43a4c0dca03a790123778f6b984d3caabff3b79e",
-    "0015-minimal-download-notice.patch": "e2ccd0cea41510de89d46589935da7582bf4960423372fc7303bba2a925c2cef"
+    "0015-minimal-download-notice.patch": "e2ccd0cea41510de89d46589935da7582bf4960423372fc7303bba2a925c2cef",
+    "0016-inline-menus-live-plugins.patch": "0df41315016798b149cfc89f9cfe836d87b54cb20b8e92178cdcfc530e11d5ed"
   }
 }

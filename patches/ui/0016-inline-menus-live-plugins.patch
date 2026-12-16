@@ -1,0 +1,780 @@
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index 954314f032..00c149172e 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -532,6 +532,30 @@ function App() {
+   const { mode, supports, setMode, locked, lock, unlock, afterPaint } = useThemes()
+   const data = useData()
+   const location = useLocation()
++  // The built-in MCP endpoint is registered even when dormant. Connect only
++  // in the active workspace, using the same API as /mcps. The Python bridge
++  // independently checks both switches on each invocation.
++  const pendingComputer = new Set<string>()
++  const attempted = new Map<string, boolean>()
++  createEffect(() => {
++    const enabled = lastStatus()?.computer_enabled
++    if (enabled === undefined) return
++    const target = location.ref ?? data.location.default()
++    const directory = target.directory
++    const state = data.location.mcp.server.list(target)?.find((s) => s.name === "computer")?.status.status
++    const wanted = config.data.experimental?.enabled === true && enabled
++    if (!state || state === "pending" || pendingComputer.has(directory)) return
++    if ((wanted && state === "connected") || (!wanted && state === "disabled")) {
++      attempted.delete(directory)
++      return
++    }
++    if (attempted.get(directory) === wanted) return
++    attempted.set(directory, wanted)
++    pendingComputer.add(directory)
++    const input = { server: "computer", location: { directory } }
++    const change = wanted ? client.api.experimental.mcp.connect(input) : client.api.experimental.mcp.disconnect(input)
++    void change.catch(toast.error).finally(() => pendingComputer.delete(directory))
++  })
+   const exit = useExit()
+   const promptRef = usePromptRef()
+   const plugins = usePlugin()
+@@ -645,6 +669,10 @@ function App() {
+       }
+       if (mcpAlerted[server.name] === status.status) continue
+       mcpAlerted[server.name] = status.status
++      if (controlUrl() && server.name === "computer") {
++        toast.show({ variant: "error", message: "Computer use failed to connect. Check /plugins and switch it on again." })
++        continue
++      }
+       if (status.status === "needs_auth")
+         toast.show({
+           variant: "warning",
+@@ -1491,7 +1519,10 @@ function App() {
+   return (
+     <box
+       width={dimensions().width}
+-      height={dimensions().height}
++      flexGrow={1}
++      flexBasis={0}
++      minHeight={0}
++      overflow="hidden"
+       flexDirection="column"
+       backgroundColor={theme.background.base}
+       onMouseDown={(evt) => {
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index 7dea5b2b7f..998daf6cbf 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -472,7 +472,7 @@ export const settings: Setting[] = [
+     title: "Plugins",
+     category: "Session",
+     path: ["localcode", "plugins"],
+-    description: "Install optional features like computer use, and see what is running (also /plugins)",
++    description: "Manage installed plugins (/plugins)",
+     default: "",
+     keywords: ["plugins", "extensions", "add-ons", "computer use", "install", "failed", "loaded"],
+     action: ({ run }) => run("plugins.list"),
+diff --git a/packages/tui/src/component/dialog-localcode-plugin.tsx b/packages/tui/src/component/dialog-localcode-plugin.tsx
+index 9171920755..bc757d9187 100644
+--- a/packages/tui/src/component/dialog-localcode-plugin.tsx
++++ b/packages/tui/src/component/dialog-localcode-plugin.tsx
+@@ -2,7 +2,7 @@ import { createEffect, createMemo, createResource, createSignal, onCleanup } fro
+ import { DialogSelect } from "../ui/dialog-select"
+ import { useDialog } from "../ui/dialog"
+ import { useToast } from "../ui/toast"
+-import { getJSON, postJSON } from "../util/localcode"
++import { getJSON, postJSON, refreshSupervisor } from "../util/localcode"
+ 
+ // localcode: optional plugins LocalCode installs on request (supervisor /plugins).
+ export type LocalcodePlugin = {
+@@ -60,6 +60,7 @@ export function DialogLocalcodePlugin(props: { pluginKey: string; onBack: () =>
+     setSending(true)
+     try {
+       await postJSON(path, body)
++      await refreshSupervisor()
+     } catch (error) {
+       toast.show({ variant: "error", message: error instanceof Error ? error.message : String(error) })
+     } finally {
+@@ -73,7 +74,7 @@ export function DialogLocalcodePlugin(props: { pluginKey: string; onBack: () =>
+     const refresh = { title: "Refresh", value: "refresh", description: "", onSelect: () => void refetch() }
+     const back = { title: "Back to plugins", value: "back", description: "", onSelect: props.onBack }
+     const note = (title: string, value: string) => ({ title, value, description: "", onSelect: refresh.onSelect })
+-    if (!p) return [note(list.loading ? "Checking…" : "Could not read plugins · Retry", "detail"), back]
++    if (!p) return [list.loading ? note("Checking…", "detail") : refresh, back]
+     const rows = [note(p.summary, "summary")]
+     if (p.busy) {
+       rows.push(note(p.progress || (p.phase === "remove" ? "Removing…" : "Installing…"), "progress"))
+@@ -94,8 +95,7 @@ export function DialogLocalcodePlugin(props: { pluginKey: string; onBack: () =>
+       return [...rows, back]
+     }
+     const toggle = (on: boolean) => ({ title: on ? "Turn on" : "Turn off", value: "toggle", description: "",
+-      onSelect: () => void post("/plugins/enable", { key: p.key, on }).then(() =>
+-        toast.show({ variant: "info", message: `${p.name} is ${on ? "on" : "off"}. Restart LocalCode to apply.` })) })
++      onSelect: () => void post("/plugins/enable", { key: p.key, on }) })
+     if (p.enabled === false) {
+       rows.push(toggle(true))
+       rows.push({ title: p.ours === false ? "Stop using it (your Cua Driver stays)" : "Remove", value: "remove", description: "",
+@@ -113,6 +113,9 @@ export function DialogLocalcodePlugin(props: { pluginKey: string; onBack: () =>
+     return [...rows, back]
+   })
+   // The cursor starts on what you came to do: switch it, or set it up.
+-  return <DialogSelect title={plugin()?.name ?? "Plugin"} renderFilter={false} options={options()}
++  const notes = new Set(["summary", "detail", "error", "progress", "confirm-source", "confirm-where"])
++  return <DialogSelect title={plugin()?.name ?? "Plugin"} renderFilter={false}
++    facts={options().filter((o) => notes.has(o.value)).map((o) => ({ title: "", description: o.title }))}
++    options={options().filter((o) => !notes.has(o.value))}
+     current={options().some((o) => o.value === "toggle") ? "toggle" : options().some((o) => o.value === "ask") ? "ask" : "back"} />
+ }
+diff --git a/packages/tui/src/component/dialog-mcp.tsx b/packages/tui/src/component/dialog-mcp.tsx
+index 4a15170727..a162972fc2 100644
+--- a/packages/tui/src/component/dialog-mcp.tsx
++++ b/packages/tui/src/component/dialog-mcp.tsx
+@@ -1,5 +1,6 @@
+ import { createEffect, createMemo, createSignal, Show } from "solid-js"
+ import { useData } from "../context/data"
++import { controlUrl } from "../util/localcode"
+ import { useClient } from "../context/client"
+ import { pipe, sortBy } from "remeda"
+ import { DialogSelect } from "../ui/dialog-select"
+@@ -52,7 +53,7 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+   const current = () => location.ref ?? data.location.default()
+   const servers = createMemo(() =>
+     pipe(
+-      data.location.mcp.server.list(current()) ?? [],
++      (data.location.mcp.server.list(current()) ?? []).filter((s) => !controlUrl() || s.name !== "computer"),
+       sortBy((server) => server.name),
+     ),
+   )
+diff --git a/packages/tui/src/component/dialog-status.tsx b/packages/tui/src/component/dialog-status.tsx
+index 90486f9344..5ad02feb60 100644
+--- a/packages/tui/src/component/dialog-status.tsx
++++ b/packages/tui/src/component/dialog-status.tsx
+@@ -11,7 +11,7 @@ export function DialogStatus() {
+   const theme = useTheme().surface("dialog")
+ 
+   const client = useClient()
+-  const mcp = createMemo(() => data.location.mcp.server.list() ?? [])
++  const mcp = createMemo(() => (data.location.mcp.server.list() ?? []).filter((s) => !controlUrl() || s.name !== "computer"))
+   const [lsp] = createResource(() =>
+     client.api
+       .rpc(LspRpc.Definition)
+diff --git a/packages/tui/src/component/localcode-bench.tsx b/packages/tui/src/component/localcode-bench.tsx
+index c808e7001c..8882124b35 100644
+--- a/packages/tui/src/component/localcode-bench.tsx
++++ b/packages/tui/src/component/localcode-bench.tsx
+@@ -8,7 +8,6 @@ import { DialogAlert } from "../ui/dialog-alert"
+ import { DialogConfirm } from "../ui/dialog-confirm"
+ import { DialogSelect } from "../ui/dialog-select"
+ import {
+-  chartLines,
+   compareLine,
+   estimateRemaining,
+   formatElapsed,
+@@ -22,7 +21,8 @@ import {
+ } from "./localcode-bench-math"
+ import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
+ import { useTheme } from "../context/theme"
+-import { controlFetch, getJSON, postJSON } from "../util/localcode"
++import { useTerminalDimensions } from "@opentui/solid"
++import { modelName, controlFetch, getJSON, postJSON } from "../util/localcode"
+ import { Keymap } from "../context/keymap"
+ import type { DialogContext } from "../ui/dialog"
+ 
+@@ -73,26 +73,6 @@ export function benchRows(report: BenchReport) {
+     }))
+ }
+ 
+-/** Two bar charts at the 1K prompt: generation and prompt speed, this run against the
+- * best saved run of up to three other models (or 1K against 8K when nothing is saved). */
+-export function benchCharts(report: BenchReport, compare: CompareRow[]) {
+-  const s1k = report.sizes["1024"]
+-  const others = compare.filter((r) => r.relation !== "previous run").slice(0, 3)
+-  if (!others.length) {
+-    const rows = benchRows(report)
+-    if (rows.length < 2) return []
+-    return [
+-      { title: "Generation tok/s", lines: chartLines(Object.entries(report.sizes).map(([k, v]) => ({ label: `${Math.round(Number(k) / 1024)}K prompt`, value: v.gen_tps, current: true }))) },
+-      { title: "Prompt tok/s", lines: chartLines(Object.entries(report.sizes).map(([k, v]) => ({ label: `${Math.round(Number(k) / 1024)}K prompt`, value: v.prefill_tps, current: true })), 16, 0) },
+-    ]
+-  }
+-  const me = { label: `${report.label ?? report.model} (now)`, current: true }
+-  return [
+-    { title: "Generation tok/s (1K prompt)", lines: chartLines([{ ...me, value: s1k?.gen_tps }, ...others.map((r) => ({ label: r.label ?? r.model, value: r.gen_1k }))]) },
+-    { title: "Prompt tok/s (1K prompt)", lines: chartLines([{ ...me, value: s1k?.prefill_tps }, ...others.map((r) => ({ label: r.label ?? r.model, value: r.prefill_1k }))], 16, 0) },
+-  ]
+-}
+-
+ /** "Loaded in 12.3 s" when the session recorded how long the model took to start. */
+ export function benchLoad(report: BenchReport) {
+   return report.load_s == null ? "" : `Load ${report.load_s.toFixed(1)} s · `
+@@ -155,64 +135,51 @@ function BenchRunning(props: { model: string; onEnd: (s: Running) => void; ended
+   )
+ }
+ 
+-function BenchResult(props: { report: BenchReport; power?: string | null; compare?: CompareRow[] }) {
++export function BenchResult(props: { report: BenchReport; power?: string | null; compare?: CompareRow[] }) {
+   const theme = useTheme().surface("dialog")
+   const dialog = useDialog()
++  const dimensions = useTerminalDimensions()
++  const [comparing, setComparing] = createSignal(false)
++  const toggle = () => setComparing((v) => !v)
++  const hasSaved = () => !!props.compare?.length
+   Keymap.createLayer(() => ({
+     mode: "modal",
+-    commands: [{ bind: "return", title: "Close", group: "Dialog", run: () => dialog.clear() }],
++    commands: [
++      { bind: "return", title: "Close", group: "Dialog", run: () => dialog.clear() },
++      ...(hasSaved() ? [{ bind: "c", title: "Compare", group: "Dialog", run: toggle }] : []),
++    ],
+   }))
+-  const head = ["Prompt", "First token", "Prompt tok/s", "Gen tok/s"]
+-  const rows = () => benchRows(props.report)
+-  const cell = (v: string, w: number) => v.padEnd(w)
++  const compact = () => dimensions().width < 58
++  const columns = (cells: string[]) => cells.map((v, i) =>
++    i === 0 ? v.padEnd(7) : v.padStart(compact() ? 8 : 14)).join("")
++  const report = props.report
+   return (
+     <DialogLayout
+-      header={<DialogHeader title="Benchmark" />}
+-      footer={{ actions: { primary: [{ title: "close", key: "enter", onTrigger: () => dialog.clear() }] } }}
+-      legacyFooter={<box />}
++      header={<DialogHeader title={`Benchmark · ${modelName(report.label ?? report.model)}`} />}
++      footer={{ actions: { primary: [
++        ...(hasSaved() ? [{ title: comparing() ? "results" : "compare", key: "c", onTrigger: toggle }] : []),
++        { title: "close", key: "enter", onTrigger: () => dialog.clear() },
++      ] } }}
+     >
+-      <text fg={theme.text.base}>{props.report.label ?? props.report.model}</text>
+-      <text fg={theme.text.muted}>{head.map((h) => cell(h, 14)).join("")}</text>
+-      <For each={rows()}>
+-        {(r) => (
+-          <text fg={theme.text.base}>
+-            {cell(r.size, 14)}
+-            {cell(`${r.ttft} s`, 14)}
+-            {cell(r.prefill, 14)}
+-            {cell(r.gen, 14)}
+-          </text>
+-        )}
+-      </For>
+-      <text fg={theme.text.muted}>
+-        {benchLoad(props.report)}Memory {benchMemory(props.report)} · Context {benchContext(props.report)}
+-      </text>
+-      <For each={[...props.report.warnings, ...(props.power ? [props.power] : [])]}>
+-        {(w) => (
+-          <text fg={theme.text.muted} wrapMode="word">
+-            {w.charAt(0).toUpperCase() + w.slice(1)}
+-          </text>
+-        )}
+-      </For>
+-      <For each={benchCharts(props.report, props.compare ?? [])}>
+-        {(chart) => (
+-          <>
+-            <text fg={theme.text.base}>{chart.title}</text>
+-            <For each={chart.lines}>
+-              {(line) => <text fg={line.current ? theme.text.base : theme.text.muted}>{line.text}</text>}
+-            </For>
+-          </>
+-        )}
+-      </For>
+-      <Show when={props.compare?.length}>
++      <Show when={comparing()} fallback={
++        <>
++          <text fg={theme.text.muted}>{columns(compact() ? ["Tokens", "First", "In t/s", "Out t/s"] : ["Tokens", "First token", "Prompt tok/s", "Gen tok/s"])}</text>
++          <For each={benchRows(report)}>{(r) =>
++            <text fg={theme.text.base}>{columns([r.size, r.ttft === "-" ? "-" : r.ttft + "s", r.prefill, r.gen])}</text>
++          }</For>
++          <text fg={theme.text.muted}>{benchLoad(report)}Memory {benchMemory(report)} · Context {benchContext(report)}</text>
++        </>
++      }>
+         <text fg={theme.text.base}>Saved runs (+ = faster now)</text>
+-        <For each={props.compare?.slice(0, 3)}>
+-          {(r) => (
+-            <text fg={r.mismatch.length ? theme.text.muted : theme.text.base} wrapMode="word">
+-              {compareLine(r)}
+-            </text>
+-          )}
+-        </For>
++        <For each={props.compare?.slice(0, 3)}>{(r) =>
++          <text fg={r.mismatch.length ? theme.text.muted : theme.text.base} wrapMode="word">
++            {compareLine({ ...r, label: modelName(r.label ?? r.model) })}
++          </text>
++        }</For>
+       </Show>
++      <For each={[...new Set([...report.warnings, ...(props.power ? [props.power] : [])])]}>{(w) =>
++        <text fg={theme.text.muted} wrapMode="word">{w.charAt(0).toUpperCase() + w.slice(1)}</text>
++      }</For>
+     </DialogLayout>
+   )
+ }
+@@ -381,7 +348,7 @@ export async function runBench(dialog: DialogContext, toast: Toast, model?: stri
+   const st = await controlFetch("/bench", { signal: AbortSignal.timeout(5000) })
+     .then((r) => r.json() as Promise<BenchStatus>)
+     .catch(() => undefined)
+-  const name = st?.label ?? model ?? "model"
++  const name = modelName(st?.label ?? model ?? "model")
+   // Only one at a time: with a run in progress, show its progress instead of starting another.
+   if (st?.state === "running") return watch(dialog, toast, name)
+   const history = await getJSON<{ runs: HistoryRun[] }>("/bench/history").catch(() => ({ runs: [] as HistoryRun[] }))
+@@ -389,6 +356,7 @@ export async function runBench(dialog: DialogContext, toast: Toast, model?: stri
+   dialog.replace(() => (
+     <DialogSelect
+       title="Benchmark"
++      renderFilter={false}
+       options={[
+         { value: "run", title: `Run benchmark on ${name}` },
+         { value: "history", title: "View past results", description: `${history.runs.length} saved` },
+diff --git a/packages/tui/src/component/prompt/autocomplete.tsx b/packages/tui/src/component/prompt/autocomplete.tsx
+index cf1c724433..fd993916a2 100644
+--- a/packages/tui/src/component/prompt/autocomplete.tsx
++++ b/packages/tui/src/component/prompt/autocomplete.tsx
+@@ -488,6 +488,7 @@ export function Autocomplete(props: {
+       if (!slash?.name) return []
+       return offeredNames(command, config.experimental).map((name) => ({
+         display: `/${name}`,
++        aliases: name === "resume" ? ["sessions"] : undefined,
+         description: command.description ?? command.title,
+         onSelect: slash.arguments ? () => insertSlash(name) : command.run,
+       }))
+diff --git a/packages/tui/src/feature-plugins/sidebar/mcp.tsx b/packages/tui/src/feature-plugins/sidebar/mcp.tsx
+index 6018ff0ccb..2b5a71e3de 100644
+--- a/packages/tui/src/feature-plugins/sidebar/mcp.tsx
++++ b/packages/tui/src/feature-plugins/sidebar/mcp.tsx
+@@ -1,12 +1,13 @@
+ import { Plugin } from "@opencode/plugin/tui"
+ import { createMemo, For, Match, Show, Switch } from "solid-js"
++import { controlUrl } from "../../util/localcode"
+ import { DialogMcp } from "../../component/dialog-mcp"
+ 
+ export function SidebarMcp(props: { context: Plugin.Context; sessionID: string }) {
+   const [view, updateView] = props.context.storage.store("view", { initial: { open: true } })
+   const theme = props.context.theme
+   const session = createMemo(() => props.context.data.session.get(props.sessionID))
+-  const list = createMemo(() => props.context.data.location.mcp.server.list(session()?.location) ?? [])
++  const list = createMemo(() => (props.context.data.location.mcp.server.list(session()?.location) ?? []).filter((s) => !controlUrl() || s.name !== "computer"))
+   const on = createMemo(() => list().filter((item) => item.status.status === "connected").length)
+   const bad = createMemo(
+     () => list().filter((item) => item.status.status === "failed" || item.status.status === "needs_auth").length,
+diff --git a/packages/tui/src/feature-plugins/system/plugins.tsx b/packages/tui/src/feature-plugins/system/plugins.tsx
+index 4d40d7340f..1dc8cb24d6 100644
+--- a/packages/tui/src/feature-plugins/system/plugins.tsx
++++ b/packages/tui/src/feature-plugins/system/plugins.tsx
+@@ -8,7 +8,8 @@ import { usePlugin } from "../../plugin/context"
+ import { DialogSelect, type DialogSelectOption } from "../../ui/dialog-select"
+ import { useDialog } from "../../ui/dialog"
+ import { errorMessage } from "../../util/error"
+-import { controlUrl, postJSON } from "../../util/localcode"
++import { useConfig } from "../../config"
++import { controlUrl, postJSON, refreshSupervisor } from "../../util/localcode"
+ import {
+   DialogLocalcodePlugin,
+   localcodePlugins,
+@@ -43,9 +44,11 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+     (location) => props.context.client.plugin.list({ location }).then((result) => result.data),
+   )
+   // localcode: plugins LocalCode offers (computer use, ...), installed on request.
+-  const [offered, { refetch: refetchOffered }] = createResource(() =>
++  const config = useConfig()
++  const [available, { refetch: refetchOffered }] = createResource(() =>
+     controlUrl() ? localcodePlugins() : Promise.resolve(undefined),
+   )
++  const offered = createMemo(() => available()?.filter((p) => !p.experimental || config.data.experimental?.enabled === true))
+   const focusedOffered = createMemo(() => offered()?.find((p) => `localcode:${p.key}` === focused()))
+   // As in Claude Code's /plugin: space switches an installed plugin on or off in place; enter opens it.
+   // One that is not installed opens its page, which shows the download size and asks first.
+@@ -55,10 +58,7 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+     setLocked(true)
+     void postJSON("/plugins/enable", { key: p.key, on: p.enabled === false })
+       .then(() => {
+-        props.context.ui.toast.show({
+-          variant: "info",
+-          message: `${p.name} is ${p.enabled === false ? "on" : "off"}. Restart LocalCode to apply.`,
+-        })
++        void refreshSupervisor()
+         return refetchOffered()
+       })
+       .catch((cause) => props.context.ui.toast.show({ variant: "error", message: errorMessage(cause) }))
+@@ -245,6 +245,7 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+         fallback={
+           <DialogSelect
+             title="Plugins"
++            emptyView={<text fg={props.context.theme.text.muted}>   No plugins installed</text>}
+             renderFilter={false}
+             options={options()}
+             locked={locked()}
+diff --git a/packages/tui/src/plugin/api.tsx b/packages/tui/src/plugin/api.tsx
+index fd80348904..2804663d83 100644
+--- a/packages/tui/src/plugin/api.tsx
++++ b/packages/tui/src/plugin/api.tsx
+@@ -412,14 +412,16 @@ export function createDialogApi(
+             <DialogSelect<Value>
+               title={options.title}
+               placeholder={options.placeholder}
+-              options={options.options.map((option) => ({ ...option }))}
++              facts={options.options.filter((o) => o.info)}
++              renderFilter={options.options.some((o) => o.info) && !options.search ? false : undefined}
++              options={options.options.filter((o) => !o.info).map((option) => ({ ...option }))}
+               current={options.current}
+               search={
+                 search &&
+                 ((query) =>
+                   search(
+                     query,
+-                    options.options.filter((option) => !option.disabled),
++                    options.options.filter((option) => !option.disabled && !option.info),
+                   ))
+               }
+               actions={options.actions?.map((action, index) => {
+diff --git a/packages/tui/src/routes/home.tsx b/packages/tui/src/routes/home.tsx
+index c4fea38485..2cdb3dc96d 100644
+--- a/packages/tui/src/routes/home.tsx
++++ b/packages/tui/src/routes/home.tsx
+@@ -1,3 +1,4 @@
++import { useDialog } from "../ui/dialog"
+ import { Prompt, type PromptRef } from "../component/prompt"
+ import { createEffect, createMemo, createSignal, onMount, Show, untrack } from "solid-js"
+ import { Logo } from "../component/logo"
+@@ -26,6 +27,7 @@ const placeholder = {
+ }
+ 
+ export function Home() {
++  const dialog = useDialog()
+   const toast = useToast()
+   const route = useRouteData("home")
+   const promptRef = usePromptRef()
+@@ -93,12 +95,12 @@ export function Home() {
+           <Logo />
+         </box>
+         <box flexGrow={1} minHeight={0} />
+-        <UpdateNotification width={Math.min(75, dimensions().width - 4)} />
+-        <box width="100%" zIndex={1000} flexShrink={0} position="relative">
++        <Show when={!dialog.inline}><UpdateNotification width={Math.min(75, dimensions().width - 4)} /></Show>
++        <box visible={!dialog.inline} width="100%" zIndex={1000} flexShrink={0} position="relative">
+           <Prompt ref={bind} placeholders={placeholder} disabled={forms().length > 0} />
+         </box>
+       </box>
+-      <box width="100%" flexShrink={0}>
++      <box visible={!dialog.inline} width="100%" flexShrink={0}>
+         <Slot path="home.footer" />
+       </box>
+       <Show when={forms()[0]?.id} keyed>
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+index 995049899f..39bc63e129 100644
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -1477,7 +1477,7 @@ export function Session(props: {
+                 </box>
+               </Show>
+             </box>
+-            <box flexShrink={0}>
++            <box visible={!dialog.inline} flexShrink={0}>
+               <Show when={!composer.open && !disabled() && queuedPrompts().length > 0}>
+                 <QueuedPromptDock prompts={queuedPrompts()} onOpen={openQueuedPrompts} />
+               </Show>
+diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
+index e104f80e32..b993b0edd6 100644
+--- a/packages/tui/src/ui/dialog-select.tsx
++++ b/packages/tui/src/ui/dialog-select.tsx
+@@ -16,7 +16,6 @@ import {
+   DialogLayout,
+   dialogWidth,
+   useDialog,
+-  useDialogOutlined,
+   type DialogContext,
+ } from "./dialog"
+ import { Locale } from "../util/locale"
+@@ -37,6 +36,7 @@ export interface DialogSelectProps<T> {
+   footer?: JSX.Element
+   emptyView?: JSX.Element
+   noMatchView?: JSX.Element
++  facts?: readonly { title: string; description?: string }[]
+   options: DialogSelectOption<T>[]
+   flat?: boolean
+   filterThreshold?: number
+@@ -150,7 +150,6 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+   const config = useConfig().data
+   const cursorStyle = useCursorStyle()
+   const newDesigns = useNewDesigns()
+-  const outlined = useDialogOutlined()
+   const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
+   const renderer = useRenderer()
+ 
+@@ -267,13 +266,14 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+   })
+ 
+   const dimensions = useTerminalDimensions()
+-  const limit = createMemo(() => Math.floor(dimensions().height / 2) - 6)
++  const factRows = () => Math.min(props.facts?.length ?? 0, Math.max(1, Math.floor(dimensions().height / 3)))
++  const limit = createMemo(() => Math.max(1, Math.min(12, dimensions().height - 8 - factRows())))
+   // Under new designs an overflowing list gives its last row to a "…" indicator.
+   const overflows = createMemo(() => newDesigns() && rows() > limit())
+   // Computed once here so per-row details do not each call useTerminalDimensions(),
+   // which registers one renderer resize listener per mounted row.
+   const detailsWidth = createMemo(() =>
+-    dialogSelectContentWidth(Math.min(dialogWidth(dialog.size), dimensions().width)),
++    dialogSelectContentWidth(dialog.inline ? dimensions().width : Math.min(dialogWidth(dialog.size), dimensions().width)),
+   )
+   const [moreBelow, setMoreBelow] = createSignal(false)
+   // At the bottom of the list the "…" row hands its row back to the list, so the dialog keeps its height.
+@@ -477,6 +477,9 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+     props.onSelect?.(option)
+   }
+ 
++  // Keep digits available for queries like Q4 in searchable menus. A shortcut
++  // only moves the cursor, so downloads and destructive actions still need Enter.
++  const numbered = () => props.renderFilter === false && !props.bindings?.length && !actions().length && flat().length <= 9 && !props.locked
+   Keymap.createLayer(() => {
+     const visible = shownActions()
+ 
+@@ -539,6 +542,12 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+           group: "Dialog",
+           run: submit,
+         },
++        ...(numbered() ? flat().map((_, i) => ({
++          bind: String(i + 1),
++          title: "Focus item " + (i + 1),
++          group: "Dialog",
++          run: () => moveTo(i, true),
++        })) : []),
+         ...visible.map((item) => ({
+           id: item.command,
+           // Resolved without a selection so moving through the list does not rebuild the layer.
+@@ -674,7 +683,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+         })
+       }}
+       // In an outlined menu the search line has no box of its own: a filled field read as a second panel.
+-      focusedBackgroundColor={outlined() ? RGBA.fromInts(0, 0, 0, 0) : theme.background.formfield.focused}
++      focusedBackgroundColor={RGBA.fromInts(0, 0, 0, 0)}
+       cursorColor={searchCursorColor()}
+       cursorStyle={cursorStyle()}
+       focusedTextColor={newDesigns() ? theme.text.formfield.base : theme.text.formfield.focused}
+@@ -708,8 +717,17 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+                   description={props.description}
+                   onClose={props.onCancel}
+                 />
++                <Show when={props.facts?.length}>
++                  <scrollbox maxHeight={Math.max(1, Math.floor(dimensions().height / 3))} scrollX={false}>
++                    <For each={props.facts}>{(fact) =>
++                      <text fg={theme.text.muted} wrapMode="word">
++                        {fact.title ? fact.title.padEnd(20) : ""}<span style={{ fg: theme.text.base }}>{fact.description}</span>
++                      </text>
++                    }</For>
++                  </scrollbox>
++                </Show>
+                 <Show when={props.renderFilter !== false}>
+-                  <box paddingTop={outlined() ? 0 : 1}>{searchInput()}</box>
++                  <box>{searchInput()}</box>
+                 </Show>
+               </>
+             }
+@@ -815,6 +833,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+                           }}
+                         >
+                           <DialogSelectRow
++                            ordinal={numbered() ? flat().indexOf(option) + 1 : undefined}
+                             title={option.title}
+                             titleView={option.titleView}
+                             footer={
+@@ -909,25 +928,22 @@ function DialogSelectRow(props: {
+   truncateTitle?: boolean | "left"
+   gutter?: (color: RGBA) => JSX.Element
+   margin?: JSX.Element
++  ordinal?: number
+   activeBackground?: RGBA
+   activeColor?: RGBA
+ }) {
+   const theme = useTheme().surface("dialog")
+   const newDesigns = useNewDesigns()
+-  // The classic design marks the selected row with a ❯ pointer and coloured text, not a filled bar.
+-  // A row that brings its own highlight colour (activeBackground) keeps the filled bar.
+-  const pointer = () => !newDesigns() && props.active && !props.activeBackground
++  const pointer = () => !newDesigns() && props.active
+   const marked = () => props.current || pointer()
+   const text = createMemo(() => {
+-    if (pointer()) return props.activeColor ?? theme.text.formfield.focused
+     if (props.active) return props.activeColor ?? theme.text.action.primary.focused
+     if (props.current && !newDesigns()) return theme.text.formfield.selected
+     return theme.text.base
+   })
+   // Secondary text (description and footer).
+   const secondary = () => {
+-    if (!newDesigns()) return theme.text.muted
+-    return props.active ? theme.text.action.secondary.focused : theme.text.muted
++    return props.active ? text() : theme.text.muted
+   }
+ 
+   const row = () => (
+@@ -940,7 +956,7 @@ function DialogSelectRow(props: {
+       paddingRight={DIALOG_LIST_INSET - (newDesigns() ? 0 : 1)}
+       gap={1}
+       backgroundColor={
+-        props.active && (newDesigns() || props.activeBackground)
++        props.active
+           ? (props.activeBackground ?? theme.background.action.primary.focused)
+           : RGBA.fromInts(0, 0, 0, 0)
+       }
+@@ -952,7 +968,7 @@ function DialogSelectRow(props: {
+       </Show>
+       <Show when={marked() && !props.gutter}>
+         <text flexShrink={0} fg={newDesigns() ? theme.text.formfield.selected : text()}>
+-          {newDesigns() ? "▪" : props.current ? "●" : "❯"}
++          {newDesigns() ? "▪" : pointer() ? "❯" : "●"}
+         </text>
+       </Show>
+       <Show when={props.gutter}>
+@@ -965,6 +981,7 @@ function DialogSelectRow(props: {
+         overflow="hidden"
+         wrapMode="none"
+       >
++        {props.ordinal ? props.ordinal + ". " : ""}
+         {props.titleView ??
+           (props.truncateTitle === false
+             ? props.title
+diff --git a/packages/tui/src/ui/dialog.tsx b/packages/tui/src/ui/dialog.tsx
+index 2eab595cc7..8835c3a51c 100644
+--- a/packages/tui/src/ui/dialog.tsx
++++ b/packages/tui/src/ui/dialog.tsx
+@@ -24,19 +24,9 @@ import { copy, copyOnSelectRelease } from "../util/selection"
+ export type DialogSize = "medium" | "large" | "xlarge"
+ 
+ export const DIALOG_INSET = 3
+-// The chat box and the hint line under it fill the bottom rows of the home and session screens.
+-const CHAT_BOX_ROWS = 8
+ // List rows reserve a 1-cell gutter for the ▌ bar / ● marker.
+ export const DIALOG_LIST_INSET = DIALOG_INSET + 1
+ 
+-/** True while the panel draws its rounded outline; the outline stands in for the blank edge rows. */
+-const OutlinedContext = createContext<() => boolean>(() => false)
+-export function useDialogOutlined() {
+-  return useContext(OutlinedContext)
+-}
+-
+-// LocalCode: every command screen is the same width (88 columns, less on a narrow terminal), so /mcps, /skills,
+-// /models, Settings and the rest line up. Only file and diff views ask for the wider "xlarge".
+ export function dialogWidth(size: DialogSize) {
+   if (size === "xlarge") return 116
+   return 88
+@@ -51,24 +41,8 @@ export function Dialog(
+ ) {
+   const dimensions = useTerminalDimensions()
+   const theme = useTheme().surface("dialog")
+-  const app = useTheme()
+   const renderer = useRenderer()
+-  const newDesigns = useNewDesigns()
+-  // The classic design draws a thin rounded outline around the panel when the terminal has room for it.
+-  const outlined = () => !newDesigns() && dimensions().width >= dialogWidth(props.size ?? "medium") + 2
+-
+-  // An outline is a line through the middle of its cells, so any fill unlike the screen behind the panel
+-  // shows as a half-cell band beside the line. The outlined panel is filled with the app's own background
+-  // (a theme's opaque background, or the terminal's colour, which the dialog surface already uses).
+-  const fill = () => (outlined() && app.background.base.a > 0 ? app.background.base : theme.background.base)
+-
+   let dismiss = false
+-  // localcode: a dialog starts a quarter of the way down, but a tall one (the /bench result, or /models on a
+-  // short window) moves up until it ends above the chat box (the bottom CHAT_BOX_ROWS rows), so it never lands
+-  // on the box and its bottom rows are never cut off by the window.
+-  const [contentHeight, setContentHeight] = createSignal(0)
+-  const top = () =>
+-    Math.max(0, Math.min(Math.floor(dimensions().height / 4), dimensions().height - contentHeight() - CHAT_BOX_ROWS))
+   return (
+     <ThemeContextProvider context="dialog">
+       <box
+@@ -83,17 +57,12 @@ export function Dialog(
+           props.onClose?.()
+         }}
+         width={dimensions().width}
+-        height={dimensions().height}
++        height={props.centered ? dimensions().height : "auto"}
++        maxHeight={dimensions().height}
++        flexShrink={0}
+         alignItems="center"
+         justifyContent={props.centered ? "center" : undefined}
+-        position="absolute"
+-        zIndex={3000}
+-        paddingTop={props.centered ? 0 : top()}
+-        left={0}
+-        top={0}
+-        // With the outline the screen behind is not dimmed: the panel is the terminal's own colour, and a
+-        // dimmed backdrop showed the panel colour spilling half a cell past the outline's line.
+-        backgroundColor={RGBA.fromInts(0, 0, 0, outlined() ? 0 : 150)}
++        backgroundColor={props.centered ? RGBA.fromInts(0, 0, 0, 150) : theme.background.base}
+       >
+         <box
+           onMouseUp={(e: { stopPropagation(): void }) => {
+@@ -103,22 +72,12 @@ export function Dialog(
+             dismiss = false
+             e.stopPropagation()
+           }}
+-          // No sides rather than `false`: setting a box's border style or colour turns `false` back on.
+-          border={outlined() ? true : []}
+-          borderStyle="rounded"
+-          borderColor={theme.border.base}
+-          width={dialogWidth(props.size ?? "medium")}
+-          maxWidth={dimensions().width - 2}
+-          // The outline's cells take the screen's own colour (the panel fill), so where the panel lies over
+-          // something lighter, such as the chat box on a short window, it covers it instead of letting it
+-          // show through behind the line. Over the plain screen the cells match what is around them.
+-          backgroundColor={outlined() ? fill() : theme.background.base}
+-          onSizeChange={function () {
+-            setContentHeight(this.height)
+-          }}
++          width={props.centered ? dialogWidth(props.size ?? "medium") : "100%"}
++          maxWidth={props.centered ? Math.max(1, dimensions().width - 2) : dimensions().width}
++          backgroundColor={theme.background.base}
+         >
+-          <box backgroundColor={fill()} paddingTop={outlined() ? 0 : 1}>
+-            <OutlinedContext.Provider value={outlined}>{props.children}</OutlinedContext.Provider>
++          <box paddingTop={dimensions().height < 15 ? 0 : 1}>
++            {props.children}
+           </box>
+         </box>
+       </box>
+@@ -219,10 +178,9 @@ export function DialogLayout(
+ ) {
+   const inset = () => props.inset ?? DIALOG_INSET
+   const newDesigns = useNewDesigns()
+-  const outlined = useDialogOutlined()
+   const footerGap = () => (newDesigns() && props.footer && props.buttons === undefined ? (props.footerGap ?? 1) : 1)
+   return (
+-    <box id={props.id} paddingLeft={inset()} paddingRight={inset()} paddingBottom={outlined() ? 0 : 1} gap={1}>
++    <box id={props.id} paddingLeft={inset()} paddingRight={inset()} paddingBottom={1} gap={1}>
+       {props.header}
+       <box paddingBottom={Math.max(0, footerGap() - 1)} marginBottom={Math.min(0, footerGap() - 1)}>
+         {props.children}
+@@ -515,6 +473,9 @@ function init() {
+         ])
+       })
+     },
++    get inline() {
++      return store.stack.length > 0 && !store.centered
++    },
+     get stack() {
+       return store.stack
+     },
+@@ -553,7 +514,9 @@ export function DialogProvider(props: ParentProps) {
+     <ctx.Provider value={value}>
+       {props.children}
+       <box
+-        position="absolute"
++        position={value.inline ? "relative" : "absolute"}
++        flexShrink={0}
++        width="100%"
+         zIndex={3000}
+         onMouseDown={(evt: { button: number; preventDefault(): void; stopPropagation(): void }) => {
+           if (copyOnSelectEnabled()) return
+diff --git a/packages/tui/src/util/localcode.ts b/packages/tui/src/util/localcode.ts
+index 1b0e3c6c08..85276a6c79 100644
+--- a/packages/tui/src/util/localcode.ts
++++ b/packages/tui/src/util/localcode.ts
+@@ -19,6 +19,7 @@ export type Status = {
+   ctx?: number
+   budget?: number
+   /** A benchmark is running on the loaded model: chat is held until it ends. */
++  computer_enabled?: boolean
+   bench_running?: boolean
+   /** One-time pointer to /import, set by the supervisor the first time other agents' settings are seen. */
+   import_hint?: string | null
+@@ -140,7 +141,7 @@ export async function refreshSupervisor() {
+ /** A model file name as people say it: "gemma-4-12b-it-UD-Q5_K_XL" -> "Gemma 4 12B (Q5)". */
+ export function modelName(id: string) {
+   // Already a readable name (catalog display names have spaces): leave it alone.
+-  if (/\s/.test(id.trim())) return id
++  if (/\s/.test(id.trim())) return id.replace(/(\dB)[-–]A\d+(?:\.\d+)?B\b/gi, "$1")
+   const base = id.replace(/(?:-\d{5}-of-\d{5})?\.gguf$/i, "").split("/").pop() ?? id
+   const quant = base.match(/[-_.](?:UD-)?I?Q(\d)(?:_[A-Z0-9]+)*$/i)
+   // ISTA-DASLab's GSQ-RCO quants are listed as "<model> ISTA" in /models; say the same here.

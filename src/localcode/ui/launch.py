@@ -327,12 +327,11 @@ def write_config(path: Path, *, port: int, ctx: int, alias: str | None) -> None:
 
 
 def _add_plugins(cfg: dict) -> None:
-    """Installed LocalCode plugins (Settings > Plugins) join the agent: computer use is an
-    MCP server whose actions each ask first. Its rules go before edit.protected so that
-    rule stays last."""
+    """Reserve the managed MCP server for live toggling. A disabled entry
+    starts no process. Keep edit.protected last, even after connecting."""
     from localcode import addons
     try:
-        server = addons.mcp_server()
+        server = addons.mcp_server(register=True)
     except Exception:  # noqa: BLE001 - a broken plugin must never stop LocalCode starting
         server = None
     if server is None:

@@ -325,28 +325,32 @@ export function setupModes(context: ModesContext): () => void {
     if (settling(s.state)) void watchUntilSettled();
     serverDialogOpen = true;
     const seq = ++serverDialogSeq;
-    // Status rows are facts (each its own value, so only the focused one is highlighted); the other sections act.
-    const rate = (value: number | undefined) => (value == null ? "not measured yet" : `${Math.round(value)} tok/s`);
-    const facts: Array<[string, string]> = [
-      ["State", s.detail || s.state],
-      ["Generation", rate(s.performance?.decode_tps)],
-      ["Prompt processing", rate(s.performance?.prefill_tps)],
-      ["Prompt reuse", s.performance?.prompt_reuse_estimate_pct != null ? `${Math.round(s.performance.prompt_reuse_estimate_pct)}% (estimate)` : "unknown"],
-      ["Context", `${(s.budget ?? 0) ? s.budget!.toLocaleString() : "automatic"} of ${s.ctx ? s.ctx.toLocaleString() : "unknown"} tokens`],
-      ["Swap", s.machine?.swap_used_bytes != null ? `${(s.machine.swap_used_bytes / 1024 ** 3).toFixed(1)} GB in use` : "unknown"],
-      ["Power", s.machine?.on_battery == null ? "unknown" : s.machine.on_battery ? "battery" : "plugged in"],
-      // Warm start re-reads the last session's prompt when a model loads. It is off unless chosen (it can hold earlier
-      // chats); the live prompt cache is "Prompt reuse" above, so an off warm start is not shown at all.
-      ...(s.warmup && s.warmup !== "disabled"
-        ? [["Warm start", s.warmup === "warming" ? "warming up" : s.warmup === "warm" ? "ready" : s.warmup === "cold" ? "cold (first use)" : s.warmup] as [string, string]]
-        : []),
-      ...(s.machine?.warnings ?? []).map((message): [string, string] => ["Warning", message]),
-    ];
+    // Only actions belong in the keyboard selection list.
+    const perf = s.performance;
+    const speed = [
+      perf?.decode_tps != null && `${Math.round(perf.decode_tps)} gen`,
+      perf?.prefill_tps != null && `${Math.round(perf.prefill_tps)} prompt`,
+    ].filter(Boolean).join(" · ");
+    const machine = [
+      s.machine?.on_battery == null ? "" : s.machine.on_battery ? "Battery" : "Plugged in",
+      s.machine?.swap_used_bytes != null && `${(s.machine.swap_used_bytes / 1024 ** 3).toFixed(1)} GB swap`,
+    ].filter(Boolean).join(" · ");
+    const facts: Array<[string, string]> = [];
+    if (s.detail && s.detail !== s.state && s.detail !== "Serving " + s.model?.replace(/^localcode\//, "")) facts.push(["Detail", s.detail]);
+    for (const warning of s.machine?.warnings ?? []) facts.push(["Warning", warning]);
+    if (s.ctx) facts.push(["Server context", s.ctx.toLocaleString() + " tokens"]);
+    if (s.budget) facts.push(["Compaction budget", s.budget.toLocaleString() + " tokens"]);
+    if (speed) facts.push(["Speed (tok/s)", speed]);
+    if (perf?.prompt_reuse_estimate_pct != null) facts.push(["Prompt reuse", `${Math.round(perf.prompt_reuse_estimate_pct)}% (estimate)`]);
+    if (machine) facts.push(["Mac", machine]);
+    if (s.warmup && !["disabled", "idle"].includes(s.warmup)) {
+      facts.push(["Warm start", s.warmup === "warming" ? "warming up" : s.warmup === "warm" ? "ready" : s.warmup === "cold" ? "cold (first use)" : s.warmup]);
+    }
     const value = await context.ui.dialog.select<string>({ title: "Model server · " + s.state, options: [
       // Status rows are information: clicking one does nothing (no close-and-reopen flash).
       ...facts.map(([title, description], index) => ({ title, value: `fact:${index}`, description, category: "Status", info: true })),
-      { title: "Base URL", value: "url", description: s.base_url, category: "Connection" },
-      { title: "Model", value: "model", description: s.model ?? "No model loaded", category: "Connection" },
+      { title: "Copy base URL", value: "url", description: s.base_url, category: "Connection" },
+      ...(s.model ? [{ title: "Copy model ID", value: "model", description: s.model, category: "Connection" }] : []),
       { title: "Copy API key", value: "key", description: "Private: only for clients you trust", category: "Connection" },
       { title: "Copy curl example", value: "curl", description: "Includes your API key", category: "Connection" },
       { title: "Change API port", value: "port", description: `Now ${s.port} · saved: ${s.preferred_port ?? "automatic"}`, category: "Connection" },

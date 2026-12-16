@@ -98,7 +98,7 @@ export function expectSnapshot(name, text) {
  * Open a session. opts.model false starts with no model loaded.
  * Returns { term, screen(), type(), key(), waitFor(), settle(), snap(), ws, close() }.
  */
-export async function open(name, { model = true, files, mockArgs = [], autoApprove = false, plugins = [], dump } = {}) {
+export async function open(name, { model = true, files, mockArgs = [], autoApprove = false, plugins = [], experimental = plugins.length > 0, dump } = {}) {
   const root = join("/tmp", `lce-${process.pid}-${name.replace(/\W+/g, "_")}`)
   rmSync(root, { recursive: true, force: true })
   const home = join(root, "home")
@@ -123,6 +123,10 @@ export async function open(name, { model = true, files, mockArgs = [], autoAppro
   for (const key of plugins) {
     mkdirSync(join(home, ".local/share/localcode/plugins", key), { recursive: true })
     writeFileSync(join(home, ".local/share/localcode/plugins", key, "installed.json"), JSON.stringify({ version: "test", sha256: "", ours: false, enabled: true }))
+  }
+  if (experimental) {
+    mkdirSync(join(home, ".config/localcode-agent"), { recursive: true })
+    writeFileSync(join(home, ".config/localcode-agent/cli.json"), JSON.stringify({experimental: {enabled: true}}))
   }
   if (autoApprove) {
     // The UI's own setting for auto-approve, as /permissions writes it.

@@ -315,14 +315,20 @@ ACTION_TOOLS = ("launch_app", "click", "double_click", "right_click", "type_text
                 "press_key", "hotkey", "scroll", "drag", "invoke_menu")
 
 
-def mcp_server() -> dict | None:
+def computer_active() -> bool:
+    from localcode.hf_community import enabled as experimental_enabled
+    return experimental_enabled() and enabled()
+
+
+def mcp_server(*, register: bool = False) -> dict | None:
     """The MCP entry for the agent config, or None unless the plugin is installed and on."""
-    if not enabled():
+    if not register and not enabled():
         return None
+    # Register a dormant endpoint so the runtime can connect without a restart.
     # Through computer_mcp, which passes calls to `cua-driver mcp` but sends the model a short tool list.
     # PYTHONPATH: the folder holding this package, so the proxy runs from the same LocalCode as the app.
     return {"type": "local", "command": [sys.executable, "-m", "localcode.computer_mcp"],
-            "environment": {**CUA_ENV, "PYTHONPATH": str(Path(__file__).resolve().parent.parent)}, "disabled": False}
+            "environment": {**CUA_ENV, "PYTHONPATH": str(Path(__file__).resolve().parent.parent)}, "disabled": not computer_active()}
 
 
 def permission_rules() -> list[dict]:

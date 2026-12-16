@@ -1962,7 +1962,8 @@ def make_handler(sup: Supervisor):
                 return self._json(sup.hf_search(parse_qs(u.query).get("q", [""])[0]))
             if u.path == "/status":
                 from localcode.decision import supported
-                return self._json(dict(sup.server_status(), current=sup.current,
+                from localcode.addons import computer_active
+                return self._json(dict(sup.server_status(), current=sup.current, computer_enabled=computer_active(),
                                        port=sup.gateway.port if getattr(sup, "gateway", None) else sup.port,
                                        inference_port=sup.port,
                                        group=sup.active.get("group"), filename=sup.active.get("filename"),
@@ -1974,7 +1975,8 @@ def make_handler(sup: Supervisor):
             if u.path == "/turbo":
                 return self._json(sup.turbo.status())
             if u.path == "/plugins":
-                return self._json(sup.plugins.listing())
+                from localcode.hf_community import enabled as experimental_enabled
+                return self._json(sup.plugins.listing() if experimental_enabled() else {"plugins": []})
             if u.path == "/server":
                 from localcode.ui.ports import preferred_port
                 from localcode.ui.diagnostics import machine_observations, timing_summary
@@ -2024,6 +2026,10 @@ def make_handler(sup: Supervisor):
             if u.path == "/turbo":
                 result = sup.turbo.change(body)
                 return self._json(result, 409 if "error" in result else 200)
+            if u.path in ("/plugins/install", "/plugins/permissions", "/plugins/enable"):
+                from localcode.hf_community import enabled as experimental_enabled
+                if not experimental_enabled() and not (u.path == "/plugins/enable" and isinstance(body, dict) and body.get("on") is False):
+                    return self._json({"error": "Enable Experimental features in Settings first."}, 409)
             if u.path in ("/plugins/install", "/plugins/remove"):
                 result = sup.plugins.start(body, u.path.rsplit("/", 1)[1])
                 return self._json(result, 409 if "error" in result else 200)
