@@ -886,27 +886,54 @@ function referenceOnlyTypecheck(command: string, directory: string, workdir = ".
   } catch { return false; }
 }
 
+// Classify the runner, ignoring directory names and arguments such as "pytest tests/build".
+function checkIdentity(root: string, runner: string) {
+  const kind = /\bbuild$/i.test(runner) ? "build" : /\b(?:test|pytest|vitest|jest|unittest)$/i.test(runner) ? "test" :
+    /\b(?:lint|eslint|ruff)$/i.test(runner) ? "lint" : "typecheck";
+  const scope = /\b(?:npm|pnpm|bun|yarn)\s+(--prefix|workspace|--filter)\s+(\S+)/.exec(runner);
+  return { key: JSON.stringify([root, scope?.[1], scope?.[2], kind]), kind };
+}
+
 // File edits are activity, but repeated identical check failures are not repair
 // progress. Track each project/check separately so a passing lint or empty tsc
 // invocation cannot clear a failed production build.
 class RepeatedCheckTracker {
-  private checks = new Map<string, { signature: string; count: number }>();
+  private checks = new Map<string, { signature: string; count: number; kind: string }>();
+  // Expose only fixed labels. Never replay raw commands or tool output.
+  get unresolved(): string {
+    return [...new Set(Array.from(this.checks.values(), check => check.kind))].join(", ");
+  }
   evidence = "";
   observe(ev: ToolEvent, directory = "."): PlateauDecision {
     const command = String(ev.args?.command ?? "");
     if (ev.tool !== "bash" || !isCheckCommand(command)) return "none";
     const root = commandRoot(command, directory, ev.args?.workdir);
-    const kind = /\bbuild\b/.test(command) ? "build" : /\b(?:test|pytest|vitest|jest|unittest)\b/.test(command) ? "test" : /\b(?:lint|eslint)\b/.test(command) ? "lint" : "typecheck";
-    const key = `${root}:${kind}`;
+    // A failed chain has one exit code. A later pass of just the first
+    // command cannot prove that the remaining commands succeeded.
+    const runners = Array.from(command.matchAll(new RegExp(CHECK_CMD.source, "gi")), m => m[0]);
+    const single = runners.length === 1;
+    const { key, kind } = single ? checkIdentity(root, runners[0]) :
+      { key: JSON.stringify([root, callSignature(ev)]), kind: "combined check" };
     const suite = pythonSuite(ev);
     if (checkUnfinished(ev) || suite === "empty" || suite === "skipped") return "none";
-    if (checkPassed(ev, suite)) { this.checks.delete(key); return "none"; }
+    if (checkPassed(ev, suite)) {
+      this.checks.delete(key);
+      // Only a simple && chain in one directory proves each component ran.
+      if (!single && /^[a-zA-Z0-9_./:@=+ &-]+$/.test(command) && !command.replaceAll("&&", "").includes("&") &&
+          !/(?:^|\s)cd\s/.test(command)) {
+        for (const step of command.split("&&")) {
+          const runner = CHECK_CMD.exec(step.trim())?.[0];
+          if (runner && isCheckCommand(step.trim())) this.checks.delete(checkIdentity(root, runner).key);
+        }
+      }
+      return "none";
+    }
     const signatures = failureSignatures(ev.output ?? "");
     const primary = signatures.filter((line) => /Could not resolve|Cannot find module|Module not found|error TS|TypeError|ReferenceError|SyntaxError|AssertionError/.test(line));
     const signature = (primary.length ? primary : signatures).join("\n") || "check exited unsuccessfully";
     const previous = this.checks.get(key);
     const count = previous?.signature === signature ? previous.count + 1 : 1;
-    this.checks.set(key, { signature, count });
+    this.checks.set(key, { signature, count, kind });
     if (count !== 3 && count < 8) return "none";
     this.evidence = `${kind} failed with the same diagnostics ${count} times despite intervening work.\nCommand: ${command.slice(0, 400)}\n${String(ev.output ?? "").replace(ANSI_RE, "").split("\n").filter((line) => FAIL_LINE_RE.test(line) || /^file:/i.test(line)).join("\n").slice(0, 1800)}`;
     return count >= 8 ? "stop" : "repair-nudge";
@@ -1021,7 +1048,7 @@ class PlateauTracker {
         this.passNudged = true;
         this.noProgress = PLATEAU_STOP_AFTER - PLATEAU_PASS_GRACE;
         // Preserve the grace period, but never describe a superseded pass as current.
-        return this.mem.lastCheckPassed === true ? "pass-nudge" : "verification-nudge";
+        return this.mem.lastCheckPassed === true && !this.repeated.unresolved ? "pass-nudge" : "verification-nudge";
       }
       this.stopped = true;
       this.stopKind = "plateau";
@@ -1468,13 +1495,17 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       if (open) output.parts.push({ type: "text", text: open, synthetic: true, sessionID: input.sessionID, messageID: input.messageID } as any);
     },
 
-    "tool.execute.after": async (input: { tool: string; args: any; sessionID?: string }, output: { output?: string; metadata?: any }) => {
+    "tool.execute.after": async (input: { tool: string; args: any; sessionID?: string }, output: { output?: string; metadata?: any; verificationHint?: string }) => {
       if (activeSession && input.sessionID !== activeSession) return;
       toolsUsed = true;
       if (input.tool.startsWith("computer_")) computerUsed = true;
       toolsSinceTodoNudge = true;
       if (["read", "glob", "grep", "bash", "write", "edit", "multiedit", "apply_patch"].includes(input.tool)) workspaceActive = true;
       g.plateau.observe({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata });
+      if (input.tool === "bash" && output && g.plateau.mem.lastCheckPassed && g.plateau.repeated.unresolved &&
+          isCheckCommand(String(input.args?.command ?? "")) && !checkUnfinished({ tool: input.tool, args: input.args, ...output })) {
+        output.verificationHint = `LocalCode: Earlier ${g.plateau.repeated.unresolved} failure still unresolved. Recheck the affected project if relevant, or report the gap.`;
+      }
       if (input.tool === "todowrite") callsSincePlan = 0;
       else if (++callsSincePlan >= PLAN_REMINDER_AFTER && input.sessionID && !g.stopped && !loopSteered &&
                todos.some((t) => t.status !== "completed" && t.status !== "cancelled")) {
@@ -1771,11 +1802,17 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       // runtime permissions. Never execute a new check outside those permissions.
       // Only code changes need a check: a README or notes edit asked for one cost a turn or a test run.
       const codeChanged = changed.some((file) => SRC_RE.test(file));
-      if (codeChanged && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" && g.plateau.mem.lastCheckPassed === null) {
+      const unresolved = g.plateau.repeated.unresolved;
+      if (codeChanged && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" &&
+          (g.plateau.mem.lastCheckPassed === null || (g.plateau.mem.lastCheckPassed && unresolved))) {
         verificationRequested = true;
         // Obeying this (finding the tests, running them) is a fresh instruction, as for the other
         // gates: without the reset the first round spent on it could trip "no new progress".
         g.plateau.freshInstruction();
+        if (unresolved) {
+          await nudge(sessionID, `${NUDGE_PREFIX} There are unresolved ${unresolved} results. A different check or project cannot verify them. If relevant and permitted, address the failure and rerun the affected check in its original project. Otherwise report the gap and finish. Do not repeat unrelated passing checks.`);
+          return;
+        }
         await nudge(sessionID, `${NUDGE_PREFIX} Before finishing, run the smallest relevant existing check for your changes through the normal tools, subject to permissions. If it fails, make one focused repair and rerun that check. Do not install dependencies or broaden testing without a concrete reason. If verification is unavailable or denied, state that limitation and finish; do not claim success.`);
         return;
       }

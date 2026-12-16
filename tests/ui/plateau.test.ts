@@ -938,3 +938,42 @@ describe("verification after unit tests", () => {
     expect(checkPassed({...suite, output: "Ran 0 tests in 0.00s\n\nOK\n" + suite.output})).toBe(true);
   });
 });
+
+describe("verification across checks", () => {
+  test("a passing lint cannot finish a changed project with an unresolved build", async () => {
+    const h = await boot();
+    await h.userMessage("Fix the code and verify the build");
+    const source = join(h.dir, "app.ts");
+    writeFileSync(source, "export const value = 1");
+    await h.toolRound(write(source));
+    await h.toolRound(check("build failed", 1, "npm run build"));
+    await h.toolRound(check("ok", 0, "npm run lint"));
+    await h.idle();
+    await h.idle();
+    expect(h.prompts.filter(p => p.includes("unresolved build"))).toHaveLength(1);
+  });
+
+  test("only the same project can clear a failed check, without replaying raw commands", async () => {
+    const h = await boot();
+    await h.userMessage("Fix the code and verify both projects");
+    const source = join(h.dir, "app.ts");
+    writeFileSync(source, "export const value = 1");
+    await h.toolRound(write(source));
+    await h.toolRound(check("failed", 1, "cd frontend && npm run build"));
+    await h.toolRound(check("ok", 0, "cd backend && npm run build"));
+    await h.toolRound(check("ok", 0, "cd frontend && npm run build"));
+    await h.idle();
+    expect(h.prompts).toEqual([]);
+  });
+});
+
+test("passing only the first step cannot clear a failed chain", () => {
+  const tracker = new PlateauTracker();
+  const chain = "npm test && npm run build";
+  tracker.observe(check("failed", 1, chain));
+  tracker.observe(check("ok", 0, "npm test"));
+  expect(tracker.repeated.unresolved).toBe("combined check");
+  tracker.observe(check("failed", 1, "npm run build"));
+  tracker.observe(check("ok", 0, chain));
+  expect(tracker.repeated.unresolved).toBe("");
+});
