@@ -374,6 +374,17 @@ def _serve_lock(log: Log):
         return handle
 
 
+def default_workspace() -> Path:
+    """Where a phone's chats work unless told otherwise: ~/LocalCode, never the whole home folder.
+
+    The home folder holds Desktop, Documents and Downloads, which macOS guards: an agent listing or searching
+    there makes the Mac show "python wants to access your Downloads folder" on a screen nobody is watching.
+    The phone can still move a chat into any folder with /cd, deliberately."""
+    folder = Path.home() / "LocalCode"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
 def serve(workspace: Path) -> int:
     from localcode.ui.launch import _llama_server, _models_dir
     log = Log(log_path())
@@ -708,4 +719,4 @@ def main(argv: list[str]) -> int:
         return status()
     if args.install:
         return install(workspace)
-    return serve(workspace or Path.home())
+    return serve(workspace or default_workspace())
