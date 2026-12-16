@@ -366,3 +366,28 @@ test("redundant task descriptions must agree with numbered progress", () => {
     expect(() => parseTodos({ done: 1, todos: [{ ...completed, ...edit }] }, current)).toThrow();
   }
 });
+
+test("a scoped update cannot renumber completed work or cancel a deferred step", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  const sessionID = "limited";
+  const prompt = (text: string) => runtime.sessionHooks.get("prompt")!({ sessionID, prompt: {text}, metadata: {} });
+  try {
+    const call = (input: unknown) => runtime.tools[0].execute(input, {sessionID});
+    await prompt("Plan three steps");
+    const first = {content:"one", status:"completed"};
+    const third = {content:"three", status:"pending"};
+    await call({todos:[first, {content:"two", status:"pending"}, third]});
+    await prompt("Go ahead with step 2 only. Do not do step 3.");
+    const second = {content:"two", status:"in_progress"};
+    const result = await call({todos:[second, {...third, status:"cancelled"}]});
+    expect(result.metadata.todos).toEqual([first, second, third]);
+    const done = await call({done:2, start:3});
+    expect(done.metadata.todos).toEqual([first, {...second,status:"completed"}, third]);
+    expect(done.content).toContain("3. [ ] three");
+    expect(done.content).not.toContain("start");
+    await prompt("Now continue");
+    expect((await call({start:3})).metadata.todos[2].status).toBe("in_progress");
+    expect((await call({todos:[first, {...third,status:"cancelled"}]})).content).toContain("1 done. 1 cancelled.");
+  } finally { await dispose?.(); }
+});

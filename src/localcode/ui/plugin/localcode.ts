@@ -337,10 +337,8 @@ function stubLines(files: string[]): string[] {
 }
 
 // A single-item directive can intentionally leave other todos pending.
-// Keep ambiguous instructions on the ordinary model-reviewed path. This
-// suppresses only automatic continuation, never a check or a user request.
-function scopedStepDone(text: string, todos: Todo[]): boolean {
-  if (!todos.length || todos.some(t => t.status === "in_progress")) return false;
+// Keep ambiguous instructions on the ordinary model-reviewed path.
+function requestedStep(text: string): number | undefined {
   const sentences = text.trim().split(/[.!]\s+|\n+/);
   const limit = /^(?:please\s+)?(?:then\s+)?(?:do|complete|implement|go ahead with|work on)\s+(?:only\s+(?:step|task|item)\s+#?(\d+)|(?:step|task|item)\s+#?(\d+)\s+only)(?:\s+and\s+(?:stop|wait))?[.!]?$/i;
   for (const sentence of sentences.reverse()) {
@@ -350,9 +348,13 @@ function scopedStepDone(text: string, todos: Todo[]): boolean {
     if (/^(?:do not|don't) (?:do|start|implement) (?:step|task|item) #?\d+[.!]?$/i.test(line)) continue;
     if (/^(?:wait|stop|i(?:'ll| will) (?:tell|let|ask) you when [^.!?]+)[.!]?$/i.test(line)) continue;
     const match = limit.exec(line);
-    return !!match && todos[Number(match[1] ?? match[2]) - 1]?.status === "completed";
+    return match ? Number(match[1] ?? match[2]) : undefined;
   }
-  return false;
+}
+
+function scopedStepDone(text: string, todos: Todo[]): boolean {
+  const step = requestedStep(text);
+  return !!step && todos[step - 1]?.status === "completed" && !todos.some(t => t.status === "in_progress");
 }
 
 function renderTodos(todos: Todo[], earlier = false): string {
@@ -1202,6 +1204,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
   return {
     "localcode.todos": todosFor,
+    "localcode.requestedStep": (id: string) => id === activeSession ? requestedStep(userText) : undefined,
 
     /** Log a line to the plugin log (for the runtime adapter, which has no log of its own). */
     "localcode.log": (msg: string) => emit(`[localcode adapter] ${msg}`),
