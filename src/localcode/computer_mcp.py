@@ -11,17 +11,24 @@ targets and return compact text. Desktop actions keep native window tokens.
   write a PNG over any file the user can write.
 
 A call to any other tool is refused here as well as by the permission rules.
+
+If the driver exits (its daemon stopped), the runtime's connection stays up: the call that was lost
+gets an error, and the next request starts the daemon and a new driver (see Proxy).
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
 import threading
-from typing import Any
+import time
+from pathlib import Path
+from typing import Any, Callable, TextIO
 
+from localcode import computer_policy
 from localcode.addons import ACTION_TOOLS, READ_TOOLS
 from localcode.computer_browser import Browser, FIELDS
 
@@ -274,8 +281,314 @@ class WindowTokens:
                 "Use the fresh window state below to locate the intended element and act with its new token."}, *parts]
 
 
+# --- Keeping the driver alive -------------------------------------------------------------------
+# `cua-driver mcp` is a thin client of the Cua Driver daemon (`cua-driver serve`, run by the app).
+# If the daemon stops, the client exits ("daemon control session closed") and, without the code
+# below, the runtime would mark the whole computer server dead until LocalCode restarts. Instead the
+# proxy keeps its own stdio to the runtime open, answers the call that was lost, and on the next
+# request makes sure the daemon runs again and starts a fresh client.
+
+RESTART_ATTEMPTS = 3
+BACKOFF = (1.0, 2.0, 4.0)       # seconds before the 2nd, 3rd ... attempt
+COOLDOWN = 30.0                 # after giving up, fail fast for this long before trying again
+HANDSHAKE_TIMEOUT = 20.0
+DAEMON_START_WAIT = 10.0
+
+LOST = "The screen tool restarted while this call was running. Try the call again."
+UNAVAILABLE = (
+    "Computer use is not available right now: its helper app (Cua Driver) is not running on this Mac and "
+    "LocalCode could not start it. The app may be missing, or its Accessibility and Screen Recording "
+    "permissions may be off (Settings > Plugins in LocalCode). Tell the user that. The user may be away from "
+    "this Mac, so do not ask them to press keys, use keyboard shortcuts or click anything on it."
+)
+
+
+def daemon_running(driver: str, env: dict[str, str] | None = None) -> bool:
+    """`cua-driver status` says the daemon runs, and the pid it reports is alive (after a crash the
+    status can still name a stale socket or pid)."""
+    try:
+        out = subprocess.run([driver, "status"], capture_output=True, text=True, timeout=10, env=env)
+    except Exception:  # a probe: anything that goes wrong means "not known to run"
+        return False
+    text = (out.stdout or "") + (out.stderr or "")
+    if out.returncode != 0 or "not running" in text.lower() or "stale" in text.lower():
+        return False
+    match = re.search(r"\bpid:\s*(\d+)", text)
+    if match:
+        try:
+            os.kill(int(match[1]), 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+    return True
+
+
+def driver_app(driver: Path) -> Path | None:
+    """The .app bundle the driver binary lives in (…/X.app/Contents/MacOS/cua-driver), else None."""
+    app = driver.parents[2] if len(driver.parents) > 2 else None
+    return app if app is not None and app.suffix == ".app" and app.is_dir() else None
+
+
+def ensure_daemon(driver: Path, env: dict[str, str] | None = None, wait: float = DAEMON_START_WAIT,
+                  sleep: Callable[[float], None] = time.sleep) -> bool:
+    """Make sure the Cua Driver daemon runs; True if it does.
+
+    Started through Launch Services (`open -g -a CuaDriver.app --args serve`), never as a child of
+    this process: macOS attributes Accessibility and Screen Recording to the responsible process,
+    and only the app itself holds those permissions. One start per call; the caller retries."""
+    if daemon_running(str(driver), env):
+        return True
+    app = driver_app(driver)
+    if sys.platform != "darwin" or app is None:
+        return False
+    sys.stderr.write("computer_mcp: Cua Driver daemon is not running; starting it\n")
+    try:
+        subprocess.run(["/usr/bin/open", "-g", "-a", str(app), "--args", "serve"],
+                       capture_output=True, timeout=30, env=env)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        sleep(0.5)
+        if daemon_running(str(driver), env):
+            return True
+    return False
+
+
+class Proxy:
+    """Runtime <-> `cua-driver mcp`, with a driver that may exit and be replaced mid-session."""
+
+    def __init__(self, command: list[str], env: dict[str, str] | None, ensure: Callable[[], bool],
+                 out: TextIO, active: Callable[[], bool] = lambda: True,
+                 sleep: Callable[[float], None] = time.sleep, attempts: int = RESTART_ATTEMPTS):
+        self.command, self.env, self.ensure, self.out, self.active = command, env, ensure, out, active
+        self.sleep, self.attempts = sleep, attempts
+        self.pending: dict[Any, str] = {}
+        self.schemas: dict[str, set[str]] = {}
+        self.windows = WindowTokens()
+        self.browser = Browser()
+        self.inflight: set[Any] = set()      # request ids sent to the current driver, not yet answered
+        self.init: dict | None = None        # the runtime's initialize request, replayed to a new driver
+        self.initialized: dict | None = None  # its notifications/initialized
+        self.proc: subprocess.Popen | None = None
+        self.readers: list[threading.Thread] = []
+        self.closing = False
+        self.gave_up_at: float | None = None
+        self.restarts = 0
+        self.lock = threading.RLock()        # proxy state and writes to the runtime
+        self.driver_lock = threading.Lock()  # starting a driver, and the order of what is sent to it
+        self.stdin_lock = threading.Lock()   # writes to a driver's stdin
+
+    # writing
+    def write(self, message: dict) -> None:
+        with self.lock:
+            self.out.write(json.dumps(message) + "\n")
+            self.out.flush()
+
+    def _send(self, proc: subprocess.Popen, message: dict) -> bool:
+        with self.stdin_lock:
+            try:
+                assert proc.stdin is not None
+                proc.stdin.write(json.dumps(message) + "\n")
+                proc.stdin.flush()
+                return True
+            except (OSError, ValueError, AttributeError):
+                return False
+
+    # driver lifecycle
+    def _spawn(self, handshake: dict | None) -> subprocess.Popen | None:
+        try:
+            proc = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                    env=self.env, text=True, bufsize=1)
+        except OSError as e:
+            sys.stderr.write(f"computer_mcp: could not start the driver: {e}\n")
+            return None
+        reply: dict = {}
+        done = threading.Event()
+        reader = threading.Thread(target=self._read, args=(proc, handshake, reply, done), daemon=True)
+        self.readers.append(reader)
+        if handshake is None:
+            with self.lock:
+                self.proc = proc
+            reader.start()
+            return proc
+        reader.start()
+        if not self._send(proc, handshake) or not done.wait(HANDSHAKE_TIMEOUT) or "result" not in reply:
+            self._stop(proc)
+            return None
+        if self.initialized is not None:
+            self._send(proc, self.initialized)
+        with self.lock:
+            self.proc = proc
+        return proc
+
+    def start(self) -> None:
+        """First driver: make sure the daemon runs (best effort; `cua-driver mcp` can start it too)."""
+        self.ensure()
+        with self.driver_lock:
+            self._spawn(None)
+
+    def _restart(self, replay: bool) -> subprocess.Popen | None:
+        """A new driver after the old one exited: bounded attempts with backoff, never a loop."""
+        if self.gave_up_at is not None and time.monotonic() - self.gave_up_at < COOLDOWN:
+            return None
+        for attempt in range(self.attempts):
+            if attempt:
+                self.sleep(BACKOFF[min(attempt - 1, len(BACKOFF) - 1)])
+            if not self.ensure():
+                continue
+            self.restarts += 1
+            handshake = None
+            if replay and self.init is not None:
+                handshake = dict(self.init, id=f"localcode-restart-{self.restarts}")
+            proc = self._spawn(handshake)
+            if proc is not None:
+                sys.stderr.write("computer_mcp: driver restarted\n")
+                self.gave_up_at = None
+                return proc
+        sys.stderr.write(f"computer_mcp: gave up starting the driver after {self.attempts} attempts\n")
+        self.gave_up_at = time.monotonic()
+        return None
+
+    def _stop(self, proc: subprocess.Popen) -> None:
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+    def _read(self, proc: subprocess.Popen, handshake: dict | None, reply: dict, done: threading.Event) -> None:
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(message, dict):
+                continue
+            if handshake is not None and not done.is_set():
+                if "method" not in message and message.get("id") == handshake["id"]:
+                    reply.update(message)   # the replayed initialize: never shown to the runtime
+                    done.set()
+                continue
+            with self.lock:
+                if proc is not self.proc:
+                    continue
+                key = message.get("id")
+                refresh = self.windows.observe(
+                    message, enabled=key not in self.windows.actions or self.active())
+                if refresh is not None and computer_policy.refusal(refresh, self.windows.windows):
+                    self.windows.refreshes.discard(key)
+                    self.windows.pending.pop(key, None)
+                    refresh = None
+                if refresh is not None:
+                    self._send(proc, refresh)
+                    continue
+                if "method" not in message:
+                    self.inflight.discard(key)
+                self.write(rewrite(self.browser.observe(message), self.pending, self.schemas))
+        done.set()
+        self._exited(proc)
+
+    def _exited(self, proc: subprocess.Popen) -> None:
+        """The driver closed its output. Unless we are closing, answer every call it took with it."""
+        with self.lock:
+            if self.closing or proc is not self.proc:
+                return
+            self.proc = None
+            self.windows = WindowTokens()
+            self.browser = Browser()
+            lost, self.inflight = self.inflight, set()
+            for key in lost:
+                self.pending.pop(key, None)
+                self.windows.pending.pop(key, None)
+                self.windows.actions.pop(key, None)
+                self.windows.refreshes.discard(key)
+                self.write({"jsonrpc": "2.0", "id": key, "error": {"code": -32000, "message": LOST}})
+        try:
+            code = proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            code = None
+        sys.stderr.write(f"computer_mcp: driver exited (code {code}); it restarts on the next request\n")
+
+    # the runtime's messages
+    def unavailable(self, message: dict) -> dict:
+        if message.get("method") == "tools/call":
+            return {"jsonrpc": "2.0", "id": message.get("id"),
+                    "result": {"isError": True, "content": [{"type": "text", "text": UNAVAILABLE}]}}
+        return {"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": -32000, "message": UNAVAILABLE}}
+
+    def handle(self, message: dict) -> None:
+        if message.get("method") == "tools/call" and not self.active():
+            self.write({"jsonrpc": "2.0", "id": message.get("id"),
+                        "error": {"code": -32601, "message": "Computer use is disabled."}})
+            return
+        refusal = refuse(message)
+        if refusal is not None:
+            self.write(refusal)
+            return
+        method = message.get("method")
+        request = "id" in message and method is not None
+        with self.driver_lock:
+            if method == "initialize" and request:
+                self.init = message
+            elif method == "notifications/initialized":
+                self.initialized = message
+            for _ in range(2):
+                proc = self.proc
+                if proc is None:
+                    if not request:
+                        return               # a notification for a driver that is gone
+                    proc = self._restart(replay=method != "initialize")
+                    if proc is None:
+                        self.write(self.unavailable(message))
+                        return
+                with self.lock:
+                    if proc is not self.proc:
+                        continue             # exited between the restart and now
+                    if method in ("initialize", "tools/list") and request:
+                        self.pending[message["id"]] = method
+                    if method == "tools/call":
+                        if not self.active():
+                            self.write({"jsonrpc": "2.0", "id": message.get("id"),
+                                        "error": {"code": -32601, "message": "Computer use is disabled."}})
+                            return
+                        try:
+                            message = restrict(expand(message, self.schemas), self.schemas)
+                            if message["params"]["name"] in FIELDS:
+                                message = self.browser.prepare(message, self.schemas, computer_policy.refusal)
+                            else:
+                                reason = computer_policy.refusal(message, self.windows.windows)
+                                if reason:
+                                    raise ValueError(reason)
+                        except ValueError as exc:
+                            self.write({"jsonrpc": "2.0", "id": message.get("id"),
+                                        "error": {"code": -32602, "message": str(exc)}})
+                            return
+                    sent = self.windows.check(message)
+                    if request:
+                        self.inflight.add(message["id"])
+                self._send(proc, sent)       # a failed write shows up as the driver's exit
+                return
+            self.write(self.unavailable(message))
+
+    def close(self) -> None:
+        with self.lock:
+            self.closing = True
+            proc = self.proc
+        if proc is not None:
+            self._stop(proc)
+        for reader in self.readers:
+            reader.join(timeout=2)
+
+
 def main(argv: list[str] | None = None) -> int:
-    from localcode import addons, computer_policy
+    from localcode import addons
 
     if not addons.computer_active():
         sys.stderr.write("Computer use is disabled.\n")
@@ -284,97 +597,23 @@ def main(argv: list[str] | None = None) -> int:
     if not driver.is_file():
         sys.stderr.write("Computer use is not installed.\n")
         return 1
-    proc = subprocess.Popen([str(driver), "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            env=addons.driver_env(), text=True, bufsize=1)
-    pending: dict[Any, str] = {}
-    schemas: dict[str, set[str]] = {}
-    windows = WindowTokens()
-    browser = Browser()
-    lock = threading.Lock()
-    out = sys.stdout
-
-    def write(message: dict) -> None:
-        with lock:
-            out.write(json.dumps(message) + "\n")
-            out.flush()
-
-    def from_driver() -> None:
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            try:
-                message = json.loads(line)
-            except ValueError:
-                continue
-            with lock:
-                refresh = windows.observe(message, enabled=message.get("id") not in windows.actions or addons.computer_active())
-                if refresh is not None and computer_policy.refusal(refresh, windows.windows):
-                    windows.refreshes.discard(message.get("id"))
-                    windows.pending.pop(message.get("id"), None)
-                    refresh = None
-                if refresh is not None:
-                    if proc.stdin and not proc.stdin.closed:
-                        proc.stdin.write(json.dumps(refresh) + "\n")
-                        proc.stdin.flush()
-                    continue
-                message = rewrite(browser.observe(message), pending, schemas)
-            write(message)
-
-    reader = threading.Thread(target=from_driver, daemon=True)
-    reader.start()
-    assert proc.stdin is not None
+    env = addons.driver_env()
+    proxy = Proxy([str(driver), "mcp"], env, lambda: ensure_daemon(driver, env), sys.stdout,
+                  active=addons.computer_active)
+    proxy.start()
     try:
         for line in sys.stdin:
             try:
                 message = json.loads(line)
             except ValueError:
                 continue
-            if message.get("method") == "tools/call" and not addons.computer_active():
-                write({"jsonrpc": "2.0", "id": message.get("id"),
-                       "error": {"code": -32601, "message": "Computer use is disabled."}})
-                continue
-            refusal = refuse(message)
-            if refusal is not None:
-                write(refusal)
-                continue
-            with lock:
-                if message.get("method") in ("initialize", "tools/list") and "id" in message:
-                    pending[message["id"]] = message["method"]
-                try:
-                    message = restrict(expand(message, schemas), schemas)
-                except ValueError as exc:
-                    out.write(json.dumps({"jsonrpc": "2.0", "id": message.get("id"),
-                                          "error": {"code": -32602, "message": str(exc)}}) + "\n")
-                    out.flush()
-                    continue
-                if message.get("method") == "tools/call" and message["params"]["name"] in FIELDS:
-                    try:
-                        message = browser.prepare(message, schemas, computer_policy.refusal)
-                        reason = None
-                    except ValueError as exc:
-                        reason = str(exc)
-                else:
-                    reason = computer_policy.refusal(message, windows.windows)
-                if reason:
-                    out.write(json.dumps({"jsonrpc": "2.0", "id": message.get("id"),
-                                          "error": {"code": -32602, "message": reason}}) + "\n")
-                    out.flush()
-                    continue
-                message = windows.check(message)
-                proc.stdin.write(json.dumps(message) + "\n")
-                proc.stdin.flush()
+            if isinstance(message, dict):
+                proxy.handle(message)
     except (BrokenPipeError, KeyboardInterrupt):
         pass
     finally:
-        try:
-            proc.stdin.close()
-        except OSError:
-            pass
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-    reader.join(timeout=2)
-    return proc.returncode or 0
+        proxy.close()
+    return 0
 
 
 if __name__ == "__main__":
