@@ -1050,6 +1050,33 @@ def _step_seconds(c: "ModelChoice", chip) -> float:
     return (_STEP_PROMPT_TOKENS / pre if pre else 0.0) + _STEP_OUTPUT_TOKENS / dec
 
 
+def best_fitting(choices, ram_gb: int | None = None, chip=None) -> ModelChoice | None:
+    """Steps 1-3 of ``recommend`` over ``choices`` (for example only the models
+    already on disk); None when none of them fits this Mac."""
+    if ram_gb is None:
+        ram_gb = _system_ram_gb()
+    from .fit import comfortable, fit
+    fitting = [
+        c for c in choices
+        if _auto_recommendable(c) and fit(footprint_gb(c.size_gb, c), ram_gb, c.filename) == "fits"
+    ]
+    # Prefer models that leave max(8 GB, 20% of RAM) free; fall back to any that fit.
+    candidates = [c for c in fitting if comfortable(footprint_gb(c.size_gb, c), ram_gb, c.filename)] or fitting
+    if not candidates:
+        return None
+    # Most capable first; tie-break toward the larger (better-quant) file.
+    ranked = sorted(candidates, key=lambda c: (_capability_rank(c), -c.size_gb))
+    if chip is None:
+        from .chip import detect_chip
+        chip = detect_chip(ram_gb)
+    if not chip.generation:
+        return ranked[0]
+    for c in ranked:
+        if (decode_tok_s(c.size_gb, c.name, chip.bandwidth_gbps) or 0) >= MIN_USABLE_DECODE_TOK_S:
+            return c
+    return min(ranked, key=lambda c: _step_seconds(c, chip))
+
+
 def recommend(ram_gb: int | None = None, chip=None) -> ModelChoice:
     """Pick the best model for THIS Mac: capability-ranked, fast enough on
     its chip, never the research diffusion architecture, never a hardcoded
@@ -1064,27 +1091,9 @@ def recommend(ram_gb: int | None = None, chip=None) -> ModelChoice:
        crawls. ``chip`` is a localcode.chip.Chip (default: this Mac's); a
        non-Apple machine skips step 2 and 3, the estimates are Apple-only.
     """
-    if ram_gb is None:
-        ram_gb = _system_ram_gb()
-    from .fit import comfortable, fit
-    fitting = [
-        c for c in CHOICES
-        if _auto_recommendable(c) and fit(footprint_gb(c.size_gb, c), ram_gb, c.filename) == "fits"
-    ]
-    # Prefer models that leave max(8 GB, 20% of RAM) free; fall back to any that fit.
-    candidates = [c for c in fitting if comfortable(footprint_gb(c.size_gb, c), ram_gb, c.filename)] or fitting
-    if candidates:
-        # Most capable first; tie-break toward the larger (better-quant) file.
-        ranked = sorted(candidates, key=lambda c: (_capability_rank(c), -c.size_gb))
-        if chip is None:
-            from .chip import detect_chip
-            chip = detect_chip(ram_gb)
-        if not chip.generation:
-            return ranked[0]
-        for c in ranked:
-            if (decode_tok_s(c.size_gb, c.name, chip.bandwidth_gbps) or 0) >= MIN_USABLE_DECODE_TOK_S:
-                return c
-        return min(ranked, key=lambda c: _step_seconds(c, chip))
+    best = best_fitting(CHOICES, ram_gb, chip)
+    if best is not None:
+        return best
     # Nothing fits the budget — smallest production-ready model so the user still
     # gets something runnable rather than an impossible recommendation.
     prod = [c for c in CHOICES if _auto_recommendable(c)]
