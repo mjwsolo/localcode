@@ -10,6 +10,9 @@ All notable changes to LocalCode will be documented here. The format follows
 - On 128 GB Macs DeepSeek V4.1 Flash streams its experts from the SSD into a 75 GB expert cache instead of keeping some of them on the CPU: prompts are read about 6x faster (about 190 vs 30 tokens/s) and replies are about 1.7x faster (11 vs 6.6). This uses llama.cpp's open expert-streaming change (PR #25294), carried as a patch.
 
 ### Fixed
+- Community downloads stay in Community after installation, including variants with the same filename prefix as a catalog model. LocalCode uses the recorded repository to choose the model's drafter and image support.
+- Fixed forced thinking and missing assistant separators in affected community chat templates. Shortened summaries now include the latest user request when the conversation is kept separately.
+- Local file edits run in Seatbelt on macOS. Computer Use supports per-app allow and deny lists. Auto accept still handles ordinary project edits.
 - Project checks now go through the normal shell permissions and sandbox settings. The legacy `LOCALCODE_AUTO_CHECK=1` switch no longer runs repository scripts directly.
 - Computer use could write a screenshot over any file without asking: arguments the model is not shown are no longer passed to Cua Driver, and file outputs are always dropped.
 - Passing tests were treated as failures when their output contained the word "error" (a logged console.error, a file named error-page.js, the error-chain crate), so the agent was told to fix a failure that did not exist and then stopped. A zero exit code is trusted unless the output has a real failure summary.

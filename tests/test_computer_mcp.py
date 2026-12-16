@@ -117,3 +117,36 @@ def test_stale_actions_refresh_without_replaying_or_forwarding_arguments():
     assert windows.observe({"id": 4, **stale}) is None
     call(6, "click", 805, element_token="s00000001:1")
     assert windows.observe({"id": 6, **stale}, enabled=False) is None
+
+
+def test_app_policy_rechecks_pid_window_and_tokens_even_with_autoaccept(monkeypatch, tmp_path):
+    from localcode import computer_policy as policy, hf_community
+    monkeypatch.setattr(hf_community, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(policy, "bundle_for_pid", lambda pid: {11: "org.ok", 12: "org.block"}.get(pid))
+    monkeypatch.setattr(policy, "window_owner", lambda window: {101: 11, 102: 12}.get(window))
+    (tmp_path / "cli.json").write_text('{"session":{"permissions":"autoaccept"}}')
+    path = tmp_path / "computer-apps.json"
+
+    def check(name, /, **args):
+        return policy.refusal({"method": "tools/call", "params": {"name": name, "arguments": args}},
+                              {"s00000001": "101"})
+
+    assert check("list_apps") is None
+    path.write_text('{"allow":["org.ok","org.block"],"deny":["ORG.block"]}')
+    assert check("list_apps")
+    assert check("list_windows", pid=11) is None
+    assert check("list_windows", pid=11, app="other")
+    assert check("launch_app", name="unknown")
+    assert check("launch_app", bundle_id="org.ok") is None
+    assert check("launch_app", bundle_id="org.block")
+    assert check("launch_app", bundle_id="org.other")
+    assert check("click", pid=11, window_id=101, element_token="s00000001:1") is None
+    assert check("click", pid=11, window_id=101, element_token="s00000002:1")
+    for name in set(c.TOOLS) - {"get_screen_size", "check_permissions", "launch_app", "list_apps", "list_windows"}:
+        assert check(name, pid=11, window_id=101) is None
+        assert check(name, pid=12, window_id=102)
+        assert check(name, pid=11, window_id=102)
+        assert check(name, pid=11)
+    for bad in ('{"allow":[]}', '{"denny":[]}', '{"deny":"org.ok"}', '{'):
+        path.write_text(bad)
+        assert check("get_window_state", pid=11, window_id=101)

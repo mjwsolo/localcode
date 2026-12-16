@@ -1051,3 +1051,10 @@ test("/permissions opens directly and persists the chosen mode", () =>
     await s.settle()
     assert.equal(mode(), "prompt")
   }))
+
+test("downloaded community models stay in Community", () =>
+  journey("community-installed", { mockArgs: ["--community-installed"] }, async (s) => {
+    await openCommand(s, "models")
+    await s.waitFor("Alpha Variant")
+    assert.match(await s.settle(), /Community\s+Alpha Variant\s+Installed/)
+  }))

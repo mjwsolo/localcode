@@ -128,6 +128,10 @@ GROUPS = [
 ]
 
 
+if "--community-installed" in sys.argv:
+    GROUPS.append({**_group("hf:someone/alpha", "Alpha Variant", "Someone", "mit", "someone/alpha", False, 1),
+                   "community": True, "section": "community"})
+
 if "--many-models" in sys.argv:
     GROUPS.extend(_group(f"extra{i}", f"Extra {i}", "Acme", "mit", f"acme/extra{i}", False, 0)
                   for i in range(4, 14))

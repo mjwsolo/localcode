@@ -364,6 +364,7 @@ PRINT_ALLOWLIST = {
     "make_xlsx.py",
     "make_pdf.py",
     "bench.py",  # `localcode bench` CLI prints its results table.
+    "monitor.py",  # Standalone localcode monitor CLI emits job IDs and status before the UI starts.
     "diagnostics.py",  # Offline `localcode doctor` CLI emits its JSON report.
     "support_report.py",  # `localcode doctor --report` says where it saved the report.
     "launch.py",  # UI launcher: prints to the terminal BEFORE the UI runtime starts (no event bus yet)

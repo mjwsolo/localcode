@@ -53,7 +53,23 @@ unsandboxed commands and MCP actions that require approval, including Computer U
 | Shell commands and scripts | Seatbelt by default. Auto accept leaves it enabled. |
 | Local MCP servers started over stdio | Seatbelt, even if you turn off the shell sandbox. Restart the server after changing network access. |
 | Computer Use | The local MCP helper runs under Seatbelt. Apps it controls keep their own permissions. Screen reads can run automatically. Actions such as clicks and typing require approval. |
-| File edits, web requests and remote MCP services | Separate tool permissions apply. The local shell sandbox does not confine a remote service. |
+| Local file edits | A Seatbelt worker writes only the approved target paths. Auto accept still checks external and protected paths. |
+| Web requests and remote MCP services | Separate tool permissions apply. The local shell sandbox does not confine a remote service. |
+
+### Restrict Computer Use to specific apps
+
+Create `~/.config/localcode-agent/computer-apps.json` (or use the same directory as `cli.json` if you changed your config location).
+
+```json
+{
+  "allow": ["com.apple.Safari", "com.google.Chrome"],
+  "deny": ["com.apple.Terminal"]
+}
+```
+
+Use macOS bundle IDs. The allow list limits access to the apps you name. Omit it to block only the deny list. Deny wins. Remove the file to restore ordinary tool permissions. Changes apply on the next call.
+
+With restrictions enabled, ask LocalCode to launch an app by bundle ID. Global app and window listings are disabled. Screen reads require a verified app and window. Clicks and typing still require approval. An allowed app can open another app or send data on your behalf.
 
 Skills provide instructions. Their actions follow the permissions of the tool they use.
 Turning a skill off in `/skills` prevents new invocations. Earlier instructions can remain in the conversation.

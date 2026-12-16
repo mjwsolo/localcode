@@ -246,7 +246,7 @@ class WindowTokens:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from localcode import addons
+    from localcode import addons, computer_policy
 
     if not addons.computer_active():
         sys.stderr.write("Computer use is disabled.\n")
@@ -277,6 +277,10 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             with lock:
                 refresh = windows.observe(message, enabled=message.get("id") not in windows.actions or addons.computer_active())
+                if refresh is not None and computer_policy.refusal(refresh, windows.windows):
+                    windows.refreshes.discard(message.get("id"))
+                    windows.pending.pop(message.get("id"), None)
+                    refresh = None
                 if refresh is not None:
                     if proc.stdin and not proc.stdin.closed:
                         proc.stdin.write(json.dumps(refresh) + "\n")
@@ -306,6 +310,12 @@ def main(argv: list[str] | None = None) -> int:
                 if message.get("method") in ("initialize", "tools/list") and "id" in message:
                     pending[message["id"]] = message["method"]
                 message = restrict(message, schemas)
+                reason = computer_policy.refusal(message, windows.windows)
+                if reason:
+                    out.write(json.dumps({"jsonrpc": "2.0", "id": message.get("id"),
+                                          "error": {"code": -32602, "message": reason}}) + "\n")
+                    out.flush()
+                    continue
                 message = windows.check(message)
                 proc.stdin.write(json.dumps(message) + "\n")
                 proc.stdin.flush()
