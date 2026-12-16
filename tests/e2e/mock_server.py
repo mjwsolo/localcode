@@ -204,6 +204,12 @@ def script(body):
         return {"text": "E2E title"}
     last = msgs[-1] if msgs else {}
     users = [m for m in msgs if m.get("role") == "user"]
+    if "recover project path fixture" in json.dumps(users):
+        if last.get("role") != "tool":
+            return {"tool": "shell", "args": {"command": "cd /tmp/lce-outside && cat notes.txt", "description": "Read notes"}}
+        if "use relative paths" in json.dumps(last):
+            return {"tool": "read", "args": {"path": "README.md"}}
+        return {"text": "Finished."}
     if "numbered plan fixture" in json.dumps(users):
         project = "nested project"
         path = project + "/calc.py"

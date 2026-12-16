@@ -179,6 +179,12 @@ export async function open(name, { model = true, files, mockArgs = [], autoAppro
     term,
     ws,
     home,
+    headless(prompt) {
+      const run = spawnSync(UI_BIN, ["run", "--format", "json", "-m", "localcode/e2e-model", prompt],
+        { cwd: ws, env, encoding: "utf8", timeout: 30_000 })
+      if (run.status !== 0) throw run.error ?? new Error(run.stderr)
+      return run.stdout.trim().split("\n").map((line) => JSON.parse(line))
+    },
     /** Paths of every POST the mock saw (control and chat endpoints). */
     posts: async () => (await (await fetch(`http://127.0.0.1:${mockPort}/_log`)).json()),
     /** POST to the mock's control API, as another client (the CLI) would. */
