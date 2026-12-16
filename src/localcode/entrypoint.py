@@ -11,7 +11,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="localcode",
         description="LocalCode — AI coding assistant running entirely on your machine",
-        epilog="Other commands: localcode doctor diagnoses installation (--report saves a support report to send us); localcode api shows connection details; localcode bench measures model speed; localcode serve serves this Mac to your phone or another computer (--install keeps it running); localcode remote pairs and manages those devices. Use localcode monitor to watch a log.",
+        epilog="Other commands: localcode doctor diagnoses installation (--report saves a support report to send us); localcode api shows connection details; localcode bench measures model speed; localcode serve serves this Mac to your phone or another computer (--install keeps it running); localcode remote pairs and manages those devices; localcode telegram connects a Telegram bot (experimental). Use localcode monitor to watch a log.",
     )
     parser.add_argument("--version", action="store_true", help="Print the version and exit")
     # Decisions mode is hidden for now (not in help or the menus); the option still works for existing scripts.
@@ -71,6 +71,9 @@ def main(argv: list[str] | None = None) -> None:
     if argv and argv[0] == "remote":
         from .ui.remote import main as remote_main
         sys.exit(remote_main(argv[1:]))
+    if argv and argv[0] == "telegram":
+        from .ui.telegram import main as telegram_main
+        sys.exit(telegram_main(argv[1:]))
     if argv and argv[0] == "serve":
         from .ui import platform_supported
         if not platform_supported():

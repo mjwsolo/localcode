@@ -2088,6 +2088,11 @@ def make_handler(sup: Supervisor):
             if why:
                 return self._refuse(why)
             u = urlparse(self.path)
+            if u.path == "/telegram/status":
+                from localcode.ui import telegram
+                if not telegram.experimental_enabled():
+                    return self._json({"error": telegram.EXPERIMENTAL_OFF}, 409)
+                return self._json(telegram.status_info())
             if u.path == "/catalog":
                 return self._json(sup.catalog())
             if u.path == "/quants":
@@ -2158,6 +2163,20 @@ def make_handler(sup: Supervisor):
                 body = json.loads(self.rfile.read(n) or b"{}")
             except json.JSONDecodeError:
                 return self._json({"error": "bad json"}, 400)
+            if u.path in ("/telegram/setup", "/telegram/off"):
+                # The bot token is never logged or returned; only the bot's name and the pairing code come back.
+                from localcode.ui import telegram
+                if not telegram.experimental_enabled():
+                    return self._json({"error": telegram.EXPERIMENTAL_OFF}, 409)
+                if u.path == "/telegram/off":
+                    telegram.forget()
+                    return self._json({"ok": True})
+                if not isinstance(body, dict) or not isinstance(body.get("token"), str):
+                    return self._json({"error": "token is required"}, 400)
+                try:
+                    return self._json(telegram.setup(body["token"]))
+                except telegram.SetupError as exc:
+                    return self._json({"error": str(exc)}, 400)
             if u.path == "/turbo":
                 result = sup.turbo.change(body)
                 return self._json(result, 409 if "error" in result else 200)

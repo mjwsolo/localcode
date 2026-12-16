@@ -260,6 +260,17 @@ class Server:
         env["LOCALCODE_AGENT_RUN_DIR"] = str(run_dir())
         return env
 
+    def agent_env(self) -> dict[str, str] | None:
+        """The host's environment, for the Telegram bridge's own agent server; None while no model service runs."""
+        try:
+            return self.host_env() if self.session is not None else None
+        except (AssertionError, AttributeError):
+            return None
+
+    def control_port(self) -> int | None:
+        session = self.session
+        return session.ctrl if session is not None else None
+
     def start_host(self) -> None:
         argv = [str(self.ui_bin), "host", "--dir", str(self.workspace)]
         out = self.log.path.open("ab")
@@ -390,6 +401,10 @@ def serve(workspace: Path) -> int:
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, on_signal)
     log(f"serving LocalCode (pid {os.getpid()}, log {log.path})")
+    from localcode.ui import telegram_bridge
+    # Answers in Telegram while Experimental features are on and a bot is set up (`localcode telegram setup`).
+    telegram_bridge.start(ui_bin=ui_bin, workspace=workspace, env_provider=server.agent_env,
+                          port_provider=server.control_port, log=log, stopping=server.stopping)
     try:
         return server.run()
     finally:
