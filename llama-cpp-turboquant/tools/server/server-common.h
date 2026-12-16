@@ -252,6 +252,7 @@ public:
 
     llama_tokens get_text_tokens() const;
 
+    size_t save_prefix_tokens(const std::string & path) const;
     std::vector<char> serialize() const;
     static server_tokens deserialize(const llama_tokens & packed, bool has_mtmd);
 

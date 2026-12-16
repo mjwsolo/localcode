@@ -434,3 +434,27 @@ def test_external_model_with_managed_name_collision_is_reported(tmp_path):
     assert str(outside / "test.gguf") in str(e.value) and str(managed / "test.gguf") in str(e.value)
     # the same file reached through the managed folder is fine
     assert _model_alias(str(managed / "test.gguf"), managed) == "test"
+
+
+def test_bare_resume_finds_latest_chat_in_current_profile(tmp_path, monkeypatch):
+    from localcode.ui import launch
+    assert entrypoint.build_parser().parse_args(["--resume"]).resume == "last"
+    data = tmp_path / "preview" / "localcode-agent"
+    data.mkdir(parents=True)
+    project = tmp_path / "original project"
+    project.mkdir()
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "preview"))
+    assert launch._saved_session("last") is None
+    with sqlite3.connect(data / "opencode.db") as db:
+        db.execute("CREATE TABLE session_v2(id TEXT, directory TEXT, time_updated INTEGER, parent_id TEXT, time_archived INTEGER)")
+        db.execute("CREATE TABLE session_message(session_id TEXT)")
+        for i, (key, parent, archived) in enumerate([
+            ("ses_old", None, None), ("ses_target", None, None), ("ses_child", "ses_target", None),
+            ("ses_archived", None, 1), ("ses_empty", None, None),
+        ]):
+            db.execute("INSERT INTO session_v2 VALUES(?,?,?,?,?)", (key, str(project), i, parent, archived))
+            if key != "ses_empty":
+                db.execute("INSERT INTO session_message VALUES(?)", (key,))
+    assert launch._saved_session("last") == ("ses_target", project.resolve())
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "other"))
+    assert launch._saved_session("last") is None

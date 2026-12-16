@@ -572,6 +572,15 @@ its ggml-org DFlash drafter answered 500 on both quants, text requests and
 partial-prefix reuse were fine, and the same request without the drafter or
 with Gemma's MTP drafter passed.
 
+### `0026-warmup-token-capture.patch` - avoid saving the entire chat to learn a prefix
+
+The optional `tokens_only` field on slot save writes a temporary LCT1 file with
+a 12-byte header and four bytes per token before the first media placeholder.
+A busy slot rejects the request to avoid deferred capture. The UI removes the
+file and retains only the verified pre-user prefix. Ordinary saves still write
+the KV cache, checkpoints and draft state for restoration. Older servers ignore
+the option and the UI can still read their slot header.
+
 ## Retired at the 2026-08-22 bump
 
 Patches that no longer exist because upstream implemented the same thing,

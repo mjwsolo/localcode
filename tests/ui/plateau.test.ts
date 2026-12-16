@@ -1087,3 +1087,32 @@ test("grouped actions count once and inspections never claim an edit", () => {
   expect(mem.changedPaths.size).toBe(0);
   expect(mem.lastCheckPassed).toBeNull();
 });
+
+describe("test coverage on retries", () => {
+  test("passing one subset cannot clear another failing test or a broader suite", () => {
+    for (const [failed, partial, retry] of [
+      ["set -o pipefail; pytest -q 2>&1 | tail -30", "pytest tests/test_one.py", "python3 -m pytest -v"],
+      ["pytest -k 'bad input'", "pytest -k 'good input'", "pytest -q -k 'bad input'"],
+      ["python -m unittest discover -s tests", "python -m unittest tests.test_one", "python3 -m unittest discover -s tests"],
+      ["node --test a.js", "node --test b.js", "node --test a.js"],
+      ["npm test", "npm test -- one && npm run build", "npm test && npm run build"],
+      ["npm test", "npm test:unit", "npm test"],
+      ["go test ./...", "go test ./pkg", "go test ./..."],
+    ]) {
+      const tracker = new PlateauTracker();
+      tracker.observe(check("failed", 1, failed));
+      tracker.observe(check("ok", 0, partial));
+      expect(tracker.repeated.unresolved).toBe("test");
+      tracker.observe(check("ok", 0, retry));
+      expect(tracker.repeated.unresolved).toBe("");
+    }
+  });
+
+  test("different failing selections do not trigger the repeated-failure stop", () => {
+    const tracker = new PlateauTracker();
+    for (const suite of ["a", "b", "c"]) {
+      tracker.observe(check("AssertionError", 1, "pytest -k " + suite));
+      expect(tracker.endRound()).toBe("none");
+    }
+  });
+});

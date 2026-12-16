@@ -3576,6 +3576,11 @@ private:
                         break;
                     }
                     if (slot->is_processing()) {
+                        if (task.slot_action.tokens_only) {
+                            // Best effort only. Never capture a later task after the caller has left.
+                            send_error(task, "Slot busy", ERROR_TYPE_INVALID_REQUEST);
+                            break;
+                        }
                         // if requested slot is unavailable, we defer this task for processing later
                         SRV_DBG("requested slot is unavailable, defer task, id_task = %d\n", task.id);
                         queue_tasks.defer(std::move(task));
@@ -3586,6 +3591,24 @@ private:
 
                     std::string filename = task.slot_action.filename;
                     std::string filepath = task.slot_action.filepath;
+
+                    if (task.slot_action.tokens_only) {
+                        const size_t bytes = slot->prompt.tokens.save_prefix_tokens(filepath);
+                        if (!bytes) {
+                            send_error(task, "Unable to capture tokens", ERROR_TYPE_SERVER);
+                            break;
+                        }
+                        auto res = std::make_unique<server_task_result_slot_save_load>();
+                        res->id       = task.id;
+                        res->id_slot  = id_slot;
+                        res->filename = filename;
+                        res->is_save  = true;
+                        res->n_tokens = (bytes - 3 * sizeof(uint32_t)) / sizeof(llama_token);
+                        res->n_bytes  = bytes;
+                        res->t_ms     = (ggml_time_us() - t_start) / 1000.0;
+                        queue_results.send(std::move(res));
+                        break;
+                    }
 
                     std::vector<char> packed;
                     try {
@@ -7408,6 +7431,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_slots_save(const ser
     auto & rd = res->rd;
     {
         server_task task(SERVER_TASK_TYPE_SLOT_SAVE);
+        task.slot_action.tokens_only = request_data.value("tokens_only", false);
         task.id = rd.get_new_id();
         task.slot_action.id_slot  = id_slot;
         task.slot_action.filename = filename;

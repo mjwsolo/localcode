@@ -278,6 +278,10 @@ if ! grep -q 'prompt cache disk tier (LocalCode patch 0025)' "$SRC/tools/server/
   af "prompt cache disk tier missing from tools/server/server-context.cpp - LocalCode passes --cache-disk and the server would reject it"
 fi
 
+if ! grep -q 'slot_action.tokens_only' "$SRC/tools/server/server-context.cpp"; then
+  af "token-only warm-up capture missing from tools/server/server-context.cpp"
+fi
+
 if [ "$assert_fail" -ne 0 ]; then
   emit STATUS delta-missing
   die "the patch series applied but the fork delta is not in the tree - a patch is a no-op or applied to the wrong place" 40

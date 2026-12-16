@@ -20,8 +20,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--context", choices=["minimal", "full"], default=os.environ.get("LOCALCODE_CONTEXT", "minimal"),
                         help="Minimal context by default; full includes project instructions, skills and complete tool history")
     parser.add_argument("--model", help="Model alias to load (otherwise the picker asks)")
-    parser.add_argument("--resume", dest="resume", metavar="SESSION_ID",
-                        help="Resume a session by ID; uses its saved project directory when no project is given")
+    parser.add_argument("--resume", dest="resume", metavar="SESSION_ID", nargs="?", const="last",
+                        help="Resume the latest chat or a specific session ID in its saved folder")
     parser.add_argument("project", nargs="?", default=None,
                         help="Project directory (defaults to the current directory)")
     return parser

@@ -1,0 +1,117 @@
+diff --git a/tools/server/server-common.cpp b/tools/server/server-common.cpp
+index 0a095c0b..5a376483 100644
+--- a/tools/server/server-common.cpp
++++ b/tools/server/server-common.cpp
+@@ -16,4 +16,9 @@
+ #include <algorithm>
+ #include <cmath>
++#include <cstdio>
++#ifndef _WIN32
++#include <fcntl.h>
++#include <unistd.h>
++#endif
+ #include <filesystem>
+ #include <random>
+@@ -716,4 +721,39 @@ const llama_tokens & server_tokens::get_tokens() const {
+ }
+
++// Private warm-up capture. Never serialize KV, media or draft state here.
++// Stop before the first media placeholder: a text replay cannot cross it.
++size_t server_tokens::save_prefix_tokens(const std::string & path) const {
++    constexpr size_t max_tokens = 4 * 1024 * 1024;
++    if (tokens.size() > max_tokens) {
++        return 0;
++    }
++    const uint32_t n = std::find(tokens.begin(), tokens.end(), LLAMA_TOKEN_NULL) - tokens.begin();
++    const uint32_t header[] = {0x3154434c, 1, n}; // LCT1, distinct from a restorable slot
++#ifdef _WIN32
++    FILE * f = std::fopen(path.c_str(), "wbx");
++    if (!f) {
++        return 0;
++    }
++#else
++    int fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_EXCL, 0600);
++    if (fd < 0) {
++        return 0;
++    }
++    FILE * f = ::fdopen(fd, "wb");
++    if (!f) {
++        ::close(fd);
++        std::remove(path.c_str());
++        return 0;
++    }
++#endif
++    const bool ok = std::fwrite(header, sizeof(header), 1, f) == 1 &&
++                    (n == 0 || std::fwrite(tokens.data(), sizeof(llama_token), n, f) == n);
++    if (std::fclose(f) != 0 || !ok) {
++        std::remove(path.c_str());
++        return 0;
++    }
++    return sizeof(header) + sizeof(llama_token) * n;
++}
++
+ std::vector<char> server_tokens::serialize() const {
+     static_assert(sizeof(llama_token) == sizeof(uint32_t), "unexpected llama_token size");
+diff --git a/tools/server/server-common.h b/tools/server/server-common.h
+index 019dff27..a8cb528d 100644
+--- a/tools/server/server-common.h
++++ b/tools/server/server-common.h
+@@ -253,4 +253,5 @@ public:
+     llama_tokens get_text_tokens() const;
+
++    size_t save_prefix_tokens(const std::string & path) const;
+     std::vector<char> serialize() const;
+     static server_tokens deserialize(const llama_tokens & packed, bool has_mtmd);
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index d4117513..bb0ef838 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -3577,4 +3577,9 @@ private:
+                     }
+                     if (slot->is_processing()) {
++                        if (task.slot_action.tokens_only) {
++                            // Best effort only. Never capture a later task after the caller has left.
++                            send_error(task, "Slot busy", ERROR_TYPE_INVALID_REQUEST);
++                            break;
++                        }
+                         // if requested slot is unavailable, we defer this task for processing later
+                         SRV_DBG("requested slot is unavailable, defer task, id_task = %d\n", task.id);
+@@ -3588,4 +3593,22 @@ private:
+                     std::string filepath = task.slot_action.filepath;
+
++                    if (task.slot_action.tokens_only) {
++                        const size_t bytes = slot->prompt.tokens.save_prefix_tokens(filepath);
++                        if (!bytes) {
++                            send_error(task, "Unable to capture tokens", ERROR_TYPE_SERVER);
++                            break;
++                        }
++                        auto res = std::make_unique<server_task_result_slot_save_load>();
++                        res->id       = task.id;
++                        res->id_slot  = id_slot;
++                        res->filename = filename;
++                        res->is_save  = true;
++                        res->n_tokens = (bytes - 3 * sizeof(uint32_t)) / sizeof(llama_token);
++                        res->n_bytes  = bytes;
++                        res->t_ms     = (ggml_time_us() - t_start) / 1000.0;
++                        queue_results.send(std::move(res));
++                        break;
++                    }
++
+                     std::vector<char> packed;
+                     try {
+@@ -7409,4 +7432,5 @@ std::unique_ptr<server_res_generator> server_routes::handle_slots_save(const ser
+     {
+         server_task task(SERVER_TASK_TYPE_SLOT_SAVE);
++        task.slot_action.tokens_only = request_data.value("tokens_only", false);
+         task.id = rd.get_new_id();
+         task.slot_action.id_slot  = id_slot;
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index 865b4c94..73871851 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -199,4 +199,5 @@ struct server_task {
+         std::string filename;
+         std::string filepath;
++        bool tokens_only = false;
+     };
+     slot_action slot_action;

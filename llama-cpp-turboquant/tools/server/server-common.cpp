@@ -15,6 +15,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include <filesystem>
 #include <random>
 #include <sstream>
@@ -713,6 +718,41 @@ void server_tokens::insert(const llama_tokens & inp_tokens) {
 const llama_tokens & server_tokens::get_tokens() const {
     GGML_ASSERT(!has_mtmd);
     return tokens;
+}
+
+// Private warm-up capture. Never serialize KV, media or draft state here.
+// Stop before the first media placeholder: a text replay cannot cross it.
+size_t server_tokens::save_prefix_tokens(const std::string & path) const {
+    constexpr size_t max_tokens = 4 * 1024 * 1024;
+    if (tokens.size() > max_tokens) {
+        return 0;
+    }
+    const uint32_t n = std::find(tokens.begin(), tokens.end(), LLAMA_TOKEN_NULL) - tokens.begin();
+    const uint32_t header[] = {0x3154434c, 1, n}; // LCT1, distinct from a restorable slot
+#ifdef _WIN32
+    FILE * f = std::fopen(path.c_str(), "wbx");
+    if (!f) {
+        return 0;
+    }
+#else
+    int fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_EXCL, 0600);
+    if (fd < 0) {
+        return 0;
+    }
+    FILE * f = ::fdopen(fd, "wb");
+    if (!f) {
+        ::close(fd);
+        std::remove(path.c_str());
+        return 0;
+    }
+#endif
+    const bool ok = std::fwrite(header, sizeof(header), 1, f) == 1 &&
+                    (n == 0 || std::fwrite(tokens.data(), sizeof(llama_token), n, f) == n);
+    if (std::fclose(f) != 0 || !ok) {
+        std::remove(path.c_str());
+        return 0;
+    }
+    return sizeof(header) + sizeof(llama_token) * n;
 }
 
 std::vector<char> server_tokens::serialize() const {
