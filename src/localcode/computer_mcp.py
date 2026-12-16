@@ -27,7 +27,7 @@ INSTRUCTIONS = (
     "Use the user's Mac apps. Find the app with list_apps or list_windows (or launch_app) to get pid and window_id. "
     "Read the window with get_window_state: it returns a screenshot and a numbered element list. "
     "Act on an element by its element_token; use x, y (screenshot pixels) only for things missing from the list. "
-    "Read the window again after acting to check the result."
+    "After switching windows, get_window_state again. Never reuse element tokens across windows."
 )
 
 TARGET = "pid and window_id from list_windows or launch_app, or element_token alone."
@@ -69,7 +69,7 @@ ADVANCED = {
 PLAIN = {"pid", "window_id", "x", "y", "text", "key", "value", "name", "app", "bundle_id", "x1", "x2", "y1", "y2",
          "from_x", "from_y", "to_x", "to_y", "button", "direction", "amount", "query", "urls"}
 OWN = {
-    "element_token": "From get_window_state.",
+    "element_token": "Only from the latest get_window_state for this window. A new read invalidates older tokens.",
     "modifier": "cmd, shift, option or ctrl.",
     "modifiers": "cmd, shift, option or ctrl.",
     "keys": "e.g. [\"cmd\", \"s\"].",
@@ -175,6 +175,76 @@ def restrict(message: dict, schemas: dict[str, set[str]]) -> dict:
     return dict(message, params=dict(params, arguments=arguments))
 
 
+class WindowTokens:
+    """Track snapshot IDs only. A stale action becomes one read, never a guessed click."""
+
+    def __init__(self):
+        self.pending = {}
+        self.windows = {}
+        self.actions = {}
+        self.refreshes = set()
+
+    def refresh(self, key, target):
+        self.refreshes.add(key)
+        self.pending[key] = str(target["window_id"])
+        return {"jsonrpc": "2.0", "id": key, "method": "tools/call",
+                "params": {"name": "get_window_state", "arguments": target}}
+
+    def check(self, message):
+        if message.get("method") != "tools/call" or "id" not in message:
+            return message
+        params = message.get("params") or {}
+        args = params.get("arguments") or {}
+        if not isinstance(args, dict) or args.get("window_id") is None:
+            return message
+        key = message["id"]
+        window = str(args["window_id"])
+        if params.get("name") == "get_window_state":
+            self.pending[key] = window
+            return message
+        token = str(args.get("element_token", "")).partition(":")[0]
+        if not token or args.get("pid") is None:
+            return message
+        target = {"window_id": args["window_id"], "pid": args["pid"]}
+        newest = next((k for k in reversed(self.windows) if self.windows[k] == window), None)
+        if token in self.windows and (self.windows[token] != window or newest != token):
+            return self.refresh(key, target)
+        self.actions[key] = target
+        return message
+
+    def observe(self, message, enabled=True):
+        if "method" in message:
+            return
+        key = message.get("id")
+        window = self.pending.pop(key, None)
+        target = self.actions.pop(key, None)
+        result = message.get("result")
+        refreshed = key in self.refreshes
+        self.refreshes.discard(key)
+        if not isinstance(result, dict):
+            return
+        parts = result.get("content") or []
+        texts = [str(p.get("text", "")) for p in parts if isinstance(p, dict) and p.get("type") == "text"]
+        if result.get("isError"):
+            # Another client can advance Cua's snapshot without this proxy seeing the read.
+            if target and enabled and any("element_token is stale" in t for t in texts):
+                return self.refresh(key, target)
+            return
+        if window is None:
+            return
+        for text in texts:
+            match = re.search(r"\b(?:snapshot_id=)?(s[0-9a-fA-F]{8})(?=:\d+|\s|$)", text)
+            if match:
+                self.windows[match[1]] = window
+                if len(self.windows) > 32:
+                    self.windows.pop(next(iter(self.windows)))
+                break
+        if refreshed:
+            result["content"] = [{"type": "text", "text":
+                "Action NOT run. The element token expired or belonged to another window. "
+                "Use the fresh window state below to locate the intended element and act with its new token."}, *parts]
+
+
 def main(argv: list[str] | None = None) -> int:
     from localcode import addons
 
@@ -189,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
                             env=addons.driver_env(), text=True, bufsize=1)
     pending: dict[Any, str] = {}
     schemas: dict[str, set[str]] = {}
+    windows = WindowTokens()
     lock = threading.Lock()
     out = sys.stdout
 
@@ -205,6 +276,12 @@ def main(argv: list[str] | None = None) -> int:
             except ValueError:
                 continue
             with lock:
+                refresh = windows.observe(message, enabled=message.get("id") not in windows.actions or addons.computer_active())
+                if refresh is not None:
+                    if proc.stdin and not proc.stdin.closed:
+                        proc.stdin.write(json.dumps(refresh) + "\n")
+                        proc.stdin.flush()
+                    continue
                 message = rewrite(message, pending, schemas)
             write(message)
 
@@ -229,8 +306,9 @@ def main(argv: list[str] | None = None) -> int:
                 if message.get("method") in ("initialize", "tools/list") and "id" in message:
                     pending[message["id"]] = message["method"]
                 message = restrict(message, schemas)
-            proc.stdin.write(json.dumps(message) + "\n")
-            proc.stdin.flush()
+                message = windows.check(message)
+                proc.stdin.write(json.dumps(message) + "\n")
+                proc.stdin.flush()
     except (BrokenPipeError, KeyboardInterrupt):
         pass
     finally:

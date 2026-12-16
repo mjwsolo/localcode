@@ -353,7 +353,7 @@ test("numbered checklist updates are isolated by session", async () => {
     for (const sessionID of ["left", "right"]) {
       const updated = await call({done:1}, {sessionID});
       expect(updated.metadata.todos).toEqual([{content: sessionID, status:"completed"}]);
-      await expect(call({done:1}, {sessionID})).rejects.toThrow();
+      expect((await call({done:1}, {sessionID})).metadata.todos).toEqual(updated.metadata.todos);
     }
   } finally { await dispose?.(); }
 });
@@ -411,4 +411,15 @@ test("progress updates cannot clear a checklist or overwrite task descriptions",
       {content: "create", status: "completed"}, {content: "test", status: "in_progress"},
     ]);
   } finally { await dispose?.(); }
+});
+
+test("checklist retries preserve the active item and accept a previously completed half-step", () => {
+  const before = parseTodos({todos:[{content:"open",status:"in_progress"},{content:"search",status:"pending"}]});
+  expect(() => parseTodos({done:2}, before)).toThrow("Item 1 is active");
+  const paused = parseTodos({done:1}, before);
+  const next = parseTodos({done:1,start:2}, paused);
+  expect(next.map(t => t.status)).toEqual(["completed","in_progress"]);
+  for (const retry of [{done:1,start:2},{done:1},{start:2}]) expect(parseTodos(retry,next)).toEqual(next);
+  expect(() => parseTodos({start:1}, next)).toThrow();
+  expect(() => parseTodos({done:2,start:2}, next)).toThrow();
 });

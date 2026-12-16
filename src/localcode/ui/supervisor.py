@@ -367,15 +367,22 @@ class Supervisor:
             items.append(row)
         return {"items": items, "notes": det.notes}
 
-    def import_apply(self, ids) -> dict:
+    def import_apply(self, ids, expected=None) -> dict:
         from localcode import importer
         det = importer.detect()
         try:
-            chosen = [det.items[int(i)] for i in ids]
+            indices = [int(i) for i in ids]
+            if any(i < 0 for i in indices):
+                return {"error": "unknown item"}
+            chosen = [det.items[i] for i in indices]
         except (TypeError, ValueError, IndexError):
             return {"error": "unknown item"}
         if not chosen:
             return {"error": "nothing selected"}
+        if expected is not None and [
+            {"source": it.source, "name": it.name, "kind": it.kind} for it in chosen
+        ] != [expected]:
+            return {"error": "Import list changed. Reopen it and try again."}
         steps = importer.plan(chosen)
         for st in steps:
             if st.status == "clash":        # never overwrite: take the suggested free name
@@ -1115,11 +1122,14 @@ class Supervisor:
         cold = not _read_cache(g.hf_repo) and g.hf_repo not in self.__dict__.get("_quant_memory", {})
         rows = self._quant_rows(g, refresh=True)
         done = self.__dict__.get("_quant_done", {}).get(g.hf_repo)
-        if cold and done is not None and g.hf_repo in self.__dict__.get("_quant_pending", set()):
-            # First launch: the list is still being fetched and the picker does
-            # not re-poll, so wait briefly for it instead of showing a partial one.
-            if done.wait(QUANT_COLD_WAIT_SEC):
-                rows = self._quant_rows(g)
+        if cold and done is not None:
+            done.wait(QUANT_COLD_WAIT_SEC)
+        # Snapshot pending BEFORE reading the final rows. If the fetch finishes
+        # between these operations the UI may poll once more, but it can never
+        # stop polling with the pre-fetch empty list.
+        listing = g.hf_repo in self.__dict__.get("_quant_pending", set())
+        if done is not None and not listing:
+            rows = self._quant_rows(g)
         # Local weights remain selectable even when HF is offline, or its
         # current listing no longer contains a previously downloaded quant.
         from localcode.hf_quants import Quant, _parse_label
@@ -1168,7 +1178,7 @@ class Supervisor:
                 "license": g.license, "ram_gb": self.ram_gb, "quants": out,
                 "community": bool(getattr(g, "community", False)),
                 "largest_fit_idx": max_idx,
-                "listing": g.hf_repo in getattr(self, "_quant_pending", set()),
+                "listing": listing,
                 "drafter_size_gb": round(draft_gb, 2),
                 "vision_size_gb": round(float(getattr(g, "mmproj_size_gb", 0.0) or 0.0), 2) if getattr(g, "mmproj_filename", None) else 0.0}
 
@@ -2142,7 +2152,9 @@ def make_handler(sup: Supervisor):
                 res = sup.bench_cancel()
                 return self._json(res, 200 if "error" not in res else 409)
             if u.path == "/import/apply":
-                res = sup.import_apply(body.get("items", []) if isinstance(body, dict) else [])
+                if not isinstance(body, dict):
+                    return self._json({"error": "invalid request"}, 400)
+                res = sup.import_apply(body.get("items", []), body.get("expected"))
                 return self._json(res, 200 if "error" not in res else 400)
             if u.path == "/bench":
                 if not isinstance(body, dict):

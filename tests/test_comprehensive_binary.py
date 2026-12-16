@@ -247,7 +247,7 @@ def test_explicit_spec_type_and_draft_model_use_the_current_flag():
     cmd = _gateway_with_mtp_layers(1, llama_cpp_spec_type="ngram-mod", llama_cpp_draft_max=16
                                    ).llama_server_command("/path/model.gguf", 8081)
     assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
-    assert cmd[cmd.index("--spec-draft-n-max") + 1] == "16"
+    assert cmd[cmd.index("--spec-ngram-mod-n-max") + 1] == "16"
     assert "--draft-max" not in cmd
     cmd = _gateway_with_mtp_layers(0, llama_cpp_draft_model="/path/draft.gguf", llama_cpp_draft_max=8
                                    ).llama_server_command("/path/model.gguf", 8081)

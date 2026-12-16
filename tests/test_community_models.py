@@ -161,9 +161,9 @@ def test_invalid_repo_ids(repo):
 def test_judge_header_flags_cpu_only_and_unknown_tensor_types():
     ok = hf_community.judge_header(parse(gguf()))
     assert ok == {"ok": True, "reason": "", "cpu_types": [], "arch": "llama"}
-    # TQ1_0 (34) has no Metal matmul kernel: the file would run partly on the CPU.
-    cpu = hf_community.judge_header(parse(gguf(tensors=[("w", (64, 64), 34, 0)])))
-    assert cpu["ok"] and cpu["cpu_types"] == ["TQ1_0"]
+    # TQ1_0 (34) now has a Metal matmul kernel.
+    ternary = hf_community.judge_header(parse(gguf(tensors=[("w", (256, 64), 34, 0)])))
+    assert ternary["ok"] and not ternary["cpu_types"]
     unknown = hf_community.judge_header(parse(gguf(tensors=[("w", (64, 64), 63, 0)])))
     assert not unknown["ok"] and "tensor types" in unknown["reason"]
     arch = hf_community.judge_header(parse(gguf(arch="mystery")))
@@ -334,7 +334,7 @@ def test_untagged_checkpoint_from_header(tmp_path, monkeypatch, post):
                for name in ("weights.gguf", "mmproj-other.gguf", "sub/weights.gguf")]
     monkeypatch.setattr(q.httpx, "get", lambda *a, **kw: SimpleNamespace(
         raise_for_status=lambda: None, json=lambda: entries))
-    raw = gguf(tensors=[("blk.0.ffn_gate.weight", (256, 256), 34, 0),
+    raw = gguf(arch="qwen35", tensors=[("blk.0.ffn_gate.weight", (256, 256), 34, 0),
                         ("token_embd.weight", (512, 512), 1, 4096)],
                extra=_kv_str("prism.hadamard.sign_mode", "explicit-post"), n_kv=4) if post else gguf()
     calls = []
@@ -344,6 +344,38 @@ def test_untagged_checkpoint_from_header(tmp_path, monkeypatch, post):
     monkeypatch.setattr(hf_community, "_range_fetch", reader)
     item, = q.fetch_quants(repo)
     assert (item.filename, item.size_gb, item.label) == ("weights.gguf", 6.164, "TQ1_0" if post else "Q4_K")
-    assert ("Hadamard" in item.unsupported) if post else not item.unsupported
+    assert not item.unsupported
     assert q.fetch_quants(repo) == [item]
     assert calls == [f"https://huggingface.co/{repo}/resolve/{rev}/weights.gguf", "closed"]
+
+def test_unknown_hadamard_mode_still_blocked():
+    h = parse(gguf(extra=_kv_str("prism.hadamard.sign_mode", "unknown"), n_kv=4) + bytes(64))
+    assert not hf_community.judge_header(h)["ok"]
+
+
+@pytest.mark.parametrize("heads", [False, True])
+def test_qwen35_mtp_requires_actual_tensors(tmp_path, heads):
+    from localcode.runtime import LocalCodeRuntimeGateway
+    from localcode.config import RuntimeConfig
+    tensors = [("output.weight", (32, 32), 1, 0)]
+    if heads:
+        tensors += [(f"blk.1.nextn.{part}.weight", (32, 32), 1, i * 2048)
+                    for i, part in enumerate(("eh_proj", "enorm", "hnorm"), 1)]
+    path = tmp_path / "model.gguf"
+    path.write_bytes(gguf(arch="qwen35", tensors=tensors) + bytes(16384))
+    gateway = LocalCodeRuntimeGateway(RuntimeConfig())
+    gateway._gguf_kv_meta = lambda _: {"architecture":"qwen35", "n_layers":2, "n_mtp_layers":1}
+    assert gateway._gguf_mtp_layers(str(path)) == int(heads)
+
+
+def test_nested_gguf_files_keep_repo_path_but_download_flat(tmp_path, monkeypatch):
+    from localcode import hf_quants as q
+    monkeypatch.setattr(q, "_home_dir", lambda: tmp_path)
+    names = ["gguf/model-Q4_K_M.gguf", "GGUF/model-Q8_0.gguf", "gguf/mmproj-Q8_0.gguf",
+             "gguf/../bad-Q4_K_M.gguf", "MTP/head-Q4_K_M.gguf", "model-Q8_0.gguf"]
+    monkeypatch.setattr(q.httpx, "get", lambda *a, **kw: SimpleNamespace(
+        raise_for_status=lambda: None, json=lambda: [{"type":"file","path":n,"size":10**9} for n in names]))
+    rows = {r.filename:r for r in q.fetch_quants("Example/nested","d"*40)}
+    assert set(rows) == {"model-Q4_K_M.gguf", "model-Q8_0.gguf"}
+    assert rows["model-Q4_K_M.gguf"].shards == ((names[0], 10**9),)
+    assert not rows["model-Q8_0.gguf"].shards

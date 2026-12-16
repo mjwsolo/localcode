@@ -444,6 +444,20 @@ function filteredCheck(cmd: string): boolean {
   return isCheckCommand(cmd) && /(?:^|[^|])\|\s*(?:head|tail|tee|cat|grep|sed|awk|wc)\b/.test(cmd);
 }
 
+// A final "tail -N" drains the check but masks its exit status. Drop just
+// this display filter before the normal permission and sandbox checks. Keep
+// stderr redirection, paths and arguments exactly as requested. Never try to
+// parse shell syntax, file operands, multiple commands or early-closing head.
+function directCheck(cmd: string): string | undefined {
+  const pipe = cmd.indexOf("|");
+  if (pipe < 1 || cmd.length > 4096 || /[\r\n]/.test(cmd)) return;
+  if (!/^\|[ \t]*tail(?:[ \t]+-(?:n[ \t]*)?[1-9]\d*)?[ \t]*$/.test(cmd.slice(pipe))) return;
+  const check = cmd.slice(0, pipe).trimEnd();
+  if (!/^[a-zA-Z0-9_./:@=+ \t-]+(?:[ \t]2>&1)?$/.test(check)) return;
+  if (!isCheckCommand(check)) return;
+  return check;
+}
+
 const TEMP_RE = /(?:^|\/)(?:tmp|private\/tmp|var\/folders|node_modules|\.localcode-agent|\.opencode|\.git)(?:\/|$)|^\/dev\//;
 function isTempPath(p: string, directory?: string): boolean {
   const norm = p.replace(/\\/g, "/");
@@ -502,6 +516,19 @@ function mentionPath(value: string, directory: string): string | undefined {
   const bare = value.slice(1).replace(/#L\d+(?:-L?\d+)?$/, "");
   return bare && existsSync(resolve(root, bare)) ? bare : undefined;
 }
+// Some models copy the complete workspace path without the initial slash.
+// Only repair a read when the literal relative path has no local first component.
+function missingRootSlash(value: string, directory: string): string | undefined {
+  if (isAbsolute(value) || !value.includes(sep) || value.split(sep).includes("..")) return;
+  const root = resolve(directory);
+  const target = sep + value;
+  if (!isInside(root, target) && !isInside(real(root), target)) return;
+  if (existsSync(join(root, value.split(sep, 1)[0]))) return;
+  try {
+    if (isInside(realpathSync(root), realpathSync(target))) return target;
+  } catch { /* let the original tool report a missing or inaccessible path */ }
+}
+
 function repairProjectPath(value: string, directory: string, mustExist: boolean): { path?: string; error?: string } {
   if (!isAbsolute(value)) return {};
   const root = resolve(directory), target = resolve(value);
@@ -1022,6 +1049,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   let emptyAnswerNudged = false;
   // The turn's latest answer text, and whether its citations were already checked this turn.
   let lastAnswer = "";
+  let computerUsed = false, computerRetry = false;
   let userText = "";
   let citationsNudged = false;
   // When the agent's first tool call of the turn started: files born before it were already
@@ -1270,6 +1298,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         if (control) fetch(`${control}/warmup/cancel`, { method: "POST", headers: controlHeaders(), body: "{}" }).catch(() => {});
         workspaceActive = false;
         toolsUsed = false;
+        computerUsed = computerRetry = false;
         callsSincePlan = 0;
         loopSteered = false;
         // Each session keeps its own plan: switching back to a session restores its todos.
@@ -1318,6 +1347,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     "tool.execute.after": async (input: { tool: string; args: any; sessionID?: string }, output: { output?: string; metadata?: any }) => {
       if (activeSession && input.sessionID !== activeSession) return;
       toolsUsed = true;
+      if (input.tool.startsWith("computer_")) computerUsed = true;
       toolsSinceTodoNudge = true;
       if (["read", "glob", "grep", "bash", "write", "edit", "multiedit", "apply_patch"].includes(input.tool)) workspaceActive = true;
       g.plateau.observe({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata });
@@ -1386,6 +1416,13 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
             output.args[name] = unmentioned;
             continue;
           }
+          if (input.tool === "read" || input.tool === "glob" || input.tool === "grep") {
+            const restored = missingRootSlash(value, directory);
+            if (restored) {
+              output.args[name] = restored;
+              continue;
+            }
+          }
           const fixed = repairProjectPath(value, directory, input.tool !== "write");
           if (fixed.error) throw new Error(fixed.error);
           if (fixed.path) {
@@ -1395,7 +1432,12 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         }
       }
       if (input.tool !== "bash") return;
-      const cmd = String(output.args?.command ?? "");
+      const original = String(output.args?.command ?? "");
+      const cmd = output.args?.background ? original : directCheck(original) ?? original;
+      if (cmd !== original) {
+        output.args.command = cmd;
+        log("Running the check directly to preserve its exit status");
+      }
       if (filteredCheck(cmd)) {
         throw new Error("Run the project check without piping it through head, tail, or other output filters. Those pipes hide the check's exit code and diagnostics. Run the check directly; the tool already limits displayed output.");
       }
@@ -1497,6 +1539,13 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         outputLimited = false;
         lengthContinuations += 1;
         await nudge(sessionID, `${NUDGE_PREFIX} The runtime reported an output-token limit. Continue the unfinished answer exactly where it stopped, without repeating it. Finish the requested deliverable. Do not claim to have counted tokens.`);
+        return;
+      }
+      // A literal call is text. Never execute its arguments or replay a desktop action.
+      if (computerUsed && answerSinceTool && !computerRetry && !planMode() && !g.stopped &&
+          /^<tool_call>\s*<function=computer_\w+>[\s\S]*?<\/function>\s*<\/tool_call>$/.test(lastAnswer)) {
+        computerRetry = true;
+        await nudge(sessionID, `${NUDGE_PREFIX} The last reply printed a tool call without running it. Use the actual computer_get_window_state tool to check the target window before continuing. Use fresh element tokens. Do not repeat completed actions or bypass a refusal.`);
         return;
       }
       if (!answerSinceTool && !emptyAnswerNudged && !planMode() && !g.stopped) {

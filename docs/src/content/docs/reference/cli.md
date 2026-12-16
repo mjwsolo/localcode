@@ -36,3 +36,13 @@ A second `localcode` opens another interface session attached to the running mod
 ## Support report
 
 `localcode doctor --report` (or Settings, Create a support report) saves a plain-text file to your Desktop for the LocalCode team: the `localcode doctor` report, LocalCode's settings switches, MCP servers and skills by name, and the most recent model server and LocalCode logs. It has no chats, prompts, files or code; keys and tokens, your home folder, your Mac's name, IP addresses and email addresses are removed. Nothing is sent: read it, then attach it to an issue or send it yourself.
+
+## Watch a log after quitting LocalCode
+
+```sh
+localcode monitor start build.log --until "Build complete" --timeout 7200
+localcode monitor list
+localcode monitor stop <id>
+```
+
+The monitor watches new text appended to the open file and requests a macOS notification on a match. It keeps running after the terminal closes. It does not run a model, follow replacement files or survive logout or restart. The default timeout is one hour.

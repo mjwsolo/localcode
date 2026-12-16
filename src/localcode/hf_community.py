@@ -478,8 +478,8 @@ def judge_header(h) -> dict:
     s = support()
     arch = h.arch
     mode = h.metadata.get("prism.hadamard.sign_mode")
-    if mode and mode not in ("identity", "explicit"):
-        reason = "Unsupported Hadamard mode" + (" (explicit-post)" if mode == "explicit-post" else "")
+    if mode and mode not in ("identity", "explicit", "explicit-post"):
+        reason = "Unsupported Hadamard mode"
         return {"ok": False, "reason": reason,
                 "cpu_types": [], "arch": arch}
     if arch not in s["archs"]:

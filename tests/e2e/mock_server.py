@@ -128,6 +128,11 @@ GROUPS = [
 ]
 
 
+if "--many-models" in sys.argv:
+    GROUPS.extend(_group(f"extra{i}", f"Extra {i}", "Acme", "mit", f"acme/extra{i}", False, 0)
+                  for i in range(4, 14))
+
+
 def quants(key):
     g = next((g for g in GROUPS if g["key"] == key), GROUPS[0])
     rows = [
@@ -152,7 +157,16 @@ def quants(key):
 QUERY = ""
 
 
+HANDOFF = "idle"
+
+
 def status():
+    if HANDOFF != "idle":
+        # Deliberately put the UI's hint poll ahead of the provider catalog.
+        ready = HANDOFF == "ready" or (HANDOFF == "ui" and "hint=1" in QUERY)
+        return {"state": "ready" if ready else "loading", "current": ALIAS if ready else None,
+                "model": ALIAS, "server_ready": ready, "port": PORT, "ctx": 32768}
+
     return {"computer_enabled": plugins()["plugins"][0]["enabled"], "state": "idle" if NO_MODEL else "ready", "model": None if NO_MODEL else ALIAS,
             "detail": "", "pct": None, "server_running": not NO_MODEL, "server_ready": not NO_MODEL,
             "version": "0.0.0", "process_id": 1, "warmup": "idle",
@@ -271,12 +285,12 @@ class H(http.server.BaseHTTPRequestHandler):
             return self._json({"ram_gb": 32, "current": None if NO_MODEL else ALIAS, "groups": GROUPS,
                                "models_dir": "~/models"})
         if p == "/hf/search":
-            return self._json({"results": [{"repo": "LoyalAI/loyal-6gb", "key": "hf:LoyalAI/loyal-6gb",
-                "display_name": "loyal-6gb", "downloads": 0, "params": "27B", "status": "community",
+            return self._json({"results": [{"repo": "ExampleAI/future-6gb", "key": "hf:ExampleAI/future-6gb",
+                "display_name": "future-6gb", "downloads": 0, "params": "27B", "status": "community",
                 "architecture": "qwen35"}]})
-        if p == "/quants" and parse_qs(u.query).get("group") == ["hf:LoyalAI/loyal-6gb"]:
-            return self._json({"quants": [{"filename": "loyal-6gb.gguf", "label": "TQ1_0", "alias": "loyal-6gb",
-                "size_gb": 6.164, "unsupported": "Unsupported Hadamard mode (explicit-post)"}],
+        if p == "/quants" and parse_qs(u.query).get("group") == ["hf:ExampleAI/future-6gb"]:
+            return self._json({"quants": [{"filename": "future-6gb.gguf", "label": "TQ1_0", "alias": "future-6gb",
+                "size_gb": 6.164, "unsupported": "Unsupported Hadamard mode (future)"}],
                 "community": True})
         if p == "/quants":
             return self._json(quants(parse_qs(u.query).get("group", ["alpha"])[0]))
@@ -302,6 +316,10 @@ class H(http.server.BaseHTTPRequestHandler):
         ln = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(ln) if ln else b"{}"
         LOG.append(self.path)
+        if self.path in ("/_loading", "/_ui", "/_ready"):
+            global HANDOFF
+            HANDOFF = self.path[2:]
+            return self._json({"ok": True})
         if os.environ.get("E2E_DUMP") and self.path.endswith("/chat/completions"):
             with open(os.environ["E2E_DUMP"], "ab") as f:   # the exact requests the UI sends, for size checks
                 f.write(raw + b"\n")

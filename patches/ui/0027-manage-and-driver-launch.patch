@@ -1,0 +1,75 @@
+diff --git a/packages/core/src/mcp/stdio.ts b/packages/core/src/mcp/stdio.ts
+index 0923520c1c..7e4c49b3a5 100644
+--- a/packages/core/src/mcp/stdio.ts
++++ b/packages/core/src/mcp/stdio.ts
+@@ -238,6 +238,14 @@ export function serverLaunch(options: Options, local: boolean) {
+   const settings = ShellSandbox.readSettings(Global.Path.config)
+   const policy = ShellSandbox.options({ enabled: true, network: settings.network }, options.project ?? options.cwd)
+   const launch = ShellSandbox.wrap(options.command, options.args, policy)
++  // The installed, signed Cua app owns macOS accessibility consent. Its CLI
++  // asks Launch Services to start that app when no daemon is running.
++  if (launch.sandboxed && options.server === "computer" && options.args.length === 2 &&
++      options.args[0] === "-m" && options.args[1] === "localcode.computer_mcp") {
++    const args = [...launch.args]
++    args[1] += '\n(allow mach-lookup (global-name "com.apple.lsd.mapdb") (global-name "com.apple.CoreServices.coreservicesd"))'
++    launch.args = args
++  }
+   // Explicit credentials for this one server still work. Never inherit host credentials.
+   const env = { ...ShellSandbox.scrubEnv(process.env), ...options.environment }
+   return { ...launch, env, extendEnv: false }
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index 7d22551cb7..1e2c698280 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -145,6 +145,11 @@ export function DialogModelsDir(props: { current: string; onDone: () => void })
+   )
+ }
+ 
++function compactPath(path: string) {
++  const home = process.env.HOME
++  return home && (path === home || path.startsWith(home + "/")) ? "~" + path.slice(home.length) : path
++}
++
+ export function DialogLocalcodeModel() {
+   const dialog = useDialog()
+   const theme = useTheme()
+@@ -187,14 +192,14 @@ export function DialogLocalcodeModel() {
+       value: "__hf_search__",
+       title: "Search Hugging Face…",
+       description: "",
+-      category: "",
++      category: "Manage",
+       onSelect: () => dialog.replace(() => <DialogHfSearch />),
+     },
+     {
+       value: "__models_dir__",
+       title: "Models folder",
+-      description: catalog()?.models_dir ?? "",
+-      category: "",
++      description: compactPath(catalog()?.models_dir ?? ""),
++      category: "Manage",
+       onSelect: () =>
+         dialog.replace(() => (
+           <DialogModelsDir
+@@ -690,7 +695,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void
+         onMove={(option) => setSelected(option.value)}
+         categoryLabel={(category) => `${category.padEnd(nameWidth())}${"Size".padEnd(10)}${showHeadroom() ? "Free RAM" : ""}`}
+         onFilter={() => setSelected(undefined)}
+-        emptyView={<text fg={theme.text.muted}>{quants.loading || quants()?.listing ? "Reading model files…" : "No standalone GGUF weights found."}</text>}
++        emptyView={<box paddingLeft={2}><text fg={theme.text.muted}>{quants.loading || quants()?.listing ? "Reading model files…" : "No compatible GGUF files."}</text></box>}
+         footer={props.group.community || quants()?.community ? <text fg={theme.text.muted}>Community · Unverified</text> : undefined}
+         options={options()}
+         current={openingQuant()}
+diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
+index 1491287d25..ad4e2d897f 100644
+--- a/packages/tui/src/ui/dialog-select.tsx
++++ b/packages/tui/src/ui/dialog-select.tsx
+@@ -773,7 +773,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+         },
+       }}
+       legacyFooter={
+-        <Show when={!props.locked && (onDemand() || (!visibleActions().length && !props.footer && flat().length && props.footerHints === undefined))} fallback={
++        <Show when={!props.locked && flat().length > 0 && (onDemand() || (!visibleActions().length && !props.footer && flat().length && props.footerHints === undefined))} fallback={
+           <Show when={props.footer || visibleActions().length} fallback={<box flexShrink={0} />}>
+           <DialogFooter
+             inset={DIALOG_LIST_INSET - DIALOG_INSET}

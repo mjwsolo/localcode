@@ -262,7 +262,7 @@ def _read_cache(hf_repo: str, revision: str | None = None) -> tuple[list[Quant],
         raw = json.loads(p.read_text())
         # Legacy pinned listings could permanently cache an empty result when
         # the weights were named without a quant suffix.
-        if revision != "main" and raw.get("header_labels") != 2 and (
+        if raw.get("header_labels") != 4 and (
                 not raw["quants"] or any(isinstance(q, dict) and q.get("unsupported") for q in raw["quants"])):
             return None
         quants = [Quant(**{**q, "shards": tuple((str(a), int(b)) for a, b in q.get("shards") or ())})
@@ -276,7 +276,7 @@ def _write_cache(hf_repo: str, quants: list[Quant], revision: str = "main") -> N
     p = _cache_path(hf_repo, revision)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"header_labels": 2, "fetched_at": time.time(), "quants": [asdict(q) for q in quants]}
+        payload = {"header_labels": 4, "fetched_at": time.time(), "quants": [asdict(q) for q in quants]}
         p.write_text(json.dumps(payload, indent=2))
     except OSError:
         pass  # caching is best-effort; never fail the caller over it
@@ -355,6 +355,21 @@ def fetch_quants(hf_repo: str, revision: str | None = None) -> list[Quant]:
     else:
         quants = [q for e in entries if (q := _quant_from_entry(e)) is not None]
         quants += _split_quants(entries, SHARED_LAST_SHARD.get(hf_repo))
+        # Reuse the one-part remote path mapping used by Mainline_Support.
+        # Keep downloads flat, prefer a root file, and never expose auxiliary folders.
+        taken = {q.filename.casefold() for q in quants}
+        for entry in entries:
+            path = entry.get("path", "")
+            if not re.fullmatch(r"(?i:gguf)/[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.gguf", path):
+                continue
+            name = local_name(path)
+            if name.casefold() in taken:
+                continue
+            nested = _quant_from_entry({**entry, "path": name})
+            if nested and _entry_bytes(entry) > 0:
+                quants.append(Quant(name, nested.size_gb, nested.label, False,
+                                    shards=((path, _entry_bytes(entry)),)))
+                taken.add(name.casefold())
         # Bound network work for repos containing many unnamed artifacts.
         if not quants and revision != "main":
             candidates = [e for e in entries if isinstance(e, dict)
