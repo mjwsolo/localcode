@@ -658,30 +658,38 @@ function checkUnfinished(ev: ToolEvent): boolean {
 
 // Only use the runner's final summary. A test may print another run's
 // output as a fixture, including a misleading "Ran 0 tests ... OK".
-function pythonSuite(ev: ToolEvent): "empty" | "ran" | undefined {
+function pythonSuite(ev: ToolEvent): "empty" | "skipped" | "ran" | undefined {
   const command = String(ev.args?.command ?? "");
   if (ev.tool !== "bash" || !/\b(?:pytest|unittest)\b/.test(command) ||
       !isCheckCommand(command) || filteredCheck(command) || checkUnfinished(ev) || ev.metadata?.error) return;
   const out = String(ev.output ?? "").replace(ANSI_RE, "").trimEnd().replace(/\nExit code: \d+$/, "").trimEnd();
   if (/\bunittest\b/.test(command)) {
-    const ran = /(?:^|\n)Ran (\d+) tests? in [\d.]+s\s+(?:OK(?: \([^\n]*\))?|NO TESTS RAN)$/.exec(out);
-    if (ran) return ran[1] === "0" ? "empty" : "ran";
+    const ran = /(?:^|\n)Ran (\d+) tests? in [\d.]+s\s+(?:OK(?: \(([^\n]*)\))?|NO TESTS RAN)$/.exec(out);
+    if (ran) {
+      const skipped = /(?:^|, )skipped=(\d+)(?:,|$)/.exec(ran[2] ?? "");
+      // A skip on the test class itself can report zero tests run.
+      if (skipped && Number(skipped[1]) >= Number(ran[1])) return "skipped";
+      return ran[1] === "0" ? "empty" : "ran";
+    }
   }
   if (/\bpytest\b/.test(command)) {
+    if (/(?:^|\n)=* *[1-9]\d* skipped(?:, \d+ (?:warnings?|deselected))* in [\d.]+s[ =]*$/.test(out)) return "skipped";
     if (/(?:^|\n)=* *no tests ran in [\d.]+s[ =]*$/.test(out)) return "empty";
     if (/(?:^|\n)=* *[1-9]\d* passed(?:, [^\n]+)? in [\d.]+s[ =]*$/.test(out)) return "ran";
   }
 }
 
 export function emptySuiteHint(ev: ToolEvent): string | undefined {
-  if (pythonSuite(ev) !== "empty") return;
+  const suite = pythonSuite(ev);
+  if (suite === "skipped") return "LocalCode: All tests were skipped. Check the skip reasons or report the verification gap. Do not count this as a pass.";
+  if (suite !== "empty") return;
   return "LocalCode: No tests ran. Check the test directory and discovery pattern before claiming a pass. If no tests exist, report that limitation.";
 }
 
 /** Pass/fail of a check from the bash tool result: metadata.exit when present, else output heuristics. */
 function checkPassed(ev: ToolEvent, suite = pythonSuite(ev)): boolean {
   if (ev.metadata?.error === true) return false;
-  if (checkUnfinished(ev) || suite === "empty") return false;
+  if (checkUnfinished(ev) || suite === "empty" || suite === "skipped") return false;
   const out = String(ev.output ?? "");
   // A filtered pipeline returns tail/head's exit code, not the check's.
   if (filteredCheck(String(ev.args?.command ?? ""))) return false;
@@ -795,7 +803,7 @@ function progressOf(ev: ToolEvent, mem: ProgressMemory, directory?: string): str
     if (checkUnfinished(ev)) return null;
     const suite = pythonSuite(ev);
     mem.passedUnitSuite = false;
-    if (suite === "empty") {
+    if (suite === "empty" || suite === "skipped") {
       if (mem.lastCheckPassed === true) mem.lastCheckPassed = null;
       return null;
     }
@@ -874,7 +882,7 @@ class RepeatedCheckTracker {
     const kind = /\bbuild\b/.test(command) ? "build" : /\b(?:test|pytest|vitest|jest|unittest)\b/.test(command) ? "test" : /\b(?:lint|eslint)\b/.test(command) ? "lint" : "typecheck";
     const key = `${root}:${kind}`;
     const suite = pythonSuite(ev);
-    if (checkUnfinished(ev) || suite === "empty") return "none";
+    if (checkUnfinished(ev) || suite === "empty" || suite === "skipped") return "none";
     if (checkPassed(ev, suite)) { this.checks.delete(key); return "none"; }
     const signatures = failureSignatures(ev.output ?? "");
     const primary = signatures.filter((line) => /Could not resolve|Cannot find module|Module not found|error TS|TypeError|ReferenceError|SyntaxError|AssertionError/.test(line));

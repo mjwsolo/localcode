@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import LocalcodePluginDefault from "../../src/localcode/ui/plugin/localcode";
+import LocalcodePluginDefault, { emptySuiteHint } from "../../src/localcode/ui/plugin/localcode";
 type ToolEvent = { tool: string; args: any; output?: string; metadata?: any };
 const { PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, PlateauTracker, checkPassed, editedPaths, failureSignatures, isCheckCommand, isTempPath, newProgressMemory, plateauNudgeText, progressOf } = LocalcodePluginDefault as any;
 
@@ -858,6 +858,33 @@ describe("verification after unit tests", () => {
     expect(mem.lastCheckPassed).toBe(true);
     progressOf(write("data.json"), mem);
     expect(mem.lastCheckPassed).toBeNull();
+  });
+
+  test("all-skipped Python runs cannot verify a change or erase a failure", () => {
+    for (const ev of [
+      check("Ran 1 test in 0.000s\n\nOK (skipped=1)", 0, "python -m unittest"),
+      check("Ran 0 tests in 0.000s\n\nOK (skipped=1)", 0, "python -m unittest"),
+      check("1 skipped in 0.00s", 0, "pytest -q"),
+      check("=== 2 skipped, 1 warning in 0.10s ===", 0, "pytest"),
+    ]) {
+      expect(checkPassed(ev)).toBe(false);
+      expect(emptySuiteHint(ev)).toContain("All tests were skipped");
+      const mem = newProgressMemory();
+      progressOf(suite, mem);
+      expect(progressOf(ev, mem)).toBeNull();
+      expect(mem.lastCheckPassed).toBeNull();
+      progressOf(check("FAILED", 1, "pytest"), mem);
+      progressOf(ev, mem);
+      expect(mem.lastCheckPassed).toBe(false);
+    }
+    for (const ev of [
+      check("Ran 2 tests in 0.000s\n\nOK (skipped=1)", 0, "python -m unittest"),
+      check("1 passed, 1 skipped in 0.10s", 0, "pytest"),
+      check("1 skipped in 0.00s\n2 passed in 0.10s", 0, "pytest"),
+    ]) {
+      expect(checkPassed(ev)).toBe(true);
+      expect(emptySuiteHint(ev)).toBeUndefined();
+    }
   });
 
   test("empty test discovery is never a pass even with exit zero", () => {
