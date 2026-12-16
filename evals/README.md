@@ -46,6 +46,13 @@ deliberately absent.
 No Docker, no cloud. The data is not in this repository and is never fetched for you:
 `python -m localcode_evals.data` shows whether it is present and current, and the command.
 
+For the six release tasks, put the Python 3.12 environment containing Inspect first on
+`PATH` so both `python` and `python3` use it. Some graders require Python 3.10.
+Use `-T grader_python=/absolute/path/to/grader/bin/python` with Inspect or
+`--grader-python /absolute/path/to/grader/bin/python` with `scripts/release_eval.sh`.
+The grader environment needs PyYAML. By default Inspect uses its own interpreter for
+grading. Verify both environments with the task's environment checks before timing.
+
 Grading is the benchmark's own. Each task's hidden `evaluate_cases` reports one
 observation per business case, and Harness-Bench's aggregator applies the weights, core
 cases and safety gates. `task_success` needs the pass threshold, every core case and

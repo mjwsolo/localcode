@@ -10,6 +10,7 @@
 #   --previous VERSION      release to compare against (default: newest older final release on PyPI)
 #   --previous-venv DIR     use a venv that already has the previous release (skips the PyPI install)
 #   --candidate-venv DIR    test an installed candidate (e.g. an rc) instead of this checkout
+#   --grader-python PATH    absolute path to the interpreter for hidden tests (default: Inspect Python)
 #   --tasks a,b,...         Harness-Bench task ids (default: the fixed set of six)
 #   --score-margin X        allowed drop in mean score, 0..1 (default 0.05)
 #   --max-slowdown X        allowed extra wall time as a fraction (default 0.25)
@@ -24,6 +25,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 HELPER="$ROOT/scripts/release_eval.py"
 PY="${RELEASE_EVAL_PYTHON:-python3}"
 
+GRADER_PYTHON=""
 MODEL="" PREVIOUS="" PREV_VENV="" CAND_VENV="" TASKS="" SCORE_MARGIN="0.05" MAX_SLOWDOWN="0.25" MODELS_DIR="" WORK="" DRY=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -31,6 +33,7 @@ while [ $# -gt 0 ]; do
     --previous) PREVIOUS="$2"; shift 2 ;;
     --previous-venv) PREV_VENV="$2"; shift 2 ;;
     --candidate-venv) CAND_VENV="$2"; shift 2 ;;
+    --grader-python) GRADER_PYTHON="$2"; shift 2 ;;
     --tasks) TASKS="$2"; shift 2 ;;
     --score-margin) SCORE_MARGIN="$2"; shift 2 ;;
     --max-slowdown) MAX_SLOWDOWN="$2"; shift 2 ;;
@@ -99,12 +102,14 @@ shim() { # <venv> <dir>
 one() {
   local name="$1" repo="$2" py="$3" home="$WORK/home-$1"
   mkdir -p "$home/.config" "$home/.local/share" "$home/.cache" "$home/.local/state" "$home/state"
+  set -- -T "ids=$TASKS"
+  if [ -n "$GRADER_PYTHON" ]; then set -- "$@" -T "grader_python=$GRADER_PYTHON"; fi
   say ""; say "== $name =="
   run env HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share" XDG_CACHE_HOME="$home/.cache" \
       XDG_STATE_HOME="$home/.local/state" LOCALCODE_HOME="$home/state" LOCALCODE_MODEL_DIR="$MODELS_DIR" \
       LOCALCODE_EVALS_REPO="$repo" LOCALCODE_PY="$py" LOCALCODE_EVALS_WORKROOT="$WORK/workspaces-$name" \
       LOCALCODE_EVALS_DATA="$EVALS_DATA" PYTHONPATH="$ROOT/evals" \
-      inspect eval localcode_evals/harnessbench -T "ids=$TASKS" --model "localcode/$MODEL" --log-dir "$WORK/logs-$name"
+      inspect eval localcode_evals/harnessbench "$@" --model "localcode/$MODEL" --log-dir "$WORK/logs-$name"
   run "$PY" "$HELPER" summarize "$WORK/logs-$name" --expected-tasks "$TASKS" --out "$WORK/$name.json"
 }
 

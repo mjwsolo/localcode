@@ -139,3 +139,35 @@ def test_trial_uses_interactive_context_default(monkeypatch, tmp_path, overrides
         assert rt.base_env["LOCALCODE_CONTEXT"] == expected
     finally:
         shutil.rmtree(rt.home)
+
+
+def test_harnessbench_grader_interpreter_is_explicit(tmp_path, monkeypatch):
+    import asyncio
+    import sys
+    from types import SimpleNamespace
+    from localcode_evals import benchmarks
+
+    for bad in ["python", str(tmp_path / "missing"), str(tmp_path)]:
+        with pytest.raises(ValueError, match="grader_python"):
+            benchmarks.harnessbench_outcome(bad)
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    binary = tmp_path / "grader-python"
+    binary.symlink_to(sys.executable)
+    calls = []
+
+    async def current_workspace():
+        return workspace
+
+    async def run(cmd, **kwargs):
+        calls.append(cmd[0])
+        return SimpleNamespace(stdout='HARNESSBENCH_RESULT {"task_success":true,"outcome_score":1}')
+
+    monkeypatch.setattr(benchmarks, "sandbox", lambda: SimpleNamespace(exec=run))
+    monkeypatch.setattr(benchmarks, "workspace_dir", current_workspace)
+    monkeypatch.setattr(benchmarks, "harnessbench_root", lambda: tmp_path)
+    state = SimpleNamespace(metadata=dict(task_dir="a", outcome_test="b", cases_file="c"), output=None)
+    for python in [None, str(binary)]:
+        asyncio.run(benchmarks.harnessbench_outcome(python)(state, None))
+    assert calls == [sys.executable, str(binary)]

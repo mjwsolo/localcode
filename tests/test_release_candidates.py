@@ -252,6 +252,11 @@ def test_release_eval_dry_run_prints_both_runs_and_runs_nothing(tmp_path):
     assert r.returncode == 0, r.stderr
     out = r.stdout
     assert out.count("inspect eval localcode_evals/harnessbench") == 2
+    assert "grader_python=" not in out
+    grading = eval_script(tmp_path, "--model", "m", "--models-dir", str(models), "--previous", "0.5.40",
+                          "--grader-python", "/opt/grader/bin/python", "--dry-run")
+    assert grading.returncode == 0, grading.stderr
+    assert grading.stdout.count("-T grader_python=/opt/grader/bin/python") == 2
     assert "localcode==0.5.40" in out and "002-monorepo-affected-build" in out and "120-http-cookie-jar-policy-repair" in out
     assert out.index("== candidate ==") < out.index("== previous ==")
     for line in (l for l in out.splitlines() if l.startswith("+ env")):
