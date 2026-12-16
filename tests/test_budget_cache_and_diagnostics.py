@@ -10,6 +10,7 @@ from localcode.ui import supervisor as sv
 
 def test_budget_is_cached_until_new_samples_arrive(tmp_path, monkeypatch):
     monkeypatch.setattr(sv, "HERE", tmp_path)
+    monkeypatch.setattr(sv, "STATUS_CACHE_S", 0.0)   # the budget's own cache, apart from the 1 s status reuse
     (tmp_path / "server.log").write_bytes(b"")
     sup = sv.Supervisor.__new__(sv.Supervisor)
     sup.port, sup.ctx, sup.ctx_total, sup.slots = 8123, 65536, 65536, 1
