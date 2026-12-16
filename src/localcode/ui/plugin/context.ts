@@ -131,7 +131,6 @@ export function leanMessages(messages: any[], workspaceContext = false): any[] {
 export const PRUNED_OUTPUT = "[Old tool result content cleared]";
 const PRUNE_PROTECT = 40_000;
 const PRUNE_MINIMUM = 20_000;
-const PRUNE_PROTECTED_TOOLS = new Set(["skill"]);
 
 /** Keep a meaningful recent tool window on small local context budgets too. */
 export function pruneLimits(inputBudget: number) {
@@ -165,12 +164,16 @@ export function pruneCandidates(messages: any[], limits: { protect: number; mini
     for (let part = message.content.length - 1; part >= 0; part--) {
       const item = message.content[part];
       if (item?.type !== "tool-result" || item.resultType === "error" || "error" in (item.result ?? {})) continue;
-      if (PRUNE_PROTECTED_TOOLS.has(item.name)) continue;
+      if (KEEP_TOOLS.has(item.name) || !item.id) continue;
       if (pruned.has(item.id)) break loop;
       const size = estimate(resultText(item.result));
       total += size;
       if (total <= limits.protect) continue;
-      reclaim += size;
+      // Replacing a short result with a longer note both loses evidence and
+      // invalidates the cached prompt. Count only estimated net savings.
+      const saved = size - estimate(PRUNED_OUTPUT);
+      if (saved <= 0) continue;
+      reclaim += saved;
       found.push(item.id);
     }
   }

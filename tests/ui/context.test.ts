@@ -152,3 +152,21 @@ test("background notices and subagent reports continue the turn the person start
   ];
   expect((leanMessages(messages)[4] as any).content[0].result.value).toBe(big);
 });
+
+test("pruning preserves user answers and only changes history for a net saving", () => {
+  const output = (id: string, name: string, value: string) => ({
+    type: "tool-result", id, name, result: { type: "text", value },
+  });
+  const messages = [
+    user("build"),
+    { role: "tool", content: [
+      output("answer", "question", "keep my changes ".repeat(100)),
+      output("short", "shell", "passed"),
+      output("read", "read", "a".repeat(400)),
+    ] },
+    user("review"), user("continue"),
+  ];
+  const candidates = (minimum: number) => pruneCandidates(messages, { protect: 0, minimum }, new Set());
+  expect(candidates(99)).toEqual([]);
+  expect(candidates(50)).toEqual(["read"]);
+});
