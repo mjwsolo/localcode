@@ -41,12 +41,13 @@ it on the Mac and on the phone, and sign in to the same account on both.
 
 ```bash
 localcode serve --install   # keep serving in the background: starts now, at every login and after a crash
-localcode remote pair       # shows a code: scan it with the phone, then type the six digits it shows
+localcode remote            # shows the address and a QR code: open it on the phone
 ```
 
 Bookmark the address the phone opens (in Safari: Share, then Add to Home Screen). `localcode serve --status`
-shows the address, the model and the paired devices. `localcode remote devices` lists the devices and
-`localcode remote signout` signs them all out. Pairing also works over `ssh -t`.
+shows the address, the model and the devices. There is no pairing: any device signed in to the same
+Tailscale account as the Mac gets in. `localcode remote devices` lists them, `localcode remote signout N`
+(or `all`) signs one out until you run `localcode remote allow N`. These also work over `ssh -t`.
 
 The Mac serves the model you used last, or the best one already downloaded; with none, pick and download
 one from the phone. Opening and closing LocalCode in a terminal on the same Mac shares that model and

@@ -33,8 +33,6 @@ class FakeHost:
         self.path = self.dir / "host.sock"
         self.state = state
         self.received: list[dict] = []
-        self.approve_results: list[str] = []
-        self.on_pair = None
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.bind(str(self.path))
         self.sock.listen(8)
@@ -62,13 +60,9 @@ class FakeHost:
         op = message["op"]
         if op == "state":
             return self.state
-        if op == "pair":
-            if self.on_pair:
-                self.on_pair()
-            return {"link": "http://mac.example.ts.net:7777/pair#abc", "qr": "[QR]", "expiresIn": 300}
-        if op == "approve":
-            return {"result": self.approve_results.pop(0)}
-        if op in {"deny", "revoke"}:
+        if op == "link":
+            return {"link": "http://mac.example.ts.net:7777/", "qr": "[QR]"}
+        if op in {"signout", "allow", "revoke"}:
             return {"ok": True}
         return {"error": "unknown op"}
 
@@ -83,7 +77,7 @@ class FakeHost:
 @pytest.fixture
 def host(monkeypatch):
     fake = FakeHost({"port": 7777, "addresses": [{"kind": "tailscale", "host": "mac.example.ts.net"}],
-                     "devices": [], "requests": []})
+                     "devices": [], "signedOut": []})
     monkeypatch.setattr(remote, "socket_path", lambda: fake.path)
     yield fake
     fake.close()
@@ -103,57 +97,20 @@ def test_remote_without_a_host_says_how_to_serve(monkeypatch, capsys):
     assert "LocalCode isn't serving on this Mac. Run: localcode serve --install" in capsys.readouterr().err
 
 
-def test_pair_shows_code_waits_for_the_phone_and_retries_wrong_digits(host):
-    host.on_pair = lambda: host.state.update(requests=[{"id": "r1", "name": "iPhone", "address": "100.64.0.9"}])
-    host.approve_results = ["wrong", "approved"]
-    typed = iter(["12345", "111 111", "123456"])
+def test_link_shows_address_and_qr_without_pairing(host):
     lines, out = _out()
-    assert remote.pair(ask=lambda _p: next(typed), sleep=lambda _s: None, out=out) == 0
+    assert remote.link(out=out) == 0
     text = "\n".join(lines)
-    assert "[QR]" in text and "http://mac.example.ts.net:7777/pair#abc" in text
-    assert "iPhone at 100.64.0.9" in text
-    assert "not six digits" in text and "don't match" in text
-    assert "Paired. iPhone" in text and "http://mac.example.ts.net:7777/" in text
-    approvals = [m["digits"] for m in host.received if m["op"] == "approve"]
-    assert approvals == ["111111", "123456"]
+    assert "[QR]" in text and "http://mac.example.ts.net:7777/" in text
+    assert "same Tailscale account" in text and "No pairing needed" in text
+    assert host.ops() == ["state", "link"]
 
 
-def test_pair_ignores_requests_that_were_already_waiting(host):
-    host.state["requests"] = [{"id": "old", "name": "Stale", "address": "100.64.0.2"}]
-    polls = {"n": 0}
-
-    def sleep(_s):
-        polls["n"] += 1
-        if polls["n"] == 2:
-            host.state["requests"] = host.state["requests"] + [{"id": "new", "name": "Pixel", "address": "x"}]
-
-    host.approve_results = ["approved"]
-    lines, out = _out()
-    assert remote.pair(ask=lambda _p: "123456", sleep=sleep, out=out) == 0
-    assert any("Pixel at x" in line for line in lines)
-    assert not any("Stale" in line for line in lines)
-
-
-def test_pair_denied_and_user_deny(host, capsys):
-    host.on_pair = lambda: host.state.update(requests=[{"id": "r1", "name": "iPad", "address": "a"}])
-    host.approve_results = ["denied"]
-    lines, out = _out()
-    assert remote.pair(ask=lambda _p: "123456", sleep=lambda _s: None, out=out) == 1
-    assert "refused" in capsys.readouterr().err
-    host.received.clear()
-    host.state["requests"] = []
-    assert remote.pair(ask=lambda _p: "d", sleep=lambda _s: None, out=out) == 1
-    assert {"op": "deny", "id": "r1"} in host.received
-
-
-def test_pair_times_out(host, capsys):
-    now = [0.0]
-
-    def sleep(s):
-        now[0] += 100
-    lines, out = _out()
-    assert remote.pair(ask=lambda _p: "", sleep=sleep, clock=lambda: now[0], out=out) == 1
-    assert "expired" in capsys.readouterr().err
+def test_main_defaults_to_link_and_pair_is_an_alias(host, capsys):
+    assert remote.main([]) == 0
+    assert remote.main(["pair"]) == 0
+    assert capsys.readouterr().out.count("No pairing needed") == 2
+    assert host.ops().count("link") == 2
 
 
 @pytest.mark.parametrize("problem,words", [("no-tailscale", "isn't running"),
@@ -161,27 +118,59 @@ def test_pair_times_out(host, capsys):
                                            ("network-overlap", "same addresses as Tailscale")])
 def test_tailscale_problems_are_one_line(host, capsys, problem, words):
     host.state["problem"] = problem
-    assert remote.pair(ask=lambda _p: "", sleep=lambda _s: None, out=lambda *_: None) == 1
+    assert remote.link(out=lambda *_: None) == 1
     err = capsys.readouterr().err.strip()
     assert words in err and "\n" not in err
-    assert "pair" not in host.ops()
+    assert "link" not in host.ops()
 
 
-def test_devices_and_signout(host):
+def _two_devices(host):
     host.state["devices"] = [{"id": "d1", "name": "iPhone", "created": 1, "lastSeen": time.time() * 1000}]
+    host.state["signedOut"] = [{"node": "n9", "name": "iPad", "at": time.time() * 1000}]
+
+
+def test_devices_are_numbered_and_signed_out_ones_marked(host):
+    _two_devices(host)
     lines, out = _out()
     assert remote.devices(out=out) == 0
-    assert lines[1].startswith("iPhone") and "today at" in lines[1]
+    assert lines[0].startswith("1. iPhone, last seen today at")
+    assert lines[1].startswith("2. iPad, signed out") and "remote allow 2" in lines[1]
+
+
+def test_signout_one_device_and_allow_it_again(host):
+    _two_devices(host)
+    lines, out = _out()
+    assert remote.signout("1", out=out) == 0
+    assert {"op": "signout", "id": "d1"} in host.received
+    assert remote.allow("2", out=out) == 0
+    assert {"op": "allow", "node": "n9"} in host.received
+    assert "Signed out iPhone" in lines[0] and "Allowed iPad" in lines[1]
+
+
+def test_signout_and_allow_reject_wrong_numbers(host, capsys):
+    _two_devices(host)
+    assert remote.signout("2", out=lambda *_: None) == 1
+    assert remote.signout("7", out=lambda *_: None) == 1
+    assert remote.allow("1") == 1
+    assert remote.allow("") == 1
+    assert not {"signout", "allow"} & set(host.ops())
+    assert "not a signed-in device" in capsys.readouterr().err
+
+
+def test_signout_all_asks_first(host):
+    _two_devices(host)
+    lines, out = _out()
     assert remote.signout(ask=lambda _p: "n", out=out) == 1
     assert "revoke" not in host.ops()
-    assert remote.signout(ask=lambda _p: "y", out=out) == 0
+    assert remote.signout("all", ask=lambda _p: "y", out=out) == 0
     assert host.ops()[-1] == "revoke"
 
 
 def test_remote_help_and_unknown(capsys):
-    assert remote.main([]) == 2
     assert remote.main(["--help"]) == 0
     assert remote.main(["bogus"]) == 2
+    assert remote.main(["allow"]) == 2
+    assert remote.main(["devices", "extra"]) == 2
     assert "unknown remote command" in capsys.readouterr().err
 
 
@@ -548,9 +537,9 @@ def _alive(pid: int) -> bool:
 def test_state_while_not_sharing_is_not_an_error(host, capsys):
     host.state.update(port=0, addresses=[], error="waiting for Tailscale")
     assert remote.request({"op": "state"}, path=host.path)["port"] == 0
-    assert remote.pair(ask=lambda _p: "", sleep=lambda _s: None, out=lambda *_: None) == 1
+    assert remote.link(out=lambda *_: None) == 1
     assert "still starting (waiting for Tailscale)" in capsys.readouterr().err
-    assert "pair" not in host.ops()
+    assert "link" not in host.ops()
 
 
 def test_other_errors_raise(host):

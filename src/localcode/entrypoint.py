@@ -11,7 +11,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="localcode",
         description="LocalCode — AI coding assistant running entirely on your machine",
-        epilog="Other commands: localcode doctor diagnoses installation (--report saves a support report to send us); localcode api shows connection details; localcode bench measures model speed; localcode serve serves this Mac to your phone or another computer (--install keeps it running); localcode remote pairs and manages those devices; localcode telegram connects a Telegram bot (experimental). Use localcode monitor to watch a log.",
+        epilog="Other commands: localcode doctor diagnoses installation (--report saves a support report to send us); localcode api shows connection details; localcode bench measures model speed; localcode serve serves this Mac to your phone or another computer (--install keeps it running); localcode remote shows the address to open and manages those devices; localcode telegram connects a Telegram bot (experimental). Use localcode monitor to watch a log.",
     )
     parser.add_argument("--version", action="store_true", help="Print the version and exit")
     # Decisions mode is hidden for now (not in help or the menus); the option still works for existing scripts.

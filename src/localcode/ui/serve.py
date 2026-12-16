@@ -294,7 +294,7 @@ class Server:
             host.wait(timeout=5)
 
     def watch_host_state(self) -> None:
-        """Log when the phone addresses, paired devices or a Tailscale problem change."""
+        """Log when the phone addresses, signed-in devices or a Tailscale problem change."""
         from localcode.ui import remote
         try:
             state = remote.request({"op": "state"}, timeout=2)
@@ -308,7 +308,7 @@ class Server:
                 self.log(f"phone access is not on: {why}")
             else:
                 where = ", ".join(key[1]) or "no Tailscale address yet"
-                self.log(f"phone access at {where}; {key[2]} paired device(s)")
+                self.log(f"phone access at {where}; {key[2]} signed-in device(s)")
 
     # main loop
 
@@ -599,7 +599,7 @@ def install(workspace: Path | None) -> int:
     print(f"Workspace: {_home_relative(workspace or Path.home())}")
     print(f"Service file: {_home_relative(path)}")
     print(f"Log: {_home_relative(log)}")
-    print("Next: pair your phone with `localcode remote pair`. Check on it with `localcode serve --status`.")
+    print("Next: open the address `localcode remote` shows on your phone. Check on it with `localcode serve --status`.")
     return 0
 
 
@@ -621,7 +621,7 @@ def uninstall() -> int:
     if not loaded and not existed:
         print("The LocalCode background service is not installed; nothing to remove.")
         return 0
-    print("Stopped and removed the LocalCode background service. Paired devices are kept; "
+    print("Stopped and removed the LocalCode background service. Signed-in devices are kept; "
           "sign them out with `localcode remote signout`.")
     return 0
 
@@ -669,11 +669,11 @@ def status() -> int:
         print(f"Port: {state.get('port')}")
     devices = state.get("devices") or []
     if devices:
-        print("Paired devices:")
+        print("Devices:")
         for device in devices:
             print(f"  {device.get('name') or 'unnamed'}, last used {remote.when(device.get('lastSeen'))}")
     else:
-        print("Paired devices: none (pair one with `localcode remote pair`)")
+        print("Devices: none yet (`localcode remote` shows the address to open)")
     print(f"Log: {_home_relative(log_path())}")
     return 0
 
@@ -682,14 +682,14 @@ HELP = """usage: localcode serve [--dir FOLDER] [--install | --uninstall | --sta
 
 Serve LocalCode from this Mac so you can use it from your phone or another
 computer, through Tailscale. Without options it runs in this terminal until
-Ctrl-C. Pair a device with `localcode remote pair`.
+Ctrl-C. `localcode remote` shows the address to open.
 
   --dir FOLDER   the folder the agent works in (default: your home folder)
   --install      keep serving in the background: starts now, at every login and
                  after a crash (a LaunchAgent)
   --uninstall    stop the background service and remove it
   --status       whether it is installed and running, the model, the phone
-                 address and the paired devices
+                 address and the devices
 """
 
 

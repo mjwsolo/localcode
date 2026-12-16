@@ -1,24 +1,23 @@
-"""`localcode remote pair | devices | signout`: manage the phones and computers that
-may use this Mac's LocalCode, through the host's control socket.
+"""`localcode remote [link | devices | signout | allow]`: show the address for this Mac's
+LocalCode on a phone, and manage the devices that use it, through the host's control socket.
 
 `localcode serve` runs `localcode-ui host`, which listens on <run dir>/host.sock
 (owner-only) for newline-delimited JSON:
 
-  {"op":"state"}                      -> {port, addresses, devices, requests, problem?}
-  {"op":"pair"}                       -> {link, qr, expiresIn}
-  {"op":"approve","digits":"123456"}  -> {result: approved | wrong | denied}
-  {"op":"deny","id":...}              -> {ok}
-  {"op":"revoke"}                     -> {ok}
+  {"op":"state"}                -> {port, addresses, devices, signedOut, problem?}
+  {"op":"link"}                 -> {link, qr}
+  {"op":"signout","id":...}     -> {ok}   (a device id from state.devices; out until allowed)
+  {"op":"allow","node":...}     -> {ok}   (a node from state.signedOut)
+  {"op":"revoke"}               -> {ok}   (signs out every device)
 
-Pairing has the same security as /remote in a LocalCode window: the phone shows
-six digits and a person types them here. Works over `ssh -t`.
+There is no pairing: any device signed in to the same Tailscale account as this
+Mac gets in. Works over `ssh -t`.
 """
 from __future__ import annotations
 
 import json
 import socket
 import sys
-import time
 from datetime import datetime
 from pathlib import Path
 
@@ -104,7 +103,7 @@ def not_sharing(state: dict) -> str | None:
 
 
 def urls(state: dict) -> list[str]:
-    """The addresses to open on a paired phone, http://host:port/."""
+    """The addresses to open on a phone, http://host:port/."""
     port = state.get("port")
     out = []
     for address in state.get("addresses") or []:
@@ -142,88 +141,31 @@ def _state() -> dict:
     return request({"op": "state"})
 
 
-def pair(*, ask=input, sleep=time.sleep, clock=time.monotonic, out=print) -> int:
+def link(*, out=print) -> int:
     try:
         state = _state()
     except HostError as error:
         return _fail(str(error))
-    if state.get("problem"):
-        return _fail(problem_text(state["problem"]))
-    if not state.get("port"):
-        return _fail(f"{not_sharing(state)} Try again in a minute; `localcode serve --status` shows its state.")
-    before = {r.get("id") for r in state.get("requests") or [] if isinstance(r, dict)}
+    why = not_sharing(state)
+    if why:
+        return _fail(f"{why} Try again in a minute; `localcode serve --status` shows its state.")
     try:
-        code = request({"op": "pair"})
+        answer = request({"op": "link"})
     except HostError as error:
         return _fail(str(error))
-    try:
-        expires = float(code.get("expiresIn") or 300)
-    except (TypeError, ValueError):
-        expires = 300.0
-    if code.get("qr"):
-        out(code["qr"])
-    out("Point your phone's camera at the code, or open this link on the phone:")
-    out(f"  {code.get('link')}")
-    out(f"The link works once, for {max(1, round(expires / 60))} minutes. "
-        "The phone needs Tailscale, signed in to the same account as this Mac.")
-    out("Waiting for your phone...")
+    if answer.get("qr"):
+        out(answer["qr"])
+    out(f"  {answer.get('link')}")
+    out("Open this on a phone or computer signed in to the same Tailscale account as this Mac. "
+        "No pairing needed.")
+    return 0
 
-    pending = None
-    deadline = clock() + expires
-    try:
-        while pending is None:
-            if clock() >= deadline:
-                return _fail("the link expired before a phone opened it. Run `localcode remote pair` again.")
-            sleep(1.0)
-            try:
-                state = _state()
-            except HostError as error:
-                return _fail(str(error))
-            fresh = [r for r in state.get("requests") or [] if isinstance(r, dict) and r.get("id") not in before]
-            pending = fresh[0] if fresh else None
 
-        out("")
-        out(f"{pending.get('name') or 'A device'} at {pending.get('address') or 'an unknown address'} "
-            "asks to use LocalCode on this Mac.")
-        out("Only allow it if you just opened the link yourself: it will be able to do anything you can do "
-            "in LocalCode, including running commands on this Mac.")
-        while True:
-            typed = ask("Type the six digits shown on your phone (or d to deny): ").strip()
-            if typed.lower() in {"d", "deny", "n", "no"}:
-                request({"op": "deny", "id": pending.get("id")})
-                pending = None
-                out("Denied. That device was not paired.")
-                return 1
-            digits = "".join(ch for ch in typed if not ch.isspace())
-            if len(digits) != 6 or not digits.isdigit():
-                out("That is not six digits. Look at your phone and type the six digits it shows.")
-                continue
-            result = request({"op": "approve", "digits": digits}).get("result")
-            if result == "approved":
-                name = pending.get("name") or "The device"
-                pending = None
-                out(f"Paired. {name} can now use LocalCode on this Mac.")
-                addresses = urls(_state())
-                if addresses:
-                    out(f"Bookmark {addresses[0]} on it (in Safari: Share, then Add to Home Screen).")
-                return 0
-            if result == "wrong":
-                out("Those digits don't match. Check the phone and try again.")
-                continue
-            pending = None
-            return _fail("the pairing was refused (too many wrong tries, or it expired). "
-                         "Run `localcode remote pair` again.")
-    except HostError as error:
-        return _fail(str(error))
-    except (KeyboardInterrupt, EOFError):
-        out("")
-        if pending is not None:
-            try:
-                request({"op": "deny", "id": pending.get("id")}, timeout=3)
-            except HostError:
-                pass
-        out("Cancelled. No device was paired.")
-        return 130
+def _listing(state: dict) -> list[tuple[str, dict]]:
+    """One numbered list: signed-in devices, then signed-out ones."""
+    rows = [("in", d) for d in state.get("devices") or [] if isinstance(d, dict)]
+    rows += [("out", d) for d in state.get("signedOut") or [] if isinstance(d, dict)]
+    return rows
 
 
 def devices(*, out=print) -> int:
@@ -231,28 +173,56 @@ def devices(*, out=print) -> int:
         state = _state()
     except HostError as error:
         return _fail(str(error))
-    found = state.get("devices") or []
-    if not found:
-        out("No paired devices. Pair one with `localcode remote pair`.")
+    rows = _listing(state)
+    if not rows:
+        out("No devices have used LocalCode on this Mac yet. Run `localcode remote` for the address to open.")
         return 0
-    width = max(len(str(d.get("name") or "unnamed")) for d in found)
-    out(f"{'Device'.ljust(width)}  Last used")
-    for device in found:
-        out(f"{str(device.get('name') or 'unnamed').ljust(width)}  {when(device.get('lastSeen'))}")
+    for number, (kind, device) in enumerate(rows, 1):
+        name = str(device.get("name") or "unnamed")
+        if kind == "in":
+            out(f"{number}. {name}, last seen {when(device.get('lastSeen'))}")
+        else:
+            out(f"{number}. {name}, signed out {when(device.get('at'))} (allow it again with "
+                f"`localcode remote allow {number}`)")
     return 0
 
 
-def signout(*, ask=input, out=print) -> int:
+def _pick(argument: str, rows: list[tuple[str, dict]], kind: str) -> dict | None:
     try:
-        found = _state().get("devices") or []
+        number = int(argument)
+    except ValueError:
+        return None
+    if not 1 <= number <= len(rows) or rows[number - 1][0] != kind:
+        return None
+    return rows[number - 1][1]
+
+
+def signout(argument: str = "all", *, ask=input, out=print) -> int:
+    try:
+        state = _state()
     except HostError as error:
         return _fail(str(error))
-    if not found:
-        out("No paired devices to sign out.")
+    rows = _listing(state)
+    signed_in = [d for kind, d in rows if kind == "in"]
+    if argument != "all":
+        device = _pick(argument, rows, "in")
+        if device is None:
+            return _fail(f"{argument!r} is not a signed-in device. Run `localcode remote devices` for the numbers.")
+        try:
+            ok = request({"op": "signout", "id": device.get("id")}).get("ok")
+        except HostError as error:
+            return _fail(str(error))
+        if not ok:
+            return _fail("could not sign that device out. Try again, or check `localcode serve --status`.")
+        out(f"Signed out {device.get('name') or 'the device'}. It stays out until you run "
+            f"`localcode remote allow {argument}`.")
         return 0
-    names = ", ".join(str(d.get("name") or "unnamed") for d in found)
+    if not signed_in:
+        out("No devices are signed in.")
+        return 0
+    names = ", ".join(str(d.get("name") or "unnamed") for d in signed_in)
     try:
-        answer = ask(f"Sign out every paired device ({names})? They will need to pair again. [y/N] ")
+        answer = ask(f"Sign out every device ({names})? [y/N] ")
     except (KeyboardInterrupt, EOFError):
         out("")
         answer = ""
@@ -265,32 +235,54 @@ def signout(*, ask=input, out=print) -> int:
         return _fail(str(error))
     if not ok:
         return _fail("could not sign the devices out. Try again, or check `localcode serve --status`.")
-    out("Signed out every paired device.")
+    out("Signed out every device.")
     return 0
 
 
-HELP = """usage: localcode remote <pair | devices | signout>
+def allow(argument: str = "", *, out=print) -> int:
+    try:
+        rows = _listing(_state())
+    except HostError as error:
+        return _fail(str(error))
+    device = _pick(argument, rows, "out")
+    if device is None:
+        return _fail("say which signed-out device to allow, by the number from `localcode remote devices`.")
+    try:
+        ok = request({"op": "allow", "node": device.get("node")}).get("ok")
+    except HostError as error:
+        return _fail(str(error))
+    if not ok:
+        return _fail("could not allow that device. Try again, or check `localcode serve --status`.")
+    out(f"Allowed {device.get('name') or 'the device'} again.")
+    return 0
+
+
+HELP = """usage: localcode remote [link | devices | signout [N|all] | allow N]
 
 Use this Mac's LocalCode from your phone or another computer (needs
-`localcode serve`, and Tailscale on both devices).
+`localcode serve`, and Tailscale on both devices, signed in to the same account).
+Nothing to pair: any device on that account gets in.
 
-  pair      show a code for your phone, then type the six digits it shows
-  devices   list the paired devices and when they were last used
-  signout   sign out every paired device
+  link        show the address and a QR code to open on a phone (the default)
+  devices     list the devices and when they were last seen
+  signout     sign out device N, or all of them (the default); they stay out until allowed
+  allow N     let a signed-out device N in again
 """
 
 
 def main(argv: list[str]) -> int:
-    command = argv[0] if argv else ""
-    if command in {"", "-h", "--help", "help"}:
+    command = argv[0] if argv else "link"
+    if command in {"-h", "--help", "help"}:
         print(HELP, end="")
-        return 0 if command else 2
-    if len(argv) > 1:
-        print(HELP, end="", file=sys.stderr)
-        return 2
-    handler = {"pair": pair, "devices": devices, "signout": signout}.get(command)
-    if handler is None:
+        return 0
+    rest = argv[1:]
+    if command in {"link", "pair", "devices"} and not rest:
+        return {"link": link, "pair": link, "devices": devices}[command]()
+    if command == "signout" and len(rest) <= 1:
+        return signout(*rest)
+    if command == "allow" and len(rest) == 1:
+        return allow(rest[0])
+    if command not in {"link", "pair", "devices", "signout", "allow"}:
         print(f"localcode: unknown remote command {command!r}\n", file=sys.stderr)
-        print(HELP, end="", file=sys.stderr)
-        return 2
-    return handler()
+    print(HELP, end="", file=sys.stderr)
+    return 2
