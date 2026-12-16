@@ -1,8 +1,7 @@
 """Computer use for the agent: Cua Driver's own MCP server, with a short tool list.
 
-Cua Driver offers 63 tools whose descriptions add up to about 55,000 tokens; even the 17 LocalCode
-allows cost about 20,000 on every request. This sits between LocalCode and `cua-driver mcp`: it
-passes every message through unchanged except two replies it shortens.
+LocalCode exposes a small subset of driver tools. Browser calls use session-bound
+targets and return compact text. Desktop actions keep native window tokens.
 
 - `initialize`: Cua's instructions name tools LocalCode does not offer, so ours replace them.
 - `tools/list`: only the allowed tools, each with a short description and only the arguments a
@@ -23,36 +22,35 @@ import sys
 import threading
 from typing import Any
 
+from localcode.computer_browser import Browser, DESCRIPTIONS, FIELDS
+
 INSTRUCTIONS = (
-    "Use the user's Mac apps. Find the app with list_apps or list_windows (or launch_app) to get pid and window_id. "
-    "Read the window with get_window_state: it returns a screenshot and a numbered element list. get_desktop_state shows the whole screen. "
-    "Act on an element by its element_token; use x, y (screenshot pixels) only for things missing from the list. "
-    "After switching windows, get_window_state again. Never reuse element tokens across windows."
+    "Prefer get_browser_state and browser actions for Chrome, Edge and Brave. "
+    "Use browser_prepare for fresh public browsing. For signed-in pages never switch profiles. "
+    "For desktop apps use pid and window_id with the latest element_token or screenshot coordinates."
 )
 
-TARGET = "pid and window_id from list_windows or launch_app, or element_token alone."
-
-# Short descriptions of the tools LocalCode offers (addons.READ_TOOLS + addons.ACTION_TOOLS).
-TOOLS: dict[str, str] = {
-    "list_apps": "List running apps with their pid.",
-    "list_windows": "List windows with pid and window_id. Optional app name filter.",
-    "get_window_state": "Screenshot plus numbered element list of one window. Each element has an element_token for actions. "
-                        "Use query to filter elements by text.",
-    "get_desktop_state": "Screenshot of the whole screen, every app at once. Use it when asked for a screenshot or to see the desktop.",
-    "get_screen_size": "Screen size in pixels.",
-    "zoom": "Zoomed screenshot of part of a window, for small text. Then click with from_zoom.",
-    "check_permissions": "Whether Accessibility and Screen Recording are granted.",
-    "launch_app": "Open an app by name or bundle id. Returns its pid and windows.",
-    "click": "Click an element (element_token) or a point (x, y in screenshot pixels). " + TARGET,
-    "double_click": "Double-click an element or a point. " + TARGET,
-    "right_click": "Right-click an element or a point. " + TARGET,
-    "type_text": "Type text into an element, or into the focused field. " + TARGET,
-    "set_value": "Set a field's value or choose a popup option directly. " + TARGET,
-    "press_key": "Press one key, e.g. return, escape, tab, down. Optional modifiers.",
-    "hotkey": "Press a key combination, e.g. [\"cmd\", \"s\"].",
-    "scroll": "Scroll an element or window. direction up/down/left/right.",
-    "drag": "Drag from one point or element to another.",
-    "invoke_menu": "Choose a menu bar item by its path, e.g. [\"File\", \"Save\"].",
+TOOLS = {
+    **DESCRIPTIONS,
+    "verify_state": "Wait for a desktop control by label. Only satisfied confirms it.",
+    "list_apps": "Running apps and pids.",
+    "list_windows": "Find window ids by app or pid.",
+    "get_window_state": "Desktop screenshot and elements. Prefer get_browser_state for web pages.",
+    "get_desktop_state": "Capture the whole desktop.",
+    "get_screen_size": "Display dimensions.",
+    "zoom": "Magnify a window region.",
+    "check_permissions": "Check macOS access.",
+    "launch_app": "Open app by name or bundle_id.",
+    "click": "Click element or point.",
+    "double_click": "Double-click.",
+    "right_click": "Right-click.",
+    "type_text": "Type in target or focused field.",
+    "set_value": "Set field or popup value.",
+    "press_key": "Press one key.",
+    "hotkey": "Press keys together in focused window.",
+    "scroll": "Scroll in a window.",
+    "drag": "Drag between points.",
+    "invoke_menu": "Select a menu path.",
 }
 
 # Arguments only automation scripts or debugging need. Required arguments are always kept.
@@ -66,30 +64,16 @@ ADVANCED = {
     "by",
 }
 
-# Arguments whose meaning the name and the instructions already give: no description, or ours.
-PLAIN = {"pid", "window_id", "x", "y", "text", "key", "value", "name", "app", "bundle_id", "x1", "x2", "y1", "y2",
-         "from_x", "from_y", "to_x", "to_y", "button", "direction", "amount", "query", "urls"}
-OWN = {
-    "element_token": "Only from the latest get_window_state for this window. A new read invalidates older tokens.",
-    "modifier": "cmd, shift, option or ctrl.",
-    "modifiers": "cmd, shift, option or ctrl.",
-    "keys": "e.g. [\"cmd\", \"s\"].",
-    "path": "Menu titles, e.g. [\"File\", \"Save\"].",
+# Use desktop tokens for targeted text entry and native keyboard focus for shortcuts.
+OMIT = {
+    "hotkey": {"x", "y", "element_token"},
+    "press_key": {"x", "y", "element_token"},
+    "type_text": {"x", "y"},
 }
+
 
 # Arguments that name a file or folder for Cua Driver to write. Never forwarded, whatever a schema says.
 OUTPUT_ARGUMENT = re.compile(r"(?:_file|_path|_dir|_out|_output)$|out_file|^output")
-
-PROPERTY_LIMIT = 60  # characters of any other argument's own description that are kept
-
-
-def _first_sentence(text: str) -> str:
-    text = " ".join(str(text).split())
-    cut = text.find(". ")
-    if 0 < cut < PROPERTY_LIMIT:
-        return text[: cut + 1]
-    return text if len(text) <= PROPERTY_LIMIT else text[: PROPERTY_LIMIT - 1].rstrip() + "…"
-
 
 def _short_property(name: str, spec: Any) -> Any:
     if not isinstance(spec, dict):
@@ -97,10 +81,6 @@ def _short_property(name: str, spec: Any) -> Any:
     out = {k: v for k, v in spec.items() if k in ("type", "enum", "items")}
     if isinstance(out.get("items"), dict):
         out["items"] = {k: v for k, v in out["items"].items() if k in ("type", "enum")}
-    if name in OWN:
-        out["description"] = OWN[name]
-    elif name not in PLAIN and spec.get("description"):
-        out["description"] = _first_sentence(spec["description"])
     if "type" not in out and "anyOf" in spec:
         out["anyOf"] = [_short_property("", x) for x in spec["anyOf"]]
     return out
@@ -110,11 +90,18 @@ def short_tool(tool: dict) -> dict:
     """The tool as the model sees it: our description, the arguments it needs."""
     schema = tool.get("inputSchema") or {"type": "object", "properties": {}}
     required = list(schema.get("required") or [])
+    fields = FIELDS.get(tool["name"])
+    if fields is not None and tool["name"] in {"browser_type", "browser_click", "browser_select"} and "ref" not in required:
+        required.append("ref")
     props = {
         name: _short_property(name, spec)
         for name, spec in (schema.get("properties") or {}).items()
-        if name not in ADVANCED or name in required
+        if (name in fields if fields is not None else name in required or
+            (name not in ADVANCED and name not in OMIT.get(tool["name"], ())))
     }
+    if tool["name"] == "verify_state":
+        props = {"pid": {"type": "integer"}, "window_id": {"type": "integer"},
+                 "expect": {"type": "string", "minLength": 1}}
     short_schema: dict[str, Any] = {"type": "object", "properties": props}
     if required:
         short_schema["required"] = required
@@ -135,7 +122,11 @@ def rewrite(message: dict, pending: dict[Any, str], schemas: dict[str, set[str]]
         caps.pop("extensions", None)  # Cua's skills extension would add its long guides back
         result["capabilities"] = caps
     elif kind == "tools/list":
-        tools = [short_tool(t) for t in result.get("tools") or [] if t.get("name") in TOOLS]
+        offered = result.get("tools") or []
+        browser = set(FIELDS) <= {t.get("name") for t in offered}
+        if schemas is not None:
+            schemas.clear()
+        tools = [short_tool(t) for t in offered if t.get("name") in TOOLS and (browser or t["name"] not in FIELDS)]
         if schemas is not None:
             for t in tools:
                 schemas[t["name"]] = set(t["inputSchema"]["properties"])
@@ -173,6 +164,12 @@ def restrict(message: dict, schemas: dict[str, set[str]]) -> dict:
         return name in allowed if allowed is not None else name not in ADVANCED
 
     arguments = {k: v for k, v in params["arguments"].items() if keep(str(k))}
+    if params.get("name") == "verify_state":
+        label = arguments.get("expect")
+        arguments = {k: arguments[k] for k in ("pid", "window_id") if k in arguments}
+        if isinstance(label, str) and label.strip():
+            arguments["expect"] = [{"element": {"selector": {"label_contains": label}, "exists": True}}]
+        arguments.update(timeout_ms=2000, include_screenshot=False)
     return dict(message, params=dict(params, arguments=arguments))
 
 
@@ -261,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
     pending: dict[Any, str] = {}
     schemas: dict[str, set[str]] = {}
     windows = WindowTokens()
+    browser = Browser()
     lock = threading.Lock()
     out = sys.stdout
 
@@ -287,7 +285,7 @@ def main(argv: list[str] | None = None) -> int:
                         proc.stdin.write(json.dumps(refresh) + "\n")
                         proc.stdin.flush()
                     continue
-                message = rewrite(message, pending, schemas)
+                message = rewrite(browser.observe(message), pending, schemas)
             write(message)
 
     reader = threading.Thread(target=from_driver, daemon=True)
@@ -311,7 +309,14 @@ def main(argv: list[str] | None = None) -> int:
                 if message.get("method") in ("initialize", "tools/list") and "id" in message:
                     pending[message["id"]] = message["method"]
                 message = restrict(message, schemas)
-                reason = computer_policy.refusal(message, windows.windows)
+                if message.get("method") == "tools/call" and message["params"]["name"] in FIELDS:
+                    try:
+                        message = browser.prepare(message, schemas, computer_policy.refusal)
+                        reason = None
+                    except ValueError as exc:
+                        reason = str(exc)
+                else:
+                    reason = computer_policy.refusal(message, windows.windows)
                 if reason:
                     out.write(json.dumps({"jsonrpc": "2.0", "id": message.get("id"),
                                           "error": {"code": -32602, "message": reason}}) + "\n")

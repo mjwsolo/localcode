@@ -763,8 +763,8 @@ test("computer use adds a short tool list to each request", { skip: !existsSync(
   }
   console.log("# request sizes", JSON.stringify(sizes))
   assert.equal(sizes[0].computer, 0)
-  assert.equal(sizes[1].computer, 18, "all 18 computer tools offered")
-  assert.ok(sizes[1].computerChars < 15000, `computer tools are ${sizes[1].computerChars} characters`)
+  assert.equal(sizes[1].computer, 25, "all 25 computer tools offered")
+  assert.ok(sizes[1].computerChars < 8500, `computer tools are ${sizes[1].computerChars} characters`)
 })
 
 test("/plugins is one list: computer use starts off, space and enter switch it in place", async () => {
@@ -859,8 +859,8 @@ test("computer tools connect and disconnect in one chat", {skip: !existsSync(cua
     await s.settle()
     await s.key("Escape")
     await new Promise(r => setTimeout(r, 3000))
-    await send(18)
-    for (const count of [0, 18]) {
+    await send(25)
+    for (const count of [0, 25]) {
       await openCommand(s, "plugins")
       await s.waitFor("Computer use")
       await s.settle()

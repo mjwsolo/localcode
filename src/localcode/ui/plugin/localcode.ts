@@ -852,9 +852,16 @@ function checkPassed(ev: ToolEvent, suite = testSuite(ev)): boolean {
 // counter only. It never completes a todo or counts as a passing check.
 function desktopRevision(ev: ToolEvent): string | undefined {
   const click = /^computer_(?:click|double_click|right_click)$/.test(ev.tool);
-  if (!click && ev.tool !== "computer_set_value" && ev.tool !== "computer_type_text") return;
+  const browser = /^computer_browser_(?:click|type|select|navigate)$/.test(ev.tool);
+  if (!browser && !click && ev.tool !== "computer_set_value" && ev.tool !== "computer_type_text") return;
   if (ev.metadata?.error || ev.metadata?.isError || !ev.output?.trim() ||
       /^(?:error|failed|denied|rejected|element_token is stale)\b/i.test(ev.output.trim())) return;
+  if (browser) {
+    const { target_id, tab_id, ref, url, text, label, value } = ev.args ?? {};
+    if (!target_id || !tab_id || !(ref || url)) return;
+    const field = String(ref ?? "").replace(/^p[0-9]+:/, "");
+    return createHash("sha256").update(JSON.stringify([ev.tool, target_id, tab_id, field, url, text, label, value])).digest("hex");
+  }
   const { pid, window_id, element_token, text, value } = ev.args ?? {};
   const body = ev.tool === "computer_type_text" ? text : value;
   if (click ? !element_token : body == null) return;
@@ -1113,7 +1120,7 @@ class PlateauTracker {
     if (r) this.reasons.push(r);
     const sig = callSignature(ev);
     // A new snapshot token on a stale click is not a new line of inquiry.
-    if ((!ev.tool.startsWith("computer_") || (ev.tool === "computer_get_window_state" && !ev.metadata?.error)) && !this.callSigs.has(sig)) { this.callSigs.add(sig); this.novel = true; }
+    if ((!ev.tool.startsWith("computer_") || (["computer_get_window_state", "computer_get_browser_state"].includes(ev.tool) && !ev.metadata?.error)) && !this.callSigs.has(sig)) { this.callSigs.add(sig); this.novel = true; }
     const result = String(ev.output ?? "");
     if (ev.tool !== "todowrite") {
       // A call with no result to compare is a different call: it breaks the run.
@@ -1871,7 +1878,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           }
           printedCallNudged = true;
           const inspect = kind === "desktop"
-            ? "Use the actual computer_get_window_state tool to check the target window before continuing. Use fresh element tokens."
+            ? "Use computer_get_browser_state for a bound web page or computer_get_window_state for desktop apps. Use fresh refs."
             : kind === "web"
               ? "Use existing results first. If more evidence is needed, use an available search tool for the user's request. Never include private form data."
               : "Inspect the current project state with the real tools before continuing the requested work.";

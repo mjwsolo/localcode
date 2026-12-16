@@ -1061,3 +1061,16 @@ test("pipefail does not make a masked check valid", () => {
     expect(checkPassed(check("ok", 0, "set -o pipefail; " + cmd))).toBe(false);
   }
 });
+
+test("browser progress ignores stale refs, repeat clicks and passive page reads", () => {
+  const mem = newProgressMemory();
+  const action = (ref: string): ToolEvent => ({
+    tool: "computer_browser_click", args: { target_id: "b", tab_id: "t", ref }, output: "Delivered",
+  });
+  expect(progressOf({ ...action("p1:1"), metadata: { error: true } }, mem)).toBeNull();
+  expect(progressOf(action("p1:1"), mem)).toBeTruthy();
+  expect(progressOf(action("p2:1"), mem)).toBeNull();
+  expect(progressOf(action("p2:2"), mem)).toBeTruthy();
+  expect(progressOf({ ...action("p2:3"), tool: "computer_get_browser_state" }, mem)).toBeNull();
+  expect(mem.lastCheckPassed).toBeNull();
+});

@@ -56,6 +56,10 @@ unsandboxed commands and MCP actions that require approval, including Computer U
 | Local file edits | A Seatbelt worker writes only the approved target paths. Auto accept still checks external and protected paths. |
 | Web requests and remote MCP services | Separate tool permissions apply. The local shell sandbox does not confine a remote service. |
 
+### Browsing with Computer Use
+
+LocalCode prefers text and controls from a specific Chrome, Edge or Brave tab when Cua can identify it exactly. For public pages it can open a separate signed-out browser. It never enables remote debugging on your personal profile. If a tab is unavailable, it can use the usual desktop controls. Browser actions follow your Computer Use permissions. A page can contain private information even without screenshots.
+
 ### Restrict Computer Use to specific apps
 
 Create `~/.config/localcode-agent/computer-apps.json` (or use the same directory as `cli.json` if you changed your config location).
