@@ -546,33 +546,57 @@ test("compiler failures override a misleading successful pipeline exit", () => {
   expect(checkPassed(check("TSC OK", 0, "npx tsc -b | head -10 && echo TSC OK"))).toBe(false);
   expect(checkPassed(check("Found 0 errors", 0, "npx tsc --noEmit"))).toBe(true);
 });
-test("a final tail on a simple check keeps the real check and exit status", async () => {
+test("a filtered check keeps its filter and its own exit status (pipefail), without a refusal", async () => {
   const h = await boot();
-  for (const [command, direct] of [
-    ["python3 -m pytest tests/ -v 2>&1 | tail -20", "python3 -m pytest tests/ -v 2>&1"],
-    ["npm run build 2>&1 | tail -40", "npm run build 2>&1"],
-    ["PYTHONPATH=src pytest -q|tail -n 6", "PYTHONPATH=src pytest -q"],
-    ["cargo test | tail", "cargo test"],
+  for (const [command, run] of [
+    ["python3 -m pytest tests/ -v 2>&1 | tail -20", "set -o pipefail; python3 -m pytest tests/ -v 2>&1 | tail -n 30"],
+    ["npm run build 2>&1 | tail -40", "set -o pipefail; npm run build 2>&1 | tail -40"],
+    ["PYTHONPATH=src pytest -q|tail -n 6", "set -o pipefail; PYTHONPATH=src pytest -q|tail -n 30"],
+    ["cargo test | tail", "set -o pipefail; cargo test | tail -n 30"],
+    ["npm run build | head -20", "set -o pipefail; npm run build | sed -n '1,30p'"],
+    ["pytest | grep FAILED", "set -o pipefail; pytest | { grep FAILED || true; }"],
+    ["pytest -q 2>&1 | grep -E 'passed|failed' | tail -3", "set -o pipefail; pytest -q 2>&1 | { grep -E 'passed|failed' || true; } | tail -n 30"],
+    ["cd app && npm test | tail -20", "set -o pipefail; cd app && npm test | tail -n 30"],
+    ["pytest | tee log | tail", "set -o pipefail; pytest | tee log | tail -n 30"],
+    ["pytest -k 'foo | tail -1'", "pytest -k 'foo | tail -1'"],
     ["git status | tail -5", "git status | tail -5"],
+    ["set -o pipefail; pytest | tail -n 30", "set -o pipefail; pytest | tail -n 30"],
   ]) {
     const args = { command, workdir: ".", timeout: 9000 };
     await h.hooks["tool.execute.before"]({tool:"bash", sessionID:h.sid}, {args});
-    expect(args).toEqual({command: direct, workdir: ".", timeout: 9000});
-    expect(checkPassed(check("ok", 1, args.command))).toBe(false);
-    expect(checkPassed(check("ok", 0, args.command))).toBe(true);
+    expect(args).toEqual({command: run, workdir: ".", timeout: 9000});
+    if (run.startsWith("set -o pipefail")) {
+      expect(checkPassed(check("ok", 1, args.command))).toBe(false);
+      expect(checkPassed(check("ok", 0, args.command))).toBe(true);
+    }
   }
 });
-test("other check pipelines still require an unfiltered retry", async () => {
+test("the rewritten pipeline reports the check's status, not the filter's", async () => {
+  const { checkPipeline } = LocalcodePluginDefault as any;
+  const { spawnSync } = await import("node:child_process");
+  for (const shell of ["/bin/zsh", "/bin/bash", "/bin/sh"]) {
+    for (const [cmd, status] of [["python3 -m pytest -x 2>&1 | tail -1", 3], ["npm test | grep FAILED", 0], ["npm test | head -1", 1]] as const) {
+      // A stand-in check that prints a lot and exits with `status` (2 for the grep case is replaced by 0).
+      const { command } = checkPipeline(cmd);
+      const program = `pytest() { seq 1 5000; return ${status}; }; npm() { seq 1 5000; return ${status}; }; python3() { seq 1 5000; return ${status}; }; ${command}`;
+      const r = spawnSync(shell, ["-c", program], { encoding: "utf8" });
+      expect(r.status).toBe(status);
+      expect(r.stdout.split("\n").filter(Boolean).length).toBeLessThanOrEqual(30);
+    }
+  }
+});
+test("check pipelines too complex to rewrite still ask for a plain retry", async () => {
   const h = await boot();
   for (const command of [
-    "npm run build | head -20", "pytest | grep PASSED", "pytest | tail -f",
-    "pytest | tail -2 results", "pytest | tail -2 && echo done", "pytest | tee log | tail",
-    "cd app && npm test | tail -20", "pytest -k 'foo | tail -1'", "pytest > out | tail",
-    "pytest $(echo path) | tail", "pytest # skip | tail", "pytest\npytest | tail",
+    "pytest | tail -f", "pytest | tail -2 results", "pytest $(echo path) | tail", "pytest\npytest | tail",
+    "pytest | tail -2 & wait",
   ]) {
-    await expect(h.hooks["tool.execute.before"]({ tool: "bash", sessionID: h.sid }, {args: {command}})).rejects.toThrow("without piping");
+    await expect(h.hooks["tool.execute.before"]({ tool: "bash", sessionID: h.sid }, {args: {command}})).rejects.toThrow("output filters");
   }
-  await expect(h.hooks["tool.execute.before"]({tool:"bash", sessionID:h.sid}, {args: {command:"pytest | tail", background:true}})).rejects.toThrow("without piping");
+  // A background run is left alone.
+  const args = { command: "pytest | tail", background: true };
+  await h.hooks["tool.execute.before"]({tool:"bash", sessionID:h.sid}, {args});
+  expect(args.command).toBe("pytest | tail");
   await h.hooks["tool.execute.before"]({tool: "bash",sessionID:h.sid}, {args:{command:"npm run build"}});
 });
 

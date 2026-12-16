@@ -4,6 +4,8 @@ import { applyPruned, leanMessages, PRUNED_OUTPUT, pruneCandidates, pruneLimits 
 // Model-request messages as opencode v2 hands them to session.hook("context"):
 // assistant tool calls, with their results in the following role "tool" message.
 const user = (text: string, extra: any[] = []) => ({ role: "user", content: [{ type: "text", text }, ...extra] });
+// The abbreviated form itself: every earlier turn, at once (the default waits for a worthwhile step).
+const NOW = { keep: 1, minimum: 0 };
 
 test("older tool data is bounded without mutating saved messages or breaking tool pairing", () => {
   const messages = [
@@ -24,7 +26,7 @@ test("older tool data is bounded without mutating saved messages or breaking too
     { role: "tool", content: [{ type: "tool-result", id: "call-2", name: "read", result: { type: "text", value: "c".repeat(9000) } }] },
   ];
   const original = JSON.stringify(messages);
-  const result = leanMessages(messages);
+  const result = leanMessages(messages, false, NOW);
   expect(JSON.stringify(messages)).toBe(original);
   const call = result[1].content.find((part: any) => part.type === "tool-call");
   expect(call.id).toBe("call-1");
@@ -59,7 +61,7 @@ test("interrupted tool output is also abbreviated and file identifiers remain ex
     { role: "assistant", content: [{ type: "tool-call", id: "interrupted", name: "bash", input: { filePath } }] },
     { role: "tool", content: [failed] },
     user("continue"),
-  ]);
+  ], false, NOW);
   expect(result[0].content[0].input.filePath).toBe(filePath);
   expect(result[1].content[0].result.content[0].text.length).toBeLessThanOrEqual(800);
   expect(result[1].content[0].result.error.message.length).toBeLessThanOrEqual(400);
@@ -80,7 +82,7 @@ test("requested skills and user decisions remain complete, while old pending cal
     { role: "assistant", content: calls },
     { role: "tool", content: results },
     user("continue"),
-  ]);
+  ], false, NOW);
   expect(result[0].content[0]).toEqual(calls[0]);
   expect(result[0].content[1]).toEqual(calls[1]);
   expect(result[1].content).toEqual(results);

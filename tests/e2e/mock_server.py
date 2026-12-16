@@ -8,6 +8,7 @@ No model, no llama-server. Replies are fixed so screenshots are stable:
   - a user message containing "read outside"    -> a read of /tmp/lce-outside/notes.txt (asks permission)
   - a user message containing "make a plan"     -> three todowrite calls in one turn, each
                                                    marking the next step done (2 s apart)
+  - a user message containing "e2e-steps: [...]" -> those tool calls in order, one per step (see script)
   - a tool result as the last message           -> "The command finished."
   - anything else                               -> a fixed two-line reply
 Usage: mock_server.py <port> [--no-model]
@@ -197,6 +198,21 @@ def script(body):
         if done < len(PLAN_STEPS):
             return {"tool": "todowrite", "args": {"todos": plan(done)}, "delay": 2 if done else 0}
         return {"text": "Plan finished.", "delay": 2}
+    # `e2e-steps: [{"tool": ..., "args": {...}, "delay": s}, ...]` scripts a whole turn: step k runs
+    # after k tool results, counted from the last user message that carries the directive, so a
+    # later message containing "e2e-steer" (typed mid-turn) or a "SYSTEM:" nudge continues the same
+    # script. Then a fixed answer.
+    directed = [i for i, m in enumerate(msgs) if m.get("role") == "user" and "e2e-steps:" in json.dumps(m.get("content"))]
+    later = [json.dumps(m.get("content")) for m in msgs[directed[-1] + 1:] if m.get("role") == "user"] if directed else []
+    if directed and all("e2e-steer" in t or "SYSTEM:" in t for t in later):
+        m = msgs[directed[-1]]
+        text = m.get("content") if isinstance(m.get("content"), str) else " ".join(
+            p.get("text", "") for p in m.get("content") or [] if isinstance(p, dict))
+        steps = json.loads(text.split("e2e-steps:", 1)[1].strip().splitlines()[0])
+        done = sum(1 for m in msgs[directed[-1]:] if m.get("role") == "tool")
+        if done < len(steps):
+            return steps[done]
+        return {"text": "Steps finished."}
     if last.get("role") == "tool":
         return {"text": "The command finished."}
     # `e2e-tool: {"tool": ..., "args": {...}}` makes the model call exactly that tool.

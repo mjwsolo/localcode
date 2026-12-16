@@ -615,7 +615,7 @@ test("past benchmark results can be viewed and deleted", () =>
 // ---- sandbox and protected-path edge cases, with auto-approve ON ----
 // The mock model calls exactly the tool given after "e2e-tool:"; HOME is the session's throwaway home.
 // Every protected or secret target must stop at a permission prompt and stay unchanged.
-import { existsSync, readFileSync, symlinkSync, writeFileSync as wf, mkdirSync as md } from "node:fs"
+import { existsSync, readFileSync, readdirSync, symlinkSync, writeFileSync as wf, mkdirSync as md } from "node:fs"
 import { join as pj } from "node:path"
 
 async function protectedWrite(name, call, target, setup) {
@@ -741,7 +741,7 @@ test("computer use adds a short tool list to each request", { skip: !existsSync(
   }
   console.log("# request sizes", JSON.stringify(sizes))
   assert.equal(sizes[0].computer, 0)
-  assert.equal(sizes[1].computer, 17, "all 17 computer tools offered")
+  assert.equal(sizes[1].computer, 18, "all 18 computer tools offered")
   assert.ok(sizes[1].computerChars < 15000, `computer tools are ${sizes[1].computerChars} characters`)
 })
 
@@ -837,8 +837,8 @@ test("computer tools connect and disconnect in one chat", {skip: !existsSync(cua
     await s.settle()
     await s.key("Escape")
     await new Promise(r => setTimeout(r, 3000))
-    await send(17)
-    for (const count of [0, 17]) {
+    await send(18)
+    for (const count of [0, 18]) {
       await openCommand(s, "plugins")
       await s.waitFor("Computer use")
       await s.settle()
@@ -1030,3 +1030,52 @@ test("/permissions opens directly and persists the chosen mode", () =>
     await s.settle()
     assert.equal(mode(), "prompt")
   }))
+
+// The prompt the server reads is a prefix it has cached; anything that rewrites earlier text makes it
+// read the rest again. Request bodies are compared in the order the server renders them.
+function bodies(dump) {
+  return readFileSync(dump, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((b) => b.tools?.length)
+}
+function rendered(body) {
+  const [first, ...rest] = body.messages
+  return first.role === "system" ? JSON.stringify(first) + JSON.stringify(body.tools) + rest.map((m) => JSON.stringify(m)).join("") : JSON.stringify(body.tools) + body.messages.map((m) => JSON.stringify(m)).join("")
+}
+function reuse(previous, next) {
+  let n = 0
+  while (n < previous.length && previous[n] === next[n]) n++
+  return n / previous.length
+}
+const bigSteps = (from) => "e2e-steps: " + JSON.stringify([
+  { tool: "shell", args: { command: `seq ${from} ${from + 700}`, description: "numbers" } },
+  { tool: "shell", args: { command: `seq ${from + 1000} ${from + 1600}`, description: "more" }, delay: 3 },
+  { tool: "read", args: { path: "a.py" }, delay: 3 },
+])
+
+test("follow-up messages and a message typed mid-turn keep the cached prompt prefix", async () => {
+  const dump = `/tmp/lce-prefix-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("prefix-reuse", { autoApprove: true, dump }, async (s) => {
+    await s.waitFor("auto E2e Model")
+    await s.type(bigSteps(1))
+    await s.key("Enter")
+    // Typed while the second step runs: it joins the running turn.
+    for (let i = 0; i < 100 && bodies(dump).length < 2; i++) await new Promise((r) => setTimeout(r, 100))
+    await s.type("e2e-steer also check the readme")
+    await s.key("Enter")
+    await s.waitFor("Steps finished.", 40_000)
+    for (const text of ["what changed?", "and why?"]) {
+      await s.settle()
+      await s.type(text)
+      await s.key("Enter")
+      for (let i = 0; i < 100 && !(await s.screen()).includes("Hello from the mock"); i++) await new Promise((r) => setTimeout(r, 100))
+    }
+    await s.waitFor("Hello from the mock")
+    await s.settle()
+    const calls = bodies(dump).map(rendered)
+    assert.ok(calls.length >= 6, `requests: ${calls.length}`)
+    for (let i = 1; i < calls.length; i++) assert.equal(reuse(calls[i - 1], calls[i]), 1, `request ${i + 1} rewrote earlier text`)
+    // LocalCode wrote nothing of its own into the project.
+    const own = readdirSync(s.ws).filter((name) => ![".git", "README.md", "a.py"].includes(name))
+    assert.deepEqual(own, [])
+  })
+})
