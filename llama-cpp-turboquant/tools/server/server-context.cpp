@@ -2772,12 +2772,19 @@ private:
 
         while (slot.prompt.checkpoints.size() >= (size_t) params_base.n_ctx_checkpoints) {
             // make room for the new checkpoint, if needed
-            const auto & cur = *slot.prompt.checkpoints.front();
+            // keep the earliest checkpoint (the end of the system prompt and tools, where every
+            // new conversation and every rewrite of the history diverges) and evict the next
+            // oldest; with a small cap, evicting the oldest lost it after the first request
+            auto victim = slot.prompt.checkpoints.begin();
+            if (slot.prompt.checkpoints.size() >= 2) {
+                ++victim;
+            }
+            const auto & cur = **victim;
 
             SLT_WRN(slot, "erasing old context checkpoint (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
                     cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
 
-            slot.prompt.checkpoints.erase(slot.prompt.checkpoints.begin());
+            slot.prompt.checkpoints.erase(victim);
         }
 
         // replace an existing checkpoint at the same n_tokens instead of appending a duplicate
@@ -2931,7 +2938,8 @@ private:
             }
             checkpoints.push_back(std::move(ckpt));
             if (checkpoints.size() > (size_t) params_base.n_ctx_checkpoints) {
-                checkpoints.pop_front();
+                // same rule as create_checkpoint: the earliest checkpoint stays
+                checkpoints.erase(checkpoints.size() >= 2 ? std::next(checkpoints.begin()) : checkpoints.begin());
             }
         }
         // the slot file does not check the draft context - test-load one draft checkpoint, drop the draft data if it does not fit
