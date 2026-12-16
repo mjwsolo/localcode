@@ -18,6 +18,7 @@ struct llama_cparams;
 struct llama_ubatch;
 struct llama_model_loader;
 struct llama_model;
+struct llama_moe_stream;
 
 // available models
 enum llm_type {
@@ -794,6 +795,8 @@ struct llama_hadamard {
 
     bool gdn_v_grouped = false;
     bool tied_output = false;
+    // explicit-post: the signs multiply the input after the Hadamard (W_f = W*H*D), not before it
+    bool signs_after = false;
 
     llama_hadamard_rotations rot; // folded weight -> activation transform
     llama_hadamard_rotations inv; // latent lookup table -> inverse transform
@@ -1049,6 +1052,10 @@ struct llama_model {
 
     bool has_tensor_overrides() const;
 
+    // MoE expert SSD streaming state, null when not enabled
+    // the pointee is mutable (residency changes during decode), only the pointer is owned here
+    llama_moe_stream * moe_stream() const;
+
     const struct ggml_tensor * get_tensor(const char * name) const;
 
     // the RoPE of a layer, used by both the model graph and the K-shift
@@ -1115,6 +1122,7 @@ struct llama_model_base : public llama_model {
     const int TENSOR_ALLOW_RESHAPE;
     const int TENSOR_READ_LAZY;
     const int TENSOR_NO_SCALE;
+    const int TENSOR_STREAMED;
 
     explicit llama_model_base(const llama_model_params & params);
     virtual ~llama_model_base() = default;

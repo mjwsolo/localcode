@@ -181,7 +181,7 @@ def test_turbo2_keys_fall_back_to_q8_0():
 def test_catalog_drafter_is_launched_only_when_its_file_is_complete(tmp_path, monkeypatch):
     """The drafter that ships with a model is passed as --model-draft with its
     spec type; a missing or truncated file means no speculation, never a
-    failed launch. DFlash gets no draft length (a block drafter sets its own)."""
+    failed launch. DFlash has a measured limit independent of MTP."""
     import os
     from localcode import models_catalog as mc
     from localcode.config import RuntimeConfig
@@ -206,7 +206,7 @@ def test_catalog_drafter_is_launched_only_when_its_file_is_complete(tmp_path, mo
     f.write_bytes(b"\0"); os.truncate(f, qwen.drafter.size_bytes)
     cmd = g.llama_server_command(str(tmp_path / qwen.filename), 8081)
     assert cmd[cmd.index("--spec-type") + 1] == "draft-dflash,ngram-mod"
-    assert "--spec-draft-n-max" not in cmd
+    assert cmd[cmd.index("--spec-draft-n-max") + 1] == "7"
     # opt-out switches both kinds off
     g0 = LocalCodeRuntimeGateway(RuntimeConfig(llama_cpp_mtp_draft=0))
     assert "--model-draft" not in g0.llama_server_command(str(tmp_path / qwen.filename), 8081)
@@ -247,7 +247,7 @@ def test_explicit_spec_type_and_draft_model_use_the_current_flag():
     cmd = _gateway_with_mtp_layers(1, llama_cpp_spec_type="ngram-mod", llama_cpp_draft_max=16
                                    ).llama_server_command("/path/model.gguf", 8081)
     assert cmd[cmd.index("--spec-type") + 1] == "ngram-mod"
-    assert cmd[cmd.index("--spec-draft-n-max") + 1] == "16"
+    assert cmd[cmd.index("--spec-ngram-mod-n-max") + 1] == "16"
     assert "--draft-max" not in cmd
     cmd = _gateway_with_mtp_layers(0, llama_cpp_draft_model="/path/draft.gguf", llama_cpp_draft_max=8
                                    ).llama_server_command("/path/model.gguf", 8081)
@@ -276,9 +276,20 @@ def test_mtp_layers_read_from_a_real_gguf_header(tmp_path):
         _u32("qwen35.attention.key_length", 128),
         _u32("qwen35.nextn_predict_layers", 1),
     ]
-    p = tmp_path / "m.gguf"
-    p.write_bytes(b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", 0) + struct.pack("<Q", len(kv)) + b"".join(kv))
+    def _tensor(name: str) -> bytes:
+        return _s(name) + struct.pack("<I", 1) + struct.pack("<Q", 16) + struct.pack("<I", 0) + struct.pack("<Q", 0)
+
+    def _gguf(name: str, tensors: list[str]):
+        p = tmp_path / name
+        p.write_bytes(b"GGUF" + struct.pack("<I", 3) + struct.pack("<Q", len(tensors)) + struct.pack("<Q", len(kv))
+                      + b"".join(kv) + b"".join(_tensor(t) for t in tensors))
+        return p
+
+    p = _gguf("m.gguf", ["blk.0.attn_q.weight", "blk.64.nextn.eh_proj.weight"])
     g = LocalCodeRuntimeGateway(RuntimeConfig())
     assert g._gguf_mtp_layers(str(p)) == 1
     cmd = g.llama_server_command(str(p), 8081)
     assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp,ngram-mod"
+    # A re-packed file that keeps the count but dropped the head's tensors: no MTP (the server would abort).
+    stripped = _gguf("stripped.gguf", ["blk.0.attn_q.weight", "blk.63.ffn_down.weight"])
+    assert LocalCodeRuntimeGateway(RuntimeConfig())._gguf_mtp_layers(str(stripped)) == 0

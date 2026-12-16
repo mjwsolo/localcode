@@ -1,0 +1,99 @@
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index 1b21ae0075..a1a7f6373f 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -335,14 +335,12 @@ export function DialogHfResults(props: { query: string }) {
+       () => ({ results: [] as HfResult[], error: "Hugging Face search is not available right now. Try again in a moment." }),
+     ),
+   )
+-  const order = { verified: 0, community: 1, blocked: 2 }
+   // Several repos share a model name (the maker's own, bartowski's, …), so rows name the repo.
+   const rowName = (r: HfResult) => (r.status === "verified" ? r.display_name : r.repo.replace(/[-_]GGUF$/i, ""))
+   const nameWidth = () =>
+     Math.min(dimensions().width >= 110 ? 64 : 44, Math.max(28, ...(found()?.results ?? []).map((r) => rowName(r).length + 2)))
+   const options = () =>
+-    [...(found()?.results ?? [])]
+-      .sort((a, b) => order[a.status] - order[b.status])
++    (found()?.results ?? [])
+       .map((r) => ({
+         value: r.repo,
+         title: rowName(r),
+@@ -356,7 +354,7 @@ export function DialogHfResults(props: { query: string }) {
+             </span>
+           </span>
+         ),
+-        category: hfCategory(r.status),
++        footer: r.status === "blocked" ? "Unsupported" : r.status === "verified" ? "Verified" : undefined,
+         onSelect: () => {
+           if (r.status === "blocked") {
+             toast.show({ variant: "error", title: r.display_name, message: r.reason })
+@@ -380,14 +378,14 @@ export function DialogHfResults(props: { query: string }) {
+     <DialogSelect<string>
+       title={found.loading ? `Hugging Face · “${props.query}” · searching…` : `Hugging Face · “${props.query}”`}
+       placeholder="Filter results…"
++      onBack={() => dialog.clear()}
+       options={options()}
+       emptyView={
+         <text fg={theme.text.muted}>
+-          {found.loading ? "Searching…" : error() ? String(error()) : "No GGUF models found. Press esc to search again."}
++          {found.loading ? "Searching…" : error() ? String(error()) : "No GGUF models found. Press ← to search again."}
+         </text>
+       }
+-      footer={<text fg={theme.text.muted}>Community models are not verified by LocalCode.</text>}
+-      footerHints={[{ title: "enter", label: "choose size" }]}
++      footerHints={[{ title: "enter", label: "select" }, { title: "←", label: "back" }]}
+     />
+   )
+ }
+@@ -725,6 +723,7 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+       fallback={
+         <DialogSelect
+           title={props.group.display_name}
++          onBack={() => dialog.clear()}
+           options={[]}
+           emptyView={<text>Could not list quants: {String(quants.error ?? quants()?.error)}</text>}
+         />
+@@ -733,6 +732,7 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+       <DialogSelect<string>
+         title={quants.loading ? `${props.group.display_name} · loading…` : props.group.display_name}
+         placeholder="Search versions…"
++        onBack={() => dialog.clear()}
+         onMove={(option) => setSelected(option.value)}
+         categoryLabel={(category) => `${category.padEnd(nameWidth())}${"Size".padEnd(10)}${showHeadroom() ? "Free RAM" : ""}`}
+         onFilter={() => setSelected(undefined)}
+diff --git a/packages/tui/src/component/dialog-localcode-plugin.tsx b/packages/tui/src/component/dialog-localcode-plugin.tsx
+index bc757d9187..23e8772010 100644
+--- a/packages/tui/src/component/dialog-localcode-plugin.tsx
++++ b/packages/tui/src/component/dialog-localcode-plugin.tsx
+@@ -114,7 +114,7 @@ export function DialogLocalcodePlugin(props: { pluginKey: string; onBack: () =>
+   })
+   // The cursor starts on what you came to do: switch it, or set it up.
+   const notes = new Set(["summary", "detail", "error", "progress", "confirm-source", "confirm-where"])
+-  return <DialogSelect title={plugin()?.name ?? "Plugin"} renderFilter={false}
++  return <DialogSelect title={plugin()?.name ?? "Plugin"} renderFilter={false} onBack={props.onBack}
+     facts={options().filter((o) => notes.has(o.value)).map((o) => ({ title: "", description: o.title }))}
+     options={options().filter((o) => !notes.has(o.value))}
+     current={options().some((o) => o.value === "toggle") ? "toggle" : options().some((o) => o.value === "ask") ? "ask" : "back"} />
+diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
+index b993b0edd6..9b927e44ab 100644
+--- a/packages/tui/src/ui/dialog-select.tsx
++++ b/packages/tui/src/ui/dialog-select.tsx
+@@ -45,6 +45,7 @@ export interface DialogSelectProps<T> {
+   onFilter?: (query: string) => void
+   onSelect?: (option: DialogSelectOption<T>) => void
+   onCancel?: () => void
++  onBack?: () => void
+   skipFilter?: boolean
+   search?: (query: string) => readonly DialogSelectOption<T>[]
+   renderFilter?: boolean
+@@ -557,6 +558,10 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+           run: () => trigger(item),
+         })),
+         ...(props.bindings ?? []),
++        // While filtering, Left must keep moving the text cursor.
++        ...(props.onBack && !store.filter && !props.locked
++          ? [{ bind: "left", title: "Back", group: "Dialog", run: () => props.onBack?.() }]
++          : []),
+         ...(props.onCancel
+           ? [
+               {

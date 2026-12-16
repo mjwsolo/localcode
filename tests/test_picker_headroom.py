@@ -43,10 +43,13 @@ def test_star_leaves_headroom_or_is_flagged_tight(ram, prefix, sizes, name):
         assert not any(comfortable(x.size_gb, ram, x.filename) for x in r)
 
 
-def test_36gb_qwen_star_is_below_q4_k_xl():
+def test_36gb_qwen_star_is_at_most_q4_k_xl():
+    # 36 GiB Mac: 24 GiB working set = 25.77 GB. Q4_K_XL needs 22.4 + 2.35 = 24.75 GB, inside it
+    # with 13.9 GB of RAM (38.65 GB) left; Q5_K_XL (28.95 GB) is not. Before the GiB/GB fix the
+    # budget was read as 24 GB and Q4_K_XL looked too big.
     s, r = sup(36), rows(QWEN, QWEN_SIZES)
     star = r[s._recommended_quant_idx(r, "Qwen3.6 35B A3B")]
-    assert star.size_gb < QWEN_SIZES["UD-Q4_K_XL"]
+    assert star.size_gb <= QWEN_SIZES["UD-Q4_K_XL"]
     assert r[s._largest_fit_idx(r)].size_gb >= star.size_gb
 
 

@@ -41,20 +41,20 @@ def test_no_measurements_means_the_full_context_minus_headroom():
 
 
 def test_prior_from_warmup_prefill_speed():
-    # 300 tok/s cold prefill: 0.6 * 300 * 60 s = 10800 tokens, snapped down to the n_ctx/16 grid (2048) = 10240
+    # Slow cold prefill alone should still allow half the loaded window.
     b, info = cb.budget(32768, 2048, [], prior_pp_tps=300)
-    assert info["basis"] == "prior" and b == 10240
-    b2, _ = cb.budget(131072, 8192, [], prior_pp_tps=1800)   # 64800 -> grid of 8192 -> 57344
-    assert b2 == 57344
+    assert info["basis"] == "prior" and b == 16384
+    b2, _ = cb.budget(131072, 8192, [], prior_pp_tps=1800)
+    assert b2 == 65536
 
 
-def test_reread_time_bounds_the_budget():
+def test_slow_rereads_alone_allow_half_the_window():
     n = 131072
     # prefill 2000 t/s at short prompts, 400 t/s from 40k on: 48k/400 = 120 s > 60 s; 40k/400 = 100 s; 32k/2000 ok
     samples = [sample(4000, 2000, 80)] * 5 + [sample(45000, 400, 60)] * 5 + [sample(70000, 300, 45)] * 5
     b, info = cb.budget(n, 8192, samples)
     assert info["basis"] == "measured" and info["limit"] == "reread"
-    assert b == 32768
+    assert b == 65536
 
 
 def test_decode_collapse_bounds_the_budget_even_when_prefill_is_fast():
@@ -88,7 +88,7 @@ def test_floor_never_drops_below_twice_the_prompt_prefix():
     assert info["prefix"] == 4800
     assert info["floor"] == 8192 and b == 8192        # 2 x 4800 exceeds the cap: the cap is the floor
     b1, info1 = cb.budget(32768, 8192, samples, reread_max_s=1.0)
-    assert info1["floor"] == 9600 and b1 == 9600      # 2 x prefix beats n_ctx/4 (8192); the re-read rule wanted less
+    assert info1["floor"] == 9600 and b1 == 16384
     b2, info2 = cb.budget(65536, 8192, [cb.Sample(5000, 100.0, 4800, 20.0, 100)] * 3, reread_max_s=1.0)
     assert b2 >= 2 * 4800 and info2["floor"] == max(65536 // 4, 9600)
 
@@ -111,22 +111,22 @@ def test_supervisor_status_reports_per_slot_context_and_budget(tmp_path, monkeyp
     monkeypatch.setattr(sv, "HERE", tmp_path)
     (tmp_path / "server.log").write_bytes(b"")
     sup = sv.Supervisor.__new__(sv.Supervisor)
-    sup.port, sup.ctx, sup.ctx_total, sup.slots = 8123, 131072, 131072, 1
+    sup.port, sup.ctx, sup.ctx_total, sup.slots = 8123, 262144, 262144, 1
     sup.pp_prior = None
     sup._timing = cb.TimingTable(); sup._log_offset = 0; sup._budget = None; sup._budget_info = {}
     import threading
     sup._budget_lock = threading.Lock()
-    # /props says two slots of 65536 each
+    # /props says two slots of 131072 each
     class R:
         def __init__(self, body): self.body = body
         def read(self): return json.dumps(self.body).encode()
         def __enter__(self): return self
         def __exit__(self, *a): return False
-    monkeypatch.setattr(sv, "local_urlopen", lambda url, timeout=0: R({"default_generation_settings": {"n_ctx": 65536}, "total_slots": 2}))
+    monkeypatch.setattr(sv, "local_urlopen", lambda url, timeout=0: R({"default_generation_settings": {"n_ctx": 131072}, "total_slots": 2}))
     sup._probe_props()
-    assert sup.ctx == 65536 and sup.slots == 2 and sup.ctx_total == 131072
+    assert sup.ctx == 131072 and sup.slots == 2 and sup.ctx_total == 262144
     info = sup.context_info()
-    assert info["ctx"] == 65536 and info["budget"] == 65536 - cb.step_reserve(65536, 8192, 50 * 1024)
+    assert info["ctx"] == 131072 and info["budget"] == 131072 - cb.step_reserve(131072, 8192, cb.TOOL_RESULT_MAX_BYTES)
     # the server logs a slow deep request: the budget comes down on the next poll
     with open(tmp_path / "server.log", "ab") as f:
         for i in range(5):
@@ -135,3 +135,16 @@ def test_supervisor_status_reports_per_slot_context_and_budget(tmp_path, monkeyp
             f.write(f"x task {i} | prompt eval time = 10000.00 ms / 2000 tokens (x)\nx task {i} |        eval time = 1000.00 ms / 100 tokens (x)\nx task {i} | stop processing: n_tokens = 40000, truncated = 0\n".encode())
     info2 = sup.context_info()
     assert info2["budget"] < info["budget"] and info2["budget_info"]["limit"] == "reread"
+
+
+def test_reply_reserve_is_8192_or_a_quarter_of_a_small_context():
+    from localcode.ui.context_budget import reply_reserve
+    assert reply_reserve(131072) == 8192
+    assert reply_reserve(16384) == 4096
+    assert reply_reserve(0) == 8192
+
+
+def test_step_reserve_covers_the_read_tool_result():
+    # The read tool returns up to 50 KiB however small the shell preview is set.
+    assert cb.TOOL_RESULT_MAX_BYTES >= 50 * 1024
+    assert cb.step_reserve(131072, 8192, cb.TOOL_RESULT_MAX_BYTES) >= 8192 + 2 * (50 * 1024 // 4)

@@ -1,0 +1,138 @@
+--- a/packages/core/src/plugin/internal.ts
++++ b/packages/core/src/plugin/internal.ts
+@@ -100,6 +100,7 @@
+ import { CommandPlugin } from "./command.js"
+ import { IdentityPlugin } from "./identity.js"
+ import { ForkNoticePlugin } from "./fork-notice.js"
++import { GoalPlugin } from "./goal.js"
+ import { PlanPlugin } from "./plan.js"
+ import { LspPlugin } from "./lsp.js"
+ import { LSP } from "../lsp/lsp.js"
+@@ -256,6 +257,7 @@
+   ForkNoticePlugin.Plugin,
+   PlanPlugin.Plugin,
+   CommandPlugin.Plugin,
++  GoalPlugin.Plugin,
+   SkillPlugin.Plugin,
+   VcsHgPlugin.Plugin,
+   ModelsDevPlugin,
+--- a/packages/core/src/plugin/goal.ts
++++ b/packages/core/src/plugin/goal.ts
+@@ -343,7 +343,7 @@
+     yield* ctx.command.transform((editor) => {
+       editor.add({
+         name: "goal",
+-        description: "keep working until an objective is met [pause|resume|clear]",
++        description: "Work toward a goal",
+         execute: (input) =>
+           Effect.gen(function* () {
+             const text = unquote(input.prompt.text.trim())
+@@ -351,6 +351,7 @@
+             const goal = yield* read(input.sessionID)
+             if (text === "") return yield* Effect.fail(new Error(goal ? `${describe(goal)}\n${USAGE}` : USAGE))
+ 
++            if (control === "edit") return yield* Effect.fail(new Error("Use /goal <objective> to update the goal."))
+             if (control === "pause") {
+               if (goal?.status !== "active") return yield* Effect.fail(new Error("No active goal to pause."))
+               // The user's command wins over the loop, so it writes without the loop's guard.
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -39,6 +39,8 @@
+ import { Locale } from "../../util/locale"
+ import { errorMessage } from "../../util/error"
+ import { createColors, createFrames } from "../../ui/spinner"
++import { Goal } from "@opencode/schema/goal"
++import { DialogSelect as GoalMenu } from "../../ui/dialog-select"
+ import { useDialog } from "../../ui/dialog"
+ import { DialogIntegration } from "../dialog-integration"
+ import { DialogLocalcodeModel } from "../dialog-localcode-model"
+@@ -1363,6 +1365,58 @@
+       return true
+     }
+     const slashHead = parseSlashHead(inputText, /\s/)
++    if (store.mode !== "shell" && slashHead?.name === "goal") {
++      const action = slashHead.arguments.trim().toLowerCase()
++      const id = props.sessionID
++      const edit = (objective = "") => ref.set({ ...emptyPrompt(), text: "/goal " + objective })
++      if (!action || action === "edit") {
++        if (!id) {
++          edit()
++          return true
++        }
++        const goal = await client.api.rpc(Goal.Definition).get({ sessionID: id }, { location: currentLocation.ref })
++          .catch(() => undefined)
++        if (props.sessionID !== id || input.plainText.trim() !== trimmed) return false
++        if (goal === undefined) {
++          toast.show({ message: "Could not load the goal", variant: "error" })
++          return false
++        }
++        if (!goal || action === "edit") {
++          edit(goal?.objective)
++          return true
++        }
++        clearPrompt()
++        const options = [{ title: "Edit goal", value: "edit" }, { title: "Clear goal", value: "clear" }]
++        if (goal.status === "active") options.unshift({ title: "Pause goal", value: "pause" })
++        if (goal.status === "paused") options.unshift({ title: "Resume goal", value: "resume" })
++        dialog.replace(() => (
++          <GoalMenu
++            title={"Goal · " + goal.status}
++            facts={[{ title: goal.objective }, ...(goal.reason ? [{ title: goal.reason }] : [])]}
++            options={options}
++            renderFilter={false}
++            onSelect={({ value }) => {
++              dialog.clear()
++              if (props.sessionID !== id) return
++              if (value === "edit") return edit(goal.objective)
++              void client.api.session.command({ sessionID: id, name: "goal", text: value })
++                .catch((e) => toast.show({ message: String(e), variant: "error" }))
++            }}
++          />
++        ))
++        return true
++      }
++      if (["pause", "clear", "resume"].includes(action)) {
++        if (!id) {
++          toast.show({ message: "No goal in this session", variant: "info" })
++          return false
++        }
++        clearPrompt()
++        await client.api.session.command({ sessionID: id, name: "goal", text: action })
++          .catch((e) => toast.show({ message: String(e), variant: "error" }))
++        return true
++      }
++    }
+     const isCommand =
+       slashHead !== undefined &&
+       (data.location.command.list(currentLocation.ref) ?? []).some((command) => command.name === slashHead.name)
+@@ -2227,6 +2281,11 @@
+       <Autocomplete
+         sessionID={props.sessionID}
+         argumentAutocomplete={(command) => (command.id === "session.cd" ? "directory" : undefined)}
++        onGoalSelect={() => {
++          if (submitting || disabled()) return
++          ref.set({ ...emptyPrompt(), text: "/goal " })
++          if (props.sessionID) void submit()
++        }}
+         onDirectorySelect={async (directory) => {
+           if (submitting || disabled()) return
+           const cd = keymapCommands().find((command) => command.id === "session.cd")
+--- a/packages/tui/src/component/prompt/autocomplete.tsx
++++ b/packages/tui/src/component/prompt/autocomplete.tsx
+@@ -77,6 +77,7 @@
+   value: string
+   sessionID?: string
+   argumentAutocomplete?: (command: KeymapCommand) => "directory" | undefined
++  onGoalSelect?: () => void
+   onDirectorySelect?: (directory: string) => void
+   directoryOptions?: (query: string) => AutocompleteOption[]
+   setPrompt: (input: (prompt: PromptInfo) => void) => void
+@@ -506,7 +507,7 @@
+         display: "/" + serverCommand.name,
+         description: serverCommand.description,
+         queueable: true,
+-        onSelect: () => insertSlash(serverCommand.name),
++        onSelect: serverCommand.name === "goal" && props.onGoalSelect ? props.onGoalSelect : () => insertSlash(serverCommand.name),
+       })
+     }
+ 

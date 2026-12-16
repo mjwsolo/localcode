@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import os
 import threading
+import json
 import time
 from typing import Callable
 
@@ -90,26 +91,93 @@ def _turboquant_binary_path() -> Path | None:
     return _bundled_binary_path("llama-server")
 
 
-def _is_complete_download(p: Path, catalog_entry) -> bool:
-    """Cheap completeness check: file must exist AND be within 1% of the
-    catalog's declared `size_gb`. A partial download from a failed attempt
-    will be far smaller (or in rare GGUF tail-buffer cases, slightly off).
+def _verified_cache_path() -> Path:
+    from .hf_quants import _home_dir
+    return _home_dir() / "cache" / "verified_models.json"
 
-    If we have no catalog entry to compare against (user dropped a manual
-    GGUF), trust the file as long as it's at least 1 MiB — better than
-    rejecting legitimate user files.
+
+_VERIFIED_LOCK = threading.Lock()
+
+
+def _verified_stamp(path: Path, sha256: str) -> tuple[str, list] | None:
+    try:
+        st = path.stat()
+        return str(path.resolve()), [st.st_size, st.st_mtime_ns, str(sha256).lower()]
+    except OSError:
+        return None
+
+
+def _remember_verified(path: Path, sha256: str, ok: bool) -> None:
+    """Record a hash check of ``path`` keyed on its path, size and mtime, so it runs once per file."""
+    stamp = _verified_stamp(path, sha256)
+    if stamp is None:
+        return
+    cache = _verified_cache_path()
+    with _VERIFIED_LOCK:
+        try:
+            data = json.loads(cache.read_text())
+            if not isinstance(data, dict):
+                data = {}
+        except (OSError, ValueError):
+            data = {}
+        data[stamp[0]] = stamp[1] + [bool(ok)]
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cache.with_name(cache.name + ".tmp")
+            tmp.write_text(json.dumps(data))
+            tmp.replace(cache)
+        except OSError:
+            pass
+
+
+def _matches_pinned_sha(path: Path, sha256: str) -> bool:
+    """True when ``path`` hashes to ``sha256``. Hashed once per (path, size, mtime); later calls
+    read the recorded answer."""
+    stamp = _verified_stamp(path, sha256)
+    if stamp is None:
+        return False
+    try:
+        data = json.loads(_verified_cache_path().read_text())
+        seen = data.get(stamp[0]) if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        seen = None
+    if isinstance(seen, list) and len(seen) == 4 and seen[:3] == stamp[1]:
+        return bool(seen[3])
+    try:
+        ok = _sha256_file(path) == str(sha256).lower()
+    except OSError:
+        return False
+    _remember_verified(path, sha256, ok)
+    return ok
+
+
+def _is_complete_download(p: Path, catalog_entry) -> bool:
+    """Is ``p`` the whole model file ``catalog_entry`` describes?
+
+    With a pinned exact size (``size_bytes``) the file must be exactly that size, and with a
+    pinned sha256 it must hash to it (checked once per file, then remembered): upstream has
+    re-published a quant under the same name a few KB apart, and a size tolerance kept the stale
+    copy. Without pins, within 3% of the catalog's ``size_gb``. With no catalog entry at all (a
+    GGUF the user dropped in), any file of at least 1 MiB.
     """
+    sha = getattr(catalog_entry, "sha256", None)
     shards = getattr(catalog_entry, "shards", ())
     if shards:
         # Split quant: p is the first shard; every shard must be beside it at its exact size.
         from .split_gguf import shard_names, split_complete
-        return split_complete(p, {name: n for name, (_, n) in zip(shard_names(p.name), shards)})
+        if not split_complete(p, {name: n for name, (_, n) in zip(shard_names(p.name), shards)}):
+            return False
+        # The pinned hash is the first shard's (what _download_split verifies).
+        return not sha or _matches_pinned_sha(p, sha)
     try:
         size = p.stat().st_size
     except OSError:
         return False
     if catalog_entry is None:
         return size > 1024 * 1024
+    exact = getattr(catalog_entry, "size_bytes", None)
+    if exact:
+        return size == int(exact) and (not sha or _matches_pinned_sha(p, sha))
     # Catalog `size_gb` is DECIMAL GB (HF's convention, e.g. 11.2 GB =
     # 11.2e9 bytes), so compare in 1000**3 — NOT 1024**3. Using binary
     # GiB here over-estimated the expected bytes by ~7% and wrongly
@@ -161,6 +229,7 @@ def _verify_download_integrity(choice, path: Path) -> tuple[bool, str]:
             f"{expected}, got {actual}. The file was deleted — LocalCode will "
             "not load a model whose contents don't match the pinned hash."
         )
+    _remember_verified(path, expected, True)
     return True, ""
 
 
@@ -261,9 +330,9 @@ def get_model_path(preferred_filename: str | None = None) -> Path | None:
 
 def _download_parallel(url: str, dest: Path, num_threads: int = 16,
                        on_progress: Callable[[str], None] | None = None,
-                       cancel_event: "threading.Event | None" = None) -> None:
+                       cancel_event: "threading.Event | None" = None, expected_size=None) -> None:
     from .transfer import download
-    download(url, dest, workers=num_threads, progress=on_progress, cancel=cancel_event)
+    download(url, dest, workers=num_threads, progress=on_progress, cancel=cancel_event, expected_size=expected_size)
 
 
 def download_model(
@@ -285,8 +354,11 @@ def download_model(
         choice = recommend()
 
     # Already present?
+    # A split counts only with every shard beside the first at its size: the first shard alone
+    # (an interrupted download) read as "downloaded", and on a first run the supervisor then
+    # loaded, failed, and "downloaded" it again in a loop.
     existing = get_model_path(choice.filename)
-    if existing:
+    if existing and (not getattr(choice, "shards", ()) or _is_complete_download(existing, choice)):
         return True, str(existing)
 
     if getattr(choice, "shards", ()):
@@ -314,11 +386,11 @@ def download_model(
     try:
         import shutil as _shutil
         partial = model_file.with_name(model_file.name + ".part")
-        already = model_file.stat().st_size if model_file.exists() else 0
+        already = 0  # the old destination occupies disk until atomic replacement
         if partial.is_file() and not partial.is_symlink():
             # Sparse files have a full logical size before those bytes arrive.
             already += partial.stat().st_blocks * 512
-        need = max(0, int(choice.size_gb * 1000 ** 3) - already)
+        need = max(0, (getattr(choice, "size_bytes", None) or int(choice.size_gb * 1000 ** 3)) - already)
         free = _shutil.disk_usage(model_dir).free
         if free < need + 2 * 1024 ** 3:
             need_gb = need / 1000 ** 3
@@ -339,44 +411,25 @@ def download_model(
         on_progress(f"Downloading {choice.filename} (~{choice.size_gb:.1f} GB)...")
 
     # Completed range chunks survive failures, cancellation and process restarts.
-    last_err: Exception | None = None
-    last_err_category = "unknown"
-    backoffs = [0, 2, 5]  # seconds; 3 attempts total
-    for attempt, delay in enumerate(backoffs, start=1):
-        # Bail before spending a retry (or its backoff sleep) if cancelled.
-        if cancel_event is not None and cancel_event.is_set():
-            return False, "cancelled"
-        if delay:
-            if on_progress:
-                on_progress(f"Retry {attempt}/{len(backoffs)} in {delay}s...")
-            import time as _t
-            _t.sleep(delay)
-        # Resumable parallel HTTP is the default transport.
-        try:
-            _download_parallel(
-                url, model_file, num_threads=16,
-                on_progress=on_progress, cancel_event=cancel_event,
-            )
-            ok, reason = _verify_download_integrity(choice, model_file)
-            if not ok:
-                return False, reason
-            return True, str(model_file)
-        except DownloadCancelled:
-            return False, "cancelled"
-        except Exception as e:
-            last_err = e
-            last_err_category = _classify_download_error(e)
-            if last_err_category in ("disk_full", "auth", "not_found"):
-                return False, _format_download_error(last_err_category, e)
-            # Keep the partial file for the next retry attempt.
+    # Resumable parallel HTTP; completed chunks are kept across failed attempts.
+    exact = getattr(choice, "size_bytes", None)
+    size_check = {"expected_size": exact} if exact else {}
+    ok, message = _download_with_retries(
+        lambda: _download_parallel(url, model_file, num_threads=16, on_progress=on_progress,
+                                   cancel_event=cancel_event, **size_check),
+        model_file, on_progress, cancel_event)
+    if ok:
+        if exact and model_file.stat().st_size != exact:
+            return False, "Downloaded model size differs from the catalog."
+        ok, reason = _verify_download_integrity(choice, model_file)
+        if not ok:
+            return False, reason
+        return True, str(model_file)
+    if message == "cancelled":
+        return False, message
 
-    # All retries exhausted. Leave the partial in place — user can restart
-    # localcode and the next download attempt will resume from where this
-    # one left off.
-    return False, _format_download_error(
-        last_err_category,
-        last_err or RuntimeError("unknown download error"),
-    )
+    # Retries exhausted. The partial stays in place, so the next attempt resumes.
+    return False, message
 
 
 def _sha256_file(path: Path) -> str:
@@ -462,27 +515,11 @@ def _download_split(
 
         url = f"https://huggingface.co/{choice.hf_repo}/resolve/{rev}/{repo_path}"
         last_err: Exception | None = None
-        last_cat = "unknown"
-        ok = False
-        for attempt, delay in enumerate([0, 2, 5], start=1):
-            if cancel_event is not None and cancel_event.is_set():
-                return False, "cancelled"
-            if delay:
-                if on_progress:
-                    on_progress(f"Retry {attempt}/3 in {delay}s...")
-                time.sleep(delay)
-            try:
-                _download_parallel(url, dest, num_threads=16, on_progress=shard_progress, cancel_event=cancel_event)
-                ok = True
-                break
-            except DownloadCancelled:
-                return False, "cancelled"
-            except Exception as e:
-                last_err, last_cat = e, _classify_download_error(e)
-                if last_cat in ("disk_full", "auth", "not_found"):
-                    return False, _format_download_error(last_cat, e)
+        ok, message = _download_with_retries(
+            lambda: _download_parallel(url, dest, num_threads=16, on_progress=shard_progress, cancel_event=cancel_event),
+            dest, on_progress, cancel_event)
         if not ok:
-            return False, _format_download_error(last_cat, last_err or RuntimeError("unknown download error"))
+            return False, message
         if n and dest.stat().st_size != n:
             try:
                 dest.unlink()
@@ -519,13 +556,61 @@ def _download_split(
     return True, str(first)
 
 
+# A failed attempt waits this long before the next. A download keeps going while it
+# makes progress: it gives up only after this many failures in a row with no new
+# bytes in between, so a short outage or a refused handshake does not end a
+# 200 GB download that was 90% done.
+DOWNLOAD_BACKOFFS = (2, 5, 15, 30, 60)
+
+
+def _download_done_bytes(dest: Path) -> int:
+    """Bytes of ``dest`` already downloaded, from its resume state (0 if none)."""
+    state = dest.with_name(dest.name + ".resume.json")
+    try:
+        data = json.loads(state.read_text())
+        return len(data.get("done") or {}) * int((data.get("identity") or {}).get("chunk") or 0)
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 0
+
+
+def _download_with_retries(attempt_once, dest: Path, on_progress=None, cancel_event=None):
+    """Run ``attempt_once()`` until it succeeds. Returns (True, result) or (False, message)."""
+    failures = 0
+    while True:
+        if cancel_event is not None and cancel_event.is_set():
+            return False, "cancelled"
+        before = _download_done_bytes(dest)
+        try:
+            return True, attempt_once()
+        except DownloadCancelled:
+            return False, "cancelled"
+        except Exception as e:  # noqa: BLE001 - classified below
+            category = _classify_download_error(e)
+            if category in ("disk_full", "auth", "not_found"):
+                return False, _format_download_error(category, e)
+            failures = 1 if _download_done_bytes(dest) > before else failures + 1
+            if failures > len(DOWNLOAD_BACKOFFS):
+                return False, _format_download_error(category, e)
+            delay = DOWNLOAD_BACKOFFS[failures - 1]
+            if on_progress:
+                on_progress(f"Connection problem, retrying in {delay}s...")
+            if cancel_event is not None:
+                if cancel_event.wait(delay):
+                    return False, "cancelled"
+            else:
+                time.sleep(delay)
+
+
 def _classify_download_error(e: Exception) -> str:
     """Map a download exception to a stable category for UI + retry policy."""
     msg = (str(e) or "").lower()
     et = type(e).__name__
     if "no space" in msg or "disk full" in msg or "enospc" in msg or et == "OSError" and "28" in msg:
         return "disk_full"
-    if "ssl" in msg or "certificate" in msg:
+    # A handshake or read that timed out is a network hiccup, not a certificate problem.
+    if "timed out" in msg or "timeout" in msg:
+        return "timeout"
+    if "certificate" in msg or "ssl" in msg:
         return "ssl"
     if "proxy" in msg or "407" in msg:
         return "proxy"

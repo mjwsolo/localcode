@@ -38,6 +38,17 @@ test("a manual-only skill named in the user's message is attached to that messag
     const added = output.parts.filter((p) => p.synthetic).map((p) => p.text).join("\n")
     expect(added).toContain("[sk-7731]")
     expect(added).toContain('The user named the skill "changelog-style"')
+    const configDir = path.join(root, "nothing", "localcode-agent")
+    await fs.mkdir(configDir, { recursive: true })
+    const cli = path.join(configDir, "cli.json")
+    await write("friendly-id", "---\nname: friendly\ndisable-model-invocation: true\n---\n\nDisabled body")
+    await fs.writeFile(cli, '{"session":{"disabled_skills":["changelog-style","friendly-id"],}}')
+    expect(manualSkills().map((s: any) => s.name)).toEqual(["review"])
+    const off = { parts: [{ type: "text", text: "Use the changelog-style skill" }] as any[] }
+    await hooks["chat.message"]!({ sessionID: "s1", messageID: "off" } as any, off)
+    expect(off.parts.some((p) => String(p.text).includes("sk-7731"))).toBe(false)
+    await fs.writeFile(cli, "{}")
+    expect(manualSkills().map((s: any) => s.name)).toContain("changelog-style")
     const plain = { parts: [{ type: "text", text: "Add a changelog entry." }] as any[] }
     await hooks["chat.message"]!({ sessionID: "s1", messageID: "m2" } as any, plain)
     expect(plain.parts.some((p) => String(p.text).includes("sk-7731"))).toBe(false)

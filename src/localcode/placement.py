@@ -41,9 +41,11 @@ EXPERT_SHARE: tuple[tuple[str, float], ...] = (
     ("Inkling-2-Mini", 0.85),       # Q4_K_XL 0.897, Q8_K_XL 0.858
     ("Laguna-XS", 0.88),            # Q4_K_M 0.924
     ("Mellum2", 0.88),              # Q4_K_M 0.917
+    ("DeepSeek-V4.1-Flash", 0.93),  # 1214 UD-IQ1_S 0.941 (115.2 of 122.4 GB outside the Engram table)
 )
 # Families whose quants ship the lazy per-layer table as their last shard.
-LAZY_LAST_SHARD: tuple[str, ...] = ("Qwen4-35B-A3B",)
+# DeepSeek V4.1 Flash's Engram table is also named per_layer_token_embd (110.6 GB in the 1-bit quant).
+LAZY_LAST_SHARD: tuple[str, ...] = ("Qwen4-35B-A3B", "DeepSeek-V4.1-Flash")
 
 
 @dataclass(frozen=True)
@@ -94,20 +96,26 @@ def layout_from_headers(first: Path) -> Layout:
             m = _EXPERT.match(t.name)
             if m:
                 per_layer[int(m.group(1))] = per_layer.get(int(m.group(1)), 0) + n
-    experts = tuple(per_layer[k] for k in sorted(per_layer))
+    # --n-cpu-moe N covers block indices [0,N), including any dense or skipped blocks.
+    last = max(per_layer, default=-1)
+    if last >= 65536:
+        raise ValueError("Invalid expert layer index")
+    experts = tuple(per_layer.get(k, 0) for k in range(last + 1))
     return Layout(total=total, lazy=lazy, experts=experts, exact=True)
 
 
 @lru_cache(maxsize=64)
-def _cached_layout(first: str, mtime_ns: int, size: int) -> Layout:
+def _cached_layout(first: str, stamps: tuple[tuple[int, int], ...]) -> Layout:
     return layout_from_headers(Path(first))
 
 
 def layout_for_file(first: Path) -> Layout | None:
     """Exact layout of a downloaded quant, or None when its headers cannot be read."""
+    from .split_gguf import shard_paths
     try:
-        st = Path(first).stat()
-        return _cached_layout(str(first), st.st_mtime_ns, st.st_size)
+        # Keyed on every shard: a later part replaced or finished downloading changes the layout.
+        stamps = tuple((st.st_mtime_ns, st.st_size) for st in (p.stat() for p in shard_paths(Path(first))))
+        return _cached_layout(str(first), stamps)
     except Exception:  # noqa: BLE001 - unreadable headers: no layout, the caller falls back
         return None
 
@@ -120,7 +128,8 @@ def estimate_layout(filename: str, total_bytes: int, shard_bytes: tuple[int, ...
         return Layout(total=total_bytes, lazy=lazy)
     experts = int((total_bytes - lazy) * float(share))
     per = experts // layers
-    return Layout(total=total_bytes, lazy=lazy, experts=(per,) * layers)
+    leading = (0,) if filename.startswith(("North-Mini-Code", "Laguna-XS")) else ()
+    return Layout(total=total_bytes, lazy=lazy, experts=leading + (per,) * layers)
 
 
 def layout(filename: str, total_bytes: int, shard_bytes: tuple[int, ...] = (), path: Path | None = None) -> Layout:
@@ -145,6 +154,47 @@ SPLIT_OVERHEAD: tuple[tuple[str, float], ...] = (
 # a 20.5 GB Qwen 4 quant this way at 98% page-cache hits (github.com/Nandraj/qwen4-35b-a3b-apple-silicon);
 # 1.3x RAM is that point, rounded.
 SPLIT_MAX_RAM_FACTOR = 1.3
+# Prompt batch (-b and -ub) while experts are split, by family. For a batch of 32+ tokens the CPU
+# experts are copied to the GPU once per micro-batch, and a 512-token batch touches nearly every
+# expert, so a prompt re-reads them (from the SSD, when the model is larger than memory) every 512
+# tokens. DeepSeek V4.1 Flash 1-bit on a 128 GB Mac, 22 layers on the CPU, a 5,940-token prompt,
+# measured 2026-12-15: -ub 512 read it at 12.5 tok/s, 2048 at 31.1, 4096 at 41.7; replies 7.0, 7.0
+# and 6.0 tok/s (the larger compute buffer leaves less memory for the experts). 2048 keeps replies.
+SPLIT_UBATCH: tuple[tuple[str, int], ...] = (
+    ("DeepSeek-V4.1-Flash", 2048),
+)
+
+
+# Families whose routed experts stream from the SSD into a fixed expert cache on the GPU instead of
+# staying memory-mapped on the CPU (llama-server --moe-stream-cache, patch 0020, upstream PR #25294),
+# with the smallest Mac each was measured on and the share of its memory the cache takes there.
+# DeepSeek V4.1 Flash 1-bit on a 128 GB Mac, a 5,940-token prompt and a 128-token reply, measured
+# 2026-12-15 (dev/evals/runs/deepseek41/moe-stream): experts split on the CPU (--n-cpu-moe 22) read
+# the prompt at 30 tok/s and replied at 6.6, about 215 s in all. Streamed with direct reads: a 60 GiB
+# cache 101.8 / 9.9; 75 GiB 111.5 / 11.3 (64 s; 170 / 15.2 on an idle Mac), 19% of memory still free;
+# 90 GiB left 5-8% free, swapped, and was slower than 75. 75 of 128 is the share. Smaller Macs are
+# unmeasured and keep the split.
+STREAM: tuple[tuple[str, tuple[float, float]], ...] = (
+    ("DeepSeek-V4.1-Flash", (128.0, 75 / 128)),
+)
+
+
+def stream_cache_gib(lay: Layout, ram_gb: float, filename: str) -> int:
+    """GiB of expert cache when this family streams its experts on this Mac, or 0 when it does not."""
+    rule = _family(filename, STREAM)
+    if rule is None or not lay.moe:
+        return 0
+    min_ram, share = rule
+    if ram_gb < min_ram:
+        return 0
+    experts_gib = sum(lay.experts) / (1 << 30)
+    return max(1, min(int(ram_gb * share), int(experts_gib)))
+
+
+def split_ubatch(filename: str) -> int | None:
+    """Prompt micro-batch for a split launch of this family, or None to keep the default."""
+    value = _family(filename, SPLIT_UBATCH)
+    return int(value) if value else None
 
 
 @dataclass(frozen=True)
@@ -152,12 +202,18 @@ class Plan:
     """How a quant loads on this Mac.
 
     ``where``: "gpu" (everything on the GPU, ``fit`` says how snugly), "split" (the experts of
-    the first ``n_cpu_moe`` layers stay on the CPU and the drafter is left out), or "too_big".
+    the first ``n_cpu_moe`` layers stay on the CPU, or with ``stream_gib`` every expert streams from
+    the SSD into a cache that size; the drafter is left out either way), or "too_big". A "gpu" plan
+    with ``drafter`` False fits only without the vendor drafter, which then must not load.
     """
     where: str
     fit: str = "too_big"
     n_cpu_moe: int = 0
     cpu_bytes: int = 0
+    stream_gib: int = 0              # > 0: experts stream from the SSD into a cache this size instead
+    # False: everything is on the GPU only without the vendor drafter, so it is left out
+    # (a model without its drafter beats one with half its experts on the CPU).
+    drafter: bool = True
 
 
 def split_overhead_gb(filename: str, files_gb: float) -> float:
@@ -178,13 +234,32 @@ def plan(lay: Layout, ram_gb: float, filename: str, extras_gb: float = 0.0, draf
     tok/s (each drafted token makes the CPU run more experts), so it is left out there and its
     memory goes to expert layers instead.
     """
-    from .fit import FIT_MARGIN_GB, fit, gpu_budget_gb
+    from .fit import FIT_MARGIN_GB, fit, gpu_budget_gb, ram_in_gb
     resident = lay.resident / 1e9
     full = fit(resident + extras_gb + drafter_gb, ram_gb, filename)
     if full != "too_big":
         return Plan("gpu", fit=full)
+    if drafter_gb:
+        bare = fit(resident + extras_gb, ram_gb, filename)
+        if bare != "too_big":
+            return Plan("gpu", fit=bare, drafter=False)
+    cache = stream_cache_gib(lay, ram_gb, filename)
+    if cache:
+        # Keep runtime and OS headroom even for larger quants of the same family.
+        base = resident + extras_gb - sum(lay.experts) / 1e9
+        room = min(gpu_budget_gb(ram_gb) - FIT_MARGIN_GB,
+                   ram_in_gb(ram_gb) - max(3, ram_gb * .15) * (1 << 30) / 1e9)
+        # The stream cache is a fixed allocation. Apply proportional workspace to base weights only.
+        available = room - base - split_overhead_gb(filename, base)
+        cache = min(cache, int(available * 1e9 / (1 << 30)))
+        # DeepSeek Flash uses six of 384 experts. Allow three routing sets.
+        if cache < 1 or cache * (1 << 30) * 384 < 18 * sum(lay.experts):
+            return Plan("too_big")
+        # Only the cache and the weights outside the experts stay in memory; the rest is on the SSD.
+        on_ssd = max(0, sum(lay.experts) - cache * (1 << 30))
+        return Plan("split", fit="fits", cpu_bytes=on_ssd, stream_gib=cache)
     if (not lay.moe or _family(filename, EXPERT_SHARE) is None
-            or resident + extras_gb > SPLIT_MAX_RAM_FACTOR * ram_gb):
+            or resident + extras_gb > SPLIT_MAX_RAM_FACTOR * ram_in_gb(ram_gb)):
         return Plan("too_big")
     room = gpu_budget_gb(ram_gb) - FIT_MARGIN_GB
     need = resident + extras_gb + split_overhead_gb(filename, resident + extras_gb)

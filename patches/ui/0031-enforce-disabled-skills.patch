@@ -1,0 +1,53 @@
+--- a/packages/core/src/skill.ts
++++ b/packages/core/src/skill.ts
+@@ -1,6 +1,8 @@
+ export * as Skill from "./skill.js"
+ 
+ import { makeLocationNode } from "@opencode/util/effect/app-node"
++import { Global } from "@opencode/util/global"
++import { SkillDisabled } from "./skill/disabled.js"
+ import { FSUtil } from "@opencode/util/fs-util"
+ import path from "path"
+ import { Context, Effect, Layer, Types } from "effect"
+@@ -118,6 +120,7 @@
+   Service,
+   Effect.gen(function* () {
+     const bus = yield* Bus.Service
++    const global = yield* Global.Service
+ 
+     const state = State.create<Data, Editor>({
+       name: "skill",
+@@ -164,9 +167,13 @@
+       transform: state.transform,
+       reload: state.reload,
+       get: Effect.fn("Skill.get")(function* (id) {
++        // Keep list() complete for /skills. Enforce the switch at use time
++        // for direct mentions, skill calls and virtual resource reads alike.
++        if (SkillDisabled.read(global.config).has(id)) return undefined
+         return state.get().skills.get(id)
+       }),
+       files: Effect.fn("Skill.files")(function* (id) {
++        if (SkillDisabled.read(global.config).has(id)) return undefined
+         const current = state.get()
+         return current.skills.has(id) ? current.files.get(id) : undefined
+       }),
+@@ -180,5 +187,5 @@
+ export const node = makeLocationNode({
+   service: Service,
+   layer,
+-  deps: [Bus.node],
++  deps: [Bus.node, Global.node],
+ })
+--- a/packages/tui/src/component/prompt/autocomplete.tsx
++++ b/packages/tui/src/component/prompt/autocomplete.tsx
+@@ -435,7 +435,9 @@
+   })
+ 
+   const skillOptions = createMemo(() =>
+-    (data.location.skill.list(location.current) ?? []).map(
++    (data.location.skill.list(location.current) ?? [])
++      .filter((skill) => !config.session.disabled_skills?.includes(skill.id))
++      .map(
+       (skill): AutocompleteOption => ({
+         display: "@" + skill.id,
+         description: skill.description,

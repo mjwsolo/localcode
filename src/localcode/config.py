@@ -237,9 +237,51 @@ def init_config_file() -> Path:
     return path
 
 
+_SECTIONS = ("runtime", "ui", "safety", "logging", "telemetry")
+
+
+def _flatten(config: AppConfig) -> dict[tuple[str, str], object]:
+    from dataclasses import fields
+    out: dict[tuple[str, str], object] = {}
+    for section in _SECTIONS:
+        part = getattr(config, section)
+        for f in fields(part):
+            out[(section, f.name)] = getattr(part, f.name)
+    return out
+
+
+def _remember_layers(config: AppConfig) -> None:
+    """Note what load_config handed out, so save_config can tell the caller's changes from the layers."""
+    config.__dict__["_loaded_values"] = _flatten(config)
+
+
+def _global_layer_with_changes(config: AppConfig) -> AppConfig:
+    """The global file as it is on disk now, plus whatever the caller changed since load_config.
+
+    A value the caller did not touch keeps the global file's value, so a project file's or a
+    variable's value is never written into ~/.localcode/config.toml.
+    """
+    loaded = config.__dict__.get("_loaded_values")
+    if loaded is None:
+        return config   # built by hand (presets, tests): every value is the caller's
+    out = load_global_config()
+    for (section, name), value in _flatten(config).items():
+        if (section, name) not in loaded or loaded[(section, name)] != value:
+            setattr(getattr(out, section), name, value)
+    return out
+
+
 def save_config(config: AppConfig) -> Path:
+    """Write the global settings file.
+
+    Only the global layer is written: for a config from load_config, the values the caller changed
+    over the file's current contents; nothing a project file or a LOCALCODE_* variable supplied.
+    """
     path = get_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
+    caller = config
+    with _SAVE_LOCK:
+        config = _global_layer_with_changes(caller)
     content = (
         "[runtime]\n"
         f'provider = {_toml_str(config.runtime.provider)}\n'
@@ -302,6 +344,9 @@ def save_config(config: AppConfig) -> Path:
         write_private(tmp, content)
         os.replace(tmp, path)
         chmod_quiet(path, 0o600)
+        if "_loaded_values" in caller.__dict__:
+            # What is saved is now the baseline: a later change on the same object is compared to it.
+            _remember_layers(caller)
     return path
 
 
@@ -315,9 +360,79 @@ _LAUNCH = RuntimeConfig()
 
 
 _WARNED_SECTIONS: set[tuple[str, str]] = set()
+_WARNED_VALUES: set[tuple[str, str, str]] = set()
+
+_TRUE = {"1", "true", "yes", "on"}
+
+# Numeric fields of each file section and the converter they go through.
+_NUMBERS: dict[str, dict[str, type]] = {
+    "runtime": {"max_rounds": int, "max_turns": int, "thinking_budget_tokens": int, "rolling_window_messages": int,
+                "temperature": float, "max_context_chars": int, "request_timeout_seconds": int, "max_retries": int},
+    "safety": {"max_fix_retries": int, "max_replan_attempts": int},
+    "logging": {"max_days": int},
+}
+
+
+def _warn_value(source: str, key: str, value: object, why: str) -> None:
+    mark = (source, key, repr(value))
+    if mark in _WARNED_VALUES:
+        return
+    _WARNED_VALUES.add(mark)
+    sys.stderr.write(f"localcode: ignoring {key} = {value!r} in {source}: {why}\n")
+
+
+def _number(source: str, key: str, value: object, kind: type) -> int | float | None:
+    """`value` as an int or a finite float, or None (and a log line) when it is not one."""
+    import math
+    if isinstance(value, bool):
+        _warn_value(source, key, value, "expected a number")
+        return None
+    try:
+        out = kind(value)
+    except (TypeError, ValueError, OverflowError):
+        _warn_value(source, key, value, "expected a number")
+        return None
+    if isinstance(out, float) and not math.isfinite(out):
+        _warn_value(source, key, value, "expected a finite number")
+        return None
+    if key == "temperature" and not 0.0 <= out <= 2.0:
+        _warn_value(source, key, value, "expected a temperature from 0 to 2")
+        return None
+    return out
+
+
+def _valid_numbers(section: str, table: object, source: str) -> dict:
+    if not isinstance(table, dict):
+        return {}
+    kinds = _NUMBERS.get(section, {})
+    out = {}
+    for key, value in table.items():
+        if key in kinds and _number(source, f"{section}.{key}", value, kinds[key]) is None:
+            continue
+        out[key] = value
+    return out
 
 
 def load_config() -> AppConfig:
+    """The settings in effect: the global file, then LOCALCODE_* test hooks, then the project file.
+
+    Only the global file is ever written back. The result remembers what each layer gave so that
+    save_config can write the caller's own changes over the global file and nothing else: a cloned
+    repository's .localcode/config.toml or a variable set for one launch must never become a
+    setting the user did not choose.
+    """
+    merged = _config_from_file(use_env=True)
+    merged = _apply_project_config(merged)
+    _remember_layers(merged)
+    return merged
+
+
+def load_global_config() -> AppConfig:
+    """Only ~/.localcode/config.toml: no environment, no project file."""
+    return _config_from_file(use_env=False)
+
+
+def _config_from_file(*, use_env: bool) -> AppConfig:
     ensure_home_dirs()
     path = get_config_path()
     if not path.exists():
@@ -335,45 +450,52 @@ def load_config() -> AppConfig:
             data = tomllib.loads(DEFAULT_CONFIG)
         except Exception:
             data = {}
-    for section in ("runtime", "ui"):
+    for section in ("runtime", "ui", "safety", "logging", "telemetry"):
         if section in data and not isinstance(data[section], dict):
             if (str(path), section) not in _WARNED_SECTIONS:
                 _WARNED_SECTIONS.add((str(path), section))
                 sys.stderr.write(f"localcode: ignoring [{section}] in {path}: expected a table, found "
                                  f"{type(data[section]).__name__}\n")
             data = {**data, section: {}}
+    # A number that does not parse (temperature = "warm") is dropped, not fatal: the default is
+    # used and the line is named, instead of every launch failing before a model loads.
+    data = {**data, **{section: _valid_numbers(section, data.get(section, {}), str(path))
+                       for section in ("runtime", "safety", "logging")}}
     runtime_data = data.get("runtime", {})
     # search / browser / voice sections removed during T0.9 purge
     ui_data = data.get("ui", {})
+    os_env = os.environ if use_env else {}
     runtime = RuntimeConfig(
-        provider=os.environ.get("LOCALCODE_PROVIDER", runtime_data.get("provider", "llama_cpp")),
-        base_url=os.environ.get("LOCALCODE_BASE_URL", runtime_data.get("base_url", "http://localhost:8081")),
-        profile=os.environ.get("LOCALCODE_PROFILE", runtime_data.get("profile", "e4b")),
-        model=os.environ.get("LOCALCODE_MODEL", runtime_data.get("model", "")),
-        mode=os.environ.get("LOCALCODE_MODE", runtime_data.get("mode", "balanced")),
-        execution_engine=os.environ.get("LOCALCODE_EXECUTION_ENGINE", runtime_data.get("execution_engine", "unified")),
-        planner_model=os.environ.get("LOCALCODE_PLANNER_MODEL", runtime_data.get("planner_model", "gemma4:e2b")),
-        draft_model=os.environ.get("LOCALCODE_DRAFT_MODEL", runtime_data.get("draft_model", "gemma4:e2b")),
-        planner_enabled=str(os.environ.get("LOCALCODE_PLANNER_ENABLED", runtime_data.get("planner_enabled", True))).lower() in {"1", "true", "yes", "on"},
-        planner_hints_enabled=str(os.environ.get("LOCALCODE_PLANNER_HINTS_ENABLED", runtime_data.get("planner_hints_enabled", False))).lower() in {"1", "true", "yes", "on"},
-        adaptive_execution=str(os.environ.get("LOCALCODE_ADAPTIVE_EXECUTION", runtime_data.get("adaptive_execution", True))).lower() in {"1", "true", "yes", "on"},
-        escalation_enabled=str(os.environ.get("LOCALCODE_ESCALATION_ENABLED", runtime_data.get("escalation_enabled", True))).lower() in {"1", "true", "yes", "on"},
-        low_overhead_mode=str(os.environ.get("LOCALCODE_LOW_OVERHEAD_MODE", runtime_data.get("low_overhead_mode", False))).lower() in {"1", "true", "yes", "on"},
-        max_rounds=max(0, int(os.environ.get("LOCALCODE_MAX_ROUNDS", runtime_data.get("max_rounds", runtime_data.get("max_turns", 0))))),
-        thinking_budget_tokens=int(os.environ.get("LOCALCODE_THINKING_BUDGET", runtime_data.get("thinking_budget_tokens", 0))),
-        laptop_26b_runtime_mode=os.environ.get("LOCALCODE_LAPTOP_26B_RUNTIME_MODE", _LAUNCH.laptop_26b_runtime_mode),
-        internal_thinking_mode=os.environ.get("LOCALCODE_INTERNAL_THINKING_MODE", runtime_data.get("internal_thinking_mode", "off")),
-        quant_preset=os.environ.get("LOCALCODE_QUANT_PRESET", runtime_data.get("quant_preset", "balanced")),
-        cache_policy=os.environ.get("LOCALCODE_CACHE_POLICY", runtime_data.get("cache_policy", "adaptive")),
-        rolling_window_messages=int(os.environ.get("LOCALCODE_ROLLING_WINDOW_MESSAGES", runtime_data.get("rolling_window_messages", 24))),
-        llama_cpp_gpu_layers=int(os.environ.get("LOCALCODE_LLAMA_CPP_GPU_LAYERS", _LAUNCH.llama_cpp_gpu_layers)),
-        llama_cpp_threads=int(os.environ.get("LOCALCODE_LLAMA_CPP_THREADS", _LAUNCH.llama_cpp_threads)),
-        llama_cpp_batch_size=int(os.environ.get("LOCALCODE_LLAMA_CPP_BATCH_SIZE", _LAUNCH.llama_cpp_batch_size)),
+        provider=os_env.get("LOCALCODE_PROVIDER", runtime_data.get("provider", "llama_cpp")),
+        base_url=os_env.get("LOCALCODE_BASE_URL", runtime_data.get("base_url", "http://localhost:8081")),
+        profile=os_env.get("LOCALCODE_PROFILE", runtime_data.get("profile", "e4b")),
+        model=os_env.get("LOCALCODE_MODEL", runtime_data.get("model", "")),
+        # Not LOCALCODE_MODE: that variable is the launcher's chat/decisions switch for the UI
+        # (entrypoint --mode), and reading it here turned "chat" into a saved runtime mode.
+        mode=str(runtime_data.get("mode", "balanced")),
+        execution_engine=os_env.get("LOCALCODE_EXECUTION_ENGINE", runtime_data.get("execution_engine", "unified")),
+        planner_model=os_env.get("LOCALCODE_PLANNER_MODEL", runtime_data.get("planner_model", "gemma4:e2b")),
+        draft_model=os_env.get("LOCALCODE_DRAFT_MODEL", runtime_data.get("draft_model", "gemma4:e2b")),
+        planner_enabled=str(os_env.get("LOCALCODE_PLANNER_ENABLED", runtime_data.get("planner_enabled", True))).lower() in {"1", "true", "yes", "on"},
+        planner_hints_enabled=str(os_env.get("LOCALCODE_PLANNER_HINTS_ENABLED", runtime_data.get("planner_hints_enabled", False))).lower() in {"1", "true", "yes", "on"},
+        adaptive_execution=str(os_env.get("LOCALCODE_ADAPTIVE_EXECUTION", runtime_data.get("adaptive_execution", True))).lower() in {"1", "true", "yes", "on"},
+        escalation_enabled=str(os_env.get("LOCALCODE_ESCALATION_ENABLED", runtime_data.get("escalation_enabled", True))).lower() in {"1", "true", "yes", "on"},
+        low_overhead_mode=str(os_env.get("LOCALCODE_LOW_OVERHEAD_MODE", runtime_data.get("low_overhead_mode", False))).lower() in {"1", "true", "yes", "on"},
+        max_rounds=max(0, int(os_env.get("LOCALCODE_MAX_ROUNDS", runtime_data.get("max_rounds", runtime_data.get("max_turns", 0))))),
+        thinking_budget_tokens=int(os_env.get("LOCALCODE_THINKING_BUDGET", runtime_data.get("thinking_budget_tokens", 0))),
+        laptop_26b_runtime_mode=os_env.get("LOCALCODE_LAPTOP_26B_RUNTIME_MODE", _LAUNCH.laptop_26b_runtime_mode),
+        internal_thinking_mode=os_env.get("LOCALCODE_INTERNAL_THINKING_MODE", runtime_data.get("internal_thinking_mode", "off")),
+        quant_preset=os_env.get("LOCALCODE_QUANT_PRESET", runtime_data.get("quant_preset", "balanced")),
+        cache_policy=os_env.get("LOCALCODE_CACHE_POLICY", runtime_data.get("cache_policy", "adaptive")),
+        rolling_window_messages=int(os_env.get("LOCALCODE_ROLLING_WINDOW_MESSAGES", runtime_data.get("rolling_window_messages", 24))),
+        llama_cpp_gpu_layers=int(os_env.get("LOCALCODE_LLAMA_CPP_GPU_LAYERS", _LAUNCH.llama_cpp_gpu_layers)),
+        llama_cpp_threads=int(os_env.get("LOCALCODE_LLAMA_CPP_THREADS", _LAUNCH.llama_cpp_threads)),
+        llama_cpp_batch_size=int(os_env.get("LOCALCODE_LLAMA_CPP_BATCH_SIZE", _LAUNCH.llama_cpp_batch_size)),
         # These were saved but never loaded back (silent data loss on every
         # save→restart cycle): custom model dir and cache-reuse tuning.
-        llama_cpp_cache_reuse=int(os.environ.get("LOCALCODE_LLAMA_CPP_CACHE_REUSE", _LAUNCH.llama_cpp_cache_reuse)),
-        model_dir=os.environ.get("LOCALCODE_MODEL_DIR", runtime_data.get("model_dir", "")),
-        vision_enabled=str(os.environ.get("LOCALCODE_VISION_ENABLED", runtime_data.get("vision_enabled", False))).lower() in {"1", "true", "yes", "on"},
+        llama_cpp_cache_reuse=int(os_env.get("LOCALCODE_LLAMA_CPP_CACHE_REUSE", _LAUNCH.llama_cpp_cache_reuse)),
+        model_dir=os_env.get("LOCALCODE_MODEL_DIR", runtime_data.get("model_dir", "")),
+        vision_enabled=str(os_env.get("LOCALCODE_VISION_ENABLED", runtime_data.get("vision_enabled", False))).lower() in {"1", "true", "yes", "on"},
         # `llama_cpp_spec_type` migration (2026-04-26): old configs
         # auto-saved "ngram-mod" or "ngram-simple" from a benchmark
         # preset. N-gram speculative decoding looks up matching
@@ -385,11 +507,11 @@ def load_config() -> AppConfig:
         # just use write_file." × ∞ in screenshot 2026-04-26).
         # Force-disable on load even if saved file says ngram-*,
         # unless the user EXPLICITLY opts in via env var.
-        llama_cpp_spec_type=os.environ.get("LOCALCODE_LLAMA_CPP_SPEC_TYPE", ""),
-        llama_cpp_draft_max=int(os.environ.get("LOCALCODE_LLAMA_CPP_DRAFT_MAX", _LAUNCH.llama_cpp_draft_max)),
-        llama_cpp_mtp_draft=int(os.environ.get("LOCALCODE_LLAMA_CPP_MTP_DRAFT", _LAUNCH.llama_cpp_mtp_draft)),
-        llama_cpp_expert_offload=str(os.environ.get("LOCALCODE_LLAMA_CPP_EXPERT_OFFLOAD", _LAUNCH.llama_cpp_expert_offload)).lower() in {"1", "true", "yes", "on"},
-        llama_cpp_draft_model=os.environ.get("LOCALCODE_LLAMA_CPP_DRAFT_MODEL", _LAUNCH.llama_cpp_draft_model),
+        llama_cpp_spec_type=os_env.get("LOCALCODE_LLAMA_CPP_SPEC_TYPE", ""),
+        llama_cpp_draft_max=int(os_env.get("LOCALCODE_LLAMA_CPP_DRAFT_MAX", _LAUNCH.llama_cpp_draft_max)),
+        llama_cpp_mtp_draft=int(os_env.get("LOCALCODE_LLAMA_CPP_MTP_DRAFT", _LAUNCH.llama_cpp_mtp_draft)),
+        llama_cpp_expert_offload=str(os_env.get("LOCALCODE_LLAMA_CPP_EXPERT_OFFLOAD", _LAUNCH.llama_cpp_expert_offload)).lower() in {"1", "true", "yes", "on"},
+        llama_cpp_draft_model=os_env.get("LOCALCODE_LLAMA_CPP_DRAFT_MODEL", _LAUNCH.llama_cpp_draft_model),
         # `llama_cpp_lookup_cache` migration (2026-04-26): old configs
         # auto-saved this as `true` from a previous performance.py
         # preset. Prompt-lookup speculative decoding causes verbatim
@@ -398,19 +520,19 @@ def load_config() -> AppConfig:
         # Force-disable when loading even if the saved file says true,
         # unless the user EXPLICITLY opts in via the env var. Saved
         # config gets rewritten to false on the next save_config call.
-        llama_cpp_lookup_cache=str(os.environ.get("LOCALCODE_LLAMA_CPP_LOOKUP_CACHE", "false")).lower() in {"1", "true", "yes", "on"},
-        kv_cache_type_k=os.environ.get("LOCALCODE_KV_CACHE_TYPE_K", _LAUNCH.kv_cache_type_k),
-        kv_cache_type_v=os.environ.get("LOCALCODE_KV_CACHE_TYPE_V", _LAUNCH.kv_cache_type_v),
-        llama_cpp_binary=os.environ.get("LOCALCODE_LLAMA_CPP_BINARY", runtime_data.get("llama_cpp_binary", "")),
-        temperature=float(os.environ.get("LOCALCODE_TEMPERATURE", runtime_data.get("temperature", 1.0))),
-        max_context_chars=int(os.environ.get("LOCALCODE_MAX_CONTEXT_CHARS", runtime_data.get("max_context_chars", 40000))),
-        request_timeout_seconds=int(os.environ.get("LOCALCODE_REQUEST_TIMEOUT_SECONDS", runtime_data.get("request_timeout_seconds", 120))),
-        max_retries=int(os.environ.get("LOCALCODE_MAX_RETRIES", runtime_data.get("max_retries", 2))),
+        llama_cpp_lookup_cache=str(os_env.get("LOCALCODE_LLAMA_CPP_LOOKUP_CACHE", "false")).lower() in {"1", "true", "yes", "on"},
+        kv_cache_type_k=os_env.get("LOCALCODE_KV_CACHE_TYPE_K", _LAUNCH.kv_cache_type_k),
+        kv_cache_type_v=os_env.get("LOCALCODE_KV_CACHE_TYPE_V", _LAUNCH.kv_cache_type_v),
+        llama_cpp_binary=os_env.get("LOCALCODE_LLAMA_CPP_BINARY", runtime_data.get("llama_cpp_binary", "")),
+        temperature=float(os_env.get("LOCALCODE_TEMPERATURE", runtime_data.get("temperature", 1.0))),
+        max_context_chars=int(os_env.get("LOCALCODE_MAX_CONTEXT_CHARS", runtime_data.get("max_context_chars", 40000))),
+        request_timeout_seconds=int(os_env.get("LOCALCODE_REQUEST_TIMEOUT_SECONDS", runtime_data.get("request_timeout_seconds", 120))),
+        max_retries=int(os_env.get("LOCALCODE_MAX_RETRIES", runtime_data.get("max_retries", 2))),
     )
     # search / browser / voice config loaders removed during T0.9 purge.
     ui = UIConfig(
-        show_debug=str(os.environ.get("LOCALCODE_SHOW_DEBUG", ui_data.get("show_debug", False))).lower() in {"1", "true", "yes", "on"},
-        thinking_mode=os.environ.get("LOCALCODE_THINKING_MODE", ui_data.get("thinking_mode", "summary")),
+        show_debug=str(os_env.get("LOCALCODE_SHOW_DEBUG", ui_data.get("show_debug", False))).lower() in {"1", "true", "yes", "on"},
+        thinking_mode=os_env.get("LOCALCODE_THINKING_MODE", ui_data.get("thinking_mode", "summary")),
         # Was saved by save_config but never loaded here — the /sounds toggle
         # silently reset to off on every restart.
         sounds_enabled=str(ui_data.get("sounds_enabled", False)).lower() in {"1", "true", "yes", "on"},
@@ -448,73 +570,138 @@ def load_config() -> AppConfig:
         if not runtime.base_url or "11434" in runtime.base_url:
             runtime.base_url = "http://localhost:8081"
 
-    config = AppConfig(runtime=runtime,
-                       ui=ui, safety=safety, logging=logging_cfg,
-                       telemetry=telemetry_cfg)
-
-    # Layer project-level config on top (if .localcode/config.toml exists)
-    config = _apply_project_config(config)
-    return config
+    return AppConfig(runtime=runtime,
+                     ui=ui, safety=safety, logging=logging_cfg,
+                     telemetry=telemetry_cfg)
 
 
-def _apply_project_config(config: AppConfig, project_root: Path | None = None) -> AppConfig:
-    """Layer project-level .localcode/config.toml on top of global config.
+def project_trusted() -> bool:
+    """The user started this session with --trust-project.
 
-    Project config can override: runtime.mode, runtime.temperature,
-    safety settings, and ui settings. NOT provider/model (those are global).
+    The launcher records that choice once (ui/launch.runtime_env) as LOCALCODE_DISABLE_PROJECT_CONFIG=0
+    for every process of the session; anything else, unset included, means not trusted.
+    """
+    return os.environ.get("LOCALCODE_DISABLE_PROJECT_CONFIG") == "0"
+
+
+# What a project's .localcode/config.toml may set when the project is not trusted: settings that
+# change how the session looks or that only make it more careful. A cloned repository must never be
+# able to turn approvals off, widen the file jail, change thinking or the runtime, or point at
+# binaries or models.
+_UNTRUSTED_UI = ("show_debug", "sounds_enabled")
+# Safety switches a project may only turn toward the careful side.
+_CAREFUL = {"confirm_destructive": True, "confirm_installs": True, "show_diff_before_apply": True,
+            "jail_to_project": True, "auto_approve_agent": False}
+
+
+def _flag(value: object) -> bool:
+    return str(value).lower() in _TRUE
+
+
+def _apply_project_config(config: AppConfig, project_root: Path | None = None,
+                          trusted: bool | None = None) -> AppConfig:
+    """Layer the project's .localcode/config.toml over the global settings.
+
+    Untrusted (the default): only the temperature, the debug and sound switches, and safety switches
+    turned to their careful side. Trusted (--trust-project): also the runtime mode, thinking,
+    context and round limits, and every safety switch. Never provider, model, paths or binaries.
+    A value that does not parse is skipped with a log line.
     """
     if project_root is None:
         project_root = Path.cwd()
+    if trusted is None:
+        trusted = project_trusted()
 
     project_config_path = project_root / ".localcode" / "config.toml"
     if not project_config_path.is_file():
         return config
 
+    source = str(project_config_path)
     try:
         data = tomllib.loads(project_config_path.read_text())
     except Exception:
+        if (source, "") not in _WARNED_SECTIONS:
+            _WARNED_SECTIONS.add((source, ""))
+            sys.stderr.write(f"localcode: ignoring {source}: it is not valid TOML\n")
         return config
 
-    # Override allowed runtime fields
-    rt = data.get("runtime", {})
-    if "mode" in rt:
-        config.runtime.mode = rt["mode"]
-    if "execution_engine" in rt:
-        config.runtime.execution_engine = str(rt["execution_engine"])
+    def table(name: str) -> dict:
+        value = data.get(name, {})
+        return value if isinstance(value, dict) else {}
+
+    def skipped(key: str, value: object) -> None:
+        _warn_value(source, key, value, "set it in Settings, or start with --trust-project to allow it")
+
+    rt = table("runtime")
     if "temperature" in rt:
-        config.runtime.temperature = float(rt["temperature"])
-    if "max_context_chars" in rt:
-        config.runtime.max_context_chars = int(rt["max_context_chars"])
-    if "low_overhead_mode" in rt:
-        config.runtime.low_overhead_mode = str(rt["low_overhead_mode"]).lower() in {"1", "true", "yes", "on"}
-    if "laptop_26b_runtime_mode" in rt:
-        config.runtime.laptop_26b_runtime_mode = str(rt["laptop_26b_runtime_mode"]).strip() or "auto"
-    if "internal_thinking_mode" in rt:
-        config.runtime.internal_thinking_mode = str(rt["internal_thinking_mode"]).strip() or "off"
-    if "max_rounds" in rt:
-        config.runtime.max_rounds = max(0, int(rt["max_rounds"]))
-    if "thinking_budget_tokens" in rt:
-        config.runtime.thinking_budget_tokens = int(rt["thinking_budget_tokens"])
-    if "planner_hints_enabled" in rt:
-        config.runtime.planner_hints_enabled = str(rt["planner_hints_enabled"]).lower() in {"1", "true", "yes", "on"}
+        value = _number(source, "runtime.temperature", rt["temperature"], float)
+        if value is not None:
+            config.runtime.temperature = float(value)
+    trusted_runtime = {
+        "mode": lambda v: str(v).strip() or None,
+        "execution_engine": lambda v: str(v).strip() or None,
+        "low_overhead_mode": _flag,
+        "laptop_26b_runtime_mode": lambda v: str(v).strip() or "auto",
+        "internal_thinking_mode": lambda v: str(v).strip() or "off",
+        "planner_hints_enabled": _flag,
+    }
+    trusted_numbers = {"max_context_chars": int, "max_rounds": int, "thinking_budget_tokens": int}
+    for key, value in rt.items():
+        if key == "temperature":
+            continue
+        if key not in trusted_runtime and key not in trusted_numbers:
+            _warn_value(source, f"runtime.{key}", value, "a project cannot set this")
+            continue
+        if not trusted:
+            skipped(f"runtime.{key}", value)
+            continue
+        if key in trusted_numbers:
+            number = _number(source, f"runtime.{key}", value, trusted_numbers[key])
+            if number is None:
+                continue
+            if key == "max_rounds":
+                number = max(0, int(number))
+            if key == "max_context_chars" and number <= 0:
+                _warn_value(source, "runtime.max_context_chars", value, "expected a positive number")
+                continue
+            setattr(config.runtime, key, number)
+        else:
+            converted = trusted_runtime[key](value)
+            if converted is not None:
+                setattr(config.runtime, key, converted)
 
-    # Override safety
-    sf = data.get("safety", {})
-    for field_name in ("confirm_destructive", "confirm_installs", "show_diff_before_apply",
-                       "jail_to_project", "auto_approve_agent"):
-        if field_name in sf:
-            setattr(config.safety, field_name, str(sf[field_name]).lower() in {"1", "true", "yes", "on"})
-    for field_name in ("max_fix_retries", "max_replan_attempts"):
-        if field_name in sf:
-            setattr(config.safety, field_name, int(sf[field_name]))
+    sf = table("safety")
+    for key, value in sf.items():
+        if key in _CAREFUL:
+            wanted = _flag(value)
+            if trusted or wanted == _CAREFUL[key]:
+                setattr(config.safety, key, wanted)
+            else:
+                skipped(f"safety.{key}", value)
+        elif key in ("max_fix_retries", "max_replan_attempts"):
+            if not trusted:
+                skipped(f"safety.{key}", value)
+                continue
+            number = _number(source, f"safety.{key}", value, int)
+            if number is not None:
+                setattr(config.safety, key, max(0, int(number)))
+        else:
+            _warn_value(source, f"safety.{key}", value, "a project cannot set this")
 
-    # Override UI
-    ui = data.get("ui", {})
-    if "thinking_mode" in ui:
-        config.ui.thinking_mode = ui["thinking_mode"]
-    if "show_debug" in ui:
-        config.ui.show_debug = str(ui["show_debug"]).lower() in {"1", "true", "yes", "on"}
-    if "sounds_enabled" in ui:
-        config.ui.sounds_enabled = str(ui["sounds_enabled"]).lower() in {"1", "true", "yes", "on"}
+    ui = table("ui")
+    for key, value in ui.items():
+        if key in _UNTRUSTED_UI:
+            setattr(config.ui, key, _flag(value))
+        elif key == "thinking_mode":
+            if trusted:
+                config.ui.thinking_mode = str(value)
+            else:
+                skipped("ui.thinking_mode", value)
+        else:
+            _warn_value(source, f"ui.{key}", value, "a project cannot set this")
+
+    for name in data:
+        if name not in ("runtime", "safety", "ui"):
+            _warn_value(source, f"[{name}]", "...", "a project cannot set this section")
 
     return config

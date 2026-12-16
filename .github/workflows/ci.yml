@@ -46,6 +46,8 @@ jobs:
           python -m pip install pytest pytest-timeout ruff
       - name: Lint (syntax / undefined-name errors only)
         run: ruff check --select E9,F63,F7,F82 src tests
+      - name: Bundled UI binary matches FORK_COMMIT and patches/ui
+        run: python scripts/check_ui_build.py
       - name: Comprehensive tests
         # --timeout turns any future hang into a diagnosable per-test failure
         # instead of an opaque runner SIGTERM (exit 143). Linux tests are all

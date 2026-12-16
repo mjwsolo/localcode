@@ -457,7 +457,8 @@ localcode. Reads only user-level files, only now, because you ran this:
   Claude Code   ~/.claude.json (mcpServers) and ~/.claude/skills
   Codex         ~/.codex/config.toml ([mcp_servers.*])
   Cursor        ~/.cursor/mcp.json
-Imported servers start disabled; nothing runs until you enable one in /mcps.
+Imported servers are switched on and connect straight away; turn any of
+them off in /mcps.
 Skills are copied into ~/.config/localcode-agent/skills.
   --dry-run   show what would be imported and write nothing
   --yes       import everything new without asking"""
@@ -572,7 +573,7 @@ def cli_main(argv: list[str], home: Path | None = None,
     if res["backup"]:
         out(f"Backed up your config to {res['backup']}")
     if res["servers"]:
-        out("Imported (disabled): " + ", ".join(res["servers"]))
+        out("Imported (switched on, manage in /mcps): " + ", ".join(res["servers"]))
     if res["skills"]:
         out("Copied skills: " + ", ".join(res["skills"]))
     return 0

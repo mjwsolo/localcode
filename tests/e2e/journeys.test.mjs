@@ -22,6 +22,12 @@ async function journey(name, opts, body) {
     await s.close()
   }
 }
+// Selection is rendered as a highlighted bold row, with no text pointer.
+async function selected(s, label) {
+  await s.term.getByText(label).and(s.term.getByStyle({ bold: true })).wait({ timeout: 5000 })
+  assert.doesNotMatch(await s.screen(), /^\s*› /m)
+}
+
 const snap = async (s, name) => {
   const screen = await s.settle()
   // Optional picture for humans (CI artifact); never part of pass/fail.
@@ -60,7 +66,7 @@ test("command palette opens on /", () =>
     const screen = await s.settle()
     assert.ok(screen.includes("/cd"), "palette lists /cd")
     // Minimal menu: commands that only open a setting or repeat another command are not listed.
-    for (const c of ["/clear", "/diff", "/import", "/permissions", "/themes", "/decide", "/status", "/show-sidebar"])
+    for (const c of ["/clear", "/diff", "/import", "/themes", "/decide", "/status", "/show-sidebar"])
       assert.ok(!screen.includes(c), `palette does not list ${c}`)
     await snap(s, "palette")
   }))
@@ -74,14 +80,12 @@ test("/models picker and quant list", () =>
     await s.waitFor("Select a model")
     await s.waitFor("Gamma 2 30B", PICKER_WAIT)
     let screen = await s.settle()
-    assert.match(screen, /Alpha 4 12B ★/)
-    // Three sections: Official models (downloaded ones first, marked "on this Mac"), Community models and Any model
-    // (Hugging Face search, always offered). A column says what each reads and what image support still costs.
-    assert.match(screen, /Official models[\s│]+❯ Alpha 4 12B ★\s+Text & Images\s+on this Mac/)
-    assert.match(screen, /Beta 3 8B\s+Text & Images \+1\.2 GB/)
-    assert.match(screen, /Any model[\s│]+Search Hugging Face…/)
-    assert.match(screen, /Gamma 2 30B\s+Text\s/)
-    assert.match(screen, /★ best fit for your \d+ GB Mac/)
+    await selected(s, "Alpha 4 12B")
+    assert.match(screen, /On this Mac\s+Alpha 4 12B\s+Images · Recommended/)
+    assert.match(screen, /Beta 3 8B\s+Images \+1\.2 GB/)
+    assert.match(screen, /Gamma 2 30B/)
+    assert.match(screen, /Manage\s+Search Hugging Face/)
+    assert.doesNotMatch(screen, /Search models…|Text & Images|best fit for/)
     await snap(s, "models-picker")
 
     await s.key("Enter")
@@ -93,6 +97,7 @@ test("/models picker and quant list", () =>
     assert.match(screen, /Q4_K_M ★\s+6\.9 GB\s+~19\.6 GB/)
     // The largest that fits is selectable and marked; it is under the comfort floor, so it says tight.
     assert.match(screen, /Q8_0 max\s+12\.7 GB\s+~6\.8 GB tight/)
+    assert.doesNotMatch(screen, /largest that fits|sizes include image support/)
     await snap(s, "models-quants")
   }))
 
@@ -141,6 +146,8 @@ test("/mcps has an import row that opens the import from other agents", () =>
     assert.doesNotMatch(screen, /Add your own/)
     assert.doesNotMatch(screen, /ctrl\+a|ctrl\+d/i)
     // Typing "import" in the search keeps the row, and Enter opens the import.
+    await s.type("/")
+    await s.settle()
     await s.type("import")
     await s.waitFor("+ Import from Claude Code")
     await s.key("Enter")
@@ -161,8 +168,23 @@ test("/skills lists each skill as on or off; space or enter turns one off, and i
     // Enter switches it back on, as in /mcps.
     await s.key("Enter")
     await s.gone(/○ off/)
+    await s.type("/")
+    await s.settle()
     await s.type("import")
     await s.waitFor("+ Import skills from Claude Code, Codex or Cursor")
+  }))
+
+test("disabled skills disappear from @ mentions immediately", () =>
+  journey("skills-off", {}, async (s) => {
+    await openCommand(s, "skills")
+    await s.waitFor("customize-localcode")
+    await s.key(" ")
+    await s.waitFor(/customize-localcode\s+○ off/)
+    await s.key("Escape")
+    await s.waitFor("Ask anything")
+    await s.type("@")
+    await s.waitFor("@report")
+    assert.doesNotMatch(await s.settle(), /@customize-localcode/)
   }))
 
 test("sidebar shows the session context", () =>
@@ -176,7 +198,9 @@ test("sidebar shows the session context", () =>
     await s.key("b")
     await s.waitFor("Context")
     const screen = await s.settle()
-    assert.match(screen, /108 tokens/)
+    assert.match(screen, /Context 108 tokens/)
+    assert.match(screen, /Completed in .* · 8 tokens/)
+    assert.doesNotMatch(screen, /computer\s+Disabled/)
     await snap(s, "sidebar")
   }))
 
@@ -212,10 +236,12 @@ test("a model downloads in the background while the chat keeps working", () =>
     await s.waitFor("Available to download")
     await s.settle()
     // Q3_K_M is not downloaded: picking it starts a download.
+    await s.type("/")
+    await s.settle()
     await s.type("Q3")
     await s.waitFor(/Q3_K_M\s+5\.1 GB/)
     await s.key("Enter")
-    await s.waitFor(/Downloading\. Keep working\./)
+    await s.waitFor(/Model downloading/)
     // The prompt is not locked while the download runs.
     await s.type("hello there")
     await s.key("Enter")
@@ -223,7 +249,7 @@ test("a model downloads in the background while the chat keeps working", () =>
     // The footer names the model being downloaded.
     assert.match(await s.screen(), /E2e Model · downloading Alpha.*\(Q3\) \d+% · about 3 min left/i)
     await s.waitFor(/Download finished/, 90_000)
-    assert.match(await s.screen(), /alpha-Q3_K_M is ready\. Open \/models to switch to it\./)
+    assert.match(await s.screen(), /Alpha \(Q3\) is ready\. Open \/models to switch to it\./)
   }))
 
 test("the first download says what is happening and when chat can start", () =>
@@ -241,6 +267,8 @@ test("the first download says what is happening and when chat can start", () =>
     })
     await s.key("Enter")
     await s.waitFor("Available to download")
+    await s.settle()
+    await s.type("/")
     await s.settle()
     await s.type("Q3")
     await s.waitFor(/Q3_K_M\s+5\.1 GB/)
@@ -291,7 +319,7 @@ test("commands LocalCode dropped are not offered in the / menu", () =>
 // The menu is an allowlist (UI fork: packages/tui/src/util/localcode-menu.ts). Scroll the
 // whole real menu, on the home screen and in a session, and fail on anything else, so an
 // upstream UI update cannot add commands without someone choosing them.
-const MENU = new Set(["bench", "cd", "compact", "exit", "export", "mcps", "models", "new", "plugins", "remote", "rename",
+const MENU = new Set(["bench", "cd", "compact", "exit", "export", "goal", "mcps", "models", "new", "permissions", "plugins", "remote", "rename",
   "resume", "server", "settings", "skills", "thinking"])
 
 async function menuNames(s) {
@@ -307,6 +335,7 @@ async function menuNames(s) {
     await new Promise((r) => setTimeout(r, 120))
   }
   await s.key("Escape")
+  await s.settle()
   return seen
 }
 
@@ -320,7 +349,7 @@ test("the / menu offers only LocalCode's allowlist", () =>
     const session = await menuNames(s)
     const extra = [...home, ...session].filter((name) => !MENU.has(name))
     assert.deepEqual(extra, [], `not on the allowlist: ${extra.join(", ")}`)
-    for (const name of ["models", "resume", "exit", "settings"]) assert.ok(session.has(name), `/${name} is offered`)
+    for (const name of ["models", "resume", "exit", "settings", "permissions", "goal"]) assert.ok(session.has(name), `/${name} is offered`)
   }))
 
 // #259: an image bound for a model that cannot see it is never sent silently.
@@ -380,12 +409,16 @@ async function openImport(s, from = "mcps") {
   await openCommand(s, from)
   if (from === "mcps") {
     await s.waitFor("MCP servers")
+    await s.type("/")
+    await s.settle()
     await s.type("import")
     await s.waitFor("+ Import from Claude Code, Codex or Cursor")
   } else {
     await s.waitFor("Skills")
     // Typed keys reach the search only once the skills have loaded.
     await s.waitFor(/● on/)
+    await s.type("/")
+    await s.settle()
     await s.type("import")
     await s.waitFor(/^[\s│]+import[\s│]*$/m)
     await s.waitFor("+ Import skills from Claude Code, Codex or Cursor")
@@ -411,10 +444,14 @@ test("/remote is off until Experimental features is switched on in Settings", ()
     for (let i = 0; i < 4; i++) await s.key("Backspace")
     await openCommand(s, "settings")
     await s.waitFor("Settings")
+    await s.type("/")
+    await s.settle()
     await s.type("experimental")
     await s.waitFor("Experimental features")
     await s.key("Right")
     await s.waitFor(/Experimental features\s+on/)
+    await s.key("Escape")
+    await s.settle()
     await s.key("Escape")
     await new Promise((r) => setTimeout(r, 500))
     await s.type("/rem")
@@ -436,6 +473,8 @@ test("Settings creates a support report and says where it is", () =>
     await s.waitFor("E2e Model")
     await openCommand(s, "settings")
     await s.waitFor("Settings")
+    await s.type("/")
+    await s.settle()
     await s.type("support")
     await s.waitFor("Create a support report")
     await s.key("Enter")
@@ -444,87 +483,61 @@ test("Settings creates a support report and says where it is", () =>
     assert.ok((await s.posts()).includes("/support/report"), "report requested")
   }))
 
-test("Import in /mcps lists only MCP servers, checks nothing, and applies only what is picked", () =>
+test("Import in /mcps applies one server immediately and ignores repeats", () =>
   journey("import", {}, async (s) => {
     await openImport(s, "mcps")
-    await s.waitFor("Import MCP servers")
-    let screen = (await s.settle()).replace(/\s+/g, " ")
+    await s.waitFor("docs")
+    const screen = await s.settle()
     assert.match(screen, /Claude Code/)
     assert.match(screen, /Codex/)
-    assert.doesNotMatch(screen, /From /, "agent names only")
-    assert.match(screen, /○ files/)
-    assert.doesNotMatch(screen, /tidy/, "skills are imported from /skills")
-    assert.doesNotMatch(screen, /●/, "nothing is picked by default")
-    assert.doesNotMatch(screen, /npx -y/, "commands and paths stay hidden")
-    assert.match(screen, /Imported servers connect straight away/)
-    assert.match(screen, /enter or click select · i import/)
-    // Enter selects the highlighted row (as a click does); i goes on to the import step.
+    assert.doesNotMatch(screen, /tidy|npx -y|enter or click|i import|connect straight away/)
     await s.key("Down")
     await s.key("Enter")
-    await s.waitFor("● docs")
-    await s.key("i")
-    await s.waitFor("They connect as soon as they are imported")
-    screen = (await s.settle()).replace(/\s+/g, " ")
-    assert.match(screen, /1 MCP server: docs/)
+    await s.waitFor(/docs\s+Imported/)
     await s.key("Enter")
-    await s.waitFor("Imported")
-    assert.ok((await s.posts()).includes("/import/apply"))
+    await s.settle()
+    assert.equal((await s.posts()).filter(p => p === "/import/apply").length, 1)
   }))
 
-test("Import in /skills lists only skills", () =>
+test("Import in /skills applies a clicked skill", () =>
   journey("import-skills", {}, async (s) => {
     await openImport(s, "skills")
-    await s.waitFor("Import skills")
-    let screen = (await s.settle()).replace(/\s+/g, " ")
-    assert.match(screen, /Claude Code/)
-    assert.match(screen, /○ tidy/)
-    assert.doesNotMatch(screen, /2 KB|has scripts/, "sizes and details stay hidden")
-    assert.doesNotMatch(screen, /files|docs/, "MCP servers are imported from /mcps")
-    assert.doesNotMatch(screen, /connect straight away/)
-    await s.key("Enter")
-    await s.waitFor("● tidy")
-    await s.key("i")
-    await s.waitFor("Import these?")
-    screen = (await s.settle()).replace(/\s+/g, " ")
-    assert.match(screen, /1 skill: tidy/)
-    assert.doesNotMatch(screen, /They connect/)
-    await s.key("Enter")
-    await s.waitFor("Imported")
+    await s.waitFor("tidy")
+    assert.doesNotMatch(await s.settle(), /files|docs|i import/)
+    await s.term.getByText("tidy").click()
+    await s.waitFor(/tidy\s+Imported/)
   }))
 
-test("a long import list stays on screen and scrolls to the highlighted row", () =>
+test("a long import list scrolls and imports with Space", () =>
   journey("import-many", { mockArgs: ["--import-many"] }, async (s) => {
     await openImport(s, "skills")
-    await s.waitFor("Import skills")
-    let screen = await s.settle()
-    // The header and the footer actions stay visible: the list scrolls inside the dialog instead of spilling.
-    assert.match(screen, /Import skills/)
-    assert.match(screen, /enter or click select/)
-    assert.doesNotMatch(screen, /skill-29/)
-    // tidy, then skill-00 to skill-29.
+    await s.waitFor("tidy")
+    assert.doesNotMatch(await s.settle(), /skill-29/)
     for (let i = 0; i < 30; i++) await s.key("Down")
-    screen = await s.settle()
-    assert.match(screen, /> ○ skill-29/)
-    assert.match(screen, /Import skills/)
-    await s.key("Enter")
-    await s.waitFor("● skill-29")
-    await s.key("i")
-    await s.waitFor("Import these?")
+    await selected(s, "skill-29")
+    await s.key("Space")
+    await s.waitFor(/skill-29\s+Imported/)
   }))
 
-test("Esc cancels the import at the confirm step without applying", () =>
+test("Esc cancels import without applying", () =>
   journey("import-esc", {}, async (s) => {
     await openImport(s, "mcps")
     await s.waitFor("Import MCP servers")
-    // Space selects too.
-    await s.key("Space")
-    await s.waitFor("● files")
-    await s.key("i")
-    await s.waitFor("They connect as soon as they are imported")
     await s.key("Escape")
-    await new Promise((r) => setTimeout(r, 500))
-    assert.doesNotMatch(await s.screen(), /These will be added/)
+    await s.settle()
     assert.ok(!(await s.posts()).includes("/import/apply"))
+  }))
+
+test("/cd enters a selected directory immediately", () =>
+  journey("change-dir", {}, async (s) => {
+    md(pj(s.ws, "src", "nested"), {recursive:true})
+    await s.waitFor("E2e Model")
+    await s.type("/cd sr")
+    await s.waitFor("src/")
+    await s.settle()
+    await s.key("Enter")
+    await s.waitFor("lce-ws-change_dir/src")
+    assert.doesNotMatch(await s.settle(), /\/cd sr/)
   }))
 
 test("the first-launch hint points to /import once", () =>
@@ -582,9 +595,12 @@ test("a finished benchmark shows the comparison with honest condition marks", ()
     await s.waitFor("Benchmark this model?")
     await s.key("Enter")
     await s.waitFor(/step \d of 4/)
-    await s.waitFor("Saved runs (+ = faster now)", 40_000)
+    await s.waitFor("Gen tok/s", 40_000)
+    assert.doesNotMatch(await s.screen(), /Saved runs|Generation tok.s \(1K prompt\)/)
+    await s.key("c")
+    await s.waitFor("Saved runs (+ = faster now)")
     const screen = (await s.settle()).replace(/\s+/g, " ")
-    assert.match(screen, /vs alpha-Q4_K_M: gen \+10%/)
+    assert.match(screen, /vs Alpha \(Q4\): gen \+10%/)
     assert.match(screen, /\(LocalCode <version>, on/)
     await s.key("Enter")
   }))
@@ -750,7 +766,7 @@ test("computer use adds a short tool list to each request", { skip: !existsSync(
   assert.ok(sizes[1].computerChars < 15000, `computer tools are ${sizes[1].computerChars} characters`)
 })
 
-test("/plugins is one list: computer use starts off, space switches it, enter opens it", async () => {
+test("/plugins is one list: computer use starts off, space and enter switch it in place", async () => {
   const pause = (ms) => new Promise((r) => setTimeout(r, ms))
   const openPlugins = async (s) => {
     await s.waitFor("E2e Model")
@@ -761,20 +777,398 @@ test("/plugins is one list: computer use starts off, space switches it, enter op
     await pause(800)
   }
   // Not installed: off, and nothing of LocalCode's own internals is listed.
-  await journey("plugins-off", {}, async (s) => {
+  await journey("plugins-off", {experimental: true}, async (s) => {
     await openPlugins(s)
     const screen = await s.screen()
-    assert.match(screen, /Computer use Experimental\s+off/)
+    assert.match(screen, /Computer use\s+Experimental\s+off/)
     assert.doesNotMatch(screen, /Installed · |show internal|localcode\s+local/)
   })
-  // Installed and on: space turns it off in place, enter opens it with Turn on first.
+  // Installed and on: space turns it off in place, enter turns it back on.
   await journey("plugins-switch", { plugins: ["computer-use"] }, async (s) => {
     await openPlugins(s)
-    assert.match(await s.screen(), /Computer use Experimental\s+on/)
+    assert.match(await s.screen(), /Computer use\s+Experimental\s+on/)
     await s.key(" ")
-    await s.waitFor(/Computer use Experimental\s+off/)
+    await s.waitFor(/Computer use\s+Experimental\s+off/)
     await s.key("Enter")
-    await s.waitFor("Turn on")
-    assert.doesNotMatch(await s.screen(), /Refresh|Restart LocalCode to use it/)
+    await s.waitFor(/Computer use\s+Experimental\s+on/)
+    assert.doesNotMatch(await s.screen(), /Turn off|Back to plugins|Remove|Restart LocalCode to use it/)
+  })
+})
+
+test("server facts stay outside selection at different terminal sizes", () =>
+  journey("inline-server", {}, async (s) => {
+    await openCommand(s, "server")
+    await s.waitFor("Compaction budget")
+    const frame = await s.settle()
+    await selected(s, "Copy base URL")
+    assert.doesNotMatch(frame, /Search|Ask anything|╭|State ready/)
+    await s.key("Down")
+    await selected(s, "Copy model ID")
+    await s.term.resize(62, 16)
+    assert.match(await s.settle(), /Compaction budget/)
+    await s.key("Down")
+    await s.key("Down")
+    await selected(s, "Copy curl example")
+    await s.term.resize(120, 36)
+    await s.waitFor("Stop model server")
+    await s.key("Escape")
+    await s.waitFor("Ask anything")
+  }))
+
+test("Computer use stays hidden with experiments off", () =>
+  journey("plugins-hidden", {}, async (s) => {
+    await openCommand(s, "plugins")
+    await s.waitFor("Plugins")
+    assert.doesNotMatch(await s.settle(), /Computer use/)
+  }))
+
+test("computer tools connect and disconnect in one chat", {skip: !existsSync(cua)}, async () => {
+  const dump = `/tmp/lce-toggle-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("cu-mid-session", {plugins: ["computer-use"], experimental: false, dump}, async (s) => {
+    async function send(expected) {
+      const before = readFileSync(dump, "utf8").length
+      await s.type("hello there")
+      await s.key("Enter")
+      for (let i = 0; i < 80; i++) {
+        const calls = readFileSync(dump, "utf8").slice(before).trim().split("\n").filter(Boolean).map(JSON.parse)
+        const request = calls.find((b) => b.tools?.length)
+        if (request) {
+          const tools = request.tools.filter((t) => t.function?.name?.startsWith("computer_"))
+          assert.equal(tools.length, expected)
+          await s.waitFor("Completed in")
+          await s.settle()
+          return
+        }
+        await new Promise(r => setTimeout(r, 150))
+      }
+      assert.fail("No tool-bearing request")
+    }
+    await s.waitFor("E2e Model")
+    await send(0)
+    await openCommand(s, "settings")
+    await s.waitFor("Settings")
+    await s.type("/")
+    await s.settle()
+    await s.type("experimental")
+    await s.waitFor("Experimental features")
+    await s.key("Right")
+    await s.waitFor(/Experimental features\s+on/)
+    await s.key("Escape")
+    await s.settle()
+    await s.key("Escape")
+    await new Promise(r => setTimeout(r, 3000))
+    await send(17)
+    for (const count of [0, 17]) {
+      await openCommand(s, "plugins")
+      await s.waitFor("Computer use")
+      await s.settle()
+      await s.key(" ")
+      await s.waitFor(count ? /Computer use\s+Experimental\s+on/ : /Computer use\s+Experimental\s+off/)
+      await s.key("Escape")
+      await new Promise(r => setTimeout(r, 2500))
+      await send(count)
+    }
+  })
+})
+
+test("session picker preserves a draft and /sessions opens the same menu as /resume", () =>
+  journey("dock-draft", {}, async (s) => {
+    await s.waitFor("E2e Model")
+    await s.type("unfinished draft")
+    await s.key("Ctrl+X")
+    await s.key("l")
+    await s.waitFor("Sessions for")
+    assert.doesNotMatch(await s.settle(), /unfinished draft|╭/)
+    await s.key("Escape")
+    await s.waitFor("unfinished draft")
+    await s.key("Ctrl+U")
+    await openCommand(s, "sessions")
+    await s.waitFor("Sessions for")
+    await s.key("Escape")
+    await s.waitFor("Ask anything")
+  }))
+
+test("Hugging Face shows an unsupported checkpoint and Left returns to search", () =>
+  journey("hf-back", {}, async (s) => {
+    await openCommand(s, "models")
+    await s.waitFor("Gamma 2 30B")
+    await s.type("/")
+    await s.settle()
+    await s.type("Hugging Face")
+    await s.settle()
+    await s.key("Enter")
+    await s.waitFor("Model name")
+    assert.doesNotMatch(await s.settle(), /for example|mistral/i)
+    await s.type("future")
+    await s.key("Enter")
+    await s.waitFor("ExampleAI/future-6gb")
+    await s.key("Enter")
+    await s.waitFor("Unsupported Hadamard mode")
+    assert.doesNotMatch(await s.settle(), /No items available|recommended|file is checked/)
+    await s.key("Left")
+    await s.waitFor("ExampleAI/future-6gb")
+    await s.type("/")
+    await s.waitFor("Filter results")
+    await s.type("fut")
+    await s.key("Left")
+    assert.match(await s.settle(), /ExampleAI\/future-6gb/)
+    await s.key("Escape")
+    await s.settle()
+    await s.key("Left")
+    await s.waitFor("Search Hugging Face")
+    assert.match(await s.settle(), /future/)
+    await s.key("Enter")
+    await s.waitFor("ExampleAI/future-6gb")
+    await s.settle()
+    await s.term.getByText("✕").click()
+    await s.waitFor("Ask anything")
+    assert.doesNotMatch(await s.settle(), /Search Hugging Face|Filter results/)
+  }))
+
+test("a loading model never submits the placeholder while the catalog catches up", () =>
+  journey("handoff", {model: false}, async (s) => {
+    await s.waitFor("No model loaded")
+    await s.mockPost("/_loading")
+    await s.waitFor("Model changing")
+    await s.type("keep this exact draft")
+    for (const phase of ["loading", "ui"]) {
+      if (phase === "ui") {
+        await s.mockPost("/_ui")
+        await new Promise(r => setTimeout(r, 2400))
+      }
+      await s.key("Enter")
+      await s.key("Enter")
+      const screen = await s.settle()
+      assert.match(screen, /keep this exact draft/)
+      assert.doesNotMatch(screen, /Model unavailable|__pending__/)
+      assert.ok(!(await s.posts()).some(p => p.endsWith("/chat/completions")))
+    }
+    await s.mockPost("/_ready")
+    await new Promise(r => setTimeout(r, 4100))
+    await s.key("Enter")
+    await s.waitFor("Hello from the mock model")
+    assert.equal((await s.posts()).filter(p => p.endsWith("/chat/completions")).length, 1)
+  }))
+
+test("export uses toggle rows and keeps JSON options separate", () =>
+  journey("export-list", {}, async (s) => {
+    await s.waitFor("E2e Model")
+    await s.type("hello there")
+    await s.key("Enter")
+    await s.waitFor("Completed in")
+    await openCommand(s, "export")
+    await s.waitFor("Export session")
+    assert.match(await s.settle(), /Format\s+Markdown[\s\S]*Thinking\s+on[\s\S]*Tools\s+on/)
+    await s.key("Enter")
+    await s.waitFor(/Format\s+JSON/)
+    await s.key("Down")
+    await s.key(" ")
+    await s.waitFor(/Sanitize\s+on/)
+    assert.doesNotMatch(await s.settle(), /Include tools|Thinking\s+on|\[x\]/)
+    await s.key("Escape")
+    assert.doesNotMatch(await s.settle(), /Export session/)
+    await s.type("next draft")
+    await s.waitFor("next draft")
+  }))
+
+test("digits do not select a model and remain available for search", () =>
+  journey("model-shortcut", {}, async (s) => {
+    await openCommand(s, "models")
+    await s.waitFor("Gamma 2 30B")
+    await s.settle()
+    await s.key("2")
+    await selected(s, "Alpha 4 12B")
+    await s.key("Down")
+    await s.key("Enter")
+    await s.waitFor("Available to download")
+    assert.match(await s.settle(), /Beta 3 8B/)
+    await s.key("Left")
+    await s.waitFor("Gamma 2 30B")
+    await s.type("/")
+    await s.waitFor("Search models")
+    await s.type("30B")
+    await selected(s, "Gamma 2 30B")
+    await s.key("Escape")
+    await s.waitFor("Alpha 4 12B")
+    assert.ok(!(await s.posts()).includes("/download"))
+  }))
+
+test("a final tail filter keeps the real test failure and passes after repair", async () => {
+  for (const expected of [1, 2]) {
+    const dump = `/tmp/lce-check-${process.pid}-${expected}.jsonl`
+    wf(dump, "")
+    await journey(`tail-${expected}`, {autoApprove: true, dump}, async (s) => {
+      wf(pj(s.ws, "test_sum.py"), `import unittest
+class SumTest(unittest.TestCase):
+    def test_sum(self):
+        print("started sum check")
+        self.assertEqual(1 + 1, ${expected})
+`)
+      await shellRun(s, "python3 -m unittest test_sum 2>&1 | tail -1")
+      const calls = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse).filter(b => b.tools?.length)
+      assert.equal(calls.length, 2)
+      const result = calls[1].messages.at(-1)
+      assert.equal(result.role, "tool")
+      const text = JSON.stringify(result.content)
+      assert.match(text, /started sum check/)
+      assert.doesNotMatch(text, /without piping/)
+      if (expected === 1) {
+        assert.match(text, /AssertionError/)
+        assert.match(text, /Exit code: 1/)
+      } else {
+        assert.match(text, /OK/)
+        assert.doesNotMatch(text, /Exit code: [1-9]/)
+      }
+    })
+  }
+})
+
+test("long model menus scroll without numbers or standalone arrows", () =>
+  journey("many-models", { mockArgs: ["--many-models"] }, async (s) => {
+    await openCommand(s, "models")
+    await s.waitFor("Gamma 2 30B")
+    await s.settle()
+    for (let i = 0; i < 10; i++) await s.key("Down")
+    await selected(s, "Extra")
+    assert.doesNotMatch(await s.settle(), /\d+\. Extra|^\s*[↑↓]\s*$/m)
+  }))
+
+test("/permissions opens directly and persists the chosen mode", () =>
+  journey("permissions-mode", {}, async (s) => {
+    await openCommand(s, "permissions")
+    await s.waitFor("Auto accept")
+    await s.settle()
+    await s.key("Down")
+    await s.key("Enter")
+    await s.settle()
+    const mode = () => JSON.parse(readFileSync(pj(s.home, ".config/localcode-agent/cli.json"), "utf8")).session.permissions
+    assert.equal(mode(), "autoaccept")
+    await openCommand(s, "permissions")
+    await s.waitFor("Auto accept")
+    await s.settle()
+    await s.key("Up")
+    await s.key("Enter")
+    await s.settle()
+    assert.equal(mode(), "prompt")
+  }))
+
+test("downloaded community models stay in Community", () =>
+  journey("community-installed", { mockArgs: ["--community-installed"] }, async (s) => {
+    await openCommand(s, "models")
+    await s.waitFor("Alpha Variant")
+    assert.match(await s.settle(), /Community\s+Alpha Variant\s+Installed/)
+  }))
+
+test("failed Python discovery points to the local src module and a retry runs the tests", async () => {
+  const dump = `/tmp/lce-import-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("python-import", { autoApprove: true, dump }, async (s) => {
+    md(pj(s.ws, "src"))
+    wf(pj(s.ws, "src", "example_local_module.py"), "value = 42\n")
+    wf(pj(s.ws, "test_example.py"), `import unittest
+from example_local_module import value
+class Example(unittest.TestCase):
+    def test_value(self):
+        self.assertEqual(value, 42)
+`)
+    const result = () => JSON.stringify(readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
+      .filter(b => b.tools?.length).at(-1).messages.at(-1).content)
+    await shellRun(s, "python3 -m unittest discover")
+    assert.match(result(), /ModuleNotFoundError/)
+    assert.match(result(), /PYTHONPATH=src/)
+    await shellRun(s, "PYTHONPATH=src python3 -m unittest discover")
+    // The first completion banner stays visible while the second turn runs.
+    const deadline = Date.now() + 15000
+    while (Date.now() < deadline && !result().includes("OK")) await new Promise(resolve => setTimeout(resolve, 50))
+    assert.match(result(), /Ran 1 test/)
+    assert.match(result(), /OK/)
+    assert.doesNotMatch(result(), /ModuleNotFoundError/)
+  })
+})
+
+test("Python write reports a misplaced continue to the model without executing the file", async () => {
+  const dump = `/tmp/lce-compile-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("python-compile", { autoApprove: true, dump }, async (s) => {
+    await s.waitFor("Ask anything")
+    const content = "# a\n# b\ncontinue\n"
+    await s.type("e2e-tool: " + JSON.stringify({ tool: "write", args: { path: "WS/update.py", content } }))
+    await s.key("Enter")
+    await s.waitFor("The command finished.", 30_000)
+    assert.equal(readFileSync(pj(s.ws, "update.py"), "utf8"), content)
+    const messages = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
+      .filter(b => b.tools?.length).at(-1).messages
+    assert.match(JSON.stringify(messages.filter(m => m.role === "tool")), /SyntaxError on line 3: .*continue/)
+  })
+})
+
+test("/goal continues after a review, completes and clears", async () => {
+  const dump = `/tmp/lce-goal-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("goal", { dump }, async (s) => {
+    await s.waitFor("Ask anything")
+    await s.type("/goal goal fixture")
+    await s.key("Enter")
+    await s.waitFor("goal met", 12000)
+    const requests = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
+    assert.ok(requests.some(r => r.tools?.length && JSON.stringify(r.messages).includes("Continue working toward the active goal")))
+    await s.type("/goal")
+    await s.key("Enter")
+    await s.waitFor("Clear goal", 3500)
+    await s.waitFor("goal fixture")
+    await s.key("Escape")
+    await s.gone("Clear goal")
+    await s.type("/goal clear")
+    await s.key("Enter")
+    await s.gone("goal met")
+  })
+})
+
+test("/goal pauses on a blocker, edits the objective and resumes", () =>
+  journey("goal-blocked", {}, async (s) => {
+    await s.waitFor("Ask anything")
+    await s.type("/goal Check deployment")
+    await s.key("Enter")
+    await s.waitFor("goal paused", 10000)
+    await s.type("/goal edit")
+    await s.key("Enter")
+    await s.waitFor("/goal Check deployment")
+    await s.key("Ctrl+c")
+    await s.gone("/goal Check deployment")
+    await s.type("/goal resume")
+    await s.key("Enter")
+    await s.waitFor(/Hello from the mock model[\s\S]*Hello from the mock model/)
+    await s.waitFor("goal paused")
+  }))
+
+test("/goal pause takes effect while the model is replying", () =>
+  journey("goal-pause", {}, async (s) => {
+    await s.waitFor("Ask anything")
+    await s.type("/goal slow goal test")
+    await s.key("Enter")
+    await s.waitFor("◎ goal")
+    await s.type("/goal pause")
+    await s.key("Enter")
+    await s.waitFor("goal paused", 3000)
+    await s.waitFor("Slow task finished")
+    await s.type("/goal")
+    await s.key("Enter")
+    await s.waitFor("Paused by the user")
+    await s.waitFor("Resume goal")
+  }))
+
+test("a malformed websearch after a real tool gets one recovery without replaying its query", async () => {
+  const dump = `/tmp/lce-recovery-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("recover-printed", { dump }, async (s) => {
+    await s.waitFor("Ask anything")
+    await s.type("recover printed search")
+    await s.key("Enter")
+    await s.waitFor("Recovered with existing evidence.", 9000)
+    const requests = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse).filter(r => r.tools?.length)
+    const recovery = requests.filter(r => JSON.stringify(r.messages.at(-1)).includes("printed a tool call"))
+    assert.equal(recovery.length, 1)
+    assert.doesNotMatch(JSON.stringify(recovery[0].messages), /UNSENT_FIXTURE/)
   })
 })

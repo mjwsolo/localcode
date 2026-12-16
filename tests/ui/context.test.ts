@@ -121,3 +121,52 @@ test("old tool output outside the protected window is pruned once enough is recl
   failed[2] = { role: "tool", content: [{ type: "tool-result", id: "c1", name: "bash", resultType: "error", result: { error: { message: "x" }, content: [] } }] };
   expect(pruneCandidates(failed, { protect: 0, minimum: 0 }, new Set())).toEqual([]);
 });
+
+test("a LocalCode nudge mid-turn keeps the current turn's tool data whole", async () => {
+  const { isTurnStart } = await import("../../src/localcode/ui/plugin/context");
+  const big = "r".repeat(5000);
+  const messages = [
+    user("fix the bug"),
+    { role: "assistant", content: [{ type: "tool-call", id: "c1", name: "read", input: { filePath: "a.py" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "c1", name: "read", result: { type: "text", value: big } }] },
+    { role: "user", content: [{ type: "text", text: "SYSTEM: Plan check: 8 tool calls since your last todowrite." }] },
+    { role: "user", metadata: { localcode: { nudge: true } }, content: [{ type: "text", text: "Continue with the next item." }] },
+  ];
+  expect(isTurnStart(messages[0])).toBe(true);
+  expect(isTurnStart(messages[3])).toBe(false);
+  expect(isTurnStart(messages[4])).toBe(false);
+  const lean = leanMessages(messages);
+  expect((lean[2] as any).content[0].result.value).toBe(big);
+});
+
+test("background notices and subagent reports continue the turn the person started", () => {
+  const big = "r".repeat(5000);
+  const typed = { role: "user", metadata: { localcode: { turn: true } }, content: [{ type: "text", text: "run the tests" }] };
+  const messages = [
+    { ...typed, content: [{ type: "text", text: "earlier request" }] },
+    { role: "assistant", content: [{ type: "text", text: "done" }] },
+    typed,
+    { role: "assistant", content: [{ type: "tool-call", id: "c1", name: "read", input: { filePath: "a.py" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "c1", name: "read", result: { type: "text", value: big } }] },
+    { role: "user", content: "Background command finished: npm test (exit 0)" },
+  ];
+  expect((leanMessages(messages)[4] as any).content[0].result.value).toBe(big);
+});
+
+test("pruning preserves user answers and only changes history for a net saving", () => {
+  const output = (id: string, name: string, value: string) => ({
+    type: "tool-result", id, name, result: { type: "text", value },
+  });
+  const messages = [
+    user("build"),
+    { role: "tool", content: [
+      output("answer", "question", "keep my changes ".repeat(100)),
+      output("short", "shell", "passed"),
+      output("read", "read", "a".repeat(400)),
+    ] },
+    user("review"), user("continue"),
+  ];
+  const candidates = (minimum: number) => pruneCandidates(messages, { protect: 0, minimum }, new Set());
+  expect(candidates(99)).toEqual([]);
+  expect(candidates(50)).toEqual(["read"]);
+});

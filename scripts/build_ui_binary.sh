@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Rebuild the bundled UI binary (src/localcode/bin/localcode-ui) from the exact
 # fork commit in src/localcode/ui/FORK_COMMIT, in a neutral directory so no
-# developer path is embedded. Prints the sha256; CI compares it.
+# developer path is embedded. Records src/localcode/ui/UI_BUILD.json, which CI checks
+# (scripts/check_ui_build.py) against FORK_COMMIT, patches/ui and the bundled binary.
 #
 #   scripts/build_ui_binary.sh            # build + install into src/localcode/bin
 #   scripts/build_ui_binary.sh --check    # build only, compare sha256 with the bundled one
@@ -100,6 +101,7 @@ echo "built $OUT"; echo "sha256 $SHA (fork $COMMIT)"
 if [ "${1:-}" = "--check" ]; then
   HAVE="$(shasum -a 256 "$ROOT/src/localcode/bin/localcode-ui" | cut -d' ' -f1)"
   [ "$SHA" = "$HAVE" ] && echo "bundled binary matches" || { echo "bundled binary sha256 $HAVE differs"; exit 1; }
+  python3 "$ROOT/scripts/check_ui_build.py"
   exit 0
 fi
 # Install as a new file: overwriting a binary that has already run in place
@@ -108,4 +110,7 @@ cp "$OUT" "$ROOT/src/localcode/bin/localcode-ui.new"; chmod 755 "$ROOT/src/local
 mv -f "$ROOT/src/localcode/bin/localcode-ui.new" "$ROOT/src/localcode/bin/localcode-ui"
 cp "$WEB" "$ROOT/src/localcode/bin/localcode-web.bin.new"
 mv -f "$ROOT/src/localcode/bin/localcode-web.bin.new" "$ROOT/src/localcode/bin/localcode-web.bin"
+# Record what this binary was built from; CI (scripts/check_ui_build.py) fails if FORK_COMMIT or
+# patches/ui change without a rebuild. Commit UI_BUILD.json together with the binary.
+python3 "$ROOT/scripts/check_ui_build.py" --write
 echo "installed into src/localcode/bin/localcode-ui"

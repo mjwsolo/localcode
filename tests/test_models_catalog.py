@@ -16,7 +16,7 @@ def test_diffusiongemma_catalog_entry_uses_release_gguf() -> None:
     assert choice.name == "Gemma 4 Diffusion 26B-A4B (Q4)"
     assert choice.hf_repo == "unsloth/diffusiongemma-26B-A4B-it-GGUF"
     assert choice.filename == "diffusiongemma-26B-A4B-it-Q4_K_M.gguf"
-    assert choice.size_gb == 15.7
+    assert choice.size_gb == 16.81
     assert choice.active_params == "4B (adaptive diffusion MoE)"
     assert choice.architecture == "diffusion_gemma"
     assert choice.license == "Apache 2.0"
@@ -92,6 +92,7 @@ _EXPECTED_VISION = {
     "qwen4-q2": True,
     "qwen4-ista-q2": True,
     "deepseek-v4-flash": True,
+    "deepseek-v4.1-flash": True,
     "inkling-2-mini": True,
     "inkling-2-mini-q8": True,
     "openjev": True,

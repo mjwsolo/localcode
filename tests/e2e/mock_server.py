@@ -128,6 +128,15 @@ GROUPS = [
 ]
 
 
+if "--community-installed" in sys.argv:
+    GROUPS.append({**_group("hf:someone/alpha", "Alpha Variant", "Someone", "mit", "someone/alpha", False, 1),
+                   "community": True, "section": "community"})
+
+if "--many-models" in sys.argv:
+    GROUPS.extend(_group(f"extra{i}", f"Extra {i}", "Acme", "mit", f"acme/extra{i}", False, 0)
+                  for i in range(4, 14))
+
+
 def quants(key):
     g = next((g for g in GROUPS if g["key"] == key), GROUPS[0])
     rows = [
@@ -152,8 +161,17 @@ def quants(key):
 QUERY = ""
 
 
+HANDOFF = "idle"
+
+
 def status():
-    return {"state": "idle" if NO_MODEL else "ready", "model": None if NO_MODEL else ALIAS,
+    if HANDOFF != "idle":
+        # Deliberately put the UI's hint poll ahead of the provider catalog.
+        ready = HANDOFF == "ready" or (HANDOFF == "ui" and "hint=1" in QUERY)
+        return {"state": "ready" if ready else "loading", "current": ALIAS if ready else None,
+                "model": ALIAS, "server_ready": ready, "port": PORT, "ctx": 32768}
+
+    return {"computer_enabled": plugins()["plugins"][0]["enabled"], "state": "idle" if NO_MODEL else "ready", "model": None if NO_MODEL else ALIAS,
             "detail": "", "pct": None, "server_running": not NO_MODEL, "server_ready": not NO_MODEL,
             "version": "0.0.0", "process_id": 1, "warmup": "idle",
             "current": None if NO_MODEL else ALIAS, "port": PORT, "inference_port": PORT,
@@ -173,6 +191,14 @@ def plan(done):
 
 def script(body):
     msgs = body.get("messages", [])
+    if "reviewer for the session's goal" in json.dumps(msgs[-1:]):
+        first = "Continue working toward the active goal" not in json.dumps(msgs)
+        if "goal fixture" in json.dumps(msgs):
+            verdict = "continue" if first else "done"
+            return {"text": json.dumps({"verdict": verdict, "reason": "fixture evidence", "next_step": "Check again"})}
+        return {"text": json.dumps({"verdict": "blocked", "reason": "Need input"})}
+    if "slow goal test" in json.dumps(msgs[-1:]) and body.get("tools"):
+        return {"text": "Slow task finished", "delay": 4}
     if not body.get("tools"):
         return {"text": "E2E title"}
     last = msgs[-1] if msgs else {}
@@ -183,6 +209,12 @@ def script(body):
         if done < len(PLAN_STEPS):
             return {"tool": "todowrite", "args": {"todos": plan(done)}, "delay": 2 if done else 0}
         return {"text": "Plan finished.", "delay": 2}
+    if "recover printed search" in json.dumps(users):
+        if "printed a tool call" in json.dumps(last):
+            return {"text": "Recovered with existing evidence."}
+        if last.get("role") == "tool":
+            return {"text": "<websearch>\n<parameter=query>UNSENT_FIXTURE</parameter>\n</function>\n</tool_call>"}
+        return {"tool": "read", "args": {"path": os.path.join(os.environ["E2E_WS"], "README.md")}}
     if last.get("role") == "tool":
         return {"text": "The command finished."}
     # `e2e-tool: {"tool": ..., "args": {...}}` makes the model call exactly that tool.
@@ -270,6 +302,14 @@ class H(http.server.BaseHTTPRequestHandler):
         if p == "/catalog":
             return self._json({"ram_gb": 32, "current": None if NO_MODEL else ALIAS, "groups": GROUPS,
                                "models_dir": "~/models"})
+        if p == "/hf/search":
+            return self._json({"results": [{"repo": "ExampleAI/future-6gb", "key": "hf:ExampleAI/future-6gb",
+                "display_name": "future-6gb", "downloads": 0, "params": "27B", "status": "community",
+                "architecture": "qwen35"}]})
+        if p == "/quants" and parse_qs(u.query).get("group") == ["hf:ExampleAI/future-6gb"]:
+            return self._json({"quants": [{"filename": "future-6gb.gguf", "label": "TQ1_0", "alias": "future-6gb",
+                "size_gb": 6.164, "unsupported": "Unsupported Hadamard mode (future)"}],
+                "community": True})
         if p == "/quants":
             return self._json(quants(parse_qs(u.query).get("group", ["alpha"])[0]))
         if p == "/_log":
@@ -294,6 +334,10 @@ class H(http.server.BaseHTTPRequestHandler):
         ln = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(ln) if ln else b"{}"
         LOG.append(self.path)
+        if self.path in ("/_loading", "/_ui", "/_ready"):
+            global HANDOFF
+            HANDOFF = self.path[2:]
+            return self._json({"ok": True})
         if os.environ.get("E2E_DUMP") and self.path.endswith("/chat/completions"):
             with open(os.environ["E2E_DUMP"], "ab") as f:   # the exact requests the UI sends, for size checks
                 f.write(raw + b"\n")

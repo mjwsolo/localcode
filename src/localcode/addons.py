@@ -113,8 +113,21 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+# LocalCode's own secrets in its environment: the session's control token and model server key
+# (ui/launch TOKEN_ENV and KEY_ENV), the remote-control secrets and anything else LocalCode
+# names that way. A third-party driver has no use for them.
+_SECRET_ENV_WORDS = ("TOKEN", "KEY", "SECRET", "PASSWORD", "CREDENTIAL", "AUTH")
+
+
+def _localcode_secret(name: str) -> bool:
+    upper = name.upper()
+    return (upper.startswith(("LOCALCODE_", "OPENCODE_"))
+            and any(word in upper for word in _SECRET_ENV_WORDS))
+
+
 def driver_env() -> dict[str, str]:
-    return {**os.environ, **CUA_ENV}
+    env = {k: v for k, v in os.environ.items() if not _localcode_secret(k)}
+    return {**env, **CUA_ENV}
 
 
 def _driver(args: list[str], timeout: float = 30) -> subprocess.CompletedProcess | None:
@@ -148,6 +161,29 @@ def permissions() -> dict:
             "screen_recording": flag("screen_recording", "screenRecording", "screen_recording_granted")}
 
 
+def screen_session() -> str:
+    """Who is signed in at this Mac's screen: "self", "other" (another account), "none" (the login window, as on a
+    Mac serving with nobody logged in) or "unknown". Computer use drives the apps of the signed-in session, so it
+    can only work in "self"."""
+    try:
+        owner = os.stat("/dev/console").st_uid
+    except OSError:
+        return "unknown"
+    return session_kind(owner, os.getuid())
+
+
+def session_kind(console_uid: int, uid: int) -> str:
+    if console_uid == 0:
+        return "none"
+    return "self" if console_uid == uid else "other"
+
+
+SESSION_DETAIL = {
+    "none": "Nobody is signed in at this Mac's screen. Computer use needs a signed-in session: sign in at the Mac, then try again.",
+    "other": "Another account is signed in at this Mac's screen. Computer use works only in your own signed-in session: switch to your account at the Mac.",
+}
+
+
 def installed(addon: Addon = COMPUTER_USE) -> bool:
     # Opted in through LocalCode (the marker), not merely present: a Cua Driver someone
     # installed for another agent is not LocalCode's to use until they turn it on here.
@@ -179,6 +215,12 @@ def status(addon: Addon = COMPUTER_USE, *, check_permissions: bool = True) -> di
     if not row["enabled"]:
         row["detail"] = "Off."
         return row
+    session = screen_session()
+    row["session"] = session
+    if session in SESSION_DETAIL:
+        # The permission check runs in a session nobody can see; its answer would mislead.
+        row["detail"] = SESSION_DETAIL[session]
+        return row
     if check_permissions:
         perms = permissions()
         row["permissions"] = perms
@@ -203,8 +245,9 @@ def install(addon: Addon, *, confirmed: bool, progress=None, cancel: threading.E
         return status(addon)
     if not confirmed:
         raise ValueError(f"{addon.name} downloads {(addon.size_bytes + 999_999) // 1_000_000} MB. Confirm to install.")
-    if APP_DIR.exists() and not _read_marker(addon):
-        # Someone installed Cua Driver themselves: use theirs, never replace it.
+    if APP_DIR.exists() and _read_marker(addon).get("ours") is not True:
+        # Someone installed Cua Driver themselves (no marker, or one saying it is theirs): use
+        # theirs at whatever version it is, never replace or remove it.
         if not signed_by_cua(APP_DIR):
             raise ValueError("/Applications/CuaDriver.app is not Cua's signed app. Remove it and try again.")
         _disable_phone_home()
@@ -233,8 +276,11 @@ def install(addon: Addon, *, confirmed: bool, progress=None, cancel: threading.E
     if len(found) != 1 or not signed_by_cua(found[0]) or app_version(found[0]) != addon.version:
         shutil.rmtree(staging, ignore_errors=True)
         raise ValueError("The downloaded app is not Cua's signed release. Nothing was installed.")
-    if APP_DIR.exists():  # our own older copy
-        shutil.rmtree(APP_DIR)
+    if APP_DIR.exists():
+        if _read_marker(addon).get("ours") is not True:   # appeared during the download
+            shutil.rmtree(staging, ignore_errors=True)
+            raise ValueError("/Applications/CuaDriver.app was not installed by LocalCode, so it was left as it is.")
+        shutil.rmtree(APP_DIR)   # our own older copy
     subprocess.run(["ditto", str(found[0]), str(APP_DIR)], check=True, capture_output=True, timeout=300)
     shutil.rmtree(staging, ignore_errors=True)
     archive.unlink(missing_ok=True)
@@ -298,14 +344,20 @@ ACTION_TOOLS = ("launch_app", "click", "double_click", "right_click", "type_text
                 "press_key", "hotkey", "scroll", "drag", "invoke_menu")
 
 
-def mcp_server() -> dict | None:
+def computer_active() -> bool:
+    from localcode.hf_community import enabled as experimental_enabled
+    return experimental_enabled() and enabled()
+
+
+def mcp_server(*, register: bool = False) -> dict | None:
     """The MCP entry for the agent config, or None unless the plugin is installed and on."""
-    if not enabled():
+    if not register and not enabled():
         return None
+    # Register a dormant endpoint so the runtime can connect without a restart.
     # Through computer_mcp, which passes calls to `cua-driver mcp` but sends the model a short tool list.
     # PYTHONPATH: the folder holding this package, so the proxy runs from the same LocalCode as the app.
     return {"type": "local", "command": [sys.executable, "-m", "localcode.computer_mcp"],
-            "environment": {**CUA_ENV, "PYTHONPATH": str(Path(__file__).resolve().parent.parent)}, "disabled": False}
+            "environment": {**CUA_ENV, "PYTHONPATH": str(Path(__file__).resolve().parent.parent)}, "disabled": not computer_active()}
 
 
 def permission_rules() -> list[dict]:

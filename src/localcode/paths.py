@@ -66,9 +66,18 @@ def find_project_root(start: Optional[Path] = None) -> Path:
     If none found, returns `start` (or cwd) — guarantees a usable path.
     """
     p = (start or Path.cwd()).resolve()
+    # ~/.localcode is the machine-wide state dir, not a project's: it exists on every install,
+    # so as a marker it made every folder under $HOME without another marker resolve to $HOME.
+    home = Path.home().resolve()
+    global_state = {GLOBAL_STATE_DIR.resolve(), (Path.home() / ".localcode").resolve()}
+    if os.environ.get("LOCALCODE_HOME"):
+        global_state.add(Path(os.environ["LOCALCODE_HOME"]).expanduser().resolve())
     for ancestor in (p, *p.parents):
         for marker in _PROJECT_MARKERS:
-            if (ancestor / marker).exists():
+            candidate = ancestor / marker
+            if marker == ".localcode" and (ancestor == home or candidate.resolve() in global_state):
+                continue
+            if candidate.exists():
                 return ancestor
     return p
 

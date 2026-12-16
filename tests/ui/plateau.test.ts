@@ -310,17 +310,41 @@ describe("plugin wiring", () => {
     await h.toolRound(edit("/p/app/calc.py"));
     await h.idle();
     await tick();
-    // One check, carrying the user's own words and permission to leave the rest pending.
-    expect(h.prompts).toHaveLength(1);
-    expect(h.prompts[0]).toContain('"Go ahead with step 2 only. Do not do step 3."');
-    expect(h.prompts[0]).toContain("leave the remaining todos pending");
-    expect(h.prompts[0]).not.toContain("do not stop");
-    // The model answers without touching anything: it chose to stop, so it is not pushed again.
+    // No synthetic request should propose starting the deferred item.
+    expect(h.prompts).toHaveLength(0);
     await h.idle();
-    await tick();
+    expect(h.prompts).toHaveLength(0);
+    await h.userMessage("keep going");
+    await h.toolRound(read("app/fmt.py"));
     await h.idle();
-    await tick();
+    expect(h.prompts[0]).toContain("continue now with: Docstring for money()");
+  });
+  test("a scoped step still needs verification without instructions to finish deferred steps", async () => {
+    const h = await boot();
+    await h.userMessage("Write a plan. Then complete only task #1 and wait.");
+    await h.setTodos([{ content: "module", status: "completed" }, { content: "deferred", status: "pending" }]);
+    writeFileSync(join(h.dir, "module.py"), "x = 1");
+    await h.toolRound(edit(join(h.dir, "module.py")));
+    await h.idle();
     expect(h.prompts).toHaveLength(1);
+    expect(h.prompts[0]).toContain("smallest relevant existing check");
+    expect(h.prompts[0]).not.toContain("deferred");
+    await h.toolRound(check("passed", 0));
+    await h.idle();
+    expect(h.prompts).toHaveLength(1);
+  });
+  test("unfinished, ambiguous and superseded limits still get the ordinary scope review", async () => {
+    for (const text of ["Do only step 2", "Complete only item 4", "Do step 1 only if necessary",
+                        "Do only step 1. Then implement the rest.", "Do only step 1 and 2",
+                        "Do only task 1. Don't stop until everything is done."]) {
+      const h = await boot();
+      await h.userMessage(text);
+      await h.setTodos([{ content: "first", status: "completed" }, { content: "next", status: "pending" }]);
+      await h.toolRound(read("README.md"));
+      await h.idle();
+      expect(h.prompts[0]).toContain("leave the remaining todos pending");
+      expect(h.prompts[0]).toContain(text);
+    }
   });
   test("ordinary unfinished work is still pushed on: after the check the agent keeps working, and is checked again", async () => {
     const h = await boot();
@@ -396,7 +420,7 @@ describe("plugin wiring", () => {
     // Stopped: the session is NOT aborted (that killed running tools and showed a bare
     // "Interrupted"); the next tool calls are refused with the reason instead.
     expect(h.aborts).toHaveLength(0);
-    // The next request carries the reason and no tools, so the model can only answer in text.
+    // The next request carries the reason and tool_choice "none" (same tool list), so the model can only answer in text.
     expect(h.hooks["localcode.stopReason"](h.sid)).toContain("LocalCode stopped this task");
     expect(h.hooks["localcode.stopReason"]("another-session")).toBe("");
     for (let i = 0; i < PLATEAU_STOP_DENIALS; i++) await expect(h.before(read("/p/app.ts"))).rejects.toThrow("LocalCode stopped this task");
@@ -522,9 +546,33 @@ test("compiler failures override a misleading successful pipeline exit", () => {
   expect(checkPassed(check("TSC OK", 0, "npx tsc -b | head -10 && echo TSC OK"))).toBe(false);
   expect(checkPassed(check("Found 0 errors", 0, "npx tsc --noEmit"))).toBe(true);
 });
-test("check guard rejects output pipelines before they hide a failure", async () => {
+test("a final tail on a simple check keeps the real check and exit status", async () => {
   const h = await boot();
-  await expect(h.hooks["tool.execute.before"]({ tool: "bash", sessionID: h.sid }, {args: {command: "npm run build 2>&1 | tail -40"}})).rejects.toThrow("without piping");
+  for (const [command, direct] of [
+    ["python3 -m pytest tests/ -v 2>&1 | tail -20", "python3 -m pytest tests/ -v 2>&1"],
+    ["npm run build 2>&1 | tail -40", "npm run build 2>&1"],
+    ["PYTHONPATH=src pytest -q|tail -n 6", "PYTHONPATH=src pytest -q"],
+    ["cargo test | tail", "cargo test"],
+    ["git status | tail -5", "git status | tail -5"],
+  ]) {
+    const args = { command, workdir: ".", timeout: 9000 };
+    await h.hooks["tool.execute.before"]({tool:"bash", sessionID:h.sid}, {args});
+    expect(args).toEqual({command: direct, workdir: ".", timeout: 9000});
+    expect(checkPassed(check("ok", 1, args.command))).toBe(false);
+    expect(checkPassed(check("ok", 0, args.command))).toBe(true);
+  }
+});
+test("other check pipelines still require an unfiltered retry", async () => {
+  const h = await boot();
+  for (const command of [
+    "npm run build | head -20", "pytest | grep PASSED", "pytest | tail -f",
+    "pytest | tail -2 results", "pytest | tail -2 && echo done", "pytest | tee log | tail",
+    "cd app && npm test | tail -20", "pytest -k 'foo | tail -1'", "pytest > out | tail",
+    "pytest $(echo path) | tail", "pytest # skip | tail", "pytest\npytest | tail",
+  ]) {
+    await expect(h.hooks["tool.execute.before"]({ tool: "bash", sessionID: h.sid }, {args: {command}})).rejects.toThrow("without piping");
+  }
+  await expect(h.hooks["tool.execute.before"]({tool:"bash", sessionID:h.sid}, {args: {command:"pytest | tail", background:true}})).rejects.toThrow("without piping");
   await h.hooks["tool.execute.before"]({tool: "bash",sessionID:h.sid}, {args:{command:"npm run build"}});
 });
 
@@ -547,23 +595,25 @@ test("the project's build is never run automatically unless the user opted in", 
   expect(h.prompts.some((p: string) => p.includes("typecheck/build"))).toBe(false);
 });
 
-test("verification finds the edited app outside the launcher and runs its build", async () => {
+test("the legacy auto-check switch cannot launch a project build outside the tool permissions", async () => {
+  const previous = process.env.LOCALCODE_AUTO_CHECK;
   process.env.LOCALCODE_AUTO_CHECK = "1";
-  const root = mkdtempSync(join(tmpdir(), "verify-app-"));
-  mkdirSync(join(root, "src"));
-  writeFileSync(join(root, "package.json"), JSON.stringify({scripts: {build: "node check.cjs"}}));
-  writeFileSync(join(root, "tsconfig.json"), "{}");
-  writeFileSync(join(root, "check.cjs"), "console.error('bundle fixture failed'); process.exit(1)");
-  const file = join(root, "src", "app.ts");
-  writeFileSync(file, "export const answer = 42");
-  expect((LocalcodePluginDefault as any).checkDirectory(file)).toBe(root);
-  expect((LocalcodePluginDefault as any).projectCheck(root)).toEqual(["npm", "run", "build"]);
-  const h = await boot();
-  await h.userMessage("fix app");
-  await h.toolRound(write(relative(h.dir, file)));
-  await h.idle();
-  expect(h.prompts.some((p: string) => p.includes("bundle fixture failed") && p.includes(root))).toBe(true);
-  delete process.env.LOCALCODE_AUTO_CHECK;
+  try {
+    const h = await boot();
+    const marker = join(h.dir, "ran.txt");
+    writeFileSync(join(h.dir, "package.json"), JSON.stringify({scripts: {build: "touch ran.txt"}}));
+    const file = join(h.dir, "app.ts");
+    writeFileSync(file, "export const answer = 42");
+    await h.userMessage("fix app");
+    await h.toolRound(write(file));
+    await h.idle();
+    await h.idle();
+    expect(existsSync(marker)).toBe(false);
+    expect(h.prompts.filter((p: string) => p.includes("smallest relevant existing check"))).toHaveLength(1);
+  } finally {
+    if (previous === undefined) delete process.env.LOCALCODE_AUTO_CHECK;
+    else process.env.LOCALCODE_AUTO_CHECK = previous;
+  }
 });
 
 describe("repeated check failures", () => {
@@ -641,7 +691,7 @@ test("a gate's fresh instruction resets the no-progress budget instead of stoppi
   expect(tracker.stopped).toBe(false);
   // without the reset the same rounds would have stopped it
   const control = new PlateauTracker();
-  const c = (n: number) => { const out: string[] = []; for (let k = 0; k < n; k++) { control.observe(noop); out.push(control.endRound()); } return out; };
+  const c = (n: number) => { const out: string[] = []; for (let k = 0; k < n; k++) { control.observe(noop()); out.push(control.endRound()); } return out; };
   expect(c(PLATEAU_MIN_ROUND + PLATEAU_NUDGE_AFTER + 2 + PLATEAU_STOP_AFTER + PLATEAU_STOP_AFTER)).toContain("stop");
 });
 
@@ -684,4 +734,84 @@ test("targeted verification prompts once through tools and never executes a repo
   await h.idle();
   await h.idle();
   expect(h.prompts.filter((p: string) => p.includes("smallest relevant existing check"))).toHaveLength(1);
+});
+
+describe("calls that did not happen are not progress", () => {
+  test("a failed or refused edit changes nothing", () => {
+    const mem = newProgressMemory();
+    for (const n of [1, 2, 3]) {
+      const failed: ToolEvent = { tool: "edit", args: { filePath: "app.py", oldString: `missing ${n}`, newString: "b" }, output: "oldString not found", metadata: { error: true } };
+      expect(progressOf(failed, mem)).toBeNull();
+    }
+    expect(mem.changedPaths.size).toBe(0);
+    expect(editedPaths({ tool: "write", args: { filePath: "a.py" }, metadata: { error: true } })).toEqual([]);
+  });
+
+  test("a check moved to the background or timed out is neither a pass nor a failure", () => {
+    const backgrounded: ToolEvent = { tool: "bash", args: { command: "npm test" }, output: "The command did not finish within its timeout of 120 seconds and was moved to the background.\nYou will be notified automatically when the command finishes.", metadata: { status: "running" } };
+    const timedOut: ToolEvent = { tool: "bash", args: { command: "pytest" }, output: "Command timed out after 120 seconds\nExit code: unknown" };
+    for (const ev of [backgrounded, timedOut]) {
+      const mem = newProgressMemory();
+      expect(checkPassed(ev)).toBe(false);
+      expect(progressOf(ev, mem)).toBeNull();
+      expect(mem.lastCheckPassed).toBeNull();
+    }
+    // A finished check with an exit code still counts.
+    expect(checkPassed(check("ok", 0))).toBe(true);
+  });
+});
+
+describe("review fixes", () => {
+  const { isCheckCommand } = LocalcodePluginDefault as any;
+  test("a passing test named after an error is a pass", () => {
+    const out = "PASS src/parse.test.ts\n  ✓ throws an Error on bad input (3 ms)\n  ✓ handles network error\nTests: 2 passed";
+    expect(checkPassed(check(out, 0, "npx jest"))).toBe(true);
+    expect(failureSignatures("FAILED tests/a.py::test_x - AssertionError")).toHaveLength(1);
+  });
+  test("runner and path prefixes are still checks", () => {
+    for (const cmd of ["uv run pytest -q", ".venv/bin/pytest", "node_modules/.bin/tsc -b", "make test", "swift test", "npm --prefix web test", "yarn workspace web test"]) {
+      expect(isCheckCommand(cmd)).toBe(true);
+    }
+    expect(isCheckCommand("cat README.md")).toBe(false);
+  });
+});
+
+test("a compact todo update counts only the completed items confirmed by the tool", () => {
+  const mem = newProgressMemory();
+  const event = {tool: "todowrite", args: {done: 2}, metadata: {todos: [
+    {content: "plan", status: "completed"}, {content: "build", status: "completed"},
+  ]}};
+  expect(progressOf({tool: "todowrite", args: {done: 1, todos: [{status: "completed"}]}, metadata: {error: true}}, mem)).toBeNull();
+  expect(progressOf(event, mem)).toBe("todos completed: 2");
+  expect(progressOf(event, mem)).toBeNull();
+});
+
+test("desktop actions count once across snapshots, without marking files or checks complete", () => {
+  const mem = newProgressMemory();
+  const action = (element_token: string, value = "abc"): ToolEvent => ({
+    tool: "computer_set_value", args: { window_id: 1, element_token, value }, output: "Sent",
+  });
+  expect(progressOf({...action("s01:2"), metadata: {error: true}}, mem)).toBeNull();
+  expect(progressOf(action("s02:2"), mem)).toBeTruthy();
+  expect(progressOf(action("s03:2"), mem)).toBeNull();
+  expect(progressOf(action("s04:3"), mem)).toBeTruthy();
+  expect(progressOf(action("s05:3", "fixed"), mem)).toBeTruthy();
+  expect(progressOf({...action("s06:4"), tool:"computer_get_window_state"}, mem)).toBeNull();
+  expect(mem.changedPaths.size).toBe(0);
+  expect(mem.lastCheckPassed).toBeNull();
+});
+
+test("progress through a long form survives a completed todo, looping on the same target still stops", () => {
+  const tracker = new PlateauTracker();
+  const step = (ev: ToolEvent) => { tracker.observe(ev); return tracker.endRound(); };
+  step(todo(1));
+  const click = (n: number, target: number) => ({
+    tool: "computer_click", args: { element_token: "s" + n + ":" + target }, output: "Sent " + n,
+  });
+  for (let i=0; i<25; i++) {
+    expect(step(click(i, i))).toBe("none");
+    expect(step({tool: "computer_get_window_state", args: {}, output: String(i)})).toBe("none");
+  }
+  for (let i=25; i<50; i++) step(click(i, 24));
+  expect(tracker.stopped).toBe(true);
 });

@@ -303,6 +303,17 @@ DEEPSEEK_V4_FLASH_NOTES = (
     "more: 128 GB Macs only. Pair with the F16 projector for image input."
 )
 
+# DeepSeek V4.1 Flash 1214 (Dec 2026). Its 1-bit quant is 233 GB, but 111 GB of
+# that is the Engram table (the last shard), which llama-server reads from disk
+# row by row (--lazy-mode on), and the MoE experts are memory-mapped, so a Mac
+# with less RAM than the file pages experts in from the SSD.
+DEEPSEEK_V41_FLASH_REVISION = "d84dcdef7b153330554f89c54070152486b12b8f"
+DEEPSEEK_V41_FLASH_NOTES = (
+    "DeepSeek V4.1 Flash 1214 (Dec 2026): DeepSeek's newest open model, a large "
+    "MoE with an Engram memory table, 1M-token trained context and image input. "
+    "The 1-bit quant is a 233 GB download; 111 GB of it is the Engram table, "
+    "which stays on disk and is read as needed."
+)
 
 # Inkling 2 Mini (Thinking Machines, Nov 2026): a looped MoE with image input.
 # Unsloth's root GGUFs use its own looped layout, which mainline llama.cpp cannot
@@ -365,7 +376,7 @@ CHOICES: list[ModelChoice] = [
         name="Gemma 4 26B-A4B (Q3)",
         hf_repo="unsloth/gemma-4-26B-A4B-it-GGUF",
         filename="gemma-4-26B-A4B-it-UD-IQ3_S.gguf",
-        size_gb=11.2,
+        size_gb=11.29,
         active_params="3.8B (top-8 of 128 experts)",
         architecture="gemma4-iswa",
         license="Gemma (Google) — research + commercial w/ attribution",
@@ -434,7 +445,7 @@ CHOICES: list[ModelChoice] = [
         name="Qwen 3.6 35B-A3B (Q2)",
         hf_repo="unsloth/Qwen3.6-35B-A3B-GGUF",
         filename="Qwen3.6-35B-A3B-UD-IQ2_M.gguf",
-        size_gb=10.7,
+        size_gb=11.52,
         active_params="3.0B (top-8 + 1 shared of 256 experts)",
         architecture="qwen35moe",
         license="Apache 2.0",
@@ -452,7 +463,7 @@ CHOICES: list[ModelChoice] = [
         name="Gemma 4 Diffusion 26B-A4B (Q4)",
         hf_repo="unsloth/diffusiongemma-26B-A4B-it-GGUF",
         filename="diffusiongemma-26B-A4B-it-Q4_K_M.gguf",
-        size_gb=15.7,
+        size_gb=16.81,
         active_params="4B (adaptive diffusion MoE)",
         architecture="diffusion_gemma",
         license="Apache 2.0",
@@ -473,7 +484,7 @@ CHOICES: list[ModelChoice] = [
         name="North Mini Code 30B-A3B (Q4)",
         hf_repo="unsloth/North-Mini-Code-1.0-GGUF",
         filename="North-Mini-Code-1.0-UD-Q4_K_M.gguf",
-        size_gb=17.9,
+        size_gb=19.2,
         active_params="3B active (30B total MoE)",
         architecture="cohere2_moe",
         license="Apache 2.0",
@@ -570,7 +581,7 @@ CHOICES: list[ModelChoice] = [
         name="Gemma 4 26B-A4B (Q8)",
         hf_repo="unsloth/gemma-4-26B-A4B-it-GGUF",
         filename="gemma-4-26B-A4B-it-UD-Q8_K_XL.gguf",
-        size_gb=28.0,
+        size_gb=27.64,
         active_params="3.8B (top-8 of 128 experts)",
         architecture="gemma4-iswa",
         license="Gemma (Google) — research + commercial w/ attribution",
@@ -679,7 +690,7 @@ CHOICES: list[ModelChoice] = [
         name="Qwen 3.8 27B (Q4)",
         hf_repo="unsloth/Qwen3.8-27B-GGUF",
         filename="Qwen3.8-27B-UD-Q4_K_XL.gguf",
-        size_gb=17.9,
+        size_gb=17.56,
         active_params="27B dense (hybrid attention + Mamba-2 SSM, 1 MTP layer)",
         architecture="qwen35",
         license="Apache 2.0",
@@ -886,6 +897,32 @@ CHOICES: list[ModelChoice] = [
             ("UD-Q2_K_XL/DeepSeek-V4-Flash-Vision-Exp-UD-Q2_K_XL-00003-of-00003.gguf", 47390237120),
         ),
     ),
+    ModelChoice(
+        key="deepseek-v4.1-flash",
+        # Pinned like V4 Flash: sha256 is the first shard; every shard is size-checked.
+        revision=DEEPSEEK_V41_FLASH_REVISION,
+        sha256="db57d7c49eae10aeb69c8b15ebfe103716b22e8bebe247de19456f3396f8c6e8",
+        size_bytes=232979612925,
+        name="DeepSeek V4.1 Flash 1214 (Q1)",
+        hf_repo="unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+        filename="DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf",
+        size_gb=233.0,
+        active_params="MoE with a 196B-parameter Engram table",
+        architecture="deepseek41",
+        license="MIT",
+        humaneval_pass_at_1=None,
+        notes=DEEPSEEK_V41_FLASH_NOTES,
+        mmproj_filename="mmproj-DeepSeek-V4.1-Flash-1214-F16.gguf",
+        mmproj_size_gb=0.97,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        shards=(
+            ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf", 5782365),
+            ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00002-of-00005.gguf", 49120285760),
+            ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00003-of-00005.gguf", 48899707968),
+            ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00004-of-00005.gguf", 24358546240),
+            ("UD-IQ1_S/DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00005-of-00005.gguf", 110595290592),
+        ),
+    ),
 ]
 
 
@@ -952,7 +989,7 @@ _NO_AUTO_RECOMMEND_ARCHS = {"diffusion_gemma", "kolibri1"}
 # DeepSeek V4 Flash is a 97 GB first download that leaves a 128 GB Mac about
 # 30 GB for everything else, so it is a choice the user makes, never a default.
 _NO_AUTO_RECOMMEND_KEYS = {"openjev", "flint", "flint-q8", "flint-1.1", "flint-1.1-q8",
-                           "deepseek-v4-flash",
+                           "deepseek-v4-flash", "deepseek-v4.1-flash",
                            "inkling-2-mini", "inkling-2-mini-q8",
                            "qwen4", "qwen4-q2", "qwen4-ista-q2"}
 
@@ -992,27 +1029,71 @@ def footprint_gb(weights_gb: float, spec) -> float:
     return weights_gb + draft + vision
 
 
-def recommend(ram_gb: int | None = None) -> ModelChoice:
-    """Pick the best model for THIS machine's RAM — capability-ranked, never the
-    research diffusion architecture, and never a hardcoded default.
+# Speed a recommended model must reach on THIS chip (estimated plain decode,
+# no drafter). Evidence: eval tasks decode 1159 tokens on average (p90 2408,
+# p90 per step 202); at 15 tok/s that is ~80 s a task and ~13 s a long step.
+# Sustained decode settles ~40% below a cool start (Qwen 3.8: 28 bench, ~15
+# after minutes), so 15 estimated is ~9-10 in a long session, the usual
+# floor for interactive use. Qwen 3.8 at 12-17 tok/s was judged too slow, and
+# MoE expert-split models (17-50 tok/s) are never starred.
+MIN_USABLE_DECODE_TOK_S = 15.0
+# A long agent step (p90 of 350 eval tasks: ~4000 new prompt tokens, ~200
+# output tokens). Used only to order models when none reaches the floor.
+_STEP_PROMPT_TOKENS = 4000
+_STEP_OUTPUT_TOKENS = 200
 
-    The files plus the model's measured run-time memory must fit the GPU's
-    working set (localcode.fit). Among the production-ready models that fit, return the
-    most capable (see ``_RECOMMEND_ORDER``) so the recommendation scales with
-    the user's hardware instead of defaulting to any one model.
-    """
+
+def _step_seconds(c: "ModelChoice", chip) -> float:
+    """Estimated time for a long agent step: read the new prompt, then write."""
+    dec = decode_tok_s(c.size_gb, c.name, chip.bandwidth_gbps) or 1e-9
+    pre = prefill_tok_s(c.name, chip)
+    return (_STEP_PROMPT_TOKENS / pre if pre else 0.0) + _STEP_OUTPUT_TOKENS / dec
+
+
+def best_fitting(choices, ram_gb: int | None = None, chip=None) -> ModelChoice | None:
+    """Steps 1-3 of ``recommend`` over ``choices`` (for example only the models
+    already on disk); None when none of them fits this Mac."""
     if ram_gb is None:
         ram_gb = _system_ram_gb()
     from .fit import comfortable, fit
     fitting = [
-        c for c in CHOICES
+        c for c in choices
         if _auto_recommendable(c) and fit(footprint_gb(c.size_gb, c), ram_gb, c.filename) == "fits"
     ]
     # Prefer models that leave max(8 GB, 20% of RAM) free; fall back to any that fit.
     candidates = [c for c in fitting if comfortable(footprint_gb(c.size_gb, c), ram_gb, c.filename)] or fitting
-    if candidates:
-        # Most capable that fits; tie-break toward the larger (better-quant) file.
-        return min(candidates, key=lambda c: (_capability_rank(c), -c.size_gb))
+    if not candidates:
+        return None
+    # Most capable first; tie-break toward the larger (better-quant) file.
+    ranked = sorted(candidates, key=lambda c: (_capability_rank(c), -c.size_gb))
+    if chip is None:
+        from .chip import detect_chip
+        chip = detect_chip(ram_gb)
+    if not chip.generation:
+        return ranked[0]
+    for c in ranked:
+        if (decode_tok_s(c.size_gb, c.name, chip.bandwidth_gbps) or 0) >= MIN_USABLE_DECODE_TOK_S:
+            return c
+    return min(ranked, key=lambda c: _step_seconds(c, chip))
+
+
+def recommend(ram_gb: int | None = None, chip=None) -> ModelChoice:
+    """Pick the best model for THIS Mac: capability-ranked, fast enough on
+    its chip, never the research diffusion architecture, never a hardcoded
+    default.
+
+    1. RAM: the files plus the model's measured run-time memory must fit the
+       GPU's working set (localcode.fit), preferring ones that leave room.
+    2. Speed: among those, the most capable (``_RECOMMEND_ORDER``) whose
+       estimated decode on this chip reaches MIN_USABLE_DECODE_TOK_S.
+    3. If none does, the fastest of them for a long agent step (prompt
+       reading plus writing), so a slow chip is not steered to a model that
+       crawls. ``chip`` is a localcode.chip.Chip (default: this Mac's); a
+       non-Apple machine skips step 2 and 3, the estimates are Apple-only.
+    """
+    best = best_fitting(CHOICES, ram_gb, chip)
+    if best is not None:
+        return best
     # Nothing fits the budget — smallest production-ready model so the user still
     # gets something runnable rather than an impossible recommendation.
     prod = [c for c in CHOICES if _auto_recommendable(c)]
@@ -1027,27 +1108,15 @@ def by_key(key: str) -> ModelChoice | None:
 
 
 def by_filename(filename: str) -> ModelChoice | None:
+    # An explicit source outranks a filename guess, even after a cached
+    # catalog lookup before download. Never inherit a base model's sidecars.
+    community = _registered_group(filename)
+    if community is not None:
+        return _choice_with_cached_size(community, filename)
     for c in CHOICES:
         if c.filename == filename:
             return c
-    # Not one of the curated CHOICES — maybe a quant the user browsed via
-    # the HF-style picker (which can select ANY quant of a MODEL_GROUPS
-    # repo). Unsloth GGUF filenames are `<repo-stem>-<QUANT>.gguf`, so a
-    # prefix match on the repo stem identifies the group; mint a choice so
-    # downstream consumers (status bar, fit checks, and CRITICALLY the
-    # runtime's architecture dispatch for diffusion models) see correct
-    # metadata instead of None.
-    minted = _minted_for_filename(filename)
-    if minted is not None:
-        return minted
-    # A community download (Experimental features). Not cached: the registry
-    # gains the file when its download starts, after earlier lookups said None.
-    try:
-        from .hf_community import group_for_filename as community_group
-        g = community_group(filename)
-    except Exception:  # noqa: BLE001
-        g = None
-    return _choice_with_cached_size(g, filename) if g is not None else None
+    return _minted_for_filename(filename)
 
 
 @lru_cache(maxsize=64)
@@ -1080,21 +1149,25 @@ def _choice_with_cached_size(g, filename: str) -> ModelChoice:
 
 
 def _catalog_group_for_filename(filename: str) -> ModelGroup | None:
-    for g in MODEL_GROUPS:
-        stem = g.hf_repo.rsplit("/", 1)[-1]
-        if stem.endswith("-GGUF"):
-            stem = stem[: -len("-GGUF")]
-        if stem and filename.startswith(stem):
-            return g
-    return None
+    # A file copied between profiles may lack the original registry entry.
+    # Require the complete model stem before the quant, never a shared prefix.
+    from .hf_quants import _parse_label, display_alias
+    label = _parse_label(filename)
+    if not label:
+        return None
+    base = display_alias(filename)
+    stem = base.removesuffix("-" + label)
+    if stem == base:
+        return None
+    return next((g for g in MODEL_GROUPS
+                 if g.hf_repo.rsplit("/", 1)[-1].removesuffix("-GGUF").casefold() == stem.casefold()), None)
 
 
 def group_for_filename(filename: str) -> ModelGroup | None:
-    """Match a GGUF filename to the MODEL_GROUPS repo it came from, else to the
-    community repo it was downloaded from (hf_community's local registry)."""
-    g = _catalog_group_for_filename(filename)
-    if g is not None:
-        return g
+    return _registered_group(filename) or _catalog_group_for_filename(filename)
+
+
+def _registered_group(filename: str) -> ModelGroup | None:
     try:
         from .hf_community import group_for_filename as community_group
         return community_group(filename)
@@ -1230,7 +1303,7 @@ MODEL_GROUPS: list[ModelGroup] = [
             "model loads once and stays resident; output streams one block "
             "at a time rather than token by token. The repo ships "
             "plain quants only (Q4_K_M/Q5_K_M/Q6_K/Q8_0/BF16, no UD-* "
-            "dynamic quants); Q4_K_M (~15.7 GB) is the recommended pick. "
+            "dynamic quants); Q4_K_M (~16.8 GB) is the recommended pick. "
             "Text-only."
         ),
         # Text-only: no vision sidecar.
@@ -1419,6 +1492,19 @@ MODEL_GROUPS: list[ModelGroup] = [
         mmproj_hf_filename="mmproj-F16.gguf",
     ),
     ModelGroup(
+        key="deepseek-v4.1-flash",
+        display_name="DeepSeek V4.1 Flash 1214",
+        maker="DeepSeek",
+        hf_repo="unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+        family="deepseek",
+        architecture="deepseek41",
+        license="MIT",
+        notes=DEEPSEEK_V41_FLASH_NOTES,
+        mmproj_filename="mmproj-DeepSeek-V4.1-Flash-1214-F16.gguf",
+        mmproj_size_gb=0.97,
+        mmproj_hf_filename="mmproj-F16.gguf",
+    ),
+    ModelGroup(
         key="openjev",
         supports_systemone=True,
         display_name="OpenJev 27B (decision model)",
@@ -1455,7 +1541,7 @@ def _quant_label(filename: str) -> str:
     # Match a trailing quant descriptor: optional UD-/IQ/Q tier with K/_ parts,
     # or a plain precision tag like BF16 / F16 / F32.
     m = re.search(
-        r"(?:^|[-_.])((?:UD-)?(?:I?Q\d+[A-Z0-9_]*(?:-mix)?|BF16|F16|F32))$",
+        r"(?:^|[-_.])((?:UD-)?(?:I?Q\d+[A-Z0-9_]*(?:-mix)?|(?:MX|NV)FP4(?:_MOE)?|BF16|F16|F32))$",
         stem,
     )
     if m:
@@ -1477,11 +1563,21 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
     # the group's canonical catalog entry so a browsed quant of Muse Glimmer is
     # still "always" and a browsed Qwen quant is still "server".
     canonical = next((c for c in CHOICES if c.hf_repo == group.hf_repo), None)
+    # Pins (revision, sha256, exact size, shard list) belong to one FILE: take them from the curated
+    # entry for this exact quant, whichever entry of the repo that is (gemma-12b-bf16, qwen-q8, ...).
+    exact = next((c for c in CHOICES if c.hf_repo == group.hf_repo and c.filename == filename), None)
+    if exact is not None and exact.shards:
+        # The pinned shard sizes match the pinned revision; a `main` listing may have moved on.
+        shards = exact.shards
+    if exact is not None:
+        # The pinned file's own size, not a listing of `main` (or the 0.0 callers pass when unknown).
+        size_gb = round(exact.size_bytes / 1e9, 3) if exact.size_bytes else (size_gb or exact.size_gb)
+        canonical = exact
     return ModelChoice(
         key=f"{group.key}:{label}",
-        revision=canonical.revision if canonical and canonical.filename == filename else group.revision,
-        sha256=canonical.sha256 if canonical and canonical.filename == filename else None,
-        size_bytes=canonical.size_bytes if canonical and canonical.filename == filename else None,
+        revision=exact.revision if exact else group.revision,
+        sha256=exact.sha256 if exact else None,
+        size_bytes=exact.size_bytes if exact else None,
         name=f"{group.display_name} ({label})",
         hf_repo=group.hf_repo,
         filename=filename,
@@ -1530,75 +1626,61 @@ def _parse_total_active_b(name: str) -> tuple[float, float]:
     return 0.0, 0.0
 
 
-def estimate_decode_tok_s(size_gb: float, name: str, bandwidth_gbps: float) -> int | None:
-    """Rough estimated decode speed (tokens/sec) for a quant on this machine.
+def decode_tok_s(size_gb: float, name: str, bandwidth_gbps: float) -> float | None:
+    """Estimated plain decode speed (tokens/sec, no drafter) for a quant:
 
-    Uses a saturating two-term model:
+        seconds per token = bytes read per token / (bandwidth x fraction) + overhead
 
-        tok_s = 1 / (effective_gb / realized_bw + compute_overhead)
-
-    where:
-      effective_gb   = size_gb × (active / total)   — bytes read per token
-                       (for MoE only the active experts are read)
-      realized_bw    = bandwidth_gbps × 0.70         — Apple Silicon realises
-                       ~65-75 % of peak spec bandwidth during decode
-      compute_overhead                               — per-token floor that
-                       CAPS tiny-active MoE quants at a realistic ceiling.
-                       MoE routing and expert dispatch add ~8 ms/token of
-                       irreducible compute on Apple Silicon regardless of
-                       quant size; dense models are lower (~2 ms/token) so
-                       the model remains more bandwidth-bound there.
-
-    Calibration (614 GB/s Apple Silicon):
-      Gemma-4-26B-A4B IQ3_S (~1.7 GB effective) → ~83 tok/s  [measured]
-      Gemma-4-26B-A4B Q8    (~4.3 GB effective) → ~55 tok/s  [estimate]
-      Dense Gemma-4-12B Q4  (~7.4 GB effective) → ~35 tok/s  [estimate]
-
-    The ABSOLUTE number is approximate — it ignores attention/KV-cache reads,
-    context length, and per-session speculative decoding gains (which can add
-    3-8× on repetitive/code output but are invisible to this static formula).
-    The PRIMARY signal is the RATIO between quants of the same model family:
-    a 3× size difference in effective_gb produces a roughly 2× speed ratio
-    once compute overhead is included, matching observed MoE flatness.
-    Returns None when inputs are invalid.
+    Bytes read per token are the file size times active/total parameters (a
+    MoE reads only its routed experts). The overhead is MoE routing and
+    dispatch (~8 ms) or the dense compute floor (~4 ms). Constants and their
+    calibration (34 Apple chip configurations plus this project's own runs)
+    are in model_config. Ignores context length (long contexts read more KV)
+    and drafting, whose gain depends on the text (1x on new prose, 3-4x on
+    file rewrites), so this is the speed the user can count on.
     """
     if size_gb <= 0 or bandwidth_gbps <= 0:
         return None
     total, active = _parse_total_active_b(name)
     frac = (active / total) if (total > 0 and active > 0) else 1.0
-    effective_gb = size_gb * frac
-    if effective_gb <= 0:
-        return None
-
-    # tok/s estimate inputs live in the central per-Mac config (model_config)
-    # so the calibration constants are edited in one place.
     from .model_config import (
         DECODE_COMPUTE_OVERHEAD_DENSE_S,
         DECODE_COMPUTE_OVERHEAD_MOE_S,
         DECODE_MOE_ACTIVE_FRAC_THRESHOLD,
         DECODE_REALIZED_BW_FRACTION,
     )
+    overhead = (DECODE_COMPUTE_OVERHEAD_MOE_S if frac < DECODE_MOE_ACTIVE_FRAC_THRESHOLD
+                else DECODE_COMPUTE_OVERHEAD_DENSE_S)
+    return 1.0 / (size_gb * frac / (bandwidth_gbps * DECODE_REALIZED_BW_FRACTION) + overhead)
 
-    # Apple Silicon realises roughly 65-75% of advertised peak bandwidth
-    # during LLM decode (cache misses, memory controller overhead, etc.).
-    realized_bw = bandwidth_gbps * DECODE_REALIZED_BW_FRACTION
 
-    # Per-token compute overhead (seconds) — the irreducible floor that
-    # prevents tiny-active MoE quants from predicting unrealistic speeds.
-    # MoE models have significant routing/dispatch overhead (~8 ms/token);
-    # dense models are lower (~2 ms/token) so bandwidth dominates there.
-    is_moe = frac < DECODE_MOE_ACTIVE_FRAC_THRESHOLD
-    compute_overhead_s = (
-        DECODE_COMPUTE_OVERHEAD_MOE_S if is_moe else DECODE_COMPUTE_OVERHEAD_DENSE_S
-    )
-
-    tok_s = 1.0 / (effective_gb / realized_bw + compute_overhead_s)
-
+def estimate_decode_tok_s(size_gb: float, name: str, bandwidth_gbps: float) -> int | None:
+    """decode_tok_s rounded for display (to 10 above 100, to 5 above 20)."""
+    tok_s = decode_tok_s(size_gb, name, bandwidth_gbps)
+    if tok_s is None:
+        return None
     if tok_s >= 100:
         return int(round(tok_s / 10) * 10)
     if tok_s >= 20:
         return int(round(tok_s / 5) * 5)
     return max(1, int(round(tok_s)))
+
+
+def prefill_tok_s(name: str, chip) -> float | None:
+    """Estimated prompt-reading speed (tokens/sec) on ``chip`` (a
+    localcode.chip.Chip). Compute-bound, so it follows GPU cores and the
+    generation's per-core rate, not bandwidth (see model_config). None when
+    the chip or the model size is unknown."""
+    import math
+    from .chip import gpu_cores_or_min
+    from .model_config import PREFILL_TOKS_PER_CORE_B
+    total, active = _parse_total_active_b(name)
+    cores = gpu_cores_or_min(chip)
+    per_core = PREFILL_TOKS_PER_CORE_B.get(chip.generation)
+    if not (total > 0 and active > 0 and cores and per_core):
+        return None
+    params_b = math.sqrt(total * active) if active < total else total
+    return per_core * cores / params_b
 
 
 def by_group(key: str) -> ModelGroup | None:

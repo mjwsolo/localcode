@@ -204,6 +204,13 @@ class Turbo:
         try:
             def progress(message):
                 self.operation = ("download", message)
+            if enabled:
+                # Validate metadata and user speculation settings before fetching the helper.
+                from localcode.runtime import LocalCodeRuntimeGateway
+                from localcode.config import load_config
+                gateway = LocalCodeRuntimeGateway(load_config().runtime)
+                prepare(gateway.llama_server_command(str(target), s.port), spec.path(s.models_dir),
+                        gateway._gguf_kv_meta(str(target)) or {}, target)
             draft = install(spec, s.models_dir, progress, self.cancel, allow_download=allow_download) if enabled else None
             cmd = server_command(str(target), s.port, alias, turbo_draft=draft)
             if self.cancel.is_set() or s._closing.is_set():

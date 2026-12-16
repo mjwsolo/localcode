@@ -34,6 +34,8 @@ import os
 import socket
 import struct
 import time
+import uuid
+import threading
 import urllib.request
 from localcode.ui.http import local_urlopen
 from pathlib import Path
@@ -44,7 +46,6 @@ MIN_CAPTURE_TOKENS = 512     # below this it is the title request, not the agent
 MAX_TOKENS = 12288           # never replay more than this (bounds the launch-time prefill)
 SETTLE_S = 3.0               # the slot must stay idle on the same task this long before we capture
 CAPTURE_WINDOW_S = 20 * 60   # give up capturing if no turn happens within this
-SLOT_FILE = "warm.bin"
 
 
 def enabled() -> bool:
@@ -198,15 +199,18 @@ def load(alias: str, model_path: Path | None = None) -> list[int] | None:
 def store(alias: str, tokens: list[int], model_path: Path | None = None) -> None:
     path = _warm_file(alias)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
+    tmp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
     data = {"fork": fork_commit(), "saved": time.time(), "tokens": tokens,
             "prefix_revision": "lean-v1", "context": os.environ.get("LOCALCODE_CONTEXT", "minimal")}
     if model_path is not None:
         data["model"] = model_identity(model_path)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f)
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def forget(alias: str) -> None:
@@ -250,16 +254,24 @@ class Replay:
     def __init__(self, port: int, timeout: float = 900.0) -> None:
         self.conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
         self.cancelled = False
+        self._lock = threading.Lock()
 
     def run(self, tokens: list[int]) -> dict:
         body = json.dumps({"prompt": tokens, "n_predict": 1, "cache_prompt": True, "temperature": 0})
         from localcode.ui.auth import server_headers
-        self.conn.request("POST", "/completion", body=body, headers={"Content-Type": "application/json", **server_headers()})
-        r = json.loads(self.conn.getresponse().read().decode())
+        with self._lock:
+            if self.cancelled:
+                raise InterruptedError("Warm-up cancelled")
+            self.conn.request("POST", "/completion", body=body, headers={"Content-Type": "application/json", **server_headers()})
+        response = self.conn.getresponse()
+        r = json.loads(response.read().decode())
+        if response.status != 200 or not isinstance(r, dict) or r.get("error") or not r.get("timings"):
+            raise OSError("Warm-up did not complete")
         return r.get("timings") or {}
 
     def cancel(self) -> None:
-        self.cancelled = True
+        with self._lock:
+            self.cancelled = True
         # shutdown() is what unblocks the reader thread; close() alone is
         # deferred while http.client's file wrapper holds the socket.
         sock = getattr(self.conn, "sock", None)
@@ -283,9 +295,9 @@ def capture(port: int, slot_id: int) -> list[int]:
     """Save the slot, keep its token ids, drop the state file."""
     d = slot_save_dir()
     d.mkdir(parents=True, exist_ok=True)
-    path = d / SLOT_FILE
+    path = d / f"warm-{uuid.uuid4().hex}.bin"
     try:
-        _post(port, f"/slots/{slot_id}?action=save", {"filename": SLOT_FILE}, 120)
+        _post(port, f"/slots/{slot_id}?action=save", {"filename": path.name}, 120)
         return parse_slot_tokens(path)
     finally:
         try:

@@ -23,6 +23,23 @@ function brief(value: any, limit: number): any {
   return value;
 }
 
+/**
+ * An earlier tool call's arguments, shortened without rewriting them: a long value is replaced
+ * whole by a note of its size. A note spliced into the middle of a command or file body read as
+ * the model's own text: models re-ran the broken command, or decided their files were written
+ * abbreviated and checked them again.
+ */
+function briefInput(value: any, limit: number): any {
+  if (typeof value === "string") return value.length <= limit ? value : `[${value.length.toLocaleString("en-US")} characters, sent in full at the time; omitted here]`;
+  if (Array.isArray(value)) return value.map((item) => briefInput(item, limit));
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key,
+      ["filePath", "file_path", "path", "workdir"].includes(key) ? item : briefInput(item, limit),
+    ]));
+  }
+  return value;
+}
+
 /** Text parts of a tool result keep their text (bounded); media is dropped from older turns. */
 function briefContent(items: any[], limit: number): any[] {
   return items.flatMap((item) => {
@@ -55,8 +72,29 @@ function withContent(message: any, content: any[]): any {
   return Object.assign(Object.create(Object.getPrototypeOf(message)), message, { content });
 }
 
+/**
+ * A message the person typed. LocalCode's nudges, background-command notices and subagent reports
+ * all travel as user messages too, but they continue the same turn: treating them as a new turn
+ * cut the current turn's tool results and changed the cached prefix. The prompt hook marks each
+ * typed message (metadata.localcode.turn); chats saved before that mark fall back to the text.
+ */
+export function isTurnStart(message: any, marked = false): boolean {
+  if (message?.role !== "user") return false;
+  if (marked) return message?.metadata?.localcode?.turn === true;
+  if (message?.metadata?.localcode?.nudge === true) return false;
+  const content = message.content;
+  const first = typeof content === "string" ? content : Array.isArray(content) ? content.find((part: any) => part?.type === "text")?.text : "";
+  return !(typeof first === "string" && first.trimStart().startsWith("SYSTEM:"));
+}
+
+/** Turn-start test for one conversation: by the mark when any message carries it. */
+export function turnStarts(messages: any[]): (message: any) => boolean {
+  const marked = messages.some((message) => message?.role === "user" && message?.metadata?.localcode?.turn === true);
+  return (message: any) => isTurnStart(message, marked);
+}
+
 export function leanMessages(messages: any[], workspaceContext = false): any[] {
-  const lastUser = messages.findLastIndex((message) => message?.role === "user");
+  const lastUser = messages.findLastIndex(turnStarts(messages));
   return messages.map((message, index) => {
     if (!Array.isArray(message?.content)) return message;
     if (message.role === "user") {
@@ -73,7 +111,7 @@ export function leanMessages(messages: any[], workspaceContext = false): any[] {
         if (part?.type === "reasoning") return [];
         // Explicitly loaded workflows and user decisions remain authoritative.
         if (part?.type !== "tool-call" || KEEP_TOOLS.has(part.name)) return [part];
-        return [{ ...part, input: brief(part.input, 600) }];
+        return [{ ...part, input: briefInput(part.input, 600) }];
       }));
     }
     if (message.role === "tool") {
@@ -93,7 +131,6 @@ export function leanMessages(messages: any[], workspaceContext = false): any[] {
 export const PRUNED_OUTPUT = "[Old tool result content cleared]";
 const PRUNE_PROTECT = 40_000;
 const PRUNE_MINIMUM = 20_000;
-const PRUNE_PROTECTED_TOOLS = new Set(["skill"]);
 
 /** Keep a meaningful recent tool window on small local context budgets too. */
 export function pruneLimits(inputBudget: number) {
@@ -119,19 +156,24 @@ export function pruneCandidates(messages: any[], limits: { protect: number; mini
   let total = 0;
   let reclaim = 0;
   const found: string[] = [];
+  const isTurn = turnStarts(messages);
   loop: for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message?.role === "user") turns++;
+    if (isTurn(message)) turns++;
     if (turns < 2 || !Array.isArray(message?.content)) continue;
     for (let part = message.content.length - 1; part >= 0; part--) {
       const item = message.content[part];
       if (item?.type !== "tool-result" || item.resultType === "error" || "error" in (item.result ?? {})) continue;
-      if (PRUNE_PROTECTED_TOOLS.has(item.name)) continue;
+      if (KEEP_TOOLS.has(item.name) || !item.id) continue;
       if (pruned.has(item.id)) break loop;
       const size = estimate(resultText(item.result));
       total += size;
       if (total <= limits.protect) continue;
-      reclaim += size;
+      // Replacing a short result with a longer note both loses evidence and
+      // invalidates the cached prompt. Count only estimated net savings.
+      const saved = size - estimate(PRUNED_OUTPUT);
+      if (saved <= 0) continue;
+      reclaim += saved;
       found.push(item.id);
     }
   }

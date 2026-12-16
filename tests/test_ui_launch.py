@@ -91,8 +91,10 @@ def test_write_config_points_at_local_server_and_plugin(tmp_path):
         {"action": "provider.use", "resource": "localcode", "effect": "allow"},
     ]
     assert cfg["share"] == "disabled" and cfg["update"] == "disable"
+    from localcode import addons
+    assert [r for r in cfg["permissions"] if r["action"].startswith("computer_")] == addons.permission_rules()
     # no subagents and no code mode
-    assert {(rule["action"], rule["effect"]) for rule in cfg["permissions"]} == {
+    assert {(r["action"], r["effect"]) for r in cfg["permissions"] if not r["action"].startswith("computer_")} == {
         ("subagent", "deny"), ("execute", "deny"), ("doom_loop", "ask"),
         ("shell.unsandboxed", "ask"),
         ("external_directory", "ask"), ("external_directory", "allow"),
@@ -103,7 +105,7 @@ def test_write_config_points_at_local_server_and_plugin(tmp_path):
     assert cfg["compaction"] == {"buffer": 0}
     assert "model" not in cfg
     assert list(prov["models"]) == ["__pending__"]
-    assert prov["models"]["__pending__"]["limit"] == {"context": 32768, "output": 8192, "input": 32768 - 8192}
+    assert prov["models"]["__pending__"]["limit"] == {"context": 32768, "output": 32768, "input": 32768 - 8192}
     assert prov["models"]["__pending__"]["capabilities"]["input"] == ["text"]
     # the plugin directory is loaded from the package by absolute path, not copied into the project
     assert cfg["plugins"] == [str(plugin_path())]

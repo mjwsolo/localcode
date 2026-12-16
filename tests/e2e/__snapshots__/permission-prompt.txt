@@ -28,7 +28,7 @@
 
      Patterns
 
-     /tmp/lce-outside
+     /private/tmp/lce-outside
 
 
-      Allow once   Always allow   Reject                                 ctrl+f fullscreen  ⇆ select  enter confirm
+      Allow once   Always allow   Reject

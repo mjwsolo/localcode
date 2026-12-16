@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import plugin, { engineEvents, engineTool, parseTodos, renderChecklist, transformSystem, withTurnContext } from "../../src/localcode/ui/plugin/server";
+import plugin, { engineEvents, engineTool, parseTodos, renderChecklist, transformSystem, withToolChoiceNone, withTurnContext } from "../../src/localcode/ui/plugin/server";
 import LocalcodePluginDefault from "../../src/localcode/ui/plugin/localcode";
 
 const { editedPaths } = LocalcodePluginDefault as any;
@@ -34,7 +34,7 @@ function fakeRuntime() {
     },
     session: {
       async hook(name: string, fn: any) { sessionHooks.set(name, fn); },
-      async get() { return { agent: "build" }; },
+      async get(input: { sessionID: string }) { return input?.sessionID?.startsWith("child") ? { data: { agent: "explore", parentID: "ses" } } : { agent: "build" }; },
       async synthetic(input: any) { synthetic.push(input); },
       async interrupt(input: any) { interrupts.push(input); },
     },
@@ -73,7 +73,7 @@ test("the todo tool validates its input and renders a checklist", () => {
   expect(() => parseTodos({ todos: [{ content: "x", status: "done" }] })).toThrow("status must be one of");
   expect(() => parseTodos({ todos: [{ content: "", status: "pending" }] })).toThrow("content");
   expect(renderChecklist([{ content: "a", status: "completed" }, { content: "b", status: "in_progress" }, { content: "c", status: "pending" }, { content: "d", status: "cancelled" }]))
-    .toBe("[x] a\n[>] b\n[ ] c\n[-] d");
+    .toBe("1. [x] a\n2. [>] b\n3. [ ] c\n4. [-] d");
 });
 
 test("turn context stored on a user message is added back as LocalCode text parts", () => {
@@ -108,7 +108,7 @@ test("the server plugin registers the todo tool, carries turn context, guards to
   process.env.LOCALCODE_CONTEXT = "full"; // workspace snapshots are opt-in
   const dispose = await plugin.setup(runtime.ctx);
   try {
-    expect(runtime.tools.map((tool) => tool.name)).toEqual(["todowrite"]);
+    expect(runtime.tools.map((tool) => tool.name)).toEqual(["todowrite", "todoprogress"]);
     expect(runtime.tools[0].options).toEqual({ codemode: false });
     expect(runtime.tools[0].input.properties.todos.items.required).toEqual(["content", "status"]);
     for (const name of ["context", "compaction", "generate", "prompt"]) expect(runtime.sessionHooks.has(name)).toBe(true);
@@ -235,4 +235,191 @@ test("a plan with open items gets one reminder after 8 tool calls without a todo
   } finally {
     await dispose();
   }
+});
+
+test("a subagent's first prompt leaves the parent's turn alone", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    await runtime.sessionHooks.get("prompt")!({ sessionID: "ses", messageID: "msg", prompt: { text: "build it" }, metadata: {} });
+    await runtime.tools[0].execute({ todos: [{ content: "write app", status: "in_progress" }, { content: "test app", status: "pending" }] }, { sessionID: "ses" });
+    const child = { sessionID: "child-1", messageID: "m2", prompt: { text: "You are a subagent spawned by another session.\nfind the config" }, metadata: {} as any };
+    await runtime.sessionHooks.get("prompt")!(child);
+    expect(child.metadata).toEqual({});
+    // The parent still owns the turn: its plan reminder fires on its own tool calls.
+    for (let i = 0; i < 8; i++) {
+      const shell = { tool: "shell", sessionID: "ses", input: { command: `echo ${i}` } };
+      await runtime.toolHooks.get("execute.before")!(shell);
+      await runtime.toolHooks.get("execute.after")!({ ...shell, status: "completed", result: { content: [{ type: "text", text: `${i}` }], metadata: { exit: 0 } } });
+    }
+    await settle(() => runtime.synthetic.some((s) => s.text.includes("Plan check")));
+    expect(runtime.synthetic.filter((s) => s.text.includes("Plan check"))[0]).toMatchObject({ sessionID: "ses" });
+  } finally {
+    await dispose();
+  }
+});
+
+test("a loop stop keeps the tool list and system prompt byte-identical and forbids tools with tool_choice none", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    expect(runtime.sessionHooks.has("http.request")).toBe(true);
+    await runtime.sessionHooks.get("prompt")!({ sessionID: "ses", messageID: "msg", prompt: { text: "find the price" }, metadata: {} });
+    const tools = () => ({
+      shell: { description: "Run a command", input: { type: "object", properties: { command: { type: "string" } } } },
+      websearch: { description: "Search the web", input: { type: "object", properties: { query: { type: "string" } } } },
+    });
+    const request = (): any => ({
+      sessionID: "ses", agent: "build", model: { providerID: "localcode", id: "m" },
+      system: [{ type: "text", text: "You are a coding agent." }],
+      messages: [{ role: "user", content: [{ type: "text", text: "find the price" }] }],
+      tools: tools(),
+    });
+    const before = request();
+    await runtime.sessionHooks.get("context")!(before);
+    // The same search, same result, until the same-call breaker stops the task.
+    for (let i = 0; i < 5; i++) {
+      const search = { tool: "websearch", sessionID: "ses", input: { query: "RKLB" } };
+      await runtime.toolHooks.get("execute.before")!(search);
+      await runtime.toolHooks.get("execute.after")!({ ...search, status: "completed", result: { content: [{ type: "text", text: "No results" }], metadata: {} } });
+      runtime.publish({ type: "session.step.ended", id: `step-${i}`, data: { sessionID: "ses", finish: "tool-calls" } });
+    }
+    await settle(() => runtime.toasts.some((t) => t.data?.title === "Stopped: repeating itself"));
+    const after = request();
+    await runtime.sessionHooks.get("context")!(after);
+    // The stop reason rides at the end; everything the prompt starts with is unchanged.
+    expect(JSON.stringify(after.tools)).toBe(JSON.stringify(before.tools));
+    expect(JSON.stringify(after.system)).toBe(JSON.stringify(before.system));
+    expect(after.messages.at(-1).content[0].text).toContain("LocalCode stopped this task");
+    expect(JSON.stringify(after.messages.slice(0, -1))).toBe(JSON.stringify(before.messages));
+    // On the wire: tool_choice "none", the tools array as sent.
+    const body = { model: "m", messages: [], tools: [{ type: "function", function: { name: "websearch" } }], stream: true };
+    const http: any = { sessionID: "ses", kind: "primary", request: new Request("http://127.0.0.1:1/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }) };
+    await runtime.sessionHooks.get("http.request")!(http);
+    const sent = JSON.parse(await http.request.text());
+    expect(sent.tool_choice).toBe("none");
+    expect(JSON.stringify(sent.tools)).toBe(JSON.stringify(body.tools));
+    // Another session, and side requests, are left alone.
+    const other: any = { sessionID: "other", kind: "primary", request: new Request("http://x/", { method: "POST", body: JSON.stringify(body) }) };
+    const original = other.request;
+    await runtime.sessionHooks.get("http.request")!(other);
+    expect(other.request).toBe(original);
+    const title: any = { sessionID: "ses", kind: "title", request: original };
+    await runtime.sessionHooks.get("http.request")!(title);
+    expect(title.request).toBe(original);
+  } finally {
+    await dispose();
+  }
+});
+
+test("tool_choice none is only added to a JSON request that carries tools", async () => {
+  const req = (body: string) => new Request("http://x/", { method: "POST", body });
+  expect(await withToolChoiceNone(req("not json"))).toBeUndefined();
+  expect(await withToolChoiceNone(req(JSON.stringify({ messages: [] })))).toBeUndefined();
+  expect(await withToolChoiceNone(req(JSON.stringify({ tools: [] })))).toBeUndefined();
+  const next = await withToolChoiceNone(req(JSON.stringify({ tools: [{ a: 1 }], max_tokens: 5 })));
+  expect(JSON.parse(await next!.text())).toEqual({ tools: [{ a: 1 }], max_tokens: 5, tool_choice: "none" });
+});
+
+test("numbered checklist changes preserve task text and cannot complete an unstarted item", () => {
+  const current = parseTodos({ todos: [
+    { content: "compile", status: "in_progress", priority: "high", id: "build" },
+    { content: "test", status: "pending" },
+    { content: "deploy", status: "cancelled" },
+  ] });
+  expect(parseTodos({ done: 1, start: 2 }, current)).toEqual([
+    { ...current[0], status: "completed" }, { ...current[1], status: "in_progress" }, current[2],
+  ]);
+  expect(parseTodos({ done: 1 }, current)[1].status).toBe("pending");
+  for (const invalid of [{done:1, start:3}, {done:0}, {start:2}, {done:2}, {done:1.5}, {done:"1"}, {done:1,todos:current}]) {
+    expect(() => parseTodos(invalid, current)).toThrow();
+  }
+  expect(parseTodos({ done: 1, todos: [{content: "compile", status: "completed"}] }, current))
+    .toEqual([{ ...current[0], status: "completed" }, current[1], current[2]]);
+  const paused = parseTodos({ done: 1, todos: [] }, current);
+  expect(paused).toHaveLength(3);
+  expect(parseTodos({ done: 2 }, paused)[1].status).toBe("completed");
+  expect(current.map(t => t.status)).toEqual(["in_progress", "pending", "cancelled"]);
+});
+
+test("numbered checklist updates are isolated by session", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    const call = runtime.tools[0].execute;
+    for (const sessionID of ["left", "right"]) {
+      await call({todos:[{content: sessionID, status:"in_progress"}]}, {sessionID});
+    }
+    for (const sessionID of ["left", "right"]) {
+      const updated = await call({done:1}, {sessionID});
+      expect(updated.metadata.todos).toEqual([{content: sessionID, status:"completed"}]);
+      expect((await call({done:1}, {sessionID})).metadata.todos).toEqual(updated.metadata.todos);
+    }
+  } finally { await dispose?.(); }
+});
+
+test("redundant task descriptions must agree with numbered progress", () => {
+  const current = parseTodos({ todos: [{ content: "check", status: "in_progress", id: "a" }] });
+  const completed = { content: "check", status: "completed" };
+  expect(parseTodos({ done: 1, todos: [completed] }, current)).toEqual([{ ...completed, id: "a" }]);
+  for (const edit of [{content:"different"}, {status:"pending"}, {id:"b"}]) {
+    expect(() => parseTodos({ done: 1, todos: [{ ...completed, ...edit }] }, current)).toThrow();
+  }
+});
+
+test("a scoped update cannot renumber completed work or cancel a deferred step", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  const sessionID = "limited";
+  const prompt = (text: string) => runtime.sessionHooks.get("prompt")!({ sessionID, prompt: {text}, metadata: {} });
+  try {
+    const call = (input: unknown) => runtime.tools[0].execute(input, {sessionID});
+    await prompt("Plan three steps");
+    const first = {content:"one", status:"completed"};
+    const third = {content:"three", status:"pending"};
+    await call({todos:[first, {content:"two", status:"pending"}, third]});
+    await prompt("Go ahead with step 2 only. Do not do step 3.");
+    const second = {content:"two", status:"in_progress"};
+    const result = await call({todos:[second, {...third, status:"cancelled"}]});
+    expect(result.metadata.todos).toEqual([first, second, third]);
+    const done = await call({done:2, start:3});
+    expect(done.metadata.todos).toEqual([first, {...second,status:"completed"}, third]);
+    expect(done.content).toContain("3. [ ] three");
+    expect(done.content).not.toContain("start");
+    await prompt("Now continue");
+    expect((await call({start:3})).metadata.todos[2].status).toBe("in_progress");
+    expect((await call({todos:[first, {...third,status:"cancelled"}]})).content).toContain("1 done. 1 cancelled.");
+  } finally { await dispose?.(); }
+});
+
+test("progress updates cannot clear a checklist or overwrite task descriptions", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    const [write, progress] = runtime.tools;
+    const ctx = { sessionID: "updates" };
+    expect(engineTool(progress.name)).toBe("todowrite");
+    expect(Object.keys(write.input.properties)).toEqual(["todos"]);
+    expect(Object.keys(progress.input.properties)).toEqual(["done", "start"]);
+    const todos = [{content: "create", status: "in_progress"}, {content: "test", status: "pending"}];
+    await write.execute({todos}, ctx);
+    for (const bad of [{}, {todos: []}, {done: 1, todos}, {start: 3}]) {
+      await expect(Promise.resolve().then(() => progress.execute(bad, ctx))).rejects.toThrow();
+    }
+    const result = await progress.execute({done: 1, start: 2}, ctx);
+    expect(result.metadata.todos).toEqual([
+      {content: "create", status: "completed"}, {content: "test", status: "in_progress"},
+    ]);
+  } finally { await dispose?.(); }
+});
+
+test("checklist retries preserve the active item and accept a previously completed half-step", () => {
+  const before = parseTodos({todos:[{content:"open",status:"in_progress"},{content:"search",status:"pending"}]});
+  expect(() => parseTodos({done:2}, before)).toThrow("Item 1 is active");
+  const paused = parseTodos({done:1}, before);
+  const next = parseTodos({done:1,start:2}, paused);
+  expect(next.map(t => t.status)).toEqual(["completed","in_progress"]);
+  for (const retry of [{done:1,start:2},{done:1},{start:2}]) expect(parseTodos(retry,next)).toEqual(next);
+  expect(() => parseTodos({start:1}, next)).toThrow();
+  expect(() => parseTodos({done:2,start:2}, next)).toThrow();
 });

@@ -8,11 +8,39 @@ flash-attn, batch sizes, checkpoints. Nothing hardcoded in the front ends.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
 from localcode.config import load_config
-from localcode.runtime import LocalCodeRuntimeGateway
+from localcode.runtime import NGRAM_LENGTH_FLAGS, NGRAM_SIMPLE_MATCH, LocalCodeRuntimeGateway
+
+
+def _community_template(path: Path, *, thinking: bool) -> str | None:
+    """Close an unconditional generation prefix without rewriting chat history."""
+    from localcode.gguf_header import GGUFError, read_header
+    try:
+        with path.open("rb") as stream:
+            def fetch(start, end):
+                stream.seek(start)
+                return stream.read(end - start)
+            template = read_header(fetch, path.stat().st_size).chat_template
+    except (GGUFError, OSError):
+        return None
+    if "\0" in template or len(template.encode()) > 65536:
+        return None
+    # Left trimming after the role token turns e.g. "assistant\nOK" into
+    # "assistantOK". Keep the separator even for a tool-only prior turn.
+    fixed = re.sub(
+        r"(<\|im_start\|>assistant\r?\n){%-(?=\s*if\s+message\.get\(['\"]content['\"]\))",
+        r"\1{%", template)
+    if not thinking and "enable_thinking" not in fixed:
+        suffix = re.search(
+            r"{%-?\s*if\s+add_generation_prompt\s*-?%}\s*<\|im_start\|>assistant\s*"
+            r"<think>(?=\s*{%-?\s*endif\s*-?%}\s*\Z)", fixed)
+        if suffix:
+            fixed = fixed[:suffix.end()] + "\n\n</think>\n\n" + fixed[suffix.end():]
+    return fixed if fixed != template else None
 
 
 def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draft: Path | None = None) -> list[str]:
@@ -20,9 +48,15 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     g = LocalCodeRuntimeGateway(cfg.runtime)
     placement = launch_plan(gguf, g._system_ram_gb())
     validate_model_memory(gguf, g._system_ram_gb(), placement)
+    g._offloaded_bytes = placement.cpu_bytes  # size defaults before applying explicit overrides
     cmd = g.llama_server_command(gguf, port)
+    if placement.where == "gpu" and not getattr(placement, "drafter", True):
+        cmd = _without_drafter(cmd)  # the model fits on the GPU only without its drafter
     if placement.where == "split":
-        cmd = split_experts(cmd, placement.n_cpu_moe)
+        from localcode.placement import split_ubatch
+        cmd = split_experts(cmd, placement.n_cpu_moe, split_ubatch(Path(gguf).name), placement.stream_gib)
+    if "-ub" in cmd:
+        g._launch_ubatch = min(int(cmd[cmd.index(flag) + 1]) for flag in ("-ub", "-b") if flag in cmd)
     validate_kv_cache_settings(cmd)
     # Validate AFTER stored tuning and environment overrides have rewritten flags.
     ram_gb = g._system_ram_gb()
@@ -35,12 +69,6 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
         raise ValueError("Invalid model context setting; choose a smaller context or clear the tuning override.") from exc
     if requested_ctx <= 0:
         raise ValueError("Model context must be a positive token count.")
-    if placement.cpu_bytes:
-        # The runtime sized the window as if every expert were in memory. When that is what limited
-        # it (not a saved setting), size it again without the experts left on the CPU.
-        raw = g._target_num_ctx_uncapped(None, gguf)
-        if requested_ctx == min(raw, g._ram_ctx_ceiling(ram_gb), g._kv_aware_ctx_ceiling(gguf, ram_gb)):
-            requested_ctx = min(raw, ceiling)
     # Old presets/tuning should recover automatically on the current machine.
     # Weight-fit validation still refuses models that cannot leave OS headroom.
     cmd[cmd.index("--ctx-size") + 1] = str(min(requested_ctx, ceiling))
@@ -68,10 +96,14 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     #   "reasoning_effort"          -> the template's own effort switch (Inkling 2)
     #   "none"                      -> no reasoning channel at all
     control = "server"
+    choice = None
     try:
         from localcode.models_catalog import by_filename
         choice = by_filename(Path(gguf).name)
-        if choice is not None:
+        inkling = g._is_inkling_gguf(gguf)
+        if inkling:
+            control = "reasoning_effort"
+        elif choice is not None and choice.architecture != "inkling2_loop":
             control = choice.reasoning_control or "server"
         # The capability registry has the last word. DiffusionGemma's catalog
         # entry carries the default policy, but the model has no thinking
@@ -80,9 +112,9 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
         # words (found by the launcher-driven model gate, 2026-10-04).
         from localcode.reasoning_capabilities import ReasoningControl, reasoning_capabilities
         capabilities = reasoning_capabilities(Path(gguf).name)
-        if capabilities.control is ReasoningControl.NONE:
+        if not inkling and capabilities.control is ReasoningControl.NONE:
             control = "none"
-        if capabilities.family == "diffusion":
+        if not inkling and capabilities.family == "diffusion":
             # The model always opens a `<|channel>thought` block itself and
             # cannot be told not to (see above). With the parser off that
             # block leaked into every reply as literal `<|channel>thought ...`
@@ -94,8 +126,15 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     except Exception:  # noqa: BLE001, S110
         pass
     mode = os.environ.get("LOCALCODE_INTERNAL_THINKING_MODE") or cfg.runtime.internal_thinking_mode or "off"
-    if control in ("server", "chat_template") and str(mode).strip().lower() != "on":
+    from localcode.thinking import thinking_mode_on
+    if control in ("server", "chat_template") and not thinking_mode_on(mode):
         cmd += ["--reasoning", "off", "--reasoning-budget", "0"]
+    from localcode.hf_community import repo_for_file
+    custom = choice is None or repo_for_file(Path(gguf).name)
+    if custom and control in ("server", "chat_template") and not {"--chat-template", "--chat-template-file"}.intersection(cmd):
+        template = _community_template(Path(gguf), thinking=thinking_mode_on(mode))
+        if template:
+            cmd += ["--chat-template", template]
     if control == "reasoning_effort":
         # The template reads its own `reasoning_effort` (Inkling 2: "none" to
         # "max", default "high") and ignores enable_thinking, so `--reasoning
@@ -111,7 +150,7 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
         # straight to the answer or the tool call. Measured fixes that failed:
         # --reasoning-budget 0 looped on images, a logit ban on the thought
         # token broke tool calls.
-        if str(mode).strip().lower() != "on":
+        if not thinking_mode_on(mode):
             cmd += ["--chat-template-kwargs", '{"reasoning_effort":"none"}']
             cmd += ["--chat-template-file", str(Path(__file__).parent / "templates" / "inkling2-thinking-off.jinja")]
             # Do not ban its thought marker to stop the short thought it may still open: Inkling
@@ -128,19 +167,18 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
         prepare(cmd, turbo_draft, g._gguf_kv_meta(gguf) or {}, Path(gguf))
     # Budget every weight file actually passed to the server, including an
     # explicit user drafter. A 2048-token floor must not override lack of RAM.
-    loaded_paths = {Path(gguf)}
+    loaded_paths = set()
     for flag in ("--mmproj", "--model-draft"):
         if flag in cmd:
             loaded_paths.add(Path(cmd[cmd.index(flag) + 1]))
     # Tables read from disk on demand never load, and experts left on the CPU page in from the file.
     from localcode.placement import layout_for_file
     model_layout = layout_for_file(Path(gguf))
-    loaded_paths.discard(Path(gguf))
-    loaded_weights = sum(p.stat().st_size for p in loaded_paths if p.is_file())
+    loaded_weights = _weight_bytes(loaded_paths)
     if model_layout is not None:
         loaded_weights += model_layout.resident
     elif Path(gguf).is_file():
-        loaded_weights += Path(gguf).stat().st_size
+        loaded_weights += _weight_bytes({Path(gguf)})
     loaded_weights -= placement.cpu_bytes
     bpt = g._kv_bytes_per_token(gguf)
     draft = cmd[cmd.index("--model-draft") + 1] if "--model-draft" in cmd else None
@@ -172,6 +210,8 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
             raise ValueError("Insufficient RAM for model weights and minimum context; choose a smaller quantization in /models.")
         ctx_index = cmd.index("--ctx-size") + 1
         cmd[ctx_index] = str(min(int(cmd[ctx_index]), fit))
+    if "--ctx-checkpoints" in cmd:
+        g._apply_checkpoints(cmd, gguf)
     # Prompt warm-up (ui/warmup.py) reads the first turn's token ids back out
     # of a slot save; the flag only enables the endpoint, nothing is written
     # until the supervisor asks.
@@ -210,7 +250,15 @@ def catalog_choice(gguf: str):
 
 def mmproj_for(gguf: str) -> Path | None:
     choice = catalog_choice(gguf)
-    if choice is None or not getattr(choice, "supports_vision", False):
+    if choice is None:
+        # A model file found on this Mac (no catalog entry, no community download): the projector
+        # that obviously belongs to it, beside it, gives it vision.
+        try:
+            from localcode.local_models import projector_for
+            return projector_for(Path(gguf))
+        except Exception:  # noqa: BLE001
+            return None
+    if not getattr(choice, "supports_vision", False):
         return None
     current = getattr(choice, "mmproj_path", None)
     names = [choice.mmproj_filename or "", *getattr(choice, "mmproj_previous", ())]
@@ -250,6 +298,12 @@ def _drafter_file(gguf: str) -> Path | None:
     return path if path is not None and path.is_file() else None
 
 
+def _weight_bytes(paths) -> int:
+    from localcode.split_gguf import shard_paths
+    files = {q.resolve() for path in paths for q in shard_paths(path) if q.is_file()}
+    return sum(q.stat().st_size for q in files)
+
+
 def launch_plan(gguf: str, ram_gb: float):
     """Where this model's weights go on this Mac (localcode.placement): all on the GPU, or the
     experts of some layers on the CPU. Unreadable headers keep today's behaviour (all on the GPU)."""
@@ -260,18 +314,18 @@ def launch_plan(gguf: str, ram_gb: float):
     projector = mmproj_for(gguf)
     drafter = _drafter_file(gguf)
     return plan(layout, ram_gb, Path(gguf).name,
-                extras_gb=projector.stat().st_size / 1e9 if projector else 0.0,
-                drafter_gb=drafter.stat().st_size / 1e9 if drafter else 0.0)
+                extras_gb=_weight_bytes({projector}) / 1e9 if projector else 0.0,
+                drafter_gb=_weight_bytes({drafter}) / 1e9 if drafter else 0.0)
 
 
 # Flags that turn on speculative drafting. With experts on the CPU every drafted token makes the CPU
 # run more experts: the Qwen 4 MTP drafter took that setup from 51 to 26-33 tok/s (localcode.placement).
-_DRAFT_FLAGS = ("--model-draft", "--spec-type", "--spec-draft-n-max", "--lookup-cache-dynamic")
+_DRAFT_FLAGS = ("--model-draft", "--spec-type", "--spec-draft-n-max", "--lookup-cache-dynamic",
+                NGRAM_SIMPLE_MATCH, *NGRAM_LENGTH_FLAGS.values())
 
 
-def split_experts(cmd: list[str], n_cpu_moe: int) -> list[str]:
-    """Keep the experts of the first ``n_cpu_moe`` layers on the CPU, memory-mapped from the file
-    (``--no-repack``: a repacked copy is ordinary memory macOS can only swap), and leave drafting out."""
+def _without_drafter(cmd: list[str]) -> list[str]:
+    """``cmd`` with every drafting flag and its value removed."""
     out: list[str] = []
     skip = False
     for arg in cmd:
@@ -282,6 +336,25 @@ def split_experts(cmd: list[str], n_cpu_moe: int) -> list[str]:
             skip = True
             continue
         out.append(arg)
+    return out
+
+
+def split_experts(cmd: list[str], n_cpu_moe: int, ubatch: int | None = None, stream_gib: int = 0) -> list[str]:
+    """Keep the experts of the first ``n_cpu_moe`` layers on the CPU, memory-mapped from the file
+    (``--no-repack``: a repacked copy is ordinary memory macOS can only swap), and leave drafting out.
+    ``ubatch``: the prompt batch for this family while split (localcode.placement.SPLIT_UBATCH).
+    ``stream_gib``: instead stream every expert from the SSD into a GPU cache this size, read past
+    the page cache (``--moe-stream-direct``: 79 vs 102 tok/s prompt on DeepSeek V4.1, 2026-12-15)."""
+    out = _without_drafter(cmd)
+    if ubatch:
+        for flag in ("-b", "-ub"):
+            if flag in out:
+                i = out.index(flag)
+                out[i + 1] = str(max(ubatch, int(out[i + 1])) if flag == "-b" else ubatch)
+            else:
+                out += [flag, str(ubatch)]
+    if stream_gib:
+        return out + ["--moe-stream-cache", str(stream_gib), "--moe-stream-direct"]
     return out + ["--n-cpu-moe", str(n_cpu_moe), "--no-repack"]
 
 
@@ -294,21 +367,23 @@ def validate_model_memory(gguf: str, ram_gb: float, placement=None) -> None:
     those experts nor the drafter (left out of that setup).
     """
     from localcode.placement import layout_for_file
+    if placement is not None and placement.where == "too_big":
+        raise ValueError(f"Insufficient RAM for this model on a {ram_gb:g} GiB Mac. "
+                         "Choose a smaller quantization in /models.")
     paths = set()
     projector = mmproj_for(gguf)
     if projector:
         paths.add(projector)
     split = placement is not None and placement.where == "split"
     drafter = _drafter_file(gguf)
-    if drafter and not split:
+    if drafter and not split and getattr(placement, "drafter", True):
         paths.add(drafter)
-    from localcode.split_gguf import shard_paths
-    weights = sum(q.stat().st_size for p in paths for q in shard_paths(p) if q.is_file())
+    weights = _weight_bytes(paths)
     layout = layout_for_file(Path(gguf))
     if layout is not None:
         weights += layout.resident - (placement.cpu_bytes if split else 0)
     else:
-        weights += sum(q.stat().st_size for q in shard_paths(Path(gguf)) if q.is_file())
+        weights += _weight_bytes({Path(gguf)})
     total = int(ram_gb * 1024 ** 3)
     if total <= 0:
         raise ValueError("Could not determine RAM; run `localcode doctor` before loading a model.")

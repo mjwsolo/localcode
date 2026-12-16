@@ -161,9 +161,9 @@ def test_invalid_repo_ids(repo):
 def test_judge_header_flags_cpu_only_and_unknown_tensor_types():
     ok = hf_community.judge_header(parse(gguf()))
     assert ok == {"ok": True, "reason": "", "cpu_types": [], "arch": "llama"}
-    # TQ1_0 (34) has no Metal matmul kernel: the file would run partly on the CPU.
-    cpu = hf_community.judge_header(parse(gguf(tensors=[("w", (64, 64), 34, 0)])))
-    assert cpu["ok"] and cpu["cpu_types"] == ["TQ1_0"]
+    # TQ1_0 (34) now has a Metal matmul kernel.
+    ternary = hf_community.judge_header(parse(gguf(tensors=[("w", (256, 64), 34, 0)])))
+    assert ternary["ok"] and not ternary["cpu_types"]
     unknown = hf_community.judge_header(parse(gguf(tensors=[("w", (64, 64), 63, 0)])))
     assert not unknown["ok"] and "tensor types" in unknown["reason"]
     arch = hf_community.judge_header(parse(gguf(arch="mystery")))
@@ -285,7 +285,7 @@ def test_supervisor_refuses_a_file_that_would_run_on_the_cpu(sup, home, monkeypa
 
     monkeypatch.setattr(hf_community, "check_file", lambda *a: {"ok": True, "reason": "", "cpu_types": [], "arch": "llama"})
     assert sup._check_community_file(g, "Tiny-Coder-Q4_K_M.gguf") is None
-    assert hf_community.repo_for_file("Tiny-Coder-Q4_K_M.gguf") == "someone/Tiny-Coder-GGUF"
+    assert hf_community.repo_for_file("Tiny-Coder-Q4_K_M.gguf") is None  # not installed yet
 
 
 def test_search_failure_is_an_answer_not_a_dropped_connection(monkeypatch):
@@ -304,3 +304,151 @@ def test_search_failure_is_an_answer_not_a_dropped_connection(monkeypatch):
     sup = Supervisor.__new__(Supervisor)
     out = sup.hf_search("qwen")
     assert out == {"query": "qwen", "results": [], "error": "Hugging Face search is not available right now. Try again in a moment."}
+
+
+def test_search_keeps_hub_order_and_accepts_links(monkeypatch):
+    calls = []
+    def get(url, params):
+        calls.append(dict(params))
+        return [{"id": repo, "downloads": n, "gguf": {"architecture": "llama"}}
+                for repo, n in [("Example/new", 1), ("Example/popular", 5000)]]
+    monkeypatch.setattr(hf_community, "_get", get)
+    results = hf_community.search("example")["results"]
+    assert [r["repo"] for r in results] == ["Example/new", "Example/popular"]
+    assert "sort" not in calls[0]
+    hf_community.search("https://huggingface.co/Example/new/tree/main")
+    assert calls[1]["search"] == "Example/new"
+
+
+@pytest.mark.parametrize("post", [False, True])
+def test_untagged_checkpoint_from_header(tmp_path, monkeypatch, post):
+    from localcode import hf_quants as q
+    repo, rev = "Example/weights", "b" * 40
+    monkeypatch.setattr(q, "_home_dir", lambda: tmp_path)
+    monkeypatch.setattr(q, "pinned_revision", lambda _: rev)
+    cache = q._cache_path(repo, rev)
+    cache.parent.mkdir(parents=True)
+    cache.write_text('{"quants":[]}')
+    assert q._read_cache(repo) is None
+    entries = [{"type": "file", "path": name, "size": 6164000000}
+               for name in ("weights.gguf", "mmproj-other.gguf", "sub/weights.gguf")]
+    monkeypatch.setattr(q.httpx, "get", lambda *a, **kw: SimpleNamespace(
+        raise_for_status=lambda: None, json=lambda: entries))
+    raw = gguf(arch="qwen35", tensors=[("blk.0.ffn_gate.weight", (256, 256), 34, 0),
+                        ("token_embd.weight", (512, 512), 1, 4096)],
+               extra=_kv_str("prism.hadamard.sign_mode", "explicit-post"), n_kv=4) if post else gguf()
+    calls = []
+    def reader(url):
+        calls.append(url)
+        return SimpleNamespace(close=lambda: calls.append("closed")), lambda a, b: (raw + bytes(64))[a:b]
+    monkeypatch.setattr(hf_community, "_range_fetch", reader)
+    item, = q.fetch_quants(repo)
+    assert (item.filename, item.size_gb, item.label) == ("weights.gguf", 6.164, "TQ1_0" if post else "Q4_K")
+    assert not item.unsupported
+    assert q.fetch_quants(repo) == [item]
+    assert calls == [f"https://huggingface.co/{repo}/resolve/{rev}/weights.gguf", "closed"]
+
+def test_unknown_hadamard_mode_still_blocked():
+    h = parse(gguf(extra=_kv_str("prism.hadamard.sign_mode", "unknown"), n_kv=4) + bytes(64))
+    assert not hf_community.judge_header(h)["ok"]
+
+
+@pytest.mark.parametrize("heads", [False, True])
+def test_qwen35_mtp_requires_actual_tensors(tmp_path, heads):
+    from localcode.runtime import LocalCodeRuntimeGateway
+    from localcode.config import RuntimeConfig
+    tensors = [("output.weight", (32, 32), 1, 0)]
+    if heads:
+        tensors += [(f"blk.1.nextn.{part}.weight", (32, 32), 1, i * 2048)
+                    for i, part in enumerate(("eh_proj", "enorm", "hnorm"), 1)]
+    path = tmp_path / "model.gguf"
+    path.write_bytes(gguf(arch="qwen35", tensors=tensors) + bytes(16384))
+    gateway = LocalCodeRuntimeGateway(RuntimeConfig())
+    gateway._gguf_kv_meta = lambda _: {"architecture":"qwen35", "n_layers":2, "n_mtp_layers":1}
+    assert gateway._gguf_mtp_layers(str(path)) == int(heads)
+
+
+def test_nested_gguf_files_keep_repo_path_but_download_flat(tmp_path, monkeypatch):
+    from localcode import hf_quants as q
+    monkeypatch.setattr(q, "_home_dir", lambda: tmp_path)
+    names = ["gguf/model-Q4_K_M.gguf", "GGUF/model-Q8_0.gguf", "gguf/mmproj-Q8_0.gguf",
+             "gguf/../bad-Q4_K_M.gguf", "MTP/head-Q4_K_M.gguf", "model-Q8_0.gguf"]
+    monkeypatch.setattr(q.httpx, "get", lambda *a, **kw: SimpleNamespace(
+        raise_for_status=lambda: None, json=lambda: [{"type":"file","path":n,"size":10**9} for n in names]))
+    rows = {r.filename:r for r in q.fetch_quants("Example/nested","d"*40)}
+    assert set(rows) == {"model-Q4_K_M.gguf", "model-Q8_0.gguf"}
+    assert rows["model-Q4_K_M.gguf"].shards == ((names[0], 10**9),)
+    assert not rows["model-Q8_0.gguf"].shards
+
+
+def test_downloaded_variant_wins_over_cached_catalog_prefix(sup, home, monkeypatch):
+    from localcode import models_catalog
+    from localcode.ui.server_cmd import mmproj_for
+    name = "Qwen4-35B-A3B-Variant-Q4_K_M.gguf"
+    repo = "someone/Qwen4-35B-A3B-Variant"
+    assert models_catalog.by_filename(name) is None
+    monkeypatch.setattr(hf_community, "repo_meta", lambda *a, **kw: META)
+    monkeypatch.setattr(hf_community, "_tree", lambda *a: [])
+    hf_community.remember(hf_community.group("hf:" + repo), name)
+    hf_community._groups.clear()
+    sup.ram_gb = 64
+    sup.models_dir.mkdir(exist_ok=True, parents=True)
+    path = sup.models_dir / name
+    path.write_bytes(gguf())
+    monkeypatch.setattr(sup, "_installed_models", lambda: {name: path})
+    row, = [r for r in sup.catalog()["groups"] if r["hf_repo"] == repo]
+    assert row["section"] == "community" and row["installed_count"] == 1
+    choice = models_catalog.by_filename(name)
+    assert choice.hf_repo == repo and not choice.drafter
+    assert mmproj_for(str(path)) is None
+
+
+def test_forced_thinking_only_closes_generation_prefix(tmp_path):
+    from localcode.ui.server_cmd import _community_template
+    file = tmp_path / "variant.gguf"
+    prefix = "old <think> history {% if add_generation_prompt %}\n<|im_start|>assistant\n<think>"
+    file.write_bytes(gguf(tensors=[], template=prefix + "\n{%- endif %}\n"))
+    assert _community_template(file, thinking=False) == prefix + "\n\n</think>\n\n\n{%- endif %}\n"
+    assert _community_template(file, thinking=True) is None
+    history = "<|im_start|>assistant\n{%- if message.get('content') %}{{ message.content }}{% endif %}"
+    file.write_bytes(gguf(tensors=[], template=history))
+    for thinking in (True, False):
+        assert _community_template(file, thinking=thinking) == history.replace("{%-", "{%")
+    for template in ("enable_thinking " + prefix + "{% endif %}", prefix + "</think>{% endif %}", "hello"):
+        file.write_bytes(gguf(tensors=[], template=template))
+        assert _community_template(file, thinking=False) is None
+
+
+def test_successful_download_records_source_and_cancel_does_not(sup, monkeypatch):
+    from localcode.ui import supervisor
+    monkeypatch.setattr(hf_community, "repo_meta", lambda *a, **kw: META)
+    monkeypatch.setattr(hf_community, "_tree", lambda *a: [])
+    group = hf_community.group("hf:fixture/MyVariant")
+    name = "MyVariant.gguf"
+    sup.current = "another"
+    sup.download_cancel = threading.Event()
+    sup.download = {}
+    sup.models_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(sup, "_quant_for", lambda *a: None)
+    monkeypatch.setattr(sup, "_fetch_vision", lambda *a: None)
+    monkeypatch.setattr(supervisor.bootstrap, "download_model", lambda *a, **kw: (True, str(sup.models_dir / name)))
+    sup.download_cancel.set()
+    sup._download_worker(group, name, "MyVariant")
+    assert sup.download["state"] == "cancelled"
+    assert hf_community.repo_for_file(name) is None
+    sup.download_cancel.clear()
+    (sup.models_dir / name).write_bytes(gguf())
+    sup._download_worker(group, name, "MyVariant")
+    assert sup.download["state"] == "done", sup.download
+    assert hf_community.repo_for_file(name) == group.hf_repo
+
+
+def test_registry_refreshes_after_other_window_replaces_it(home):
+    path = hf_community._registry_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('{"files":{"shared.gguf":"a/one"}}')
+    assert hf_community.repo_for_file("shared.gguf") == "a/one"
+    tmp = path.with_suffix(".next")
+    tmp.write_text('{"files":{"shared.gguf":"b/two"}}')
+    tmp.replace(path)
+    assert hf_community.repo_for_file("shared.gguf") == "b/two"

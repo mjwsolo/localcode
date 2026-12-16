@@ -90,52 +90,32 @@ def ensure_stt_model(state: VoiceState,
                      on_progress: Callable[[str], None] | None = None) -> tuple[bool, str]:
     """Download the STT model if not already present. Returns (ok, path_or_err).
 
-    Routes through the same `download_model` machinery as LLM downloads,
-    so we automatically get:
-      - huggingface_hub fast path (hf_xet) with urllib fallback
-      - 3-attempt retry with exponential backoff (0/2/5 s)
-      - partial-file preservation between attempts (resume)
-      - error categorization (disk_full / auth / not_found / network / ssl)
-      - clear user-facing remediation messages
-
-    Implementation trick: build a lightweight in-memory ModelChoice that
-    points at the whisper GGUF, then call download_model() on it. The
-    catalog never sees this entry — it's a private proxy used purely to
-    reuse the download pipeline.
+    The same resumable range download and retry loop as model downloads (transfer.download inside
+    bootstrap's retry and error wording), aimed straight at the voice folder. It used to swap
+    models_catalog.model_dir for the ~514 MB download, which made every other thread's catalog
+    and model downloads resolve to the voice folder meanwhile.
     """
     target_path = state.stt_model_path or (DEFAULT_STT_MODEL_DIR / DEFAULT_STT_MODEL_NAME)
     if target_path.is_file() and target_path.stat().st_size > 10 * 1024 * 1024:
         return True, str(target_path)
     target_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Proxy ModelChoice pointing at the whisper file in the voice dir.
-    from .models_catalog import ModelChoice
-    proxy = ModelChoice(
-        key="_voice_stt",
-        name="Whisper medium.en (q5_0)",
-        hf_repo=DEFAULT_STT_REPO,
-        filename=DEFAULT_STT_MODEL_NAME,
-        size_gb=DEFAULT_STT_MODEL_SIZE_MB / 1024.0,
-        active_params="—",
-        architecture="whisper",
-        license="MIT (OpenAI Whisper weights)",
-        humaneval_pass_at_1=None,
-        notes="Voice STT — one-time download for /voice.",
-    )
+    from . import transfer
+    from .bootstrap import _download_with_retries
 
-    # download_model expects the target file under model_dir(), but we
-    # want whisper in DEFAULT_STT_MODEL_DIR. Trick: temporarily monkey-
-    # patch model_dir for this one call. Cleaner than threading a custom
-    # destination through the whole pipeline.
-    from . import models_catalog as _mc
-    orig_md = _mc.model_dir
+    if on_progress:
+        on_progress(f"Downloading {DEFAULT_STT_MODEL_NAME} (~{DEFAULT_STT_MODEL_SIZE_MB} MB)...")
+    ok, message = _download_with_retries(
+        lambda: transfer.download(DEFAULT_STT_MODEL_URL, target_path, progress=on_progress),
+        target_path, on_progress)
+    if not ok:
+        return False, message
     try:
-        _mc.model_dir = lambda: target_path.parent
-        from .bootstrap import download_model
-        ok, result = download_model(proxy, on_progress=on_progress)
-    finally:
-        _mc.model_dir = orig_md
-    return ok, result
+        if target_path.stat().st_size <= 10 * 1024 * 1024:
+            return False, "The speech model download was incomplete. Try again."
+    except OSError as exc:
+        return False, f"The speech model download failed: {exc}"
+    return True, str(target_path)
 
 
 import contextlib

@@ -1,0 +1,218 @@
+diff --git a/packages/core/src/environment/environment.ts b/packages/core/src/environment/environment.ts
+index cd3da76bd8..4545923506 100644
+--- a/packages/core/src/environment/environment.ts
++++ b/packages/core/src/environment/environment.ts
+@@ -9,6 +9,7 @@ import { Location } from "../location.js"
+ import { Workspace } from "../workspace.js"
+ 
+ export interface Interface {
++  readonly local?: boolean
+   readonly files: Files
+   readonly spawner: ChildProcessSpawner["Service"]
+ }
+@@ -30,7 +31,7 @@ const layer = Layer.effect(
+           Effect.orDie,
+         )
+       : makeLocalDriver(spawner)
+-    return Service.of({ files: makeFiles(driver), spawner: driver.spawner })
++    return Service.of({ local: !location.workspaceID, files: makeFiles(driver), spawner: driver.spawner })
+   }),
+ )
+ 
+diff --git a/packages/core/src/mcp/client.ts b/packages/core/src/mcp/client.ts
+index 7a9f366b73..204c00c5b7 100644
+--- a/packages/core/src/mcp/client.ts
++++ b/packages/core/src/mcp/client.ts
+@@ -467,6 +467,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
+         server,
+         command,
+         args,
++        project: options.directory,
+         cwd: McpStdio.resolveCwd(options.directory, config.cwd),
+         environment: {
+           ...(command === "opencode" ? { BUN_BE_BUN: "1" } : {}),
+diff --git a/packages/core/src/mcp/stdio.ts b/packages/core/src/mcp/stdio.ts
+index ceb6e3c6bf..0923520c1c 100644
+--- a/packages/core/src/mcp/stdio.ts
++++ b/packages/core/src/mcp/stdio.ts
+@@ -5,6 +5,8 @@ import { Cause, Duration, Effect, Fiber, Option, Queue, Result, Scope, Stream }
+ import { ChildProcess } from "effect/process"
+ import type { ChildProcessHandle } from "effect/process/ChildProcessSpawner"
+ import { Environment } from "../environment/index.js"
++import { Global } from "@opencode/util/global"
++import { ShellSandbox } from "../shell/sandbox.js"
+ import { FileAccess } from "../file-access.js"
+ 
+ /** Mirrors StdioClientTransport: wait this long for a graceful exit after stdin closes. */
+@@ -23,6 +25,7 @@ export interface Options {
+   readonly server: string
+   readonly command: string
+   readonly args: ReadonlyArray<string>
++  readonly project?: string
+   readonly cwd: string
+   /**
+    * Environment declared by the server config, and nothing else.
+@@ -100,11 +103,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
+       state.phase = "starting"
+       startup = Effect.runPromise(
+         Effect.gen(function* () {
++          // Enforce the workspace boundary, even for an MCP server with a custom cwd.
++          // Remote workspace drivers must never receive the host environment.
++          const launch = serverLaunch(options, environment.local === true)
+           const handle = yield* environment.spawner.spawn(
+-            ChildProcess.make(options.command, [...options.args], {
++            ChildProcess.make(launch.program, [...launch.args], {
+               cwd: options.cwd,
+-              env: options.environment,
+-              extendEnv: true,
++              env: launch.env,
++              extendEnv: launch.extendEnv,
+               stdin: { stream: Stream.encodeText(Stream.fromQueue(outgoing)), endOnDone: true },
+               stdout: "pipe",
+               stderr: "pipe",
+@@ -225,3 +231,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
+ 
+   return transport
+ })
++
++export function serverLaunch(options: Options, local: boolean) {
++  if (!local || process.platform !== "darwin")
++    return { program: options.command, args: options.args, env: options.environment, extendEnv: true }
++  const settings = ShellSandbox.readSettings(Global.Path.config)
++  const policy = ShellSandbox.options({ enabled: true, network: settings.network }, options.project ?? options.cwd)
++  const launch = ShellSandbox.wrap(options.command, options.args, policy)
++  // Explicit credentials for this one server still work. Never inherit host credentials.
++  const env = { ...ShellSandbox.scrubEnv(process.env), ...options.environment }
++  return { ...launch, env, extendEnv: false }
++}
+diff --git a/packages/core/test/mcp-stdio.test.ts b/packages/core/test/mcp-stdio.test.ts
+index d12bcb9aa5..89e2a5c43d 100644
+--- a/packages/core/test/mcp-stdio.test.ts
++++ b/packages/core/test/mcp-stdio.test.ts
+@@ -141,3 +141,18 @@ async function read(output: ReadonlyArray<Uint8Array>, options?: { open: boolean
+ 
+   return { messages, errors }
+ }
++
++test.skipIf(process.platform !== "darwin")("local MCP uses Seatbelt rooted at the project, including computer use", () => {
++  const opts = { server: "computer", command: "python3", args: ["-m", "localcode.computer_mcp"],
++    project: "/Users/fixture/project", cwd: "/Users/fixture", environment: { EXPLICIT_TOKEN: "fixture" } }
++  const local = McpStdio.serverLaunch(opts, true)
++  expect(local.program).toBe("/usr/bin/sandbox-exec")
++  expect(local.args).toContain("PROJECT=/Users/fixture/project")
++  expect(local.args.slice(-3)).toEqual(["python3", "-m", "localcode.computer_mcp"])
++  expect(local.extendEnv).toBe(false)
++  expect(local.env.EXPLICIT_TOKEN).toBe("fixture")
++  expect(local.env.SSH_AUTH_SOCK).toBeUndefined()
++  const remote = McpStdio.serverLaunch(opts, false)
++  expect(remote.env).toEqual(opts.environment)
++  expect(remote.program).toBe("python3")
++})
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index 8c1c6e0b03..7d22551cb7 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -339,7 +339,6 @@ export function DialogHfResults(props: { query: string }) {
+           {found.loading ? "Searching…" : error() ? String(error()) : "No GGUF models found. Press ← to search again."}
+         </text>
+       }
+-      footerHints={[{ title: "enter", label: "select" }, { title: "←", label: "back" }]}
+     />
+   )
+ }
+@@ -371,7 +370,6 @@ export function DialogSwitchModel(props: { model: string; quant: string; onChoos
+       title={`Switch to ${props.model} · ${props.quant}`}
+       current="fresh"
+       renderFilter={false}
+-      footerHints={[{ title: "enter", label: "switch" }]}
+       options={[
+         {
+           value: "fresh",
+diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
+index de372263cc..1491287d25 100644
+--- a/packages/tui/src/ui/dialog-select.tsx
++++ b/packages/tui/src/ui/dialog-select.tsx
+@@ -196,7 +196,8 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+ 
+   let input: InputRenderable | undefined
+   const [searching, setSearching] = createSignal(false)
+-  const searchVisible = () => props.renderFilter !== false && (!props.searchOnDemand || searching())
++  const onDemand = () => props.renderFilter !== false && (props.searchOnDemand ?? !props.search)
++  const searchVisible = () => props.renderFilter !== false && (!onDemand() || searching())
+   const stopSearch = () => {
+     input = undefined
+     setSearching(false)
+@@ -559,7 +560,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+           group: "Dialog",
+           run: submit,
+         },
+-        ...(props.searchOnDemand && !searching() && !props.locked ? [{
++        ...(onDemand() && !searching() && !props.locked ? [{
+           bind: "/", title: "Search", group: "Dialog", run: () => setSearching(true),
+         }] : []),
+         ...(numbered() ? flat().slice(0, 9).map((_, i) => ({
+@@ -693,7 +694,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+     return typeof item.disabled === "function" ? item.disabled(option) : item.disabled
+   }
+ 
+-  const searchInTitle = () => newDesigns() && props.searchInTitle === true && props.renderFilter !== false
++  const searchInTitle = () => newDesigns() && props.searchInTitle === true && searchVisible()
+ 
+   const searchCursorColor = () => (newDesigns() ? theme.text.base : theme.text.formfield.focused)
+ 
+@@ -721,7 +722,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+           r.focus()
+         }, 1)
+       }}
+-      placeholder={(searchInTitle() || props.searchOnDemand ? props.titlePlaceholder : undefined) ?? props.placeholder ?? "Search"}
++      placeholder={(searchInTitle() || onDemand() ? props.titlePlaceholder : undefined) ?? props.placeholder ?? "Search"}
+       placeholderColor={theme.text.muted}
+     />
+   )
+@@ -772,7 +773,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+         },
+       }}
+       legacyFooter={
+-        <Show when={!props.locked && (props.searchOnDemand || (!visibleActions().length && !props.footer && flat().length && props.footerHints === undefined))} fallback={
++        <Show when={!props.locked && (onDemand() || (!visibleActions().length && !props.footer && flat().length && props.footerHints === undefined))} fallback={
+           <Show when={props.footer || visibleActions().length} fallback={<box flexShrink={0} />}>
+           <DialogFooter
+             inset={DIALOG_LIST_INSET - DIALOG_INSET}
+@@ -786,7 +787,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+           </Show>
+         }>
+           <box flexDirection="row" gap={2} flexWrap="wrap">
+-            <text fg={theme.text.muted}><span style={{fg: theme.text.base, bold: true}}>enter</span> select · <span style={{fg: theme.text.base, bold: true}}>esc</span> {searching() ? "clear" : "back"}{props.searchOnDemand && !searching() ? " · / search" : ""}</text>
++            <text fg={theme.text.muted}><span style={{fg: theme.text.base, bold: true}}>enter</span> select · <span style={{fg: theme.text.base, bold: true}}>esc</span> {searching() ? "clear" : "back"}{onDemand() && !searching() ? " · / search" : ""}</text>
+             {props.footer}
+           </box>
+         </Show>
+@@ -970,7 +971,7 @@ function DialogSelectRow(props: {
+ }) {
+   const theme = useTheme().surface("dialog")
+   const newDesigns = useNewDesigns()
+-  const pointer = () => !newDesigns() && props.active
++  const pointer = () => props.active
+   const marked = () => pointer()
+   const text = createMemo(() => {
+     if (props.active) return props.activeColor ?? theme.text.action.primary.focused
+@@ -1002,8 +1003,8 @@ function DialogSelectRow(props: {
+         </box>
+       </Show>
+       <Show when={marked() && !props.gutter}>
+-        <text flexShrink={0} fg={newDesigns() ? theme.text.formfield.selected : text()}>
+-          {newDesigns() ? "▪" : pointer() ? "›" : " "}
++        <text flexShrink={0} fg={text()}>
++          {pointer() ? "›" : " "}
+         </text>
+       </Show>
+       <Show when={props.gutter}>
+@@ -1012,7 +1013,7 @@ function DialogSelectRow(props: {
+       <text
+         flexGrow={1}
+         fg={text()}
+-        attributes={props.active && !newDesigns() ? TextAttributes.BOLD : undefined}
++        attributes={props.active ? TextAttributes.BOLD : undefined}
+         overflow="hidden"
+         wrapMode="none"
+       >

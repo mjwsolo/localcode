@@ -17,15 +17,15 @@
 
 
 
-   /bench      Benchmark the loaded model's speed
-   /cd         Change working directory
-   /exit       Exit the app
-   /mcps       MCP servers
-   /models     Switch model
-   /new        New session
-   /plugins    Plugins
-   /resume     Switch session
-   /server     Model server connection and port
-   /settings   Open settings
+   /bench         Benchmark the loaded model's speed
+   /cd            Change working directory
+   /exit          Exit the app
+   /mcps          MCP servers
+   /models        Switch model
+   /new           New session
+   /permissions   Permission preferences
+   /plugins       Plugins
+   /resume        Switch session
+   /server        Model server connection and port
 
      /

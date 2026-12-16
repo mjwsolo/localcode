@@ -18,14 +18,45 @@
  *   client.session.prompt (nudge)       ->  session.synthetic (steer delivery, wakes the session)
  *   client.session.abort                ->  session.interrupt
  *   client.tui.showToast                ->  an RPC event the terminal UI entry (`tui.ts`) shows
- *   todowrite (v1 built-in)             ->  a plugin tool with the same name and schema
+ *   todowrite (v1 built-in)             ->  a plugin tool with the same name
  */
-import LocalcodePlugin from "./localcode";
-import { applyPruned, leanMessages, pruneCandidates, pruneLimits } from "./context";
+import LocalcodePlugin, { pythonImportHint } from "./localcode";
+import { applyPruned, leanMessages, pruneCandidates, pruneLimits, turnStarts } from "./context";
 import { LocalcodeRpc } from "./rpc";
 
+// Check only the supplied write body. Never import project code, open the target
+// path, or resolve an interpreter from the workspace. A diagnostic is advisory
+// because a project may target a different Python version.
+const CHECK_PYTHON = `
+import sys
+try:
+    compile(sys.stdin.buffer.read().decode("utf-8"), "<write>", "exec")
+except SyntaxError as error:
+    print(f"Python {sys.version_info.major}.{sys.version_info.minor} {type(error).__name__} on line {error.lineno}: {error.msg[:180]}")
+`;
+
+export async function pythonWriteHint(tool: string, args: any, python = process.env.LOCALCODE_DIAGNOSTIC_PYTHON): Promise<string | undefined> {
+  if (tool !== "write" || !python?.startsWith("/")) return;
+  const path = args?.path ?? args?.filePath ?? args?.file_path;
+  if (typeof path !== "string" || !path.endsWith(".py")) return;
+  const body = args.content;
+  if (typeof body !== "string" || !body.length || body.length > 256 * 1024) return;
+  try {
+    const proc = Bun.spawn([python, "-I", "-S", "-B", "-c", CHECK_PYTHON], {
+      cwd: "/", env: { LANG: "C" }, stdin: new Blob([body]), stdout: "pipe", stderr: "ignore",
+    });
+    const timer = setTimeout(() => proc.kill("SIGKILL"), 1500);
+    try {
+      const [exit, output] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+      if (exit === 0 && output.trim()) return "LocalCode: " + output.trim() + ". Check the affected block with edit before running tests.";
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch { /* A missing interpreter must never turn a successful write into a failure. */ }
+}
+
 /** Tool names the engine was written against (opencode v1) for the v2 tools that replaced them. */
-const ENGINE_TOOL: Record<string, string> = { shell: "bash", patch: "apply_patch" };
+const ENGINE_TOOL: Record<string, string> = { shell: "bash", patch: "apply_patch", todoprogress: "todowrite" };
 export const engineTool = (name: string) => ENGINE_TOOL[name] ?? name;
 
 /** Key under which turn context (workspace snapshot, change report, open todos) is stored on a user message. */
@@ -35,30 +66,72 @@ export type Todo = { content: string; status: "pending" | "in_progress" | "compl
 
 const STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
 
-/** The checklist tool's input, as JSON Schema (the same fields opencode v1's todowrite took). */
+/** Checklist replacements and one-based progress updates. Older lists may also carry IDs and priorities. */
 export const TodoInput = {
   type: "object",
   properties: {
+    done: { type: "integer", minimum: 1, description: "Number of the item just verified" },
+    start: { type: "integer", minimum: 1, description: "Number of the pending item to start" },
     todos: {
       type: "array",
-      description: "The complete, updated list",
+      description: "Full list only for initial planning or changes to tasks. Omit for progress.",
       items: {
         type: "object",
         properties: {
           content: { type: "string", description: "Brief description of the task" },
           status: { type: "string", enum: [...STATUSES] },
-          priority: { type: "string", enum: ["high", "medium", "low"] },
-          id: { type: "string" },
         },
         required: ["content", "status"],
       },
     },
   },
-  required: ["todos"],
 } as const;
 
 /** Validate the model's checklist; a malformed call fails with a message the model can act on. */
-export function parseTodos(input: unknown): Todo[] {
+export function parseTodos(input: unknown, current: readonly Todo[] = []): Todo[] {
+  const { done, start } = (input ?? {}) as { done?: number; start?: number };
+  if (done !== undefined || start !== undefined) {
+    // Some models fill unused array fields with []. It must never clear the plan here.
+    const supplied = (input as { todos?: unknown }).todos;
+    const updated = current.map(item => ({ ...item }));
+    const active = updated.findIndex(t => t.status === "in_progress") + 1;
+    // A retry can repeat a committed half-step. Never complete a different task
+    // to reconcile an out-of-order update, or reopen completed/cancelled work.
+    if (done !== undefined) {
+      const status = updated[done - 1]?.status;
+      if (!Number.isSafeInteger(done) || !(status === "completed" || status === "in_progress" ||
+          (status === "pending" && !active))) {
+        throw new Error(active
+          ? `Item ${active} is active. Only mark it done after verification.\n${renderChecklist(current)}`
+          : `Choose an open item by number.\n${renderChecklist(current)}`);
+      }
+      updated[done - 1].status = "completed";
+    }
+    if (start !== undefined) {
+      const status = updated[start - 1]?.status;
+      if (!Number.isSafeInteger(start) || !(status === "in_progress" ||
+          (status === "pending" && !updated.some(t => t.status === "in_progress")))) {
+        throw new Error(`No change. Start a pending item when none is active.\n${renderChecklist(current)}`);
+      }
+      updated[start - 1].status = "in_progress";
+    }
+    // Accept a redundant list only if it describes exactly this transition.
+    if (supplied !== undefined && !(Array.isArray(supplied) && supplied.length === 0)) {
+      const echo = parseTodos({ todos: supplied });
+      const matches = (t: Todo, expected: Todo) =>
+        t.content === expected.content && t.status === expected.status &&
+        (t.id === undefined || t.id === expected.id) &&
+        (t.priority === undefined || t.priority === expected.priority);
+      const positions = [done, start].filter((n): n is number => n !== undefined);
+      const full = echo.length === updated.length && echo.every((t, i) => matches(t, updated[i]));
+      // A model can echo just the changed items. Never treat this as a replacement.
+      const changed = echo.length === positions.length && echo.every((t, i) => matches(t, updated[positions[i] - 1]));
+      if (!full && !changed) {
+        throw new Error("Conflicting checklist changes. Send either the full list or item numbers alone.");
+      }
+    }
+    return updated;
+  }
   const todos = (input as { todos?: unknown } | null)?.todos;
   if (!Array.isArray(todos)) throw new Error("todowrite needs a todos array: [{content, status}]");
   return todos.map((item, index) => {
@@ -88,13 +161,13 @@ export const TODO_DESCRIPTION = [
   "- Update as you go; do not batch completions.",
   "- If blocked, keep the item in_progress and add a follow-up describing the blocker.",
   "- Items are specific and actionable; keep the user's commands verbatim.",
-  "- Send the complete list every time; it replaces the previous one.",
+  "- Use todowrite once to plan. Use todoprogress for status changes. Call it alongside independent work when continuing.",
 ].join("\n");
 
 export function renderChecklist(todos: readonly Todo[]): string {
   if (!todos.length) return "The todo list is empty.";
   const mark = (status: string) => status === "completed" ? "[x]" : status === "in_progress" ? "[>]" : status === "cancelled" ? "[-]" : "[ ]";
-  return todos.map((todo) => `${mark(todo.status)} ${todo.content}`).join("\n");
+  return todos.map((todo, i) => `${i + 1}. ${mark(todo.status)} ${todo.content}`).join("\n");
 }
 
 /** Text of a tool result the way the engine saw v1 output. */
@@ -123,18 +196,37 @@ export function withTurnContext(messages: any[]): any[] {
 }
 
 /** Apply the engine's system rules to the runtime's system parts: one merged system message. */
-export async function transformSystem(hooks: any, agent: string | undefined, system: any[]): Promise<any[]> {
+export async function transformSystem(hooks: any, agent: string | undefined, system: any[], sessionID?: string): Promise<any[]> {
   const output = { system: system.map((part) => typeof part === "string" ? part : part?.text ?? "") };
-  await hooks["experimental.chat.system.transform"]({ agent }, output);
+  await hooks["experimental.chat.system.transform"]({ agent, sessionID }, output);
   const first = system.find((part) => typeof part === "object" && part) ?? { type: "text" };
   return output.system.map((text: string) => ({ ...first, type: "text", text }));
 }
 
 type Ctx = any;
 
+/** First and longest wait before the runtime's event stream is opened again after it fails or ends. */
+/** The same chat request with tool_choice "none", or undefined when it carries no tools (nothing to forbid)
+ * or is not JSON. Every other field, the tool list included, is sent as it was. */
+export async function withToolChoiceNone(request: Request): Promise<Request | undefined> {
+  let body: any;
+  try { body = JSON.parse(await request.clone().text()); } catch { return undefined; }
+  if (!body || typeof body !== "object" || !Array.isArray(body.tools) || body.tools.length === 0) return undefined;
+  if (body.tool_choice === "none") return undefined;
+  body.tool_choice = "none";
+  const headers = new Headers(request.headers);
+  headers.delete("content-length");
+  return new Request(request.url, { method: request.method, headers, body: JSON.stringify(body) });
+}
+
+export const SUBSCRIBE_RETRY_MS = 250;
+const SUBSCRIBE_RETRY_MAX_MS = 30_000;
+
 export function createAdapter(ctx: Ctx) {
   const directory: string = ctx.location?.directory ?? process.cwd();
-  let currentAgent: string | undefined;
+  // The agent per session: a subagent's hooks name its own agent, and one global value
+  // relabelled the parent's step results with it.
+  const agents = new Map<string, string>();
   let rpc: { events: { emit: (name: "toast", data: any) => Promise<void> } } | undefined;
   const client = {
     session: {
@@ -167,13 +259,15 @@ export function createAdapter(ctx: Ctx) {
     client,
     directory,
     setRpc(value: typeof rpc) { rpc = value; },
-    agent: () => currentAgent,
-    setAgent(value: string | undefined) { if (value) currentAgent = value; },
+    agent: (sessionID?: string) => (sessionID ? agents.get(sessionID) : undefined),
+    setAgent(sessionID: string | undefined, value: string | undefined) { if (sessionID && value) agents.set(sessionID, value); },
   };
 }
 
-/** Translate a v2 runtime event into the event shapes the engine handles. */
-export function engineEvents(event: any, agent: string | undefined): { type: string; properties: any }[] {
+/** Translate a v2 runtime event into the event shapes the engine handles. `startedAt` is when the
+ *  session's current execution started (from session.execution.started), so the engine can tell
+ *  which turn a late interrupt belongs to. */
+export function engineEvents(event: any, agent: string | undefined, startedAt?: number): { type: string; properties: any }[] {
   const data = event?.data ?? {};
   switch (event?.type) {
     case "session.step.ended":
@@ -190,7 +284,7 @@ export function engineEvents(event: any, agent: string | undefined): { type: str
       return [{ type: "session.idle", properties: { sessionID: data.sessionID } }];
     case "session.execution.interrupted":
       return data.reason === "user" || data.reason === "superseded"
-        ? [{ type: "session.error", properties: { sessionID: data.sessionID, error: { name: "MessageAbortedError" } } }]
+        ? [{ type: "session.error", properties: { sessionID: data.sessionID, error: { name: "MessageAbortedError" }, reason: data.reason, at: event.created, startedAt } }]
         : [];
     case "session.execution.failed":
       return [{ type: "session.error", properties: { sessionID: data.sessionID, error: data.error } }];
@@ -206,7 +300,6 @@ export default {
   async setup(ctx: Ctx) {
     const adapter = createAdapter(ctx);
     const hooks = await LocalcodePlugin({ client: adapter.client, directory: adapter.directory });
-    const todos = new Map<string, Todo[]>();
 
     try {
       adapter.setRpc(await ctx.rpc.register(LocalcodeRpc.Definition, {}));
@@ -214,17 +307,53 @@ export default {
 
     // The checklist tool the planning rule and the open-todo gate rely on (v2 has none built in).
     await ctx.tool.transform((tools: any) => {
+      const execute = async (input: unknown, context: { sessionID: string }) => {
+        const current: Todo[] = hooks["localcode.todos"](context.sessionID);
+        const step: number | undefined = hooks["localcode.requestedStep"](context.sessionID);
+        let list = parseTodos(input, current);
+        // A model may resend only the remaining tasks, cancelling deferred work.
+        // Keep the original numbering and only accept the requested status change.
+        if (step && current[step - 1]) {
+          const target = current[step - 1];
+          const matching = list.filter(t => t.content === target.content);
+          const item = list.length === current.length && list[step - 1].content === target.content
+            ? list[step - 1] : matching.length === 1 ? matching[0] : undefined;
+          if (!item || item.status === "cancelled") throw new Error(`Update only item ${step} by number. Leave other tasks unchanged.`);
+          list = current.map((t, i) => i === step - 1 ? { ...t, status: item.status } : t);
+        }
+        // The engine keeps each session's list (and saves it with the session's state).
+        await hooks.event({ event: { type: "todo.updated", properties: { sessionID: context.sessionID, todos: list } } });
+        const open = list.filter((todo) => todo.status !== "completed" && todo.status !== "cancelled").length;
+        const activeItem = list.findIndex(t => t.status === "in_progress") + 1;
+        const cancelled = list.filter(t => t.status === "cancelled").length;
+        const hint = !open ? "" : step && list[step - 1]?.status === "completed"
+          ? " Requested step complete. Leave other items pending."
+          : activeItem
+          ? ` After verification call todoprogress with {"done":${activeItem}}. Include "start" if continuing.`
+          : ' To begin a pending item, call todoprogress with "start" and its number only.';
+        return { content: `${renderChecklist(list)}\n\n${open} open, ${list.length - open - cancelled} done.${cancelled ? ` ${cancelled} cancelled.` : ""}${hint}`, metadata: { todos: list } };
+      };
+      // Keep the schemas stable across turns. Echoing all task descriptions
+      // alongside item numbers otherwise cancels the generation savings.
+      const { todos, done, start } = TodoInput.properties;
       tools.add({
         name: "todowrite",
         description: TODO_DESCRIPTION,
-        input: TodoInput,
+        input: { type: "object", properties: { todos }, required: ["todos"] },
         options: { codemode: false },
-        execute: async (input: unknown, context: { sessionID: string }) => {
-          const list = parseTodos(input);
-          todos.set(context.sessionID, list);
-          await hooks.event({ event: { type: "todo.updated", properties: { sessionID: context.sessionID, todos: list } } });
-          const open = list.filter((todo) => todo.status !== "completed" && todo.status !== "cancelled").length;
-          return { content: `${renderChecklist(list)}\n\n${open} open, ${list.length - open} done.`, metadata: { todos: list } };
+        execute,
+      });
+      tools.add({
+        name: "todoprogress",
+        description: "Update tasks by number. Send done after verifying an item and start when beginning the next item. Do not resend the list.",
+        input: { type: "object", properties: { done, start }, additionalProperties: false },
+        options: { codemode: false },
+        execute: (input: unknown, context: { sessionID: string }) => {
+          if (!input || typeof input !== "object" || !("done" in input || "start" in input) ||
+              Object.keys(input).some(key => key !== "done" && key !== "start")) {
+            throw new Error("Send done or start with item numbers only. Use todowrite to revise the list.");
+          }
+          return execute(input, context);
         },
       });
     });
@@ -248,7 +377,7 @@ export default {
       if (!sessionID) return;
       const state = pruning.get(sessionID) ?? { pruned: new Set<string>(), users: -1 };
       pruning.set(sessionID, state);
-      const users = messages.filter((message) => message?.role === "user").length;
+      const users = messages.filter(turnStarts(messages)).length;
       if (kind !== "context" || users === state.users) return state;
       state.users = users;
       for (const id of pruneCandidates(messages, pruneLimits(await inputBudget(event.model)), state.pruned)) state.pruned.add(id);
@@ -256,12 +385,15 @@ export default {
     };
 
     const shape = async (event: any, kind: "context" | "compaction" | "generate") => {
-      adapter.setAgent(event.agent);
-      event.system = await transformSystem(hooks, event.agent, event.system ?? []);
+      adapter.setAgent(event.sessionID, event.agent);
+      event.system = await transformSystem(hooks, event.agent, event.system ?? [], event.sessionID);
       let messages = withTurnContext(event.messages ?? []);
-      const pruned = await prune(event, messages, kind);
       const lean = { messages };
       await hooks["experimental.chat.messages.transform"]({}, lean);
+      // Sized on the shortened history the model sees: measured on the full one, old results the
+      // shortening already cut to 800 characters passed the minimum-reclaim gate for tiny wins
+      // and moved the cache break every turn.
+      const pruned = await prune(event, lean.messages, kind);
       messages = pruned ? applyPruned(lean.messages, pruned.pruned) : lean.messages;
       if (kind === "compaction") {
         const output = { context: [] as string[] };
@@ -277,8 +409,10 @@ export default {
       }
       const stopped = kind === "context" ? (hooks as any)["localcode.stopReason"]?.(event.sessionID) : "";
       if (stopped) {
-        // Stopped: this request has no tools, so the model can only answer in text.
-        for (const name of Object.keys(event.tools ?? {})) delete event.tools[name];
+        // Stopped: the reason rides as a trailing message, and the request goes out with
+        // tool_choice "none" (the http.request hook below). The tool list stays exactly as it
+        // was: removing it changed the rendered prompt's head, so the server read the whole
+        // conversation again for the stop reply and once more for the next turn.
         messages = [...messages, { role: "user", content: [{ type: "text", text: stopped }] }];
       }
       event.messages = messages;
@@ -289,39 +423,91 @@ export default {
       }
     };
     await ctx.session.hook("context", (event: any) => shape(event, "context"));
+    // After a stop the model may only answer in text. llama-server still renders the tools
+    // into the prompt under tool_choice "none" (the prefix is unchanged) but parses no calls.
+    await ctx.session.hook("http.request", async (event: any) => {
+      if (event.kind !== "primary" || !(hooks as any)["localcode.stopReason"]?.(event.sessionID)) return;
+      const next = await withToolChoiceNone(event.request);
+      if (next) event.request = next;
+    });
     await ctx.session.hook("compaction", (event: any) => shape(event, "compaction"));
     await ctx.session.hook("generate", (event: any) => shape(event, "generate"));
 
     await ctx.session.hook("prompt", async (event: any) => {
       const session = await ctx.session.get({ sessionID: event.sessionID }).catch(() => undefined);
+      // A subagent's first prompt is not a new turn of the chat: running it through the turn
+      // reset moved the plugin's per-turn state (todos, loop and plateau guards, nudges) from
+      // the parent, which keeps working, to the child.
+      if (session?.parentID ?? session?.data?.parentID) return;
       const agent = session?.agent ?? session?.data?.agent;
-      adapter.setAgent(agent);
-      const parts = [{ type: "text", text: String(event.prompt?.text ?? "") }];
+      adapter.setAgent(event.sessionID, agent);
+      // The engine sees the typed text and the attached files as parts (an image is a file part
+      // with an image mime), so the vision guard can drop an image the loaded model cannot see.
+      const files: any[] = Array.isArray(event.prompt?.files) ? event.prompt.files : [];
+      const original = [
+        { type: "text", text: String(event.prompt?.text ?? "") },
+        ...files.map((file) => ({ type: "file", mime: file?.mime, filename: file?.name, file })),
+      ];
+      const parts: any[] = [...original];
       await hooks["chat.message"]({ sessionID: event.sessionID, agent, messageID: event.messageID }, { parts });
-      const added = parts.slice(1).map((part: any) => String(part.text ?? "")).filter(Boolean);
-      if (added.length) event.metadata = { ...event.metadata, [CONTEXT_KEY]: { context: added } };
+      // Files the engine removed are removed from the prompt itself (the runtime reads event.prompt back).
+      const kept = parts.filter((part) => part?.type === "file" && original.includes(part)).map((part) => part.file);
+      if (files.length && kept.length !== files.length && event.prompt) event.prompt.files = kept;
+      const added = parts.filter((part) => !original.includes(part) && part?.type === "text").map((part: any) => String(part.text ?? "")).filter(Boolean);
+      // Marks a message the person typed: notices and reports that also arrive as user messages do not start a turn.
+      const typed = !String(event.prompt?.text ?? "").startsWith("SYSTEM:") && event.metadata?.[CONTEXT_KEY]?.nudge !== true;
+      if (typed || added.length) event.metadata = { ...event.metadata, [CONTEXT_KEY]: { ...event.metadata?.[CONTEXT_KEY], ...(added.length ? { context: added } : {}), ...(typed ? { turn: true } : {}) } };
     });
 
     await ctx.tool.hook("execute.before", async (event: any) => {
-      adapter.setAgent(event.agent);
+      adapter.setAgent(event.sessionID, event.agent);
       const output = { args: event.input && typeof event.input === "object" ? event.input : {} };
       await hooks["tool.execute.before"]({ tool: engineTool(event.tool), sessionID: event.sessionID }, output);
       event.input = output.args;
     });
     await ctx.tool.hook("execute.after", async (event: any) => {
       const result = event.status === "completed" ? event.result : { content: event.error?.message ?? "", metadata: { error: true } };
-      await hooks["tool.execute.after"](
-        { tool: engineTool(event.tool), args: event.input, sessionID: event.sessionID },
-        { output: resultText(result), metadata: result?.metadata ?? {} },
-      );
+      const input = { tool: engineTool(event.tool), args: event.input, sessionID: event.sessionID };
+      const observed = { output: resultText(result), metadata: result?.metadata ?? {} };
+      await hooks["tool.execute.after"](input, observed);
+      if (event.status === "completed" && Array.isArray(result?.content)) {
+        const hint = pythonImportHint({ ...input, ...observed }, adapter.directory)
+          ?? await pythonWriteHint(input.tool, input.args);
+        if (hint) event.result = { ...result, content: [...result.content, { type: "text", text: hint }] };
+      }
     });
 
     const controller = new AbortController();
+    const log = (msg: string) => { try { (hooks as any)["localcode.log"]?.(msg); } catch {} };
+    // When each session's current execution started, for tagging interrupts with their turn.
+    const started = new Map<string, number>();
+    // The event stream drives every idle gate and the plateau breaker: if it ends or fails, it is
+    // opened again (logged, with backoff) instead of leaving the plugin silently deaf.
     void (async () => {
-      for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
-        for (const translated of engineEvents(event, adapter.agent())) await hooks.event({ event: translated }).catch(() => {});
+      let delay = SUBSCRIBE_RETRY_MS;
+      while (!controller.signal.aborted) {
+        try {
+          for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+            delay = SUBSCRIBE_RETRY_MS;
+            const sessionID = event?.data?.sessionID;
+            if (event?.type === "session.execution.started" && sessionID && typeof event.created === "number") started.set(sessionID, event.created);
+            for (const translated of engineEvents(event, adapter.agent(sessionID), sessionID ? started.get(sessionID) : undefined)) {
+              await hooks.event({ event: translated }).catch((e: any) => log(`event handler failed for ${translated.type}: ${e?.message ?? e}`));
+            }
+          }
+          if (controller.signal.aborted) break;
+          log(`event stream ended; reopening in ${delay} ms`);
+        } catch (e: any) {
+          if (controller.signal.aborted) break;
+          log(`event stream failed: ${e?.message ?? e}; reopening in ${delay} ms`);
+        }
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, delay);
+          controller.signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+        });
+        delay = Math.min(delay * 2, SUBSCRIBE_RETRY_MAX_MS);
       }
-    })().catch(() => {});
+    })();
     return () => controller.abort();
   },
 };
