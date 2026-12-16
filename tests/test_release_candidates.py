@@ -408,3 +408,22 @@ def test_incomplete_usage_never_claims_a_reduction(invalid):
     result = release_eval.compare(prev, cand)
     assert not result["generation"] and result["ok"]
     assert "Output tokens" not in release_eval.render(result)
+
+
+def test_decode_cost_weights_by_time_on_matched_successes_only(tmp_path, monkeypatch):
+    fake_inspect(monkeypatch, tmp_path, metadata={"server_requests": [
+        {"decode_tokens": 100, "decode_ms": 1000}, {"decode_tokens": 100, "decode_ms": 3000}]})
+    previous, candidate = run([1, 0], 20), run([1, 0], 20)
+    previous["tasks"]["t0"] = release_eval.summarize_log(tmp_path)["tasks"]["repair"]
+    candidate["tasks"]["t0"].update(decode_tokens=120, decode_ms=2000)
+    result = release_eval.compare(previous, candidate)
+    assert result["decode"]["previous"] == {"seconds": 4, "tps": 50}
+    assert "4.0s → 2.0s   50.0 → 60.0 tok/s" in release_eval.render(result)
+    candidate["tasks"]["t0"]["decode_ms"] = None
+    assert not release_eval.compare(previous, candidate)["decode"]
+
+
+def test_missing_request_timings_suppress_the_whole_estimate():
+    valid = {"decode_tokens": 100, "decode_ms": 2000}
+    for invalid in [None, {}, {"decode_ms": 12}, {**valid, "decode_ms": 0}, {**valid, "decode_tokens": True}]:
+        assert not release_eval._decode_totals([valid, invalid])

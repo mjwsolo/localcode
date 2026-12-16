@@ -36,6 +36,23 @@ def _num(value) -> float | None:
     return float(value) if type(value) in (int, float) and math.isfinite(value) else None
 
 
+def _decode_totals(requests) -> dict:
+    """Sum server measurements before computing rates. Never substitute missing counters."""
+    if not isinstance(requests, list) or not requests:
+        return {}
+    tokens = ms = 0
+    for request in requests:
+        if not isinstance(request, dict):
+            return {}
+        count = _num(request.get("decode_tokens"))
+        elapsed = _num(request.get("decode_ms"))
+        if count is None or count <= 0 or not count.is_integer() or elapsed is None or elapsed <= 0:
+            return {}
+        tokens += int(count)
+        ms += elapsed
+    return {"decode_tokens": tokens, "decode_ms": ms}
+
+
 def summarize_log(path: str | Path) -> dict:
     """{"tasks": {id: {"score", "passed", "wall_s", "error"}}} from Inspect logs."""
     from inspect_ai.log import read_eval_log
@@ -64,7 +81,8 @@ def summarize_log(path: str | Path) -> dict:
             error = bool(s.error or metadata.get("runtime_failed") or metadata.get("timed_out")
                          or success not in (0, 1) or score is None or not 0 <= score <= 1)
             tasks[str(s.id)] = {"score": score or 0.0, "passed": not error and success == 1,
-                                "wall_s": wall, "error": error, "output_tokens": output_tokens}
+                                "wall_s": wall, "error": error, "output_tokens": output_tokens,
+                                **_decode_totals(metadata.get("server_requests"))}
     return {"tasks": tasks}
 
 
@@ -151,7 +169,16 @@ def compare(previous: dict, candidate: dict, score_margin: float = 0.05, max_slo
                 generation = {}
                 break
             generation[label] = int(sum(counts))
-    return {"generation": generation, "successful_pairs": successful, "previous": pt, "candidate": ct, "score_drop": drop, "slowdown": slowdown, "speed_tasks": len(same), "ok": not reasons, "reasons": reasons,
+    decode = {}
+    if solved:
+        for label, run in (("previous", previous), ("candidate", candidate)):
+            sums = _decode_totals([run["tasks"][t] for t in solved])
+            if not sums:
+                decode = {}
+                break
+            seconds = sums["decode_ms"] / 1000
+            decode[label] = {"seconds": seconds, "tps": sums["decode_tokens"] / seconds}
+    return {"decode": decode, "generation": generation, "successful_pairs": successful, "previous": pt, "candidate": ct, "score_drop": drop, "slowdown": slowdown, "speed_tasks": len(same), "ok": not reasons, "reasons": reasons,
             "regressed": sorted(t for t in valid if previous["tasks"][t]["passed"] and not candidate["tasks"][t]["passed"]),
             "fixed": sorted(t for t in valid if candidate["tasks"][t]["passed"] and not previous["tasks"][t]["passed"])}
 
@@ -175,6 +202,10 @@ def render(result: dict, previous_label: str = "previous", candidate_label: str 
     if tokens := result.get("generation"):
         before, after = tokens["previous"], tokens["candidate"]
         lines.append(f"Output tokens on matched successes   {before:,} → {after:,} ({after / before - 1:+.1%})")
+    if decode := result.get("decode"):
+        before, after = decode["previous"], decode["candidate"]
+        lines.append(f"Server decode on matched successes   {before['seconds']:.1f}s → {after['seconds']:.1f}s"
+                     f"   {before['tps']:.1f} → {after['tps']:.1f} tok/s")
     if result["regressed"]:
         lines.append("passed before, fails now: " + ", ".join(result["regressed"]))
     if result["fixed"]:

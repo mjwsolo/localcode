@@ -96,6 +96,15 @@ def summarize(events, server_log, *, workspace=None):
         prefix = 'prefill' if kind.startswith('prompt') else 'decode'
         requests.setdefault(task, {})[prefix + '_ms'] = float(ms)
         requests[task][prefix + '_tokens'] = int(count)
+    # llama-server prints these after eval time, only when proposals were made.
+    # Preserve the reported verification length: the acceptance fraction alone
+    # rewards shorter drafts even if fewer tokens commit per verification.
+    draft = (r'task\s+(\d+)\s*\|\s*draft acceptance\s*=\s*[\d.]+\s*'
+             r'\(\s*(\d+) accepted /\s*(\d+) generated\), mean len\s*=\s*(\d+\.\d+)')
+    for task, accepted, generated, length in re.findall(draft, server_log):
+        if task in requests and 0 <= int(accepted) <= int(generated) and int(generated):
+            requests[task].update(draft_accepted=int(accepted), draft_generated=int(generated),
+                                  mean_verification_length=float(length))
     return {
         'workspace_prefix_bytes': prefix_bytes if prefixes else None,
         'usage_tokens': tokens if usage_seen else None,

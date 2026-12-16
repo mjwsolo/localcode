@@ -114,3 +114,15 @@ def test_grader_sees_commands_and_distinguishes_permission_refusals(tool):
     assert evidence(tool, state) == ("rejected", None)
     state["error"] = "SYSTEM: blocked"
     assert evidence(tool, state) == ("guarded", None)
+
+
+def test_draft_stats_join_by_task_and_leave_missing_observations_unknown():
+    log = """slot print_timing: id  0 | task 61 | eval time = 300 ms / 25 tokens
+slot print_timing: id  1 | task 62 | eval time = 400 ms / 32 tokens
+slot print_timing: id  0 | task 61 | draft acceptance = 0.50000 (   20 accepted /    40 generated), mean len =  5.00
+slot print_timing: id  0 | task 60 | draft acceptance = 0.10000 (    1 accepted /    10 generated), mean len =  2.00
+"""
+    first, second = module('performance').summarize([], log)['server_requests']
+    assert first == dict(decode_ms=300, decode_tokens=25, draft_accepted=20,
+                         draft_generated=40, mean_verification_length=5.0)
+    assert second == dict(decode_ms=400, decode_tokens=32)
