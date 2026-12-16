@@ -93,8 +93,8 @@ def test_quants_gives_one_downloaded_row_and_select_loads_it(sup, monkeypatch):
         started.append((g.key, filename, alias))
         sup.lock.release()
     monkeypatch.setattr(sup, "_select_worker", worker)
-    monkeypatch.setattr(supervisor.threading, "Thread", lambda target, args, daemon: type(
-        "T", (), {"start": lambda self: target(*args)})())
+    monkeypatch.setattr(supervisor.threading, "Thread", lambda target, args, daemon, kwargs=None: type(
+        "T", (), {"start": lambda self: target(*args, **(kwargs or {}))})())
     res = sup.select("file:loyal-6gb.gguf", "loyal-6gb.gguf")
     assert res == {"ok": True, "model": "loyal-6gb", "state": "loading"}
     assert started == [("file:loyal-6gb.gguf", "loyal-6gb.gguf", "loyal-6gb")]

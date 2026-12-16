@@ -1212,6 +1212,7 @@ class Supervisor:
         # A vendor-trained drafter ships with the model (downloaded with it,
         # loaded with it), so the size the user sees and the RAM fit include it.
         draft_gb = float(getattr(getattr(g, "drafter", None), "size_gb", 0.0) or 0.0)
+        vision_gb = round(float(getattr(g, "mmproj_size_gb", 0.0) or 0.0), 2) if getattr(g, "mmproj_filename", None) else 0.0
         # The fit badge counts weights + drafter + vision projector (footprint_gb).
         for i, q in enumerate(rows):
             placed = self._row_plan(q, g)
@@ -1228,7 +1229,10 @@ class Supervisor:
                 "tok_s": spd, "recommended": i == rec_idx,
                 "comfortable": comfortable(footprint, self.ram_gb, q.filename),
                 "free_gb": round(max(free_gb(footprint, self.ram_gb, q.filename), 0.0), 1),
-                "downloaded": q.filename in installed and self._model_ready(q.filename, q, installed.get(q.filename)),
+                "downloaded": (downloaded := q.filename in installed and self._model_ready(q.filename, q, installed.get(q.filename))),
+                # Image support a downloaded size still lacks: fetched when /select is sent with vision: true.
+                # (A size not downloaded yet already counts it in size_gb and always comes with it.)
+                "vision_download_gb": vision_gb if downloaded and vision_gb and self._vision_missing(g, _alias(q.filename), installed.get(q.filename)) else 0.0,
                 "current": _alias(q.filename) == self.current,
                 "loaded": loaded and _alias(q.filename) == self.current,
                 "downloading": self.downloading(q.filename),
@@ -1296,7 +1300,15 @@ class Supervisor:
         return max(responsive or pool, key=lambda i: rows[i].size_gb)
 
     # ---- select (download + switch), runs on its own thread ------------------
-    def select(self, key: str, filename: str) -> dict:
+    def select(self, key: str, filename: str, *, force: bool = False, vision: bool = False) -> dict:
+        """Switch to ``filename`` of group ``key``, downloading it first when it is not on disk.
+
+        ``force``: the user agreed that a reply in progress stops; the model server is stopped
+        (as /server/stop with force does) and the new model loads. Without it an active request
+        refuses the switch with ``force_required``.
+        ``vision``: the user agreed to the image-support download the picker showed
+        (``vision_download_gb``): a model already on disk whose projector is missing gets it
+        before it loads. A model being downloaded always comes with its projector."""
         g = self._group(key)
         if g is None:
             return {"error": f"unknown group {key}"}
@@ -1351,14 +1363,17 @@ class Supervisor:
                 return self._start_download(g, filename, alias)
             if self.downloading(filename):
                 return {"error": f"{alias} is still downloading. It can be loaded when it finishes."}
-            if process is not None and process.poll() is None and self.progress().get("phase") != "idle":
-                return {"error": "A request is active or server activity cannot be verified. Cancel it or wait before switching models."}
+            phase = self.progress().get("phase") if process is not None and process.poll() is None else "idle"
+            if phase != "idle" and not force:
+                return {"error": "A request is active or server activity cannot be verified. Cancel it or wait before switching models.",
+                        "force_required": True, "phase": phase}
             previous = (dict(self.state), dict(self.active), self.cancel.is_set())
             self.cancel.clear()
             self.active = {"group": key, "filename": filename}
             self.state = {"state": "loading" if have else "downloading",
                           "model": alias, "detail": "", "pct": None}
-            threading.Thread(target=self._select_worker, args=(g, filename, alias), daemon=True).start()
+            options = {name: True for name, on in (("force", force), ("vision", vision)) if on}
+            threading.Thread(target=self._select_worker, args=(g, filename, alias), kwargs=options, daemon=True).start()
             queued = True
             return {"ok": True, "model": alias, "state": self.state["state"]}
         except Exception as exc:
@@ -1477,7 +1492,7 @@ class Supervisor:
             log(traceback.format_exc())
             finish("error", str(e))
 
-    def _select_worker(self, g, filename: str, alias: str) -> None:
+    def _select_worker(self, g, filename: str, alias: str, *, force: bool = False, vision: bool = False) -> None:
         previous_process = getattr(self, "proc", None)
         load_started = False
         try:
@@ -1535,7 +1550,7 @@ class Supervisor:
                     log(f"supervisor: drafter download failed for {alias}: {res}")
                 else:
                     self._drop_retired_sidecars()
-            if download_requested:
+            if download_requested or (vision and self._vision_missing(g, alias)):
                 def on_vision_progress(msg: str) -> None:
                     pct = None
                     if "(" in msg and "%)" in msg:
@@ -1551,7 +1566,8 @@ class Supervisor:
             # Downloads may take minutes; another client can start a request
             # before the switch gets here. Never terminate that active reply.
             process = getattr(self, "proc", None)
-            if process is not None and process.poll() is None and self.progress().get("phase") != "idle":
+            # With force the user agreed the reply stops: start() stops the old server (SIGTERM, then waits).
+            if not force and process is not None and process.poll() is None and self.progress().get("phase") != "idle":
                 self.state = {"state": "error", "model": alias,
                               "detail": "Model files are ready, but another request is active. Retry the selection when it finishes.", "pct": None}
                 return
@@ -1575,6 +1591,17 @@ class Supervisor:
             self.active = {}
             log(f"supervisor: switch to {alias} -> {self.state['state']}")
             self.lock.release()
+
+    def _vision_missing(self, g, alias: str, path: Path | None = None) -> bool:
+        """The group ships image support whose projector is not on disk for this model (it can be downloaded)."""
+        from localcode import local_models
+        if not getattr(g, "mmproj_filename", None) or not getattr(g, "hf_repo", "") or local_models.is_key(g.key):
+            return False
+        from localcode.ui.server_cmd import mmproj_for
+        try:
+            return mmproj_for(str(path or self._model_path(alias))) is None
+        except Exception:  # noqa: BLE001
+            return False
 
     def vision(self) -> bool:
         if not self.current:
@@ -2197,7 +2224,12 @@ def make_handler(sup: Supervisor):
                     return self._json({"error": "pid required"}, 400)
                 return self._json({"ok": True, "remaining": sup.windows.detach(pid)})
             if u.path == "/select":
-                res = sup.select(str(body.get("group", "")), str(body.get("filename", "")))
+                if not isinstance(body, dict):
+                    return self._json({"error": "Expected a JSON object"}, 400)
+                force, vision = body.get("force", False), body.get("vision", False)
+                if type(force) is not bool or type(vision) is not bool:
+                    return self._json({"error": "force and vision must be booleans"}, 400)
+                res = sup.select(str(body.get("group", "")), str(body.get("filename", "")), force=force, vision=vision)
                 return self._json(res, 200 if "error" not in res else 409)
             if u.path == "/warmup/cancel":
                 return self._json(sup.cancel_warmup())
