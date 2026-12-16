@@ -6,14 +6,6 @@ import json
 import uuid
 from urllib.parse import urlsplit
 
-DESCRIPTIONS = {
-    "get_browser_state": "Prefer for Chrome, Edge, Brave. Bind pid + window_id, then read target_id + tab_id. Optional query.",
-    "browser_prepare": "Open a fresh signed-out browser for public work. Never attaches a profile. List its windows, then bind.",
-    "browser_navigate": "Open HTTP(S) in a bound tab. Read again for fresh refs.",
-    "browser_click": "Click a current page ref.",
-    "browser_type": "Type at ref. replace=true replaces the field.",
-    "browser_select": "Select an option by label or value.",
-}
 FIELDS = {
     "get_browser_state": ("pid", "window_id", "target_id", "tab_id", "query", "continuation"),
     "browser_prepare": (),

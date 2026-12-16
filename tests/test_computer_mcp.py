@@ -17,15 +17,21 @@ def test_offers_exactly_the_tools_the_permission_rules_cover():
 def test_tools_list_is_short_and_keeps_required_arguments():
     reply = c.rewrite({"jsonrpc": "2.0", "id": 7, "result": {"tools": TOOLS}}, {7: "tools/list"})
     tools = reply["result"]["tools"]
-    assert sorted(t["name"] for t in tools) == sorted(c.TOOLS)
+    assert sorted(t["name"] for t in tools) == sorted(c.GROUPS)
+    assert {op for group in c.GROUPS.values() for op in group} == c.TOOLS
+    rules = {r["action"]: r["effect"] for r in addons.permission_rules()}
+    for name, members in c.GROUPS.items():
+        for member in members:
+            assert rules["computer_" + name] == ("allow" if member in addons.READ_TOOLS else "ask")
     before = sum(len(json.dumps(t)) for t in TOOLS if t["name"] in c.TOOLS)
     after = len(json.dumps(tools))
     assert after < before / 5, (before, after)                 # about 92k characters down to about 12k
     full = {t["name"]: t for t in TOOLS}
     for t in tools:
-        for name in full[t["name"]]["inputSchema"].get("required") or []:
-            assert name in t["inputSchema"]["properties"]
-    click = next(t for t in tools if t["name"] == "click")["inputSchema"]["properties"]
+        for member in c.GROUPS[t["name"]]:
+            for name in full[member]["inputSchema"].get("required") or []:
+                assert name in t["inputSchema"]["properties"]
+    click = next(t for t in tools if t["name"] == "act")["inputSchema"]["properties"]
     assert {"element_token", "x", "y", "pid", "window_id"} <= set(click)
     assert "session" not in click and "ui_tree_revision" not in click
 
@@ -45,7 +51,7 @@ def test_other_messages_pass_through_unchanged():
 
 def test_calls_to_other_tools_are_refused():
     assert c.refuse({"id": 4, "method": "tools/call", "params": {"name": "run_script"}})["error"]
-    assert c.refuse({"id": 5, "method": "tools/call", "params": {"name": "click"}}) is None
+    assert c.refuse({"id": 5, "method": "tools/call", "params": {"name": "click"}})["error"]
     assert c.refuse({"id": 6, "method": "tools/list"}) is None
 
 
@@ -152,3 +158,28 @@ def test_app_policy_rechecks_pid_window_and_tokens_even_with_autoaccept(monkeypa
     for bad in ('{"allow":[]}', '{"denny":[]}', '{"deny":"org.ok"}', '{'):
         path.write_text(bad)
         assert check("get_window_state", pid=11, window_id=101)
+
+
+def test_group_dispatch_never_upgrades_an_inspection_or_passes_cross_operation_arguments():
+    import pytest
+    schemas = {}
+    tools = c.rewrite(dict(FIXTURE, id=9), {9: "tools/list"}, schemas)["result"]["tools"]
+    offered = {t["name"]: t["inputSchema"]["properties"] for t in tools}
+    for group, members in c.GROUPS.items():
+        props = offered[group]
+        if len(members) > 1:
+            assert props["op"]["enum"] == list(members)
+        for op in c.TOOLS:
+            request = {"method": "tools/call", "params": {"name": group, "arguments": {"op": op}}}
+            if len(members) > 1 and op not in members:
+                with pytest.raises(ValueError):
+                    c.expand(request, schemas)
+            else:
+                assert c.expand(request, schemas)["params"]["name"] in members
+
+    request = {"method": "tools/call", "params": {"name": "inspect", "arguments": {
+        "op": "get_window_state", "window_id": 9, "pid": 2, "text": "hidden", "screenshot_out_file": "test"}}}
+    assert c.restrict(c.expand(request, schemas), schemas)["params"] == {
+        "name": "get_window_state", "arguments": {"window_id": 9, "pid": 2}}
+    with pytest.raises(ValueError):
+        c.expand(request, {})

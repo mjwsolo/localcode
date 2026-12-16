@@ -137,8 +137,8 @@ def test_agent_config_gets_narrowed_tools_and_asks_before_actions(env, tmp_path,
     rules = cfg["permissions"]
     assert rules[-1]["action"] == "edit.protected"                 # still last, still wins
     by = {r["action"]: r["effect"] for r in rules if r["action"].startswith("computer_")}
-    assert by["computer_*"] == "deny" and by["computer_get_window_state"] == "allow"
-    assert by["computer_click"] == "ask" and by["computer_type_text"] == "ask"
+    assert by["computer_*"] == "deny" and by["computer_inspect"] == "allow"
+    assert by["computer_act"] == "ask" and by["computer_browser"] == "ask"
     assert "computer_run_script" not in by and "computer_kill_app" not in by
 
 

@@ -363,8 +363,8 @@ def mcp_server(*, register: bool = False) -> dict | None:
 
 def permission_rules() -> list[dict]:
     rules = [{"action": f"{SERVER}_*", "resource": "*", "effect": "deny"}]
-    rules += [{"action": f"{SERVER}_{t}", "resource": "*", "effect": "allow"} for t in READ_TOOLS]
-    rules += [{"action": f"{SERVER}_{t}", "resource": "*", "effect": "ask"} for t in ACTION_TOOLS]
+    rules += [{"action": f"{SERVER}_{t}", "resource": "*", "effect": "allow"} for t in ("inspect", "get_browser_state")]
+    rules += [{"action": f"{SERVER}_{t}", "resource": "*", "effect": "ask"} for t in ("act", "launch_app", "browser")]
     return rules
 
 
