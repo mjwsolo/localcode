@@ -55,7 +55,9 @@ def rows_of(path):
                 passed = grade == "C"
             metrics = scores.get("measurements")
             nums = metrics.value if metrics and isinstance(metrics.value, dict) else {}
+            status = (metrics.metadata or {}) if metrics else {}
             rows.append({**{k: (v if type(v) in (int, float) and math.isfinite(v) else None) for k, v in nums.items()},
+                         "runtime_failed": status.get("runtime_failed"), "timed_out": status.get("timed_out"),
                          "task": str(s.id), "model": log.eval.model, "trial": s.epoch,
                          "purpose": (s.metadata or {}).get("purpose"), "scorer": kind, "pass": passed})
     return rows
@@ -70,6 +72,10 @@ def load(path):
             raise ValueError(f"duplicate trial: {key}")
         if not isinstance(r.get("pass"), bool):
             raise ValueError(f"pass must be a boolean: {key}")
+        # The grader can accept files left behind by a crashed or timed-out UI.
+        # Retain that trial in the denominator, but never count it as completed.
+        if r.get("runtime_failed") or r.get("timed_out"):
+            r["pass"] = False
         seen.add(key)
         by[key[:2]].append(r)
     return by

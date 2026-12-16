@@ -141,3 +141,29 @@ def test_harnessbench_speed_gate_uses_task_success_instead_of_partial_credit(tmp
                              "--set", "all", "--require-task-speedup"], capture_output=True, text=True)
     assert result.returncode == 1
     assert "shared pass time 10.0s -> 12.0s" in result.stdout
+
+
+@pytest.mark.parametrize("flag", ["runtime_failed", "timed_out"])
+def test_speed_gate_excludes_incomplete_trials_even_with_perfect_files(tmp_path, flag):
+    import subprocess
+    import sys
+
+    from inspect_ai.log import EvalConfig, EvalDataset, EvalLog, EvalSample, EvalSpec, write_eval_log
+    from inspect_ai.scorer import Score
+
+    spec = EvalSpec(created="2026-01-01T00:00:00+00:00", task="harnessbench", dataset=EvalDataset(),
+                    model="localcode/m", config=EvalConfig())
+    paths = [tmp_path / name for name in ("base.eval", "candidate.eval")]
+    for i, path in enumerate(paths):
+        samples = [
+            EvalSample(id=task, epoch=1, input="x", target="t", scores={
+                "harnessbench_outcome": Score(value={"task_success": 1.0, "outcome_score": 1.0}),
+                "measurements": Score(value={"wall_s": 1.0 if i else 10.0},
+                                      metadata={flag: bool(i and task == "incomplete")}),
+            }) for task in ("completed", "incomplete")
+        ]
+        write_eval_log(EvalLog(status="success", eval=spec, samples=samples), str(path))
+    result = subprocess.run([sys.executable, str(ROOT / "evals/gate.py"), *paths,
+                             "--set", "all", "--require-task-speedup"], capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "shared passes 1/2, lost 1, gained 0" in result.stdout
