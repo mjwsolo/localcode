@@ -257,12 +257,21 @@ def launch_signature(cmd: list[str]) -> str:
             next(it, None)
             continue
         kept.append(cmd[i])
-    ident: list = kept
-    try:
-        st = Path(cmd[0]).stat()
-        ident = [*kept, st.st_size, st.st_mtime_ns]
-    except (OSError, IndexError):
-        pass
+    from localcode.split_gguf import shard_paths
+
+    # A new file at the same path can produce different KV state for identical tokens.
+    files = [Path(cmd[0])]
+    for flag, value in zip(kept, kept[1:]):
+        if flag in {"--model", "-m", "--mmproj", "--model-draft"}:
+            files.extend(shard_paths(Path(value)))
+    ident = list(kept)
+    for path in files:
+        try:
+            st = path.stat()
+        except OSError:
+            ident.append(None)
+        else:
+            ident.append((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns))
     return hashlib.sha256(json.dumps(ident).encode()).hexdigest()
 
 
@@ -339,8 +348,8 @@ def save_state(port: int, alias: str, tokens: list[int], signature: str) -> int:
     snap = slots(port)
     if not snap or any(s.get("is_processing") for s in snap):
         raise OSError("a request is running")   # the user's turn comes first; the next load replays again
-    _post(port, "/slots/0?action=save", {"filename": state_name(alias)}, 300)
     try:
+        _post(port, "/slots/0?action=save", {"filename": state_name(alias)}, 300)
         if parse_slot_tokens(data_file) != tokens:
             raise ValueError("the slot held more than the prefix")
         meta = {"signature": signature, "n_tokens": len(tokens), "tokens_hash": _tokens_hash(tokens)}

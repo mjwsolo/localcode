@@ -373,3 +373,35 @@ def test_prefix_states_kept_for_recent_models_only(tmp_path, monkeypatch):
             os.utime(q, (1000 + i, 1000 + i))
     names = sorted(q.name for q in (tmp_path / "slots").glob("prefix-*"))
     assert names == ["prefix-b.bin", "prefix-b.json", "prefix-c.bin", "prefix-c.json"]
+
+
+@pytest.mark.parametrize("changed", [0, 1, 2, 3])
+def test_state_signature_tracks_all_weight_files(tmp_path, changed):
+    files = [tmp_path / name for name in (
+        "m-00001-of-00002.gguf", "m-00002-of-00002.gguf", "vision.gguf", "draft.gguf")]
+    for path in files:
+        path.write_bytes(b"old")
+    cmd = ["bin", "--model", str(files[0]), "--mmproj", str(files[2]), "--model-draft", str(files[3])]
+    before = warmup.launch_signature(cmd)
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"new")
+    replacement.replace(files[changed])
+    assert warmup.launch_signature(cmd) != before
+
+
+def test_interrupted_save_drops_partial_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALCODE_AGENT_RUN_DIR", str(tmp_path))
+    toks = list(range(700))
+    srv = _FakeServer(tmp_path, toks)
+    monkeypatch.setattr(warmup, "slots", srv.slots)
+    monkeypatch.setattr(warmup, "_post", srv.post)
+    warmup.save_state(8123, "m", toks, "sig")
+
+    def interrupted(port, path, body, timeout):
+        (srv.dir / body["filename"]).write_bytes(b"partial")
+        raise TimeoutError
+
+    monkeypatch.setattr(warmup, "_post", interrupted)
+    with pytest.raises(TimeoutError):
+        warmup.save_state(8123, "m", toks, "sig")
+    assert not list(srv.dir.glob("prefix-*"))
