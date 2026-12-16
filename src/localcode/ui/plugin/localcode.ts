@@ -581,8 +581,11 @@ function repairProjectPath(value: string, directory: string, mustExist: boolean)
 // exactly ("use my changelog-style skill"), its instructions ride on that message only,
 // the way @ and its name would attach it (an @ mention is left to the runtime, which
 // attaches it itself). Nothing is added when no skill is named.
+function skillConfigDir(): string {
+  return process.env.OPENCODE_CONFIG_DIR || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "localcode-agent");
+}
 function skillDirs(): string[] {
-  const dirs = [join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "localcode-agent", "skills")];
+  const dirs = [join(skillConfigDir(), "skills")];
   for (const file of [process.env.OPENCODE_CONFIG, process.env.LOCALCODE_CONFIG]) {
     if (!file) continue;
     try {
@@ -595,10 +598,21 @@ function skillDirs(): string[] {
 type NamedSkill = { name: string; dir: string; body: string };
 function manualSkills(dirs: string[] = skillDirs()): NamedSkill[] {
   const out: NamedSkill[] = [];
+  // /skills stores directory IDs, which can differ from the frontmatter name.
+  // Read on each named invocation so a toggle applies without restarting.
+  const disabled = new Set<string>();
+  try {
+    const raw = readFileSync(join(skillConfigDir(), "cli.json"), "utf8");
+    const ids = Bun.JSONC.parse(raw)?.session?.disabled_skills;
+    if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string") disabled.add(id);
+  } catch (error: any) {
+    if (error?.code !== "ENOENT") return [];
+  }
   for (const root of dirs) {
     let entries: string[] = [];
     try { entries = readdirSync(root); } catch { continue; }
     for (const entry of entries) {
+      if (disabled.has(entry)) continue;
       const dir = join(root, entry);
       let text = "";
       try { text = readFileSync(join(dir, "SKILL.md"), "utf8"); } catch { continue; }

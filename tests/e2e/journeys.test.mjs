@@ -174,6 +174,19 @@ test("/skills lists each skill as on or off; space or enter turns one off, and i
     await s.waitFor("+ Import skills from Claude Code, Codex or Cursor")
   }))
 
+test("disabled skills disappear from @ mentions immediately", () =>
+  journey("skills-off", {}, async (s) => {
+    await openCommand(s, "skills")
+    await s.waitFor("customize-localcode")
+    await s.key(" ")
+    await s.waitFor(/customize-localcode\s+○ off/)
+    await s.key("Escape")
+    await s.waitFor("Ask anything")
+    await s.type("@")
+    await s.waitFor("@report")
+    assert.doesNotMatch(await s.settle(), /@customize-localcode/)
+  }))
+
 test("sidebar shows the session context", () =>
   journey("sidebar", {}, async (s) => {
     await s.waitFor("E2e Model")

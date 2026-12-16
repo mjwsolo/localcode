@@ -45,7 +45,19 @@ Open `/permissions` and choose **Ask** (default) or **Auto accept**. The choice 
 Auto accept covers routine project edits, sandboxed shell requests and repeated calls.
 You still review requests for package installation, protected paths, external directories,
 unsandboxed commands and MCP actions that require approval, including Computer Use.
-Seatbelt applies only to shell commands.
+
+### What Seatbelt covers on a local Mac
+
+| Action | Protection |
+|---|---|
+| Shell commands and scripts | Seatbelt by default. Auto accept leaves it enabled. |
+| Local MCP servers started over stdio | Seatbelt, even if you turn off the shell sandbox. Restart the server after changing network access. |
+| Computer Use | The local MCP helper runs under Seatbelt. Apps it controls keep their own permissions. Screen reads can run automatically. Actions such as clicks and typing require approval. |
+| File edits, web requests and remote MCP services | Separate tool permissions apply. The local shell sandbox does not confine a remote service. |
+
+Skills provide instructions. Their actions follow the permissions of the tool they use.
+Turning a skill off in `/skills` prevents new invocations. Earlier instructions can remain in the conversation.
+Start a new session if you want to leave that context behind.
 
 Two more controls live in `/settings`.
 
@@ -54,7 +66,7 @@ Two more controls live in `/settings`.
 
 ## The shell sandbox
 
-On macOS, every shell command the agent runs goes through the operating system's sandbox (`sandbox-exec`, the same seatbelt mechanism other coding agents use). The operating system enforces it, so it holds for scripts, `python -c "..."` and `cd` inside a command, not only for the paths written in the command line.
+By default, shell commands in a local macOS workspace go through the operating system's sandbox (`sandbox-exec`, the same seatbelt mechanism other coding agents use). The operating system enforces it, so it holds for scripts, `python -c "..."` and `cd` inside a command, not only for the paths written in the command line.
 
 Inside the sandbox a command can:
 
@@ -76,7 +88,7 @@ Limits to know about:
 
 - macOS only. On Linux and Windows commands are not sandboxed.
 - A blocked command is detected from its failure and the system log. A program that hides its error, or a denial the log does not report, can look like an ordinary failure.
-- The sandbox covers shell commands. File tools, web tools and MCP servers keep their own prompts and rules, and MCP servers run outside it.
+- The shell network switch also applies to newly launched local stdio MCP servers. It does not control network access in Chrome or other apps you automate.
 - Reading files outside the project with a command is limited to the locations above, but anything you allow outside the sandbox runs with your full account.
 - `~/.npmrc` stays readable, because npm reads it on every install.
 - Caches that hold code which runs later (npx's cache, pre-commit environments, the Go build cache) stay writable.
@@ -106,4 +118,4 @@ It can also allow or deny by pattern, for example allowing `pytest` while asking
 
 ## What this is not
 
-The file and path prompts guard against mistakes. The shell sandbox is a real boundary for shell commands on macOS, but it is not a promise that untrusted code is safe: it does not cover MCP servers, project startup code (see above), or anything you allow outside it, and it shares your network when network is on. Do not open a repository you do not trust.
+File and path prompts help prevent mistakes. Seatbelt still permits reads of many ordinary files outside the workspace and allows network access by default. It cannot contain actions performed by a separate app, a remote service, project startup code or a command you approve outside the sandbox. Only open repositories and enable tools you trust.
