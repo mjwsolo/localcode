@@ -153,9 +153,10 @@ def test_no_todo_list_in_system_prompt(four):
 
 def test_prefix_check_detects_a_changing_prompt():
     src = (REPO / "src/localcode/ui/plugin/localcode.ts").read_text()
-    anchor = '"experimental.chat.system.transform": async (input: { agent?: string }, output: { system: string[] }) => {'
-    assert anchor in src
-    mutated = src.replace(anchor, anchor + '\n      output.system.push("stamp " + String(Date.now()));', 1)
+    # Inject into the hook body independently of its TypeScript parameter types.
+    match = re.search(r'"experimental\.chat\.system\.transform":\s*async\s*\([^)]*\)\s*=>\s*\{', src)
+    assert match, "could not find the system prompt hook"
+    mutated = src[:match.end()] + '\n      output.system.push("stamp " + String(Date.now()));' + src[match.end():]
     # Copy the whole plugin directory: the plugin imports its sibling modules.
     plugin_dir = Path(tempfile.mkdtemp(prefix="lc-mutant-")) / "plugin"
     shutil.copytree(REPO / "src/localcode/ui/plugin", plugin_dir)

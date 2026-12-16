@@ -1,4 +1,8 @@
 """KV sizing reads the per-layer layout: Gemma 4 sliding windows, Qwen 3.5+ hybrids."""
+import platform
+
+import pytest
+
 from localcode.runtime import LocalCodeRuntimeGateway, RuntimeConfig, _kv_layers
 
 
@@ -10,7 +14,10 @@ def gateway_with(meta):
     return g
 
 
-def test_gemma4_only_full_attention_layers_grow_with_context():
+@pytest.mark.parametrize("system, rows", [("Darwin", 1536), ("Linux", 1280)])
+def test_gemma4_only_full_attention_layers_grow_with_context(monkeypatch, system, rows):
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.delenv("LOCALCODE_CTX_CHECKPOINTS", raising=False)
     # Gemma 4 12B: 48 layers, 5 sliding (8 heads x 256) then 1 global (1 head x 512).
     found = {"kv_heads_list": [8, 8, 8, 8, 8, 1], "swa_pattern": [True] * 5 + [False],
              "sliding_window": 1024, "head_dim_swa": 256, "value_head_dim_swa": 256}
@@ -21,9 +28,9 @@ def test_gemma4_only_full_attention_layers_grow_with_context():
     g = gateway_with(meta)
     q8 = g._KV_DTYPE_BYTES["q8_0"]
     assert g._kv_bytes_per_token("m.gguf") == 8 * 1 * (512 * q8 + 512 * q8)
-    # Sliding layers are a fixed block: window plus a batch, with a copy per checkpoint.
+    # Window + physical batch (512 on Mac, 128 on Linux), padded to 256 rows, plus four copies.
     fixed = g._kv_fixed_bytes("m.gguf")
-    assert fixed == int(40 * 8 * (256 * q8 + 256 * q8) * (1024 + 512) * 5)
+    assert fixed == int(40 * 8 * (256 * q8 + 256 * q8) * rows * 5)
     # Far below the old estimate: all 48 layers as full attention with 16 heads.
     assert g._kv_bytes_per_token("m.gguf") < 48 * 16 * 1024 * q8 / 50
 

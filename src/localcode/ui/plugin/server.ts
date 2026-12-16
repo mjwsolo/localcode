@@ -20,7 +20,7 @@
  *   client.tui.showToast                ->  an RPC event the terminal UI entry (`tui.ts`) shows
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name
  */
-import LocalcodePlugin, { pythonImportHint } from "./localcode";
+import LocalcodePlugin, { emptySuiteHint, pythonImportHint } from "./localcode";
 import { applyPruned, leanMessages, pruneCandidates, pruneLimits, turnStarts } from "./context";
 import { LocalcodeRpc } from "./rpc";
 
@@ -147,22 +147,12 @@ export function parseTodos(input: unknown, current: readonly Todo[] = []): Todo[
   });
 }
 
-/** The compact description LocalCode's runtime gave this tool under opencode v1. */
+// Status names are already in the schema. Keep the shared prompt small.
 export const TODO_DESCRIPTION = [
-  "Create and update the task list for this session.",
-  "",
-  "Use it for work with 3 or more distinct steps, or when the user gives several tasks. Skip it for a single edit, a single command, or a question.",
-  "",
-  "States: pending, in_progress (exactly one at a time), completed, cancelled.",
-  "",
-  "Rules:",
-  "- Add one item per requirement, including every deliverable the user named.",
-  "- Mark an item in_progress before starting it and completed only after the work and its verification are actually done.",
-  "- Update as you go; do not batch completions.",
-  "- If blocked, keep the item in_progress and add a follow-up describing the blocker.",
-  "- Items are specific and actionable; keep the user's commands verbatim.",
-  "- Use todowrite once to plan. Use todoprogress for status changes. Call it alongside independent work when continuing.",
-].join("\n");
+  "Plan once for 3+ steps or multiple tasks. Include each deliverable and keep user commands verbatim.",
+  "Start one item at a time. Use todoprogress by number after each verified step, alongside independent work.",
+  "Keep blocked work in_progress and add a follow-up explaining why.",
+].join(" ");
 
 export function renderChecklist(todos: readonly Todo[]): string {
   if (!todos.length) return "The todo list is empty.";
@@ -345,7 +335,7 @@ export default {
       });
       tools.add({
         name: "todoprogress",
-        description: "Update tasks by number. Send done after verifying an item and start when beginning the next item. Do not resend the list.",
+        description: "Update by item number after verification. Omit the list.",
         input: { type: "object", properties: { done, start }, additionalProperties: false },
         options: { codemode: false },
         execute: (input: unknown, context: { sessionID: string }) => {
@@ -471,7 +461,8 @@ export default {
       const observed = { output: resultText(result), metadata: result?.metadata ?? {} };
       await hooks["tool.execute.after"](input, observed);
       if (event.status === "completed" && Array.isArray(result?.content)) {
-        const hint = pythonImportHint({ ...input, ...observed }, adapter.directory)
+        const hint = emptySuiteHint({ ...input, ...observed })
+          ?? pythonImportHint({ ...input, ...observed }, adapter.directory)
           ?? await pythonWriteHint(input.tool, input.args);
         if (hint) event.result = { ...result, content: [...result.content, { type: "text", text: hint }] };
       }

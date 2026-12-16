@@ -368,6 +368,7 @@ type ToolEvent = { tool: string; args: any; output?: string; metadata?: any };
 type ProgressMemory = {
   changedPaths: Set<string>;
   revisions: Set<string>;
+  passedUnitSuite: boolean;
   failureSigs: Set<string>;
   lastFailureCount: number | null;
   lastCheckPassed: boolean | null; // null = no check run yet this session
@@ -376,7 +377,7 @@ type ProgressMemory = {
 type PlateauDecision = "none" | "nudge" | "repair-nudge" | "same-call-nudge" | "pass-nudge" | "stop";
 
 function newProgressMemory(): ProgressMemory {
-  return { changedPaths: new Set(), revisions: new Set(), failureSigs: new Set(), lastFailureCount: null, lastCheckPassed: null, completedTodos: 0 };
+  return { changedPaths: new Set(), revisions: new Set(), passedUnitSuite: false, failureSigs: new Set(), lastFailureCount: null, lastCheckPassed: null, completedTodos: 0 };
 }
 
 // Same program-position idea as SERVER_CMD: a check is a PROGRAM being run.
@@ -655,10 +656,32 @@ function checkUnfinished(ev: ToolEvent): boolean {
   return /moved to the background|timed out after|exit code: unknown/i.test(String(ev.output ?? ""));
 }
 
+// Only use the runner's final summary. A test may print another run's
+// output as a fixture, including a misleading "Ran 0 tests ... OK".
+function pythonSuite(ev: ToolEvent): "empty" | "ran" | undefined {
+  const command = String(ev.args?.command ?? "");
+  if (ev.tool !== "bash" || !/\b(?:pytest|unittest)\b/.test(command) ||
+      !isCheckCommand(command) || filteredCheck(command) || checkUnfinished(ev) || ev.metadata?.error) return;
+  const out = String(ev.output ?? "").replace(ANSI_RE, "").trimEnd().replace(/\nExit code: \d+$/, "").trimEnd();
+  if (/\bunittest\b/.test(command)) {
+    const ran = /(?:^|\n)Ran (\d+) tests? in [\d.]+s\s+(?:OK(?: \([^\n]*\))?|NO TESTS RAN)$/.exec(out);
+    if (ran) return ran[1] === "0" ? "empty" : "ran";
+  }
+  if (/\bpytest\b/.test(command)) {
+    if (/(?:^|\n)=* *no tests ran in [\d.]+s[ =]*$/.test(out)) return "empty";
+    if (/(?:^|\n)=* *[1-9]\d* passed(?:, [^\n]+)? in [\d.]+s[ =]*$/.test(out)) return "ran";
+  }
+}
+
+export function emptySuiteHint(ev: ToolEvent): string | undefined {
+  if (pythonSuite(ev) !== "empty") return;
+  return "LocalCode: No tests ran. Check the test directory and discovery pattern before claiming a pass. If no tests exist, report that limitation.";
+}
+
 /** Pass/fail of a check from the bash tool result: metadata.exit when present, else output heuristics. */
-function checkPassed(ev: ToolEvent): boolean {
+function checkPassed(ev: ToolEvent, suite = pythonSuite(ev)): boolean {
   if (ev.metadata?.error === true) return false;
-  if (checkUnfinished(ev)) return false;
+  if (checkUnfinished(ev) || suite === "empty") return false;
   const out = String(ev.output ?? "");
   // A filtered pipeline returns tail/head's exit code, not the check's.
   if (filteredCheck(String(ev.args?.command ?? ""))) return false;
@@ -752,7 +775,13 @@ function progressOf(ev: ToolEvent, mem: ProgressMemory, directory?: string): str
     const fresh = !mem.revisions.has(revision);
     for (const p of paths) mem.changedPaths.add(p);
     mem.revisions.add(revision);
-    if (fresh) mem.lastCheckPassed = null;
+    // Novelty prevents loops, but cannot prove correctness. Restoring an
+    // earlier version still invalidates a test run against different code.
+    // A Markdown handoff after a real unit run does not change the code.
+    if (!(mem.passedUnitSuite && paths.every(p => /\.md$/i.test(p)))) {
+      mem.lastCheckPassed = null;
+      mem.passedUnitSuite = false;
+    }
     return fresh ? `changed file(s): ${paths.join(", ")}` : null;
   }
   if (ev.tool === "todowrite") {
@@ -764,7 +793,14 @@ function progressOf(ev: ToolEvent, mem: ProgressMemory, directory?: string): str
   }
   if (ev.tool === "bash" && isCheckCommand(String(ev.args?.command ?? ""))) {
     if (checkUnfinished(ev)) return null;
-    if (checkPassed(ev)) {
+    const suite = pythonSuite(ev);
+    mem.passedUnitSuite = false;
+    if (suite === "empty") {
+      if (mem.lastCheckPassed === true) mem.lastCheckPassed = null;
+      return null;
+    }
+    if (checkPassed(ev, suite)) {
+      mem.passedUnitSuite = suite === "ran" && !/(?:doctest|markdown|\.md\b|\bbuild\b)/i.test(ev.args.command);
       const first = mem.lastCheckPassed !== true;
       mem.lastCheckPassed = true;
       mem.lastFailureCount = 0;
@@ -837,8 +873,9 @@ class RepeatedCheckTracker {
     const root = commandRoot(command, directory, ev.args?.workdir);
     const kind = /\bbuild\b/.test(command) ? "build" : /\b(?:test|pytest|vitest|jest|unittest)\b/.test(command) ? "test" : /\b(?:lint|eslint)\b/.test(command) ? "lint" : "typecheck";
     const key = `${root}:${kind}`;
-    if (checkUnfinished(ev)) return "none";
-    if (checkPassed(ev)) { this.checks.delete(key); return "none"; }
+    const suite = pythonSuite(ev);
+    if (checkUnfinished(ev) || suite === "empty") return "none";
+    if (checkPassed(ev, suite)) { this.checks.delete(key); return "none"; }
     const signatures = failureSignatures(ev.output ?? "");
     const primary = signatures.filter((line) => /Could not resolve|Cannot find module|Module not found|error TS|TypeError|ReferenceError|SyntaxError|AssertionError/.test(line));
     const signature = (primary.length ? primary : signatures).join("\n") || "check exited unsuccessfully";
