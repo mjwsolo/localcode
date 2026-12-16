@@ -851,6 +851,9 @@ function checkPassed(ev: ToolEvent, suite = testSuite(ev)): boolean {
 // report delivery before the effect is verified, so this resets the stall
 // counter only. It never completes a todo or counts as a passing check.
 function desktopRevision(ev: ToolEvent): string | undefined {
+  if (ev.tool === "computer_act" || ev.tool === "computer_browser") {
+    ev = { ...ev, tool: "computer_" + ev.args?.op };
+  }
   const click = /^computer_(?:click|double_click|right_click)$/.test(ev.tool);
   const browser = /^computer_browser_(?:click|type|select|navigate)$/.test(ev.tool);
   if (!browser && !click && ev.tool !== "computer_set_value" && ev.tool !== "computer_type_text") return;
@@ -1120,7 +1123,7 @@ class PlateauTracker {
     if (r) this.reasons.push(r);
     const sig = callSignature(ev);
     // A new snapshot token on a stale click is not a new line of inquiry.
-    if ((!ev.tool.startsWith("computer_") || (["computer_get_window_state", "computer_get_browser_state"].includes(ev.tool) && !ev.metadata?.error)) && !this.callSigs.has(sig)) { this.callSigs.add(sig); this.novel = true; }
+    if ((!ev.tool.startsWith("computer_") || (["computer_inspect", "computer_get_browser_state", "computer_get_window_state"].includes(ev.tool) && !ev.metadata?.error)) && !this.callSigs.has(sig)) { this.callSigs.add(sig); this.novel = true; }
     const result = String(ev.output ?? "");
     if (ev.tool !== "todowrite") {
       // A call with no result to compare is a different call: it breaks the run.
@@ -1878,7 +1881,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           }
           printedCallNudged = true;
           const inspect = kind === "desktop"
-            ? "Use computer_get_browser_state for a bound web page or computer_get_window_state for desktop apps. Use fresh refs."
+            ? "Use computer_get_browser_state for a bound web page or computer_inspect with op get_window_state for desktop apps. Use fresh refs."
             : kind === "web"
               ? "Use existing results first. If more evidence is needed, use an available search tool for the user's request. Never include private form data."
               : "Inspect the current project state with the real tools before continuing the requested work.";

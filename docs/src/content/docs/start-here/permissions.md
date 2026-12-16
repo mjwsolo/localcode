@@ -60,6 +60,8 @@ unsandboxed commands and MCP actions that require approval, including Computer U
 
 LocalCode prefers text and controls from a specific Chrome, Edge or Brave tab when Cua can identify it exactly. For public pages it can open a separate signed-out browser. It never enables remote debugging on your personal profile. If a tab is unavailable, it can use the usual desktop controls. Browser actions follow your Computer Use permissions. A page can contain private information even without screenshots.
 
+The five Computer Use tools group related operations. `computer_inspect` and `computer_get_browser_state` only read. `computer_act` handles desktop input, `computer_browser` handles browser actions, and `computer_launch_app` opens an app. Check the operation and target in an approval request. A saved permission for a group can cover more than one operation.
+
 ### Restrict Computer Use to specific apps
 
 Create `~/.config/localcode-agent/computer-apps.json` (or use the same directory as `cli.json` if you changed your config location).

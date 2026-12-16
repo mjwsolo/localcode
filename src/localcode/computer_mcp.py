@@ -22,35 +22,30 @@ import sys
 import threading
 from typing import Any
 
-from localcode.computer_browser import Browser, DESCRIPTIONS, FIELDS
+from localcode.addons import ACTION_TOOLS, READ_TOOLS
+from localcode.computer_browser import Browser, FIELDS
 
 INSTRUCTIONS = (
-    "Prefer get_browser_state and browser actions for Chrome, Edge and Brave. "
-    "Use browser_prepare for fresh public browsing. For signed-in pages never switch profiles. "
-    "For desktop apps use pid and window_id with the latest element_token or screenshot coordinates."
+    "Prefer get_browser_state for Chrome, Edge and Brave. Use browser_prepare for fresh public browsing only. "
+    "For desktop actions use the latest window token or screenshot coordinates."
 )
 
-TOOLS = {
-    **DESCRIPTIONS,
-    "verify_state": "Wait for a desktop control by label. Only satisfied confirms it.",
-    "list_apps": "Running apps and pids.",
-    "list_windows": "Find window ids by app or pid.",
-    "get_window_state": "Desktop screenshot and elements. Prefer get_browser_state for web pages.",
-    "get_desktop_state": "Capture the whole desktop.",
-    "get_screen_size": "Display dimensions.",
-    "zoom": "Magnify a window region.",
-    "check_permissions": "Check macOS access.",
-    "launch_app": "Open app by name or bundle_id.",
-    "click": "Click element or point.",
-    "double_click": "Double-click.",
-    "right_click": "Right-click.",
-    "type_text": "Type in target or focused field.",
-    "set_value": "Set field or popup value.",
-    "press_key": "Press one key.",
-    "hotkey": "Press keys together in focused window.",
-    "scroll": "Scroll in a window.",
-    "drag": "Drag between points.",
-    "invoke_menu": "Select a menu path.",
+# These groups are also approval boundaries. Never select a driver operation
+# from a global name lookup supplied by a model.
+GROUPS = {
+    "inspect": tuple(op for op in READ_TOOLS if op not in FIELDS),
+    "act": tuple(op for op in ACTION_TOOLS if op not in FIELDS and op != "launch_app"),
+    "launch_app": ("launch_app",),
+    "get_browser_state": ("get_browser_state",),
+    "browser": tuple(op for op in ACTION_TOOLS if op in FIELDS),
+}
+TOOLS = set(READ_TOOLS) | set(ACTION_TOOLS)
+HELP = {
+    "inspect": "Desktop. get_window_state uses pid + window_id. verify_state waits for label expect.",
+    "act": "Use fresh element_token or x,y. Drag from_x,from_y to to_x,to_y.",
+    "launch_app": "Open by name or bundle_id.",
+    "get_browser_state": "Prefer for web. Bind pid + window_id, then read target_id + tab_id. Optional query.",
+    "browser": "Use bound tab and fresh ref. browser_prepare opens a fresh signed-out browser.",
 }
 
 # Arguments only automation scripts or debugging need. Required arguments are always kept.
@@ -105,7 +100,43 @@ def short_tool(tool: dict) -> dict:
     short_schema: dict[str, Any] = {"type": "object", "properties": props}
     if required:
         short_schema["required"] = required
-    return {"name": tool["name"], "description": TOOLS[tool["name"]], "inputSchema": short_schema}
+    return {"name": tool["name"], "inputSchema": short_schema}
+
+
+def grouped_tools(tools):
+    """Share typed parameters across related operations without dynamic schema changes."""
+    by_name = {t["name"]: t["inputSchema"] for t in tools}
+    result = []
+    for group, members in GROUPS.items():
+        ops = [name for name in members if name in by_name]
+        if not ops:
+            continue
+        if len(members) == 1:
+            schema = by_name[group]
+        else:
+            props = {"op": {"type": "string", "enum": ops}}
+            required = ["op"]
+            for name in ops:
+                props.update(by_name[name]["properties"])
+            schema = {"type": "object", "properties": props, "required": required}
+        result.append({"name": group, "description": HELP[group], "inputSchema": schema})
+    return result
+
+
+def expand(message: dict, schemas: dict) -> dict:
+    """Resolve only advertised operations in the chosen group before applying native policy."""
+    if message.get("method") != "tools/call":
+        return message
+    params = message.get("params") or {}
+    group = params.get("name")
+    args = params.get("arguments", {})
+    if not isinstance(args, dict) or not isinstance(group, str) or group not in GROUPS:
+        raise ValueError("Invalid Computer Use call.")
+    members = GROUPS[group]
+    op = group if len(members) == 1 else args.get("op")
+    if op not in members or op not in schemas:
+        raise ValueError(f"Choose an available operation for {group}.")
+    return dict(message, params={"name": op, "arguments": {k: v for k, v in args.items() if k != "op"}})
 
 
 def rewrite(message: dict, pending: dict[Any, str], schemas: dict[str, set[str]] | None = None) -> dict:
@@ -130,7 +161,7 @@ def rewrite(message: dict, pending: dict[Any, str], schemas: dict[str, set[str]]
         if schemas is not None:
             for t in tools:
                 schemas[t["name"]] = set(t["inputSchema"]["properties"])
-        result = dict(result, tools=tools)
+        result = dict(result, tools=grouped_tools(tools))
         result.pop("nextCursor", None)
     return dict(message, result=result)
 
@@ -140,7 +171,7 @@ def refuse(message: dict) -> dict | None:
     if message.get("method") != "tools/call":
         return None
     name = (message.get("params") or {}).get("name")
-    if name in TOOLS:
+    if isinstance(name, str) and name in GROUPS:
         return None
     return {"jsonrpc": "2.0", "id": message.get("id"),
             "error": {"code": -32602, "message": f"Unknown tool: {name}"}}
@@ -308,7 +339,13 @@ def main(argv: list[str] | None = None) -> int:
             with lock:
                 if message.get("method") in ("initialize", "tools/list") and "id" in message:
                     pending[message["id"]] = message["method"]
-                message = restrict(message, schemas)
+                try:
+                    message = restrict(expand(message, schemas), schemas)
+                except ValueError as exc:
+                    out.write(json.dumps({"jsonrpc": "2.0", "id": message.get("id"),
+                                          "error": {"code": -32602, "message": str(exc)}}) + "\n")
+                    out.flush()
+                    continue
                 if message.get("method") == "tools/call" and message["params"]["name"] in FIELDS:
                     try:
                         message = browser.prepare(message, schemas, computer_policy.refusal)

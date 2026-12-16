@@ -1074,3 +1074,16 @@ test("browser progress ignores stale refs, repeat clicks and passive page reads"
   expect(progressOf({ ...action("p2:3"), tool: "computer_get_browser_state" }, mem)).toBeNull();
   expect(mem.lastCheckPassed).toBeNull();
 });
+
+test("grouped actions count once and inspections never claim an edit", () => {
+  const mem = newProgressMemory();
+  const desktop = {tool:"computer_act", args:{op:"click", window_id:1, element_token:"s01:3"}, output:"Sent"};
+  expect(progressOf(desktop, mem)).toBeTruthy();
+  expect(progressOf({...desktop, args:{...desktop.args, element_token:"s02:3"}}, mem)).toBeNull();
+  expect(progressOf({tool:"computer_inspect", args:{op:"get_window_state"}, output:"Updated"}, mem)).toBeNull();
+  const web = {tool:"computer_browser", args:{op:"browser_click", target_id:"t", tab_id:"a", ref:"p1:2"}, output:"Sent"};
+  expect(progressOf(web, mem)).toBeTruthy();
+  expect(progressOf({...web, args:{...web.args, ref:"p2:2"}}, mem)).toBeNull();
+  expect(mem.changedPaths.size).toBe(0);
+  expect(mem.lastCheckPassed).toBeNull();
+});

@@ -74,7 +74,7 @@ test("literal desktop call gets one state refresh request, never a replay", asyn
       {output:"Element belongs to another window", metadata:{error:true}});
     await part({type:"text",text}); await idle(); await idle();
     expect(prompts).toHaveLength(1);
-    expect(prompts[0].body.parts[0].text).toContain("computer_get_window_state");
+    expect(prompts[0].body.parts[0].text).toContain("computer_inspect with op get_window_state");
     expect(prompts[0].body.parts[0].text).not.toContain("703");
   } finally { rmSync(directory,{recursive:true,force:true}); }
 });
