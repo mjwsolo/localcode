@@ -117,3 +117,19 @@ def test_harnessbench_prompt_uses_actual_mount_only_for_workspace_paths(tmp_path
     assert benchmark_prompt(text, tmp_path) == (
         f"Work in `{tmp_path}/repo`. See '{tmp_path}', /workspace-old, /opt/workspace/x and https://workspace/x."
     )
+
+
+@pytest.mark.parametrize("overrides,expected", [({}, "minimal"), ({"LOCALCODE_CONTEXT": "full"}, "full")])
+def test_trial_uses_interactive_context_default(monkeypatch, tmp_path, overrides, expected):
+    import shutil
+    from localcode_evals import agent
+
+    monkeypatch.setattr(agent, "MODELS_DIR", tmp_path)
+    monkeypatch.setenv("LOCALCODE_CONTEXT", "full")
+    rt = object.__new__(agent.Runtime)
+    rt.ram_gb, rt.overrides = None, overrides
+    rt._prepare()
+    try:
+        assert rt.base_env["LOCALCODE_CONTEXT"] == expected
+    finally:
+        shutil.rmtree(rt.home)

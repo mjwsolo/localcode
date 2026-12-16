@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Helper for scripts/release_eval.sh: read two Harness-Bench runs and compare them.
 
-    release_eval.py summarize <inspect log or directory> [--out run.json]
+    release_eval.py summarize <inspect log or directory> [--out run.json] [--expected-tasks id,id,...]
     release_eval.py compare <previous run> <candidate run> [--score-margin 0.05] [--max-slowdown 0.25]
     release_eval.py previous --candidate 0.5.41rc1 [--index-json file]
     release_eval.py tasks
@@ -235,6 +235,7 @@ def main(argv=None) -> int:
     s = sub.add_parser("summarize")
     s.add_argument("run")
     s.add_argument("--out")
+    s.add_argument("--expected-tasks", help="Require exactly these comma-separated task IDs")
     c = sub.add_parser("compare")
     c.add_argument("previous")
     c.add_argument("candidate")
@@ -265,7 +266,15 @@ def main(argv=None) -> int:
         return 0
     try:
         if a.cmd == "summarize":
-            text = json.dumps(load_run(a.run), indent=2)
+            run = load_run(a.run)
+            if a.expected_tasks is not None:
+                ids = [item.strip() for item in a.expected_tasks.split(",")]
+                expected, actual = set(ids), set(run["tasks"])
+                if "" in expected or len(expected) != len(ids):
+                    raise Incomparable("expected task IDs must be nonempty and unique")
+                if actual != expected:
+                    raise Incomparable(f"missing tasks {sorted(expected - actual)}, unexpected tasks {sorted(actual - expected)}")
+            text = json.dumps(run, indent=2)
             if a.out:
                 Path(a.out).write_text(text + "\n")
             else:

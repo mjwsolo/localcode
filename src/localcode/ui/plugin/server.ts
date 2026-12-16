@@ -20,7 +20,7 @@
  *   client.tui.showToast                ->  an RPC event the terminal UI entry (`tui.ts`) shows
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name
  */
-import LocalcodePlugin, { emptySuiteHint, pythonImportHint } from "./localcode";
+import LocalcodePlugin, { emptySuiteHint, pythonImportHint, pythonTestHint } from "./localcode";
 import { applyPruned, leanMessages, pruneCandidates, pruneLimits, turnStartIndices, turnStarts } from "./context";
 import { LocalcodeRpc } from "./rpc";
 
@@ -211,13 +211,22 @@ const SESSION_INSTRUCTIONS = new Set(["core/date", "core/environment"]);
  * on the conversation's first user message instead (see withSessionContext), where they are just as
  * fixed for the session.
  */
-export function splitSessionInstructions(system: any[]): { system: any[]; session: string } {
+export function splitSessionInstructions(system: any[], minimal = false): { system: any[]; session: string } {
   const session: string[] = [];
   const kept = system.flatMap((part) => {
     const items = part?.metadata?.experimental?.instructions;
     if (typeof part !== "object" || !Array.isArray(items) || !items.some((item: any) => SESSION_INSTRUCTIONS.has(item?.key))) return [part];
     const rest = items.filter((item: any) => !SESSION_INSTRUCTIONS.has(item?.key));
-    for (const item of items) if (SESSION_INSTRUCTIONS.has(item?.key) && typeof item.text === "string") session.push(item.text);
+    for (const item of items) {
+      if (!SESSION_INSTRUCTIONS.has(item?.key) || typeof item.text !== "string") continue;
+      // Keep the real path available for questions about location. Give tools
+      // the short spelling when both directories are exactly the same.
+      const text = minimal && item.key === "core/environment"
+        ? item.text.replace(/^  Working directory: (\/[^\r\n]*)\n  Workspace root folder: \1$/m,
+          "  Working directory: . (workspace root)\n  Absolute path: $1")
+        : item.text;
+      session.push(text);
+    }
     // Same joining as the runtime's own (Instructions.join).
     const text = rest.map((item: any) => String(item?.text ?? "")).join("\n\n");
     return text ? [{ ...part, text, metadata: { ...part.metadata, experimental: { ...part.metadata.experimental, instructions: rest } } }] : [];
@@ -473,7 +482,7 @@ export default {
 
     const shape = async (event: any, kind: "context" | "compaction" | "generate") => {
       adapter.setAgent(event.sessionID, event.agent);
-      const split = splitSessionInstructions(event.system ?? []);
+      const split = splitSessionInstructions(event.system ?? [], process.env.LOCALCODE_CONTEXT === "minimal");
       event.system = await transformSystem(hooks, event.agent, split.system, event.sessionID);
       if (kind === "context") await startQueuedTurns(event.sessionID, event.messages ?? []);
       let messages = withSessionContext(withTurnContext(event.messages ?? []), split.session);
@@ -488,7 +497,12 @@ export default {
         pruning.set(event.sessionID, state);
       }
       const lean = { messages };
-      await hooks["experimental.chat.messages.transform"]({ inputBudget: kind === "context" ? state.budget : 0 }, lean);
+      // The summarizer can reuse the coding prefix only if it sees the same
+      // abbreviated turns and retained reads. Do not borrow a different model's
+      // allowance or apply session history settings to standalone generation.
+      const sameSummary = kind === "compaction" && state.model === model;
+      const budget = kind === "context" || sameSummary ? state.budget : 0;
+      await hooks["experimental.chat.messages.transform"]({ inputBudget: budget }, lean);
       // Only count savings on the history actually sent to the model.
       if (refresh) {
         for (const id of pruneCandidates(lean.messages, pruneLimits(state.budget), state.pruned)) state.pruned.add(id);
@@ -589,7 +603,12 @@ export default {
         if (input.tool === "read" && result.content[0]?.type === "text") {
           const [first, ...rest] = result.content;
           const text = projectReadHeader(adapter.directory, input.args?.path, first.text);
-          if (text) event.result = { ...result, content: [{ ...first, text }, ...rest] };
+          const hint = pythonTestHint(adapter.directory, input.args?.path, first.text);
+          if (text || hint) {
+            const content = [text ? { ...first, text } : first, ...rest];
+            if (hint) content.push({ type: "text", text: hint });
+            event.result = { ...result, content };
+          }
           return;
         }
         const hint = emptySuiteHint({ ...input, ...observed })

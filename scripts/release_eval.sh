@@ -105,7 +105,7 @@ one() {
       LOCALCODE_EVALS_REPO="$repo" LOCALCODE_PY="$py" LOCALCODE_EVALS_WORKROOT="$WORK/workspaces-$name" \
       LOCALCODE_EVALS_DATA="$EVALS_DATA" PYTHONPATH="$ROOT/evals" \
       inspect eval localcode_evals/harnessbench -T "ids=$TASKS" --model "localcode/$MODEL" --log-dir "$WORK/logs-$name"
-  run "$PY" "$HELPER" summarize "$WORK/logs-$name" --out "$WORK/$name.json"
+  run "$PY" "$HELPER" summarize "$WORK/logs-$name" --expected-tasks "$TASKS" --out "$WORK/$name.json"
 }
 
 # Candidate first: any warm-up or thermal advantage then goes to the previous

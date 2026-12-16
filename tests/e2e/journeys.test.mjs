@@ -1266,6 +1266,8 @@ test("a numbered plan shares rounds with independent tools and verifies the edit
     await s.waitFor("Calculation verified.", 45_000)
     const requests = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse).filter(b => b.tools?.length)
     assert.equal(requests.length, 5)
+    assert.match(JSON.stringify(requests[0].messages), /Working directory: \. \(workspace root\)/)
+    assert.equal(JSON.stringify(requests[0].messages).split(s.ws).length - 1, 1)
     assert.match(JSON.stringify(requests[0].messages), /relative paths like src\/app.py/)
     assert.match(JSON.stringify(requests[0].messages), /relative workdir for subfolders/)
     assert.match(JSON.stringify(requests[0].messages), /short assertion for an uncovered failure case/)
@@ -1369,5 +1371,70 @@ test("a passing subset leaves the full suite unresolved until repair", async () 
     assert.match(results[1], /Ran 1 test.*OK.*Earlier test failure still unresolved/)
     assert.match(results[4], /Ran 2 tests.*OK/)
     assert.doesNotMatch(results[4], /unresolved/)
+  })
+})
+
+test("manual compaction keeps the previous coding request prefix with abbreviated reads", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const dir = mkdtempSync(pj(tmpdir(), "lce-compact-"))
+  const dump = pj(dir, "requests.jsonl")
+  wf(dump, "")
+  const files = Object.fromEntries([20, 130, 130].map((n, i) =>
+    [`sample-${i}.txt`, ("xyz".repeat(27) + "\n").repeat(n)]))
+  try {
+    await journey("summary-prefix", { autoApprove: true, minimalContext: true, files, dump }, async (s) => {
+      const requests = () => readFileSync(dump, "utf8").split("\n").slice(0, -1).map(JSON.parse).filter(b => b.tools?.length)
+      const waitRequest = async (matches) => {
+        for (let i = 0; i < 200; i++) {
+          const found = requests().find(matches)
+          if (found) return found
+          await new Promise(resolve => setTimeout(resolve, 100))
+        }
+        assert.fail("Expected model request did not arrive")
+      }
+      await submitReadyPrompt(s, "read three independent fixtures")
+      await s.waitFor("The command finished.")
+      for (const turn of ["first followup", "second followup"]) {
+        await s.type(turn)
+        await s.waitFor(turn)
+        await s.key("Enter")
+        await waitRequest(r => JSON.stringify(r.messages.at(-1)).includes(turn))
+        await s.settle()
+      }
+      const before = requests().at(-1)
+      const sizes = before.messages.filter(m => m.role === "tool").map(m => JSON.stringify(m.content).length)
+      assert.equal(sizes.filter(n => n > 1000).length, 1)
+      assert.equal(sizes.filter(n => n < 1000).length, 2)
+      await openCommand(s, "compact")
+      const summary = await waitRequest(r => JSON.stringify(r.messages).includes("Summary guidance from LocalCode"))
+      assert.deepEqual(summary.tools, before.tools)
+      assert.deepEqual(summary.messages.slice(0, before.messages.length), before.messages)
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a test read exposes the local Python import root before the first check", async () => {
+  const dump = `/tmp/lce-python-root-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("python-root", { autoApprove: true, minimalContext: true, dump }, async (s) => {
+    md(pj(s.ws, "src"))
+    md(pj(s.ws, "tests"))
+    wf(pj(s.ws, "src", "example_local.py"), "value = 42\n")
+    wf(pj(s.ws, "tests", "test_value.py"), "import unittest\nfrom example_local import value\nclass Example(unittest.TestCase):\n    def test_value(self):\n        self.assertEqual(value, 42)\n")
+    const result = () => JSON.stringify(readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
+      .filter(b => b.tools?.length).at(-1).messages.at(-1).content)
+    await submitReadyPrompt(s, 'e2e-tool: {"tool":"read","args":{"path":"tests/test_value.py"}}')
+    await s.waitFor("The command finished.")
+    assert.match(result(), /2: from example_local import value/)
+    assert.match(result(), /PYTHONPATH=src/)
+    await shellRun(s, "PYTHONPATH=src python3 -m unittest discover -s tests")
+    const deadline = Date.now() + 15000
+    while (Date.now() < deadline && !result().includes("OK")) await new Promise(resolve => setTimeout(resolve, 50))
+    assert.match(result(), /Ran 1 test/)
+    assert.match(result(), /OK/)
+    assert.doesNotMatch(result(), /ModuleNotFoundError/)
   })
 })

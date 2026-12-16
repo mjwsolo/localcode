@@ -121,7 +121,9 @@ class Runtime:
             (self.home / "Library/Caches/ms-playwright").symlink_to(browsers)
         self.token, self.key = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         self.base_env = {
-            **clean_environ(), **self.overrides,
+            # Headless runs skip entrypoint.main and runtime_env. Use the same
+            # default as interactive sessions unless a trial explicitly overrides it.
+            **clean_environ(), "LOCALCODE_CONTEXT": "minimal", **self.overrides,
             "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_DATA_HOME": str(self.home / ".local/share"),
             "XDG_CACHE_HOME": str(self.home / ".cache"), "XDG_STATE_HOME": str(self.home / ".local/state"),
             "LOCALCODE_CONTROL_TOKEN": self.token, "LOCALCODE_SERVER_KEY": self.key,

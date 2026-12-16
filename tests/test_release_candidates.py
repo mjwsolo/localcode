@@ -280,10 +280,10 @@ def test_release_eval_end_to_end_with_stubbed_inspect(tmp_path):
     (stub / "inspect").chmod(0o755)
     (tmp_path / "prev.json").write_text(json.dumps(run([1, 1, 1], 100)))
 
-    def go(cand, name):
+    def go(cand, name, tasks="t0,t1,t2"):
         (tmp_path / "cand.json").write_text(json.dumps(cand))
         return eval_script(tmp_path, "--model", "m", "--models-dir", str(models), "--previous-venv", str(prev_venv), "--work", str(tmp_path / name),
-                           path_extra=f"{stub}{os.pathsep}")
+                           "--tasks", tasks, path_extra=f"{stub}{os.pathsep}")
 
     ok = go(run([1, 1, 1], 110), "w1")
     assert ok.returncode == 0, ok.stdout + ok.stderr
@@ -293,6 +293,9 @@ def test_release_eval_end_to_end_with_stubbed_inspect(tmp_path):
     assert worse.returncode == 1 and "BLOCKED" in worse.stdout
     slow = go(run([1, 1, 1], 200), "w3")
     assert slow.returncode == 1 and "slower" in slow.stdout
+    missing = go(run([1, 1, 1], 90), "w4", "t0,t1,t2,t3")
+    assert missing.returncode == 2 and "missing tasks ['t3']" in missing.stderr
+    assert not (tmp_path / "w4/logs-previous").exists()
 
 
 def test_speed_is_compared_only_on_like_for_like_tasks():

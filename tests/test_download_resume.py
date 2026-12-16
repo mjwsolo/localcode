@@ -283,3 +283,25 @@ def test_resume_snapshot_precedes_worker_progress(tmp_path, monkeypatch):
     monkeypatch.setattr(threading.Thread, "start", threading.Thread.run)
     assert s.resume_interrupted()["pct"] == 33
     assert s.download["pct"] == 50
+
+
+@pytest.mark.parametrize("size,expected", [(1, 1), (4, 0), (5, 1)])
+def test_requested_download_repairs_only_incomplete_drafters(tmp_path, monkeypatch, size, expected):
+    s, g = _sup(tmp_path, monkeypatch, current="working-model")
+    path = s.models_dir / "drafter.gguf"
+    path.write_bytes(b"x" * size)
+    g.drafter = SimpleNamespace(local_path=path, size_bytes=4)
+    _, download = _finishing_download(s.models_dir)
+    monkeypatch.setattr(module.bootstrap, "download_model", download)
+    repairs = []
+
+    def repair(choice, on_progress, cancel_event):
+        repairs.append(choice.filename)
+        path.write_bytes(b"GGUF")
+        return True, str(path)
+
+    monkeypatch.setattr(module.bootstrap, "download_drafter", repair)
+    s._start_download(g, "big-a.gguf", "big-a")
+    assert _wait(lambda: s.download["state"] == "done")
+    assert repairs == ["big-a.gguf"] * expected
+    assert s.current == "working-model"

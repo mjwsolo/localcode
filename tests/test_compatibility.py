@@ -97,9 +97,13 @@ def test_memory_guard_counts_sidecars(monkeypatch, tmp_path):
         with path.open('wb') as f:
             f.truncate(2 * 1024**3)
     monkeypatch.setattr(server_cmd, 'mmproj_for', lambda _: paths[1])
-    monkeypatch.setattr(server_cmd, 'catalog_choice', lambda _: SimpleNamespace(drafter=SimpleNamespace(local_path=paths[2])))
+    monkeypatch.setattr(server_cmd, 'catalog_choice', lambda _: SimpleNamespace(drafter=SimpleNamespace(local_path=paths[2], size_bytes=2 * 1024**3)))
     with pytest.raises(ValueError, match='Insufficient RAM'):
         server_cmd.validate_model_memory(str(paths[0]), 8)
+    # A partial file is ignored by the runtime and must not block a load.
+    with paths[2].open("wb") as f:
+        f.truncate(2 * 1024**3 - 1)
+    server_cmd.validate_model_memory(str(paths[0]), 8)
 
 
 def test_rejected_load_keeps_existing_server(monkeypatch, tmp_path):

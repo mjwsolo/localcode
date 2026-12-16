@@ -55,6 +55,7 @@ from localcode.models_catalog import (
     choice_for_quant,
     estimate_decode_tok_s,
     footprint_gb,
+    installed_drafter_path,
     recommend,
 )
 
@@ -1876,7 +1877,7 @@ class Supervisor:
             # The drafter that ships with this model (its size was part of the figure the
             # user picked). Missing it is not fatal: the model runs without speculation.
             drafter = getattr(g, "drafter", None)
-            if drafter is not None and not drafter.local_path.is_file():
+            if drafter is not None and installed_drafter_path(drafter) is None:
                 ok, res = bootstrap.download_drafter(choice_for_quant(g, filename, 0.0), on_progress=progress("drafter: "),
                                                      cancel_event=self.download_cancel)
                 if self.download_cancel.is_set():
@@ -1944,11 +1945,10 @@ class Supervisor:
                         _link_into(got, self.models_dir / filename)
             # The drafter that ships with this model (its size was part of the
             # figure the user picked). Missing it is not fatal: the model runs
-            # without speculation and the next select retries.
+            # without speculation. Opening existing weights alone never downloads it.
             drafter = getattr(g, "drafter", None)
-            if drafter is not None and not drafter.local_path.is_file() and (
-                download_requested or os.environ.get("LOCALCODE_DOWNLOAD_DRAFTER") == "1"
-            ):
+            if (drafter is not None and (download_requested or os.environ.get("LOCALCODE_DOWNLOAD_DRAFTER") == "1")
+                    and installed_drafter_path(drafter) is None):
                 def on_draft_progress(msg: str) -> None:
                     pct = None
                     if "(" in msg and "%)" in msg:
