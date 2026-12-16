@@ -18,6 +18,7 @@ test("Python check advice requires a failed check and a matching source inside i
       pythonImportHint({ tool: "bash", args: { command, workdir }, metadata: { exit },
         output: "E   ModuleNotFoundError: No module named '" + name + "'" }, root);
     expect(hint("pkg")).toContain("src/pkg/__init__.py");
+    expect(hint("pkg")).toContain("report the exact command and the original import failure");
     expect(hint("local_mod", 'cd "sub project" && PYTHONDONTWRITEBYTECODE=1 python -m unittest discover', 1, ".")).toContain("PYTHONPATH=src");
     expect(hint("external")).toBeUndefined();
     expect(hint("unknown")).toBeUndefined();

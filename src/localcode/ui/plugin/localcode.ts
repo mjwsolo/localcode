@@ -741,7 +741,7 @@ export function pythonImportHint(ev: ToolEvent, directory: string): string | und
     for (const file of [name[1] + ".py", name[1] + "/__init__.py"]) {
       const target = join(src, file);
       if (!existsSync(target) || !isInside(src, realpathSync(target)) || !statSync(target).isFile()) continue;
-      return "LocalCode: Found src/" + file + ". Retry the same check from this project with PYTHONPATH=src before the Python command. No install needed for this import.";
+      return "LocalCode: Found src/" + file + ". Retry the same check from this project with PYTHONPATH=src before the Python command. If it passes, report the exact command and the original import failure. Avoid changing tests or the environment just to make the original command pass.";
     }
   } catch { /* Missing, inaccessible or changing workspace. */ }
 }
