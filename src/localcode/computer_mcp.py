@@ -25,7 +25,7 @@ from typing import Any
 
 INSTRUCTIONS = (
     "Use the user's Mac apps. Find the app with list_apps or list_windows (or launch_app) to get pid and window_id. "
-    "Read the window with get_window_state: it returns a screenshot and a numbered element list. "
+    "Read the window with get_window_state: it returns a screenshot and a numbered element list. get_desktop_state shows the whole screen. "
     "Act on an element by its element_token; use x, y (screenshot pixels) only for things missing from the list. "
     "After switching windows, get_window_state again. Never reuse element tokens across windows."
 )
@@ -38,6 +38,7 @@ TOOLS: dict[str, str] = {
     "list_windows": "List windows with pid and window_id. Optional app name filter.",
     "get_window_state": "Screenshot plus numbered element list of one window. Each element has an element_token for actions. "
                         "Use query to filter elements by text.",
+    "get_desktop_state": "Screenshot of the whole screen, every app at once. Use it when asked for a screenshot or to see the desktop.",
     "get_screen_size": "Screen size in pixels.",
     "zoom": "Zoomed screenshot of part of a window, for small text. Then click with from_zoom.",
     "check_permissions": "Whether Accessibility and Screen Recording are granted.",
