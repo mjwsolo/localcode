@@ -762,19 +762,15 @@ upstream merges an expert-streaming design.
 
 ### `0024-server-keep-first-checkpoint.patch` - the checkpoint after the instructions survives
 
-Hybrid (Qwen 3.5+) and sliding-window (Gemma 4) caches can only continue a prompt from a
-context checkpoint at or before the point where it differs from what the slot holds. At
-the cap, `create_checkpoint` evicted the oldest checkpoint, which is the one at the first
-user-message start (the end of the system prompt and tool schemas). LocalCode caps
-checkpoints at 4 on Macs up to 36 GB, and a first request alone makes 5-6, so that
-checkpoint was gone after the first request: a new chat, a compaction or any rewrite of the
-history then re-read the whole prompt (16 GB M4 log: `erasing old context checkpoint
-(... n_tokens = 5317, size = 149.626 MiB)` at task 0; later re-reads of 5,379 and 7,047
-tokens, 93 s and 153 s, with 60-84% of the prompt shared). The patch evicts the
-second-oldest instead, in `create_checkpoint` and when a slot file holds more checkpoints
-than the cap (`load_slot_checkpoints`). Same memory; the recent checkpoints that serve
-follow-up turns keep cap - 1 places. Drop it if upstream protects the earliest checkpoint
-or spaces checkpoints by position rather than age.
+On hybrid and sliding-window models a rewrite can require a checkpoint before
+the first differing token. The earliest checkpoint often covers the instructions
+and tool schemas. Preserve it at capacity when at least two checkpoints fit,
+both during generation and on slot restore. Refresh an existing position before
+evicting anything for capacity. A four-entry cache then retains four positions
+when the latest one is refreshed. A new position displaces the second oldest.
+
+This trades one recent position for an earlier one. A change inside the saved
+prefix can still force a full reread. Revisit when upstream handles both cases.
 
 ## Retired at the 2026-10-27 bump
 
