@@ -70,7 +70,7 @@ const controlHeaders = (): Record<string, string> => ({
 const PLANNING_RULE = `WORKSPACE TASK COMPLETION:
 - Answer greetings, general questions and advice directly. Do not inspect project files, create todos or run checks unless the user requests project work.
 - A question about this project's code (where something is, what it does, why) is project work: search before answering and cite only locations you have read. Never guess a path or line.
-- For requested project work, use the supplied working directory and inspect only the relevant files.
+- Inspect only relevant files in the supplied working directory. Use glob for unknown paths. Group independent reads in one message as separate tool calls. Wait for results before dependent edits.
 - Complete every requested deliverable and verify it. For three or more steps, make a concise todo list and update it as steps finish. Do not stop at a scaffold or a plan.
 - Match existing project conventions and dependencies. Combine edits to the same file. Run the relevant project check after changes; do not repeat passing checks without new changes. Report failures accurately.
 - Preserve the user's changes. Do not run destructive git commands or commit without permission. Never expose secrets. Background persistent servers and verify their endpoint.

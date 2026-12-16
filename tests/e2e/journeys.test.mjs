@@ -1201,3 +1201,27 @@ class Example(unittest.TestCase):
     assert.match(JSON.stringify(last.content), /All tests were skipped/)
   })
 })
+
+test("independent file reads reach the model together in one follow-up", async () => {
+  const dump = `/tmp/lce-read-group-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("read-group", { autoApprove: true, dump }, async (s) => {
+    for (let i = 0; i < 3; i++) wf(pj(s.ws, `sample-${i}.txt`), `evidence-${i}`)
+    await s.waitFor("auto E2e Model")
+    await s.type("read three independent fixtures")
+    await s.key("Enter")
+    await s.waitFor("The command finished.", 30_000)
+    const requests = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse).filter(b => b.tools?.length)
+    assert.equal(requests.length, 2)
+    const messages = requests[1].messages
+    const calls = messages.find(m => m.tool_calls?.length).tool_calls
+    assert.equal(calls.length, 3)
+    for (const [i, call] of calls.entries()) {
+      const result = messages.find(m => m.role === "tool" && m.tool_call_id === call.id)
+      assert.ok(result && JSON.stringify(result.content).includes(`evidence-${i}`))
+    }
+    const system = requests.map(r => r.messages.filter(m => m.role === "system"))
+    assert.match(JSON.stringify(system[0]), /Group independent reads in one message/)
+    assert.deepEqual(system[1], system[0])
+  })
+})

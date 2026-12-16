@@ -220,6 +220,9 @@ def script(body):
     # `e2e-tool: {"tool": ..., "args": {...}}` makes the model call exactly that tool.
     # HOME in the arguments is replaced with the session's throwaway home.
     said = json.dumps(last.get("content"))
+    if "read three independent fixtures" in said:
+        return {"calls": [{"tool": "read", "args": {"path": os.path.join(os.environ["E2E_WS"], f"sample-{i}.txt")}}
+                          for i in range(3)]}
     if "e2e-tool:" in said:
         text = last.get("content") if isinstance(last.get("content"), str) else " ".join(
             p.get("text", "") for p in last.get("content") or [] if isinstance(p, dict))
@@ -241,10 +244,15 @@ def chunks(rid, model, action):
         yield {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": action["text"]}, "finish_reason": None}]}
         yield {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": usage}
         return
-    call = {"index": 0, "id": "call_" + uuid.uuid4().hex[:8], "type": "function",
-            "function": {"name": action["tool"], "arguments": ""}}
-    yield {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [call]}, "finish_reason": None}]}
-    yield {**base, "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": json.dumps(action["args"])}}]}, "finish_reason": None}]}
+    for index, item in enumerate(action.get("calls", [action])):
+        call = {"index": index, "id": "call_" + uuid.uuid4().hex[:8], "type": "function",
+                "function": {"name": item["tool"], "arguments": ""}}
+        delta = {"tool_calls": [call]}
+        if index == 0:
+            delta["role"] = "assistant"
+        yield {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+        args = {"index": index, "function": {"arguments": json.dumps(item["args"])}}
+        yield {**base, "choices": [{"index": 0, "delta": {"tool_calls": [args]}, "finish_reason": None}]}
     yield {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}], "usage": usage}
 
 
@@ -411,12 +419,13 @@ class H(http.server.BaseHTTPRequestHandler):
             self.wfile.flush()
             return
         msg = {"role": "assistant", "content": action.get("text")}
-        if "tool" in action:
+        if "tool" in action or "calls" in action:
             msg = {"role": "assistant", "content": None, "tool_calls": [
                 {"id": "call_" + uuid.uuid4().hex[:8], "type": "function",
-                 "function": {"name": action["tool"], "arguments": json.dumps(action["args"])}}]}
+                 "function": {"name": item["tool"], "arguments": json.dumps(item["args"])}}
+                for item in action.get("calls", [action])]}
         self._json({"id": rid, "object": "chat.completion", "created": int(time.time()), "model": model,
-                    "choices": [{"index": 0, "message": msg, "finish_reason": "tool_calls" if "tool" in action else "stop"}],
+                    "choices": [{"index": 0, "message": msg, "finish_reason": "tool_calls" if "tool_calls" in msg else "stop"}],
                     "usage": {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110}})
 
 
