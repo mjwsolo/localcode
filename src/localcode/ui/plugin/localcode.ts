@@ -74,7 +74,7 @@ const PLANNING_RULE = `WORKSPACE TASK COMPLETION:
 - Inspect relevant files. Use relative paths like src/app.py from the working directory and relative workdir for subfolders. Use glob for unknown paths. Group independent reads in one message as separate tool calls. Wait for results before dependent edits.
 - Complete and verify each requested deliverable. For 3+ steps, keep a short todo list current. Do not stop at a plan or scaffold.
 - Follow project conventions and dependency limits. For a local change use edit with the shortest unique oldString and its replacement. Use write for new files or full rewrites. Never repeat the same code in chat and a tool unless asked.
-- Run requested checks after changes. Otherwise use the smallest relevant check. For logic changes, cover a likely failure case from the requirements, such as invalid input or a boundary value. Avoid repeating passing checks without changes. Report actual commands and outcomes.
+- Run requested checks after changes. Otherwise use the smallest relevant check. For logic changes, use a short assertion for an uncovered failure case from the requirements, such as invalid input or a boundary value. Avoid long printouts and unchanged reruns. Report actual commands and outcomes.
 - Preserve the user's changes. Do not run destructive git commands or commit without permission. Never expose secrets. Background persistent servers and verify their endpoint.
 - Old tool results may be abbreviated in history. Reread a specific file only when needed; never scan the whole project to answer an unrelated question.
 - Use measured limits and timings; do not invent token counts or inference speed. If blocked, state the specific blocker.`;
@@ -1024,11 +1024,25 @@ function referenceOnlyTypecheck(command: string, directory: string, workdir = ".
 }
 
 // Classify the runner, ignoring directory names and arguments such as "pytest tests/build".
-function checkIdentity(root: string, runner: string) {
+function checkIdentity(root: string, runner: string, tail: string) {
   const kind = /\bbuild$/i.test(runner) ? "build" : /\b(?:test|pytest|vitest|jest|unittest)$/i.test(runner) ? "test" :
     /\b(?:lint|eslint|ruff)$/i.test(runner) ? "lint" : "typecheck";
   const scope = /\b(?:npm|pnpm|bun|yarn)\s+(--prefix|workspace|--filter)\s+(\S+)/.exec(runner);
-  return { key: JSON.stringify([root, scope?.[1], scope?.[2], kind]), kind };
+  // Preserve quoted selectors and file names. A green subset cannot clear
+  // a failed suite, and unrelated cases can emit the same assertion text.
+  let selection: string | undefined;
+  if (kind === "test") {
+    const name = /[\w-]+$/.exec(runner)?.[0] ?? runner;
+    const family = /^(pytest|unittest)$/.test(name) ? name : runner.replace(/^[;&|]+\s*/, "").trim();
+    // A display filter or stderr redirection does not select different tests.
+    const stage = pipelines(tail)?.[0]?.[0];
+    let args = (stage ? tail.slice(...stage) : tail).trim().replace(/(?:^|\s)2>&1$/, "").trim();
+    if (family === "pytest" || family === "unittest") {
+      args = args.replace(/^(?:-(?:q+|v+)(?:\s+|$))+/, "");
+    }
+    selection = createHash("sha256").update(JSON.stringify([family, args])).digest("hex");
+  }
+  return { key: JSON.stringify([root, scope?.[1], scope?.[2], kind, selection]), kind };
 }
 
 // File edits are activity, but repeated identical check failures are not repair
@@ -1047,9 +1061,10 @@ class RepeatedCheckTracker {
     const root = commandRoot(command, directory, ev.args?.workdir);
     // A failed chain has one exit code. A later pass of just the first
     // command cannot prove that the remaining commands succeeded.
-    const runners = Array.from(command.matchAll(new RegExp(CHECK_CMD.source, "gi")), m => m[0]);
+    const runners = Array.from(command.matchAll(new RegExp(CHECK_CMD.source, "gi")));
     const single = runners.length === 1;
-    const { key, kind } = single ? checkIdentity(root, runners[0]) :
+    const first = runners[0];
+    const { key, kind } = single ? checkIdentity(root, first[0], command.slice(first.index! + first[0].length)) :
       { key: JSON.stringify([root, callSignature(ev)]), kind: "combined check" };
     const suite = testSuite(ev);
     if (checkUnfinished(ev) || suite === "empty" || suite === "skipped") return "none";
@@ -1060,7 +1075,7 @@ class RepeatedCheckTracker {
           !/(?:^|\s)cd\s/.test(command)) {
         for (const step of command.split("&&")) {
           const runner = CHECK_CMD.exec(step.trim())?.[0];
-          if (runner && isCheckCommand(step.trim())) this.checks.delete(checkIdentity(root, runner).key);
+          if (runner && isCheckCommand(step.trim())) this.checks.delete(checkIdentity(root, runner, step.trim().slice(runner.length)).key);
         }
       }
       return "none";

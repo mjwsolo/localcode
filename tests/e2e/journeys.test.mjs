@@ -1268,6 +1268,7 @@ test("a numbered plan shares rounds with independent tools and verifies the edit
     assert.equal(requests.length, 5)
     assert.match(JSON.stringify(requests[0].messages), /relative paths like src\/app.py/)
     assert.match(JSON.stringify(requests[0].messages), /relative workdir for subfolders/)
+    assert.match(JSON.stringify(requests[0].messages), /short assertion for an uncovered failure case/)
     assert.equal(readFileSync(pj(s.ws, "calc.py"), "utf8"), "# unrelated file")
     assert.match(readFileSync(pj(project, "calc.py"), "utf8"), /return a \+ b/)
     const results = requests.at(-1).messages.filter(m => m.role === "tool").map(m => JSON.stringify(m.content))
@@ -1340,5 +1341,33 @@ test("follow-up messages and a message typed mid-turn keep the cached prompt pre
     // LocalCode wrote nothing of its own into the project.
     const own = readdirSync(s.ws).filter((name) => ![".git", "README.md", "a.py"].includes(name))
     assert.deepEqual(own, [])
+  })
+})
+
+test("a passing subset leaves the full suite unresolved until repair", async () => {
+  const dump = `/tmp/lce-coverage-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("test-selection", { autoApprove: true, dump }, async (s) => {
+    wf(pj(s.ws, "test_add.py"), [
+      "import unittest", "from a import add", "class Add(unittest.TestCase):",
+      "    def test_zero(self): self.assertEqual(add(2, 0), 2)",
+      "    def test_negative(self): self.assertEqual(add(2, -1), 1)", "",
+    ].join("\n"))
+    wf(pj(s.ws, "a.py"), "def add(a, b): return a - b\n")
+    const run = (target) => ({ tool: "shell", args: { command: "python3 -B -m unittest " + target, description: "Check addition" } })
+    await s.waitFor("auto E2e Model")
+    await s.type("e2e-steps: " + JSON.stringify([
+      run("test_add"), run("test_add.Add.test_zero"),
+      { tool: "read", args: { path: "a.py" } },
+      { tool: "edit", args: { path: "a.py", oldString: "a - b", newString: "a + b" } },
+      run("test_add"),
+    ]))
+    await s.key("Enter")
+    await s.waitFor("Steps finished.", 40_000)
+    const results = bodies(dump).at(-1).messages.filter(m => m.role === "tool").map(m => JSON.stringify(m.content))
+    assert.match(results[0], /AssertionError/)
+    assert.match(results[1], /Ran 1 test.*OK.*Earlier test failure still unresolved/)
+    assert.match(results[4], /Ran 2 tests.*OK/)
+    assert.doesNotMatch(results[4], /unresolved/)
   })
 })
