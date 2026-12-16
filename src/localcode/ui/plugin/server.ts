@@ -20,7 +20,7 @@
  *   client.tui.showToast                ->  an RPC event the terminal UI entry (`tui.ts`) shows
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name
  */
-import LocalcodePlugin from "./localcode";
+import LocalcodePlugin, { pythonImportHint } from "./localcode";
 import { applyPruned, leanMessages, pruneCandidates, pruneLimits, turnStarts } from "./context";
 import { LocalcodeRpc } from "./rpc";
 
@@ -436,10 +436,13 @@ export default {
     });
     await ctx.tool.hook("execute.after", async (event: any) => {
       const result = event.status === "completed" ? event.result : { content: event.error?.message ?? "", metadata: { error: true } };
-      await hooks["tool.execute.after"](
-        { tool: engineTool(event.tool), args: event.input, sessionID: event.sessionID },
-        { output: resultText(result), metadata: result?.metadata ?? {} },
-      );
+      const input = { tool: engineTool(event.tool), args: event.input, sessionID: event.sessionID };
+      const observed = { output: resultText(result), metadata: result?.metadata ?? {} };
+      await hooks["tool.execute.after"](input, observed);
+      if (event.status === "completed" && Array.isArray(result?.content)) {
+        const hint = pythonImportHint({ ...input, ...observed }, adapter.directory);
+        if (hint) event.result = { ...result, content: [...result.content, { type: "text", text: hint }] };
+      }
     });
 
     const controller = new AbortController();

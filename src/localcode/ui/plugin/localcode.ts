@@ -723,6 +723,29 @@ function commandRoot(command: string, directory = ".", workdir = "."): string {
   return resolve(directory, workdir, cd?.[1] ?? cd?.[2] ?? cd?.[3] ?? ".");
 }
 
+/** Only advise on a failed Python check with a matching workspace module.
+ * Never change the command, its exit status, or the project's environment. */
+export function pythonImportHint(ev: ToolEvent, directory: string): string | undefined {
+  if (ev.tool !== "bash" || !ev.output?.includes("ModuleNotFoundError:")) return;
+  const cmd = String(ev.args?.command ?? "");
+  if (!isCheckCommand(cmd) || !/\b(?:pytest|unittest)\b/.test(cmd) || /\bPYTHONPATH\b|\s-[IE]\b/.test(cmd)) return;
+  if (checkUnfinished(ev) || checkPassed(ev) || ev.metadata?.exit === 0) return;
+  const name = ev.output.match(/(?:^|\n)\s*(?:E\s+)?ModuleNotFoundError: No module named ['"]([a-zA-Z_]\w*)['"]/);
+  if (!name) return;
+  try {
+    const base = realpathSync(directory);
+    const root = realpathSync(commandRoot(cmd, base, ev.args?.workdir ?? "."));
+    if (!isInside(base, root)) return;
+    const src = realpathSync(join(root, "src"));
+    if (!isInside(root, src)) return;
+    for (const file of [name[1] + ".py", name[1] + "/__init__.py"]) {
+      const target = join(src, file);
+      if (!existsSync(target) || !isInside(src, realpathSync(target)) || !statSync(target).isFile()) continue;
+      return "LocalCode: Found src/" + file + ". Retry the same check from this project with PYTHONPATH=src before the Python command. No install needed for this import.";
+    }
+  } catch { /* Missing, inaccessible or changing workspace. */ }
+}
+
 function referenceOnlyTypecheck(command: string, directory: string, workdir = "."): boolean {
   const root = commandRoot(command, directory, workdir);
   try {

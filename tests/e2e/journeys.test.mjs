@@ -1058,3 +1058,30 @@ test("downloaded community models stay in Community", () =>
     await s.waitFor("Alpha Variant")
     assert.match(await s.settle(), /Community\s+Alpha Variant\s+Installed/)
   }))
+
+test("failed Python discovery points to the local src module and a retry runs the tests", async () => {
+  const dump = `/tmp/lce-import-${process.pid}.jsonl`
+  wf(dump, "")
+  await journey("python-import", { autoApprove: true, dump }, async (s) => {
+    md(pj(s.ws, "src"))
+    wf(pj(s.ws, "src", "example_local_module.py"), "value = 42\n")
+    wf(pj(s.ws, "test_example.py"), `import unittest
+from example_local_module import value
+class Example(unittest.TestCase):
+    def test_value(self):
+        self.assertEqual(value, 42)
+`)
+    const result = () => JSON.stringify(readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
+      .filter(b => b.tools?.length).at(-1).messages.at(-1).content)
+    await shellRun(s, "python3 -m unittest discover")
+    assert.match(result(), /ModuleNotFoundError/)
+    assert.match(result(), /PYTHONPATH=src/)
+    await shellRun(s, "PYTHONPATH=src python3 -m unittest discover")
+    // The first completion banner stays visible while the second turn runs.
+    const deadline = Date.now() + 15000
+    while (Date.now() < deadline && !result().includes("OK")) await new Promise(resolve => setTimeout(resolve, 50))
+    assert.match(result(), /Ran 1 test/)
+    assert.match(result(), /OK/)
+    assert.doesNotMatch(result(), /ModuleNotFoundError/)
+  })
+})
