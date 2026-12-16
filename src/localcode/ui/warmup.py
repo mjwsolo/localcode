@@ -5,10 +5,9 @@ schemas (5-7.5k tokens: ~3 s on an M5, 20-250 s on a 16 GB M4). Later turns
 are free because llama-server keeps the longest common prefix per slot.
 
 A fresh process has nothing cached. So, once per session, after the first
-turn settles, the supervisor asks llama-server to save the slot
-(--slot-save-path), reads the TOKEN IDS out of the head of that file, cuts
-them at the start of the first user message (so no user text is ever kept),
-throws the state away and keeps the ids (a few KB). On the next load of the
+turn settles, the supervisor asks llama-server for a temporary token-only
+slot capture. It cuts the ids before the first user message, removes the
+capture and keeps only the reusable prefix (a few KB). On the next load of the
 same model it either restores a saved state of exactly that prefix from disk
 (one read, about a second) or, when there is none, replays the ids through
 /completion with n_predict=1 and then saves that prefix-only state for the
@@ -74,7 +73,7 @@ def _warm_file(alias: str) -> Path:
 # ---- pure helpers ----------------------------------------------------------
 
 def parse_slot_tokens(path: Path) -> list[int]:
-    """Token ids from a llama-server slot save file (llama_state_seq_save_file).
+    """Read LCT1 token captures or legacy full slot saves.
 
     Layout: u32 magic, u32 version, u32 n, then n u32 entries, then the KV
     state. The entries are server_tokens::serialize's packed form
@@ -83,6 +82,10 @@ def parse_slot_tokens(path: Path) -> list[int]:
     """
     with path.open("rb") as f:
         magic, _version, n = struct.unpack("<III", f.read(12))
+        if magic == 0x3154434C:  # LCT1
+            if _version != 1 or n > 4 * 1024 * 1024 or path.stat().st_size != 12 + 4 * n:
+                raise ValueError("invalid token capture")
+            return list(struct.unpack(f"<{n}I", f.read(4 * n)))
         if magic != 0x67677371:  # 'ggsq'
             raise ValueError("not a llama slot save file")
         packed = list(struct.unpack(f"<{n}I", f.read(4 * n)))
@@ -440,12 +443,12 @@ def replay(port: int, tokens: list[int], timeout: float = 900.0) -> dict:
 
 
 def capture(port: int, slot_id: int) -> list[int]:
-    """Save the slot, keep its token ids up to the first user message, drop the state file."""
+    """Keep only the prefix. Older servers ignore tokens_only and write a full slot."""
     d = slot_save_dir()
     d.mkdir(parents=True, exist_ok=True)
-    path = d / f"warm-{uuid.uuid4().hex}.bin"
+    path = d / f"warm-{uuid.uuid4().hex}.tokens"
     try:
-        _post(port, f"/slots/{slot_id}?action=save", {"filename": path.name}, 120)
+        _post(port, f"/slots/{slot_id}?action=save", {"filename": path.name, "tokens_only": True}, 120)
         toks = parse_slot_tokens(path)
     finally:
         try:

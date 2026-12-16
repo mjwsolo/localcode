@@ -257,12 +257,19 @@ def test_user_start_none_without_a_user_message():
     assert warmup.user_start(_qwen_template, detok, toks) is None
 
 
-def test_capture_keeps_only_the_prefix(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_capture_keeps_only_the_prefix(tmp_path, monkeypatch, legacy):
     monkeypatch.setenv("LOCALCODE_AGENT_RUN_DIR", str(tmp_path))
     pieces = ["<|im_start|>", "system\n"] + ["x"] * 600 + ["<|im_end|>", "\n", "<|im_start|>", "user\n", "secret", " words"]
     def post(port, path, body, timeout):
         if path.startswith("/slots/"):
-            _slot_file(tmp_path / "slots", list(range(len(pieces)))).rename(tmp_path / "slots" / body["filename"])
+            assert body["tokens_only"] is True
+            target = tmp_path / "slots" / body["filename"]
+            assert target.suffix == ".tokens"
+            if legacy:
+                _slot_file(target.parent, list(range(len(pieces)))).rename(target)
+            else:
+                target.write_bytes(struct.pack(f"<III{len(pieces)}I", 0x3154434C, 1, len(pieces), *range(len(pieces))))
             return {}
         if path == "/apply-template":
             return _qwen_template(body)
@@ -316,6 +323,7 @@ class _FakeServer:
     def post(self, port, path, body, timeout):
         f = self.dir / body["filename"]
         if "action=save" in path:
+            assert "tokens_only" not in body
             _slot_file(self.dir, self.held).rename(f)
             return {"n_saved": len(self.held)}
         restored = warmup.parse_slot_tokens(f)
@@ -405,3 +413,15 @@ def test_interrupted_save_drops_partial_state(tmp_path, monkeypatch):
     with pytest.raises(TimeoutError):
         warmup.save_state(8123, "m", toks, "sig")
     assert not list(srv.dir.glob("prefix-*"))
+
+@pytest.mark.parametrize("version,count", [(2, 1), (1, 0), (1, 2), (1, 0xffffffff)])
+def test_bad_token_capture_is_deleted(tmp_path, monkeypatch, version, count):
+    monkeypatch.setattr(warmup, "slot_save_dir", lambda: tmp_path)
+
+    def post(port, path, body, timeout):
+        (tmp_path / body["filename"]).write_bytes(struct.pack("<IIII", 0x3154434C, version, count, 5))
+
+    monkeypatch.setattr(warmup, "_post", post)
+    with pytest.raises(ValueError, match="invalid token capture"):
+        warmup.capture(1, 0)
+    assert not list(tmp_path.iterdir())

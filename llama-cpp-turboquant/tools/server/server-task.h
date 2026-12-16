@@ -198,6 +198,7 @@ struct server_task {
         int id_slot;
         std::string filename;
         std::string filepath;
+        bool tokens_only = false;
     };
     slot_action slot_action;
 
