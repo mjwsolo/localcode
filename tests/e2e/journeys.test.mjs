@@ -555,8 +555,9 @@ test("/bench shows step and elapsed time, esc cancels, and chat is held meanwhil
     const screen = await s.settle()
     assert.match(screen, /Elapsed \d\d:\d\d/)
     // Titled "Benchmark"; the model's name is the first line of the body.
-    assert.match(screen, /Benchmark\s+✕/)
-    assert.match(screen, /e2e-model/)
+    assert.match(screen, /Benchmark\s+✕\s+E2e Model/)
+    assert.match(screen, /^\s*~1K prompt, run \d+\/4/m)
+    assert.doesNotMatch(screen, /e2e-model/i)
     await s.key("Escape")
     await s.waitFor("Benchmark cancelled")
     assert.ok((await s.posts()).includes("/bench/cancel"), "cancel reached the supervisor")

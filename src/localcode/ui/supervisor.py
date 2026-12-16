@@ -46,7 +46,7 @@ from urllib.parse import parse_qs, urlparse
 import localcode
 from localcode import bootstrap
 from localcode.model_files import model_files, find_model
-from localcode.split_gguf import display_alias, is_shard, link_split, resolve_model_path, split_complete, total_bytes
+from localcode.split_gguf import display_alias, is_shard, link_split, parse_shard, resolve_model_path, split_complete, total_bytes
 from localcode.fit import comfortable, free_gb
 from localcode.hf_quants import fetch_quants
 from localcode.models_catalog import (
@@ -1510,9 +1510,13 @@ class Supervisor:
             self.models_dir.mkdir(parents=True, exist_ok=True)
             if path.is_symlink():
                 return
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(json.dumps(intent))
-            os.replace(tmp, path)
+            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+                try:
+                    tmp.write(json.dumps(intent).encode())
+                    tmp.close()
+                    os.replace(tmp.name, path)
+                finally:
+                    Path(tmp.name).unlink(missing_ok=True)
         except OSError as exc:
             log(f"supervisor: could not record the download of {intent.get('filename')}: {exc}")
 
@@ -1533,13 +1537,32 @@ class Supervisor:
             if path.is_symlink():
                 return None
             data = json.loads(path.read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             return None
-        if not isinstance(data, dict) or not isinstance(data.get("key"), str) or not _safe_filename(str(data.get("filename", ""))):
+        if not isinstance(data, dict) or not isinstance(data.get("key"), str) or not data["key"]:
             return None
-        parts = data.get("parts")
-        if not isinstance(parts, list) or not parts or not all(isinstance(p, str) and _safe_filename(p) for p in parts):
-            data["parts"] = [data["filename"]]
+        filename = data.get("filename")
+        if not isinstance(filename, str) or not _safe_filename(filename) or path.name != filename + INTENT_SUFFIX:
+            return None
+        for field in ("started_at", "size_bytes", "size_gb"):
+            value = data.get(field, 0)
+            if type(value) not in (int, float) or not 0 <= value <= 2**63 - 1:
+                return None
+        if any(type(data.get(field, False)) is not bool for field in ("paused", "load_when_done")):
+            return None
+        # Removal can unlink finished shards. Only trust parts belonging to
+        # the named split, even if another valid filename is in the record.
+        parts = data.get("parts", [filename])
+        if not isinstance(parts, list) or not parts or parts[0] != filename:
+            return None
+        if len(parts) > 1:
+            first = parse_shard(filename)
+            if not first or first[1:] != (1, len(parts)):
+                return None
+            for index, part in enumerate(parts, 1):
+                if not isinstance(part, str) or parse_shard(part) != (first[0], index, len(parts)) or not _safe_filename(part):
+                    return None
+        data["parts"] = parts
         return data
 
     def _intents(self) -> list[dict]:
@@ -1670,6 +1693,8 @@ class Supervisor:
             end = time.monotonic() + 10
             while self.downloading(filename) and time.monotonic() < end:
                 time.sleep(0.05)
+            if self.downloading(filename):
+                return {"error": "Download is still stopping. Try removing it again shortly."}
         parts = intent["parts"] if intent else [filename]
         unfinished = bool(intent) and not self._intent_bytes(intent)[1]
         for name in parts:

@@ -80,6 +80,8 @@ def refusal(message: dict, snapshots: dict) -> str | None:
     args = params.get("arguments", {})
     if not isinstance(args, dict):
         return "Invalid app target."
+    if name == "get_desktop_state":
+        return "Whole-screen capture is unavailable with app restrictions. Read an allowed window instead."
     if name in {"get_screen_size", "check_permissions"} and not args:
         return None
     if name == "launch_app":

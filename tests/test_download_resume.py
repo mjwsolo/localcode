@@ -232,3 +232,44 @@ def test_resume_waits_for_the_network_to_find_a_hugging_face_repo(tmp_path, monk
     assert _wait(lambda: s.download.get("offline"))
     online.set()
     assert _wait(lambda: s.download["state"] == "done")
+
+
+@pytest.mark.parametrize("bad", [{"size_bytes": []}, {"size_gb": "bad"}, {"started_at": {}},
+                                 {"started_at": float("inf")}, {"paused": "false"}, {"filename": "other.gguf"}])
+def test_invalid_record_does_not_break_other_downloads(tmp_path, monkeypatch, bad):
+    s = _sup(tmp_path, monkeypatch)[0]
+    _intent(s.models_dir, "big-b.gguf", "second", paused=True)
+    s._intent_path("big-a.gguf").write_text(json.dumps({"key": "first", "filename": "big-a.gguf",
+                                                       "parts": ["big-a.gguf"], **bad}))
+    assert [d["filename"] for d in s.unfinished_downloads()] == ["big-b.gguf"]
+
+
+def test_remove_does_not_trust_unrelated_shards(tmp_path, monkeypatch):
+    s = _sup(tmp_path, monkeypatch)[0]
+    other = s.models_dir / "other.gguf"
+    other.write_bytes(b"kept")
+    _intent(s.models_dir, "big-a.gguf", "first", parts=["big-a.gguf", other.name])
+    s.remove_download("big-a.gguf")
+    assert other.read_bytes() == b"kept"
+
+
+def test_intent_save_does_not_follow_old_temp_link(tmp_path, monkeypatch):
+    s = _sup(tmp_path, monkeypatch)[0]
+    other = tmp_path / "other"
+    other.write_text("kept")
+    path = s._intent_path("big-a.gguf")
+    path.with_name(path.name + ".tmp").symlink_to(other)
+    s._write_intent({"filename": "big-a.gguf", "key": "first", "parts": ["big-a.gguf"]})
+    assert other.read_text() == "kept"
+    assert s._read_intent(path)["key"] == "first"
+
+
+def test_valid_split_removal_cleans_up_its_own_shards(tmp_path, monkeypatch):
+    s = _sup(tmp_path, monkeypatch)[0]
+    parts = ["big-00001-of-00002.gguf", "big-00002-of-00002.gguf"]
+    _intent(s.models_dir, parts[0], "first", parts=parts, paused=True)
+    (s.models_dir / parts[0]).write_bytes(b"finished")
+    partial = s.models_dir / (parts[1] + ".part")
+    partial.write_bytes(b"partial")
+    assert s.remove_download(parts[0])["ok"]
+    assert not partial.exists() and not (s.models_dir / parts[0]).exists()
