@@ -165,11 +165,16 @@ def _get(url: str, params=None) -> object:
 
 
 def search(query: str, limit: int = SEARCH_LIMIT) -> dict:
-    """GGUF repos matching ``query``, most downloaded first, each with its verdict."""
-    q = " ".join((query or "").split())[:MAX_QUERY]
+    """Keep Hub relevance order so new releases can outrank older popular repos."""
+    q = " ".join((query or "").split())
+    link = re.fullmatch(r"https?://(?:huggingface\.co|hf\.co)/([^/?#]+/[^/?#]+)(?:[/?#].*)?", q, re.I)
+    if link and valid_repo(link[1]):
+        q = link[1]
+    if not valid_repo(q):
+        q = q[:MAX_QUERY]
     if not q:
         return {"query": "", "results": []}
-    params = [("search", q), ("filter", "gguf"), ("sort", "downloads"), ("direction", "-1"),
+    params = [("search", q), ("filter", "gguf"),
               ("limit", str(max(1, min(limit, 50)))),
               ("expand[]", "gguf"), ("expand[]", "downloads"), ("expand[]", "likes"),
               ("expand[]", "gated"), ("expand[]", "private"), ("expand[]", "pipeline_tag")]
@@ -472,6 +477,11 @@ def check_file(repo: str, revision: str, repo_path: str, size_bytes: int | None 
 def judge_header(h) -> dict:
     s = support()
     arch = h.arch
+    mode = h.metadata.get("prism.hadamard.sign_mode")
+    if mode and mode not in ("identity", "explicit"):
+        reason = "Unsupported Hadamard mode" + (" (explicit-post)" if mode == "explicit-post" else "")
+        return {"ok": False, "reason": reason,
+                "cpu_types": [], "arch": arch}
     if arch not in s["archs"]:
         return {"ok": False, "reason": f"Architecture {arch or 'unknown'} is not supported by the bundled model server",
                 "cpu_types": [], "arch": arch}

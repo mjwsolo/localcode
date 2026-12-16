@@ -304,3 +304,46 @@ def test_search_failure_is_an_answer_not_a_dropped_connection(monkeypatch):
     sup = Supervisor.__new__(Supervisor)
     out = sup.hf_search("qwen")
     assert out == {"query": "qwen", "results": [], "error": "Hugging Face search is not available right now. Try again in a moment."}
+
+
+def test_search_keeps_hub_order_and_accepts_links(monkeypatch):
+    calls = []
+    def get(url, params):
+        calls.append(dict(params))
+        return [{"id": repo, "downloads": n, "gguf": {"architecture": "llama"}}
+                for repo, n in [("Example/new", 1), ("Example/popular", 5000)]]
+    monkeypatch.setattr(hf_community, "_get", get)
+    results = hf_community.search("example")["results"]
+    assert [r["repo"] for r in results] == ["Example/new", "Example/popular"]
+    assert "sort" not in calls[0]
+    hf_community.search("https://huggingface.co/Example/new/tree/main")
+    assert calls[1]["search"] == "Example/new"
+
+
+@pytest.mark.parametrize("post", [False, True])
+def test_untagged_checkpoint_from_header(tmp_path, monkeypatch, post):
+    from localcode import hf_quants as q
+    repo, rev = "Example/weights", "b" * 40
+    monkeypatch.setattr(q, "_home_dir", lambda: tmp_path)
+    monkeypatch.setattr(q, "pinned_revision", lambda _: rev)
+    cache = q._cache_path(repo, rev)
+    cache.parent.mkdir(parents=True)
+    cache.write_text('{"quants":[]}')
+    assert q._read_cache(repo) is None
+    entries = [{"type": "file", "path": name, "size": 6164000000}
+               for name in ("weights.gguf", "mmproj-other.gguf", "sub/weights.gguf")]
+    monkeypatch.setattr(q.httpx, "get", lambda *a, **kw: SimpleNamespace(
+        raise_for_status=lambda: None, json=lambda: entries))
+    raw = gguf(tensors=[("blk.0.ffn_gate.weight", (256, 256), 34, 0),
+                        ("token_embd.weight", (512, 512), 1, 4096)],
+               extra=_kv_str("prism.hadamard.sign_mode", "explicit-post"), n_kv=4) if post else gguf()
+    calls = []
+    def reader(url):
+        calls.append(url)
+        return SimpleNamespace(close=lambda: calls.append("closed")), lambda a, b: (raw + bytes(64))[a:b]
+    monkeypatch.setattr(hf_community, "_range_fetch", reader)
+    item, = q.fetch_quants(repo)
+    assert (item.filename, item.size_gb, item.label) == ("weights.gguf", 6.164, "TQ1_0" if post else "Q4_K")
+    assert ("Hadamard" in item.unsupported) if post else not item.unsupported
+    assert q.fetch_quants(repo) == [item]
+    assert calls == [f"https://huggingface.co/{repo}/resolve/{rev}/weights.gguf", "closed"]

@@ -97,6 +97,7 @@ class Quant:
     # ``filename`` is the FIRST shard's basename (what llama-server loads, stored
     # flat in the models dir) and ``size_gb`` is the sum of all shards.
     shards: tuple[tuple[str, int], ...] = ()
+    unsupported: str = ""
 
 
 # Vision projectors and speculative drafters (MTP heads, DFlash and DeepSeek's
@@ -255,9 +256,15 @@ def _split_quants(entries: list[dict], shared: SharedShard | None = None) -> lis
 
 def _read_cache(hf_repo: str, revision: str | None = None) -> tuple[list[Quant], float] | None:
     """Return (quants, fetched_at) from disk, or None if no/invalid cache."""
-    p = _cache_path(hf_repo, revision or pinned_revision(hf_repo))
+    revision = revision or pinned_revision(hf_repo)
+    p = _cache_path(hf_repo, revision)
     try:
         raw = json.loads(p.read_text())
+        # Legacy pinned listings could permanently cache an empty result when
+        # the weights were named without a quant suffix.
+        if revision != "main" and raw.get("header_labels") != 2 and (
+                not raw["quants"] or any(isinstance(q, dict) and q.get("unsupported") for q in raw["quants"])):
+            return None
         quants = [Quant(**{**q, "shards": tuple((str(a), int(b)) for a, b in q.get("shards") or ())})
                   for q in raw["quants"]]
         return quants, float(raw.get("fetched_at", 0.0))
@@ -269,10 +276,49 @@ def _write_cache(hf_repo: str, quants: list[Quant], revision: str = "main") -> N
     p = _cache_path(hf_repo, revision)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"fetched_at": time.time(), "quants": [asdict(q) for q in quants]}
+        payload = {"header_labels": 2, "fetched_at": time.time(), "quants": [asdict(q) for q in quants]}
         p.write_text(json.dumps(payload, indent=2))
     except OSError:
         pass  # caching is best-effort; never fail the caller over it
+
+
+def _header_quant(repo: str, revision: str, entry: dict) -> Quant | None:
+    """Identify a standalone checkpoint without trusting its filename."""
+    from math import prod
+    from . import hf_community as hf
+    from .gguf_header import GGUFError, read_header
+    path = entry.get("path", "")
+    if (not hf.valid_repo(repo) or not re.fullmatch(r"[0-9a-f]{40}", revision)
+            or not hf._safe_repo_file(path) or path.lower().startswith(_SIDECAR_PREFIXES)
+            or parse_shard(path) or _parse_label(path)):
+        return None
+    size = _entry_bytes(entry)
+    if size <= 0:
+        return None
+    client, fetch = hf._range_fetch(f"https://huggingface.co/{repo}/resolve/{revision}/{path}")
+    try:
+        h = read_header(fetch, size, first=min(size, 8 << 20), limit=32 << 20)
+    except (GGUFError, httpx.HTTPError):
+        return None
+    finally:
+        client.close()
+    if (not h.arch or h.metadata.get("general.type", "model") != "model"
+            or h.metadata.get("split.count", 1) != 1):
+        return None
+    # Mixed quants often keep embeddings at higher precision. Count parameters
+    # in transformer block matrices, ignoring norms, embeddings and output heads.
+    counts: dict[int, int] = {}
+    for t in h.tensors:
+        if t.name.startswith("blk.") and t.name.endswith(".weight") and len(t.dims) >= 2:
+            counts[t.type_id] = counts.get(t.type_id, 0) + prod(t.dims)
+    if not counts:
+        return None
+    label = hf.support()["types"].get(max(counts, key=counts.__getitem__))
+    if not label:
+        return None
+    check = hf.judge_header(h)
+    reason = check["reason"] if not check["ok"] or check["cpu_types"] else ""
+    return Quant(path, round(size / 1e9, 3), label, False, unsupported=reason)
 
 
 def fetch_quants(hf_repo: str, revision: str | None = None) -> list[Quant]:
@@ -309,6 +355,17 @@ def fetch_quants(hf_repo: str, revision: str | None = None) -> list[Quant]:
     else:
         quants = [q for e in entries if (q := _quant_from_entry(e)) is not None]
         quants += _split_quants(entries, SHARED_LAST_SHARD.get(hf_repo))
+        # Bound network work for repos containing many unnamed artifacts.
+        if not quants and revision != "main":
+            candidates = [e for e in entries if isinstance(e, dict)
+                          and "/" not in e.get("path", "") and e.get("path", "").endswith(".gguf")
+                          and not e["path"].lower().startswith(_SIDECAR_PREFIXES)]
+            for entry in sorted(candidates, key=_entry_bytes, reverse=True)[:3]:
+                q = _header_quant(hf_repo, revision, entry)
+                if q is not None:
+                    quants.append(q)
+            if candidates and not quants:
+                return []  # retry a failed header request instead of caching it forever
     quants.sort(key=lambda q: q.size_gb)
     _write_cache(hf_repo, quants, revision)
     return quants

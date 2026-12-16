@@ -1129,6 +1129,7 @@ class Supervisor:
             spd = estimate_decode_tok_s(q.size_gb, g.display_name, self.bandwidth) if placed.where == "gpu" else None
             out.append({
                 "filename": q.filename, "alias": _alias(q.filename), "label": q.label,
+                **({"unsupported": q.unsupported} if getattr(q, "unsupported", "") else {}),
                 "size_gb": round(total_gb, 1), "fit": "split" if placed.where == "split" else placed.fit,
                 "tok_s": spd, "recommended": i == rec_idx,
                 "comfortable": comfortable(footprint, self.ram_gb, q.filename),

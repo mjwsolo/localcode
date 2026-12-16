@@ -270,6 +270,14 @@ class H(http.server.BaseHTTPRequestHandler):
         if p == "/catalog":
             return self._json({"ram_gb": 32, "current": None if NO_MODEL else ALIAS, "groups": GROUPS,
                                "models_dir": "~/models"})
+        if p == "/hf/search":
+            return self._json({"results": [{"repo": "LoyalAI/loyal-6gb", "key": "hf:LoyalAI/loyal-6gb",
+                "display_name": "loyal-6gb", "downloads": 0, "params": "27B", "status": "community",
+                "architecture": "qwen35"}]})
+        if p == "/quants" and parse_qs(u.query).get("group") == ["hf:LoyalAI/loyal-6gb"]:
+            return self._json({"quants": [{"filename": "loyal-6gb.gguf", "label": "TQ1_0", "alias": "loyal-6gb",
+                "size_gb": 6.164, "unsupported": "Unsupported Hadamard mode (explicit-post)"}],
+                "community": True})
         if p == "/quants":
             return self._json(quants(parse_qs(u.query).get("group", ["alpha"])[0]))
         if p == "/_log":
