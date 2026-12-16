@@ -72,3 +72,17 @@ def test_task_speed_requires_improved_total_and_typical_time_per_model(tmp_path)
         assert _task_speed(tmp_path, base, [("m", i, True, t) for i, t in enumerate(times, 1)]).returncode == 1
     assert _task_speed(tmp_path, base + [("b", 1, True, 5)],
                        [("m", i, True, 1) for i in range(1, 4)] + [("b", 1, True, 6)]).returncode == 1
+
+
+def test_task_speed_requires_matched_power_per_trial(tmp_path):
+    def row(battery, t):
+        return json.dumps({"task": "t", "model": "m", "purpose": "regression",
+                           "pass": True, "trial": 1, "on_battery": battery, "wall_s": t})
+
+    for previous, current in [(True, False), (False, True), (None, False)]:
+        # Ordinary quality comparisons still work with unmatched power data.
+        assert _gate(tmp_path, row(previous, 10), row(current, 5)).returncode == 0
+        result = subprocess.run([sys.executable, str(ROOT / "evals/gate.py"), str(tmp_path / "b"),
+                                 str(tmp_path / "c"), "--require-task-speedup"], capture_output=True, text=True)
+        assert result.returncode == 1
+        assert "power mismatch" in result.stdout

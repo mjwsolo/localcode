@@ -57,6 +57,7 @@ def rows_of(path):
             nums = metrics.value if metrics and isinstance(metrics.value, dict) else {}
             status = (metrics.metadata or {}) if metrics else {}
             rows.append({**{k: (v if type(v) in (int, float) and math.isfinite(v) else None) for k, v in nums.items()},
+                         "on_battery": status.get("on_battery"),
                          "runtime_failed": status.get("runtime_failed"), "timed_out": status.get("timed_out"),
                          "task": str(s.id), "model": log.eval.model, "trial": s.epoch,
                          "purpose": (s.metadata or {}).get("purpose"), "scorer": kind, "pass": passed})
@@ -121,6 +122,12 @@ for model in sorted({key[1] for key in common}):
     # Pair by identity, even when Inspect emits samples in different orders.
     candidates = {(r["task"], r["trial"]): r for r in rows_c}
     pairs = [(r, candidates[r["task"], r["trial"]]) for r in rows_b]
+    unmatched = sum(b.get("on_battery") != c.get("on_battery") for b, c in pairs)
+    if unmatched:
+        print(f"  {model}: power mismatch in {unmatched} paired trial(s), speed comparison inconclusive")
+        speed_blocked |= a.require_task_speedup
+    elif all(b.get("on_battery") is None for b, _ in pairs):
+        print(f"  {model}: power source unreported")
     lost = sum(b["pass"] and not c["pass"] for b, c in pairs)
     gained = sum(c["pass"] and not b["pass"] for b, c in pairs)
     shared = [(b.get("wall_s"), c.get("wall_s")) for b, c in pairs if b["pass"] and c["pass"]]
