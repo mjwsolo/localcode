@@ -1,6 +1,6 @@
 {
   "binaries": {
-    "localcode-ui": "50bda7bc8843eecb9d595963a61f8d29db9f7c86bf8a62be08869278a9a6d9b0",
+    "localcode-ui": "a0afa69a21d62e48136089aac91b24ac782abcf5aec98b1d4b67392e78fafce4",
     "localcode-web.bin": "ead0a06fda8af33d21a72ca56bf4f6f3b954f5e9b666920df9b8536dfd688a39"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
@@ -11,12 +11,10 @@
     "0004-picker-sections.patch": "b1eae1712b10fc1da8cf82b666ce0b189a5acb1a41859ae7a7d42f4499dc45b6",
     "0005-opaque-menus.patch": "95b0bdc6d70570d0983332405c4b45984c31f759bebe8c70f30dc207793e08a5",
     "0006-plugin-failures-settings-search-split.patch": "9eb5a1a0729465b100595c43edc6cfaacb4f6bdfda714eb3a2dd447bf9b3d597",
-    "0007-experimental-turbo.patch": "912bb768b00c6422ab3867f804dfd1982f39e7a60b31185cdf71cb40941d21b0",
     "0008-plugins-screen-computer-use.patch": "c85f3a0beccd84aeea7acc6891a098a7ef52459178435c3824653a193e69c03e",
     "0009-responsive-remote-qr.patch": "12a97c63969cb634b5625b39bc2149777ae1eb353fa48e3a246d4714c081e9c0",
-    "0010-simple-turbo.patch": "134158604f830a1a0509303d80355473e91685a3a48162db4f28a16bbe12818b",
     "0011-bound-backgrounded-commands.patch": "06cc5a0c5f0e2eaec8f66ed0221f16a402b0206ce535311e8130b14abb37b2ca",
-    "0012-rc2-feedback.patch": "dd4a91fc28d5c2197ed12afc744c2cb3760178cd6e379183088365573631fe03",
+    "0012-rc2-feedback.patch": "29307320aef5ad041c59b4528c42ae401355dc4fc5432a0817ada76a2605d803",
     "0013-replies-fill-the-context.patch": "fec5390dfbede5d303e1423ee274048ff3f12b355abdc03500eeeda1759c3492",
     "0014-reply-footer-counts-output-tokens.patch": "2b40c1432631e6e0a25a213a43a4c0dca03a790123778f6b984d3caabff3b79e"
   }
