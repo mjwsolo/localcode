@@ -1717,8 +1717,9 @@ class Supervisor:
             self.download = {"group": intent["key"], "filename": filename, "model": alias, "state": "downloading",
                              "detail": "Resuming", "pct": self._disk_pct(intent),
                              "size_gb": intent.get("size_gb") or None, "resumed": True}
+            started = dict(self.download)  # the worker may publish progress before start() returns
             threading.Thread(target=self._resume_worker, args=(intent,), daemon=True).start()
-            return dict(self.download)
+            return started
         return None
 
     def _wait_online(self) -> bool:

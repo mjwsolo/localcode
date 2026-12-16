@@ -273,3 +273,13 @@ def test_valid_split_removal_cleans_up_its_own_shards(tmp_path, monkeypatch):
     partial.write_bytes(b"partial")
     assert s.remove_download(parts[0])["ok"]
     assert not partial.exists() and not (s.models_dir / parts[0]).exists()
+
+
+def test_resume_snapshot_precedes_worker_progress(tmp_path, monkeypatch):
+    s, g = _sup(tmp_path, monkeypatch)
+    _partial(s.models_dir, "big-a.gguf", done_chunks=20)
+    _intent(s.models_dir, "big-a.gguf", g.key, load_when_done=True)
+    monkeypatch.setattr(s, "_resume_worker", lambda intent: s.download.update(pct=50))
+    monkeypatch.setattr(threading.Thread, "start", threading.Thread.run)
+    assert s.resume_interrupted()["pct"] == 33
+    assert s.download["pct"] == 50
