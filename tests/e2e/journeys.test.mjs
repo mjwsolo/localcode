@@ -60,7 +60,7 @@ test("command palette opens on /", () =>
     const screen = await s.settle()
     assert.ok(screen.includes("/cd"), "palette lists /cd")
     // Minimal menu: commands that only open a setting or repeat another command are not listed.
-    for (const c of ["/clear", "/diff", "/import", "/permissions", "/themes", "/decide", "/status", "/show-sidebar"])
+    for (const c of ["/clear", "/diff", "/import", "/themes", "/decide", "/status", "/show-sidebar"])
       assert.ok(!screen.includes(c), `palette does not list ${c}`)
     await snap(s, "palette")
   }))
@@ -453,87 +453,61 @@ test("Settings creates a support report and says where it is", () =>
     assert.ok((await s.posts()).includes("/support/report"), "report requested")
   }))
 
-test("Import in /mcps lists only MCP servers, checks nothing, and applies only what is picked", () =>
+test("Import in /mcps applies one server immediately and ignores repeats", () =>
   journey("import", {}, async (s) => {
     await openImport(s, "mcps")
-    await s.waitFor("Import MCP servers")
-    let screen = (await s.settle()).replace(/\s+/g, " ")
+    await s.waitFor("docs")
+    const screen = await s.settle()
     assert.match(screen, /Claude Code/)
     assert.match(screen, /Codex/)
-    assert.doesNotMatch(screen, /From /, "agent names only")
-    assert.match(screen, /○ files/)
-    assert.doesNotMatch(screen, /tidy/, "skills are imported from /skills")
-    assert.doesNotMatch(screen, /●/, "nothing is picked by default")
-    assert.doesNotMatch(screen, /npx -y/, "commands and paths stay hidden")
-    assert.doesNotMatch(screen, /Imported servers connect straight away/)
-    assert.match(screen, /enter or click select · i import/)
-    // Enter selects the highlighted row (as a click does); i goes on to the import step.
+    assert.doesNotMatch(screen, /tidy|npx -y|enter or click|i import|connect straight away/)
     await s.key("Down")
     await s.key("Enter")
-    await s.waitFor("● docs")
-    await s.key("i")
-    await s.waitFor("They connect as soon as they are imported")
-    screen = (await s.settle()).replace(/\s+/g, " ")
-    assert.match(screen, /1 MCP server: docs/)
+    await s.waitFor(/docs\s+Imported/)
     await s.key("Enter")
-    await s.waitFor("Imported")
-    assert.ok((await s.posts()).includes("/import/apply"))
+    await s.settle()
+    assert.equal((await s.posts()).filter(p => p === "/import/apply").length, 1)
   }))
 
-test("Import in /skills lists only skills", () =>
+test("Import in /skills applies a clicked skill", () =>
   journey("import-skills", {}, async (s) => {
     await openImport(s, "skills")
-    await s.waitFor("Import skills")
-    let screen = (await s.settle()).replace(/\s+/g, " ")
-    assert.match(screen, /Claude Code/)
-    assert.match(screen, /○ tidy/)
-    assert.doesNotMatch(screen, /2 KB|has scripts/, "sizes and details stay hidden")
-    assert.doesNotMatch(screen, /files|docs/, "MCP servers are imported from /mcps")
-    assert.doesNotMatch(screen, /connect straight away/)
-    await s.key("Enter")
-    await s.waitFor("● tidy")
-    await s.key("i")
-    await s.waitFor("Import these?")
-    screen = (await s.settle()).replace(/\s+/g, " ")
-    assert.match(screen, /1 skill: tidy/)
-    assert.doesNotMatch(screen, /They connect/)
-    await s.key("Enter")
-    await s.waitFor("Imported")
+    await s.waitFor("tidy")
+    assert.doesNotMatch(await s.settle(), /files|docs|i import/)
+    await s.term.getByText("tidy").click()
+    await s.waitFor(/tidy\s+Imported/)
   }))
 
-test("a long import list stays on screen and scrolls to the highlighted row", () =>
+test("a long import list scrolls and imports with Space", () =>
   journey("import-many", { mockArgs: ["--import-many"] }, async (s) => {
     await openImport(s, "skills")
-    await s.waitFor("Import skills")
-    let screen = await s.settle()
-    // The header and the footer actions stay visible: the list scrolls inside the dialog instead of spilling.
-    assert.match(screen, /Import skills/)
-    assert.match(screen, /enter or click select/)
-    assert.doesNotMatch(screen, /skill-29/)
-    // tidy, then skill-00 to skill-29.
+    await s.waitFor("tidy")
+    assert.doesNotMatch(await s.settle(), /skill-29/)
     for (let i = 0; i < 30; i++) await s.key("Down")
-    screen = await s.settle()
-    assert.match(screen, /> ○ skill-29/)
-    assert.match(screen, /Import skills/)
-    await s.key("Enter")
-    await s.waitFor("● skill-29")
-    await s.key("i")
-    await s.waitFor("Import these?")
+    await s.waitFor(/› skill-29/)
+    await s.key("Space")
+    await s.waitFor(/skill-29\s+Imported/)
   }))
 
-test("Esc cancels the import at the confirm step without applying", () =>
+test("Esc cancels import without applying", () =>
   journey("import-esc", {}, async (s) => {
     await openImport(s, "mcps")
     await s.waitFor("Import MCP servers")
-    // Space selects too.
-    await s.key("Space")
-    await s.waitFor("● files")
-    await s.key("i")
-    await s.waitFor("They connect as soon as they are imported")
     await s.key("Escape")
-    await new Promise((r) => setTimeout(r, 500))
-    assert.doesNotMatch(await s.screen(), /These will be added/)
+    await s.settle()
     assert.ok(!(await s.posts()).includes("/import/apply"))
+  }))
+
+test("/cd enters a selected directory immediately", () =>
+  journey("change-dir", {}, async (s) => {
+    md(pj(s.ws, "src", "nested"), {recursive:true})
+    await s.waitFor("E2e Model")
+    await s.type("/cd sr")
+    await s.waitFor("src/")
+    await s.settle()
+    await s.key("Enter")
+    await s.waitFor("lce-ws-change_dir/src")
+    assert.doesNotMatch(await s.settle(), /\/cd sr/)
   }))
 
 test("the first-launch hint points to /import once", () =>
@@ -1014,3 +988,32 @@ class SumTest(unittest.TestCase):
     })
   }
 })
+
+test("numbering continues past nine in /models", () =>
+  journey("many-models", { mockArgs: ["--many-models"] }, async (s) => {
+    await openCommand(s, "models")
+    await s.waitFor("Gamma 2 30B")
+    await s.settle()
+    for (let i = 0; i < 10; i++) await s.key("Down")
+    await s.waitFor(/10\. Extra/)
+    assert.match(await s.settle(), /11\. Extra/)
+  }))
+
+test("/permissions opens directly and persists the chosen mode", () =>
+  journey("permissions-mode", {}, async (s) => {
+    await openCommand(s, "permissions")
+    await s.waitFor("Auto accept")
+    await s.settle()
+    await s.key("Down")
+    await s.key("Enter")
+    await s.settle()
+    const mode = () => JSON.parse(readFileSync(pj(s.home, ".config/localcode-agent/cli.json"), "utf8")).session.permissions
+    assert.equal(mode(), "autoaccept")
+    await openCommand(s, "permissions")
+    await s.waitFor("Auto accept")
+    await s.settle()
+    await s.key("Up")
+    await s.key("Enter")
+    await s.settle()
+    assert.equal(mode(), "prompt")
+  }))

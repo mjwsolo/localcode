@@ -41,9 +41,14 @@ Some prompts, such as one for a path outside the project, offer only **Allow onc
 | Installing packages | An install runs code from the internet |
 | Repeating the same tool call over and over | It is probably stuck |
 
-`/settings` has three rows for this:
+Open `/permissions` and choose **Ask** (default) or **Auto accept**. The choice persists across sessions.
+Auto accept covers routine project edits, sandboxed shell requests and repeated calls.
+You still review requests for package installation, protected paths, external directories,
+unsandboxed commands and MCP actions that require approval, including Computer Use.
+Seatbelt applies only to shell commands.
 
-- **Permissions** (`prompt` by default). Set to `auto accept`, it answers "allow once" to the prompts above for you. It never answers requests to leave the sandbox, touch files outside the project, or write files that run code or hold settings, and package installs always ask.
+Two more controls live in `/settings`.
+
 - **Sandbox shell commands** (on by default). See [The shell sandbox](#the-shell-sandbox).
 - **Allow network in sandbox** (on by default). Turn it off to limit sandboxed commands to this machine.
 

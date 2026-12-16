@@ -27,7 +27,7 @@ INSTRUCTIONS = (
     "Use the user's Mac apps. Find the app with list_apps or list_windows (or launch_app) to get pid and window_id. "
     "Read the window with get_window_state: it returns a screenshot and a numbered element list. "
     "Act on an element by its element_token; use x, y (screenshot pixels) only for things missing from the list. "
-    "Read the window again after acting to check the result."
+    "After switching windows, get_window_state again. Never reuse element tokens across windows."
 )
 
 TARGET = "pid and window_id from list_windows or launch_app, or element_token alone."
@@ -175,6 +175,48 @@ def restrict(message: dict, schemas: dict[str, set[str]]) -> dict:
     return dict(message, params=dict(params, arguments=arguments))
 
 
+class WindowTokens:
+    """Remember which window supplied each recent Cua snapshot, without retaining screen content."""
+
+    def __init__(self):
+        self.pending = {}
+        self.windows = {}
+
+    def check(self, message):
+        if message.get("method") != "tools/call":
+            return None
+        params = message.get("params") or {}
+        args = params.get("arguments") or {}
+        if not isinstance(args, dict) or args.get("window_id") is None:
+            return None
+        target = str(args["window_id"])
+        if params.get("name") == "get_window_state" and "id" in message:
+            self.pending[message["id"]] = target
+        token = str(args.get("element_token", "")).partition(":")[0]
+        if token in self.windows and self.windows[token] != target:
+            return {"jsonrpc": "2.0", "id": message.get("id"), "result": {
+                "isError": True, "content": [{"type": "text", "text":
+                    "Element belongs to another window. Call get_window_state for the target window and use its new token."}]}}
+        return None
+
+    def observe(self, message):
+        if "method" in message:
+            return
+        window = self.pending.pop(message.get("id"), None)
+        result = message.get("result")
+        if window is None or not isinstance(result, dict) or result.get("isError"):
+            return
+        for part in result.get("content") or []:
+            if not isinstance(part, dict) or part.get("type") != "text":
+                continue
+            match = re.search(r"\b(s[0-9a-fA-F]{8}):\d+", str(part.get("text", "")))
+            if match:
+                self.windows[match[1]] = window
+                if len(self.windows) > 32:
+                    self.windows.pop(next(iter(self.windows)))
+                return
+
+
 def main(argv: list[str] | None = None) -> int:
     from localcode import addons
 
@@ -189,6 +231,7 @@ def main(argv: list[str] | None = None) -> int:
                             env=addons.driver_env(), text=True, bufsize=1)
     pending: dict[Any, str] = {}
     schemas: dict[str, set[str]] = {}
+    windows = WindowTokens()
     lock = threading.Lock()
     out = sys.stdout
 
@@ -205,6 +248,7 @@ def main(argv: list[str] | None = None) -> int:
             except ValueError:
                 continue
             with lock:
+                windows.observe(message)
                 message = rewrite(message, pending, schemas)
             write(message)
 
@@ -229,6 +273,10 @@ def main(argv: list[str] | None = None) -> int:
                 if message.get("method") in ("initialize", "tools/list") and "id" in message:
                     pending[message["id"]] = message["method"]
                 message = restrict(message, schemas)
+                mismatch = windows.check(message)
+            if mismatch:
+                write(mismatch)
+                continue
             proc.stdin.write(json.dumps(message) + "\n")
             proc.stdin.flush()
     except (BrokenPipeError, KeyboardInterrupt):

@@ -1,6 +1,6 @@
 {
   "binaries": {
-    "localcode-ui": "8eea5895b6da61a75583ed7630340a9d1f0b0ee5d1b5a3ae16ee13f6bdff3008",
+    "localcode-ui": "c24faccef628ae053c9ab44ae8abdd7ce6c3368896d15e30da96ecf72e39b39c",
     "localcode-web.bin": "ead0a06fda8af33d21a72ca56bf4f6f3b954f5e9b666920df9b8536dfd688a39"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
@@ -25,6 +25,8 @@
     "0020-trim-import.patch": "eb8c712043348cc44a5b6a41341a122eb949d729c19104369289824c3404f8fe",
     "0021-guard-model-handoff.patch": "686b695f1edc89df6abddbe08d0729a8d9e5a102f8df3ff6fa8a9e2e40722f12",
     "0022-inline-plugin-toggle.patch": "82dd761c6e4b2a00da9298b9a9a7847ba0afb5fef80b8777de75ef5ec7f02a66",
-    "0023-compact-pickers.patch": "5f30f834d92223e35d46ae30e4a03016a84367d74063528d4bea4e83a666e51d"
+    "0023-compact-pickers.patch": "5f30f834d92223e35d46ae30e4a03016a84367d74063528d4bea4e83a666e51d",
+    "0024-direct-navigation-import.patch": "5e323cba6b62c0aa8ec39cd1551ed0f208214f020dc197c8e12296a8402bc907",
+    "0025-permission-mode.patch": "de00ea6774590b5e18519f09f09c446a4a8ca6cae981ca6231c962f71eb8fb74"
   }
 }

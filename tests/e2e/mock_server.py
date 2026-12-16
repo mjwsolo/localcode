@@ -128,6 +128,11 @@ GROUPS = [
 ]
 
 
+if "--many-models" in sys.argv:
+    GROUPS.extend(_group(f"extra{i}", f"Extra {i}", "Acme", "mit", f"acme/extra{i}", False, 0)
+                  for i in range(4, 14))
+
+
 def quants(key):
     g = next((g for g in GROUPS if g["key"] == key), GROUPS[0])
     rows = [

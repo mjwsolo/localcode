@@ -367,15 +367,22 @@ class Supervisor:
             items.append(row)
         return {"items": items, "notes": det.notes}
 
-    def import_apply(self, ids) -> dict:
+    def import_apply(self, ids, expected=None) -> dict:
         from localcode import importer
         det = importer.detect()
         try:
-            chosen = [det.items[int(i)] for i in ids]
+            indices = [int(i) for i in ids]
+            if any(i < 0 for i in indices):
+                return {"error": "unknown item"}
+            chosen = [det.items[i] for i in indices]
         except (TypeError, ValueError, IndexError):
             return {"error": "unknown item"}
         if not chosen:
             return {"error": "nothing selected"}
+        if expected is not None and [
+            {"source": it.source, "name": it.name, "kind": it.kind} for it in chosen
+        ] != [expected]:
+            return {"error": "Import list changed. Reopen it and try again."}
         steps = importer.plan(chosen)
         for st in steps:
             if st.status == "clash":        # never overwrite: take the suggested free name
@@ -2118,7 +2125,9 @@ def make_handler(sup: Supervisor):
                 res = sup.bench_cancel()
                 return self._json(res, 200 if "error" not in res else 409)
             if u.path == "/import/apply":
-                res = sup.import_apply(body.get("items", []) if isinstance(body, dict) else [])
+                if not isinstance(body, dict):
+                    return self._json({"error": "invalid request"}, 400)
+                res = sup.import_apply(body.get("items", []), body.get("expected"))
                 return self._json(res, 200 if "error" not in res else 400)
             if u.path == "/bench":
                 if not isinstance(body, dict):

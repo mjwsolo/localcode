@@ -89,3 +89,22 @@ def test_disable_takes_effect_even_before_driver_disconnects(monkeypatch, capsys
     assert c.main() == 0
     assert not sent
     assert json.loads(capsys.readouterr().out)["error"]["message"] == "Computer use is disabled."
+
+
+def test_element_token_must_belong_to_target_window():
+    windows = c.WindowTokens()
+
+    def call(i, name, window, **args):
+        return windows.check({"method": "tools/call", "id": i, "params": {
+            "name": name, "arguments": {"window_id": window, **args}}})
+
+    assert call(1, "get_window_state", 805) is None
+    assert call(2, "get_window_state", 845) is None
+    for i in (2, 1):
+        windows.observe({"id": i, "result": {"content": [
+            {"type": "text", "text": f"element_token=s0000000{i}:5"}]}})
+    rejected = call(3, "click", 845, element_token="s00000001:18")
+    assert rejected["result"]["isError"]
+    assert "get_window_state" in rejected["result"]["content"][0]["text"]
+    assert call(4, "click", 845, element_token="s00000002:5") is None
+    assert call(5, "click", 805, element_token="s00000001:18") is None

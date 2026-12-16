@@ -57,3 +57,24 @@ test("a turn that ran tools and ended without an answer is asked once to answer"
     expect(prompts).toHaveLength(1);
   } finally {rmSync(directory,{recursive:true,force:true})}
 });
+
+test("literal desktop call gets one state refresh request, never a replay", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "computer-retry-"));
+  const prompts: any[] = [];
+  try {
+    const hooks = await (Plugin as any)({directory, client:{session:{prompt: async (p:any) => prompts.push(p)}}});
+    const part = (p: any) => hooks.event({event:{type:"message.part.updated",properties:{part:{sessionID:"s",...p}}}});
+    const idle = () => hooks.event({event:{type:"session.idle",properties:{sessionID:"s"}}});
+    const text = "<tool_call>\n<function=computer_click>\n<parameter=pid>703</parameter>\n</function>\n</tool_call>";
+    await hooks["chat.message"]({sessionID:"s",agent:"build"}, {parts:[{type:"text",text:"Open Chrome"}]});
+    await part({type:"text",text}); await idle();
+    expect(prompts).toHaveLength(0);
+    await part({type:"tool"});
+    await hooks["tool.execute.after"]({sessionID:"s", tool:"computer_click", args:{}},
+      {output:"Element belongs to another window", metadata:{error:true}});
+    await part({type:"text",text}); await idle(); await idle();
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0].body.parts[0].text).toContain("computer_get_window_state");
+    expect(prompts[0].body.parts[0].text).not.toContain("703");
+  } finally { rmSync(directory,{recursive:true,force:true}); }
+});

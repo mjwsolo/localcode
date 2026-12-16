@@ -1036,6 +1036,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   let emptyAnswerNudged = false;
   // The turn's latest answer text, and whether its citations were already checked this turn.
   let lastAnswer = "";
+  let computerUsed = false, computerRetry = false;
   let userText = "";
   let citationsNudged = false;
   // When the agent's first tool call of the turn started: files born before it were already
@@ -1284,6 +1285,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         if (control) fetch(`${control}/warmup/cancel`, { method: "POST", headers: controlHeaders(), body: "{}" }).catch(() => {});
         workspaceActive = false;
         toolsUsed = false;
+        computerUsed = computerRetry = false;
         callsSincePlan = 0;
         loopSteered = false;
         // Each session keeps its own plan: switching back to a session restores its todos.
@@ -1332,6 +1334,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     "tool.execute.after": async (input: { tool: string; args: any; sessionID?: string }, output: { output?: string; metadata?: any }) => {
       if (activeSession && input.sessionID !== activeSession) return;
       toolsUsed = true;
+      if (input.tool.startsWith("computer_")) computerUsed = true;
       toolsSinceTodoNudge = true;
       if (["read", "glob", "grep", "bash", "write", "edit", "multiedit", "apply_patch"].includes(input.tool)) workspaceActive = true;
       g.plateau.observe({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata });
@@ -1516,6 +1519,13 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         outputLimited = false;
         lengthContinuations += 1;
         await nudge(sessionID, `${NUDGE_PREFIX} The runtime reported an output-token limit. Continue the unfinished answer exactly where it stopped, without repeating it. Finish the requested deliverable. Do not claim to have counted tokens.`);
+        return;
+      }
+      // A literal call is text. Never execute its arguments or replay a desktop action.
+      if (computerUsed && answerSinceTool && !computerRetry && !planMode() && !g.stopped &&
+          /^<tool_call>\s*<function=computer_\w+>[\s\S]*?<\/function>\s*<\/tool_call>$/.test(lastAnswer)) {
+        computerRetry = true;
+        await nudge(sessionID, `${NUDGE_PREFIX} The last reply printed a tool call without running it. Use the actual computer_get_window_state tool to check the target window before continuing. Use fresh element tokens. Do not repeat completed actions or bypass a refusal.`);
         return;
       }
       if (!answerSinceTool && !emptyAnswerNudged && !planMode() && !g.stopped) {
