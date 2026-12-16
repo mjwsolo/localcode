@@ -556,3 +556,12 @@ def test_state_while_not_sharing_is_not_an_error(host, capsys):
 def test_other_errors_raise(host):
     with pytest.raises(remote.HostError, match="unknown op"):
         remote.request({"op": "nope"}, path=host.path)
+
+
+def test_default_workspace_is_a_localcode_folder_not_home(tmp_path, monkeypatch):
+    # The home folder holds macOS-protected Desktop/Documents/Downloads; serving it made the Mac ask for access.
+    from pathlib import Path
+    from localcode.ui import serve as serve_mod
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+    folder = serve_mod.default_workspace()
+    assert folder == tmp_path / "LocalCode" and folder.is_dir()
