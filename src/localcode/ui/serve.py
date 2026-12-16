@@ -475,6 +475,52 @@ def _importable_without_path() -> bool:
         return False
 
 
+CRON_TAG = "# localcode serve (added by `localcode serve --install`)"
+
+
+def _cron_lines(workspace: Path | None, log: Path) -> list[str]:
+    import shlex
+    cmd = " ".join(shlex.quote(a) for a in program_arguments(workspace))
+    env = f"PATH={AGENT_PATH}"
+    out = f">> {shlex.quote(str(log))} 2>&1"
+    # At boot with nobody logged in, and every minute if it has stopped (crash, or a clean stop by someone else).
+    return [f"@reboot {env} {cmd} {out} {CRON_TAG}",
+            f"* * * * * /usr/bin/pgrep -qf 'localcode serve( |$)' || {env} {cmd} {out} {CRON_TAG}"]
+
+
+def _crontab_read() -> list[str]:
+    result = subprocess.run(["crontab", "-l"], capture_output=True, text=True, check=False)
+    return result.stdout.splitlines() if result.returncode == 0 else []
+
+
+def _crontab_write(lines: list[str]) -> bool:
+    text = "\n".join(lines) + "\n" if lines else ""
+    result = subprocess.run(["crontab", "-"] if lines else ["crontab", "-r"], input=text, capture_output=True,
+                            text=True, check=False)
+    return result.returncode == 0 or not lines
+
+
+def cron_installed() -> bool:
+    return any(CRON_TAG in line for line in _crontab_read())
+
+
+def _serve_pids() -> list[int]:
+    result = subprocess.run(["/usr/bin/pgrep", "-f", "localcode serve( |$)"], capture_output=True, text=True,
+                            check=False)
+    return [int(p) for p in result.stdout.split() if p.isdigit() and int(p) != os.getpid()]
+
+
+def _install_cron(workspace: Path | None, log: Path) -> bool:
+    kept = [line for line in _crontab_read() if CRON_TAG not in line]
+    if not _crontab_write(kept + _cron_lines(workspace, log)):
+        return False
+    if not _serve_pids():
+        with open(log, "ab") as out:
+            subprocess.Popen(program_arguments(workspace), stdout=out, stderr=out, stdin=subprocess.DEVNULL,
+                             start_new_session=True, env={**os.environ, "PATH": AGENT_PATH})
+    return True
+
+
 def install(workspace: Path | None) -> int:
     if not _importable_without_path():
         print(f"localcode: {sys.executable} cannot import LocalCode on its own (a development checkout?). "
@@ -490,7 +536,7 @@ def install(workspace: Path | None) -> int:
     loaded, _pid = agent_state()
     for target in _loaded_targets():
         _launchctl("bootout", target)
-    gui, user = _domains()
+    gui, _user = _domains()
     result = None
     headless = False
     for _ in range(10):   # bootout finishes asynchronously; bootstrap fails until it has
@@ -498,24 +544,29 @@ def install(workspace: Path | None) -> int:
         if result.returncode == 0:
             break
         if "125" in (result.stderr + result.stdout) or "Domain does not support" in (result.stderr + result.stdout):
-            # Nobody is logged in at this Mac's screen (typical over SSH): run it now without a desktop session.
-            result = _launchctl("bootstrap", user, str(path))
-            headless = result.returncode == 0
-            if headless:
-                break
+            break
         time.sleep(0.5)
     if result is None or result.returncode != 0:
-        detail = (result.stderr or result.stdout).strip() if result else ""
-        print(f"localcode: wrote {_home_relative(path)} but macOS did not start it: {detail}", file=sys.stderr)
-        return 1
+        # Nobody is logged in at this Mac's screen (a server reached over SSH): macOS keeps login services for
+        # desktop sessions, so the user's own cron starts LocalCode at boot and every minute it is not running.
+        # No administrator password, no automatic login.
+        if not _install_cron(workspace, log):
+            detail = (result.stderr or result.stdout).strip() if result else ""
+            print(f"localcode: could not start the background service: {detail}", file=sys.stderr)
+            return 1
+        headless = True
+    else:
+        # A desktop session runs it through launchd; drop any boot entries from an earlier headless install.
+        kept = [line for line in _crontab_read() if CRON_TAG not in line]
+        if cron_installed():
+            _crontab_write(kept)
     print(f"{'Updated' if loaded else 'Installed'} the LocalCode background service.")
     print("It starts now, after every login and after a crash, and keeps the model ready for your phone.")
     print("While it shares, this Mac does not go to sleep on its own, also on battery. "
           "Stop it with `localcode serve --uninstall`.")
     if headless:
-        print("Nobody is logged in at this Mac's screen, so it runs now without a desktop session. "
-              "To have it come back by itself after a restart or power cut, turn on automatic login "
-              "(System Settings > Users & Groups).")
+        print("Nobody is logged in at this Mac's screen, so it runs without a desktop session: it starts at boot "
+              "and comes back within a minute if it stops. No password or automatic login needed.")
     print(f"Workspace: {_home_relative(workspace or Path.home())}")
     print(f"Service file: {_home_relative(path)}")
     print(f"Log: {_home_relative(log)}")
@@ -530,6 +581,14 @@ def uninstall() -> int:
         _launchctl("bootout", target)
     existed = path.exists()
     path.unlink(missing_ok=True)
+    if cron_installed():
+        _crontab_write([line for line in _crontab_read() if CRON_TAG not in line])
+        existed = True
+        for pid in _serve_pids():
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
     if not loaded and not existed:
         print("The LocalCode background service is not installed; nothing to remove.")
         return 0
@@ -548,8 +607,10 @@ def _home_relative(path: Path) -> str:
 def status() -> int:
     from localcode.ui import remote
     from localcode.ui.ports import find_running
-    installed = plist_path().exists()
+    installed = plist_path().exists() or cron_installed()
     loaded, pid = agent_state()
+    if pid is None and cron_installed():
+        pid = next(iter(_serve_pids()), None)
     if installed and pid:
         print(f"Background service: installed, running (pid {pid})")
     elif installed:

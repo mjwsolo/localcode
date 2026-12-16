@@ -239,23 +239,36 @@ def test_install_and_uninstall_use_launchctl(monkeypatch, tmp_path, capsys):
     assert "not installed" in capsys.readouterr().out
 
 
-def test_install_without_a_desktop_session_uses_the_user_domain(monkeypatch, tmp_path, capsys):
+def test_install_without_a_desktop_session_uses_cron(monkeypatch, tmp_path, capsys):
     plist = tmp_path / "LaunchAgents" / "com.localcode.serve.plist"
     monkeypatch.setattr(serve, "plist_path", lambda: plist)
-    monkeypatch.setattr(serve, "log_path", lambda: tmp_path / "logs" / "serve.log")
+    log = tmp_path / "logs" / "serve.log"
+    monkeypatch.setattr(serve, "log_path", lambda: log)
     monkeypatch.setattr(serve, "_importable_without_path", lambda: True)
-    calls: list[tuple] = []
+    monkeypatch.setattr(serve.time, "sleep", lambda _s: None)
+    table = {"lines": ["0 3 * * * backup.sh"]}
+    monkeypatch.setattr(serve, "_crontab_read", lambda: list(table["lines"]))
+    monkeypatch.setattr(serve, "_crontab_write", lambda lines: table.update(lines=list(lines)) or True)
+    monkeypatch.setattr(serve, "_serve_pids", lambda: [])
+    started = []
+    monkeypatch.setattr(serve.subprocess, "Popen", lambda args, **kw: started.append(args))
 
     def launchctl(*args):
-        calls.append(args)
-        if args[0] == "bootstrap" and args[1].startswith("gui/"):
+        if args[0] == "bootstrap":
             return SimpleNamespace(returncode=125, stdout="", stderr="Bootstrap failed: 125: Domain does not support specified action")
         return SimpleNamespace(returncode=113 if args[0] == "print" else 0, stdout="", stderr="")
 
     monkeypatch.setattr(serve, "_launchctl", launchctl)
     assert serve.install(None) == 0
-    assert ("bootstrap", f"user/{os.getuid()}", str(plist)) in calls
-    assert "automatic login" in capsys.readouterr().out
+    assert table["lines"][0] == "0 3 * * * backup.sh"
+    assert any(line.startswith("@reboot ") and serve.CRON_TAG in line for line in table["lines"])
+    assert any(line.startswith("* * * * * ") and serve.CRON_TAG in line for line in table["lines"])
+    assert started and started[0][-2:] == ["-m", "localcode"][:0] + ["localcode", "serve"]
+    assert "No password" in capsys.readouterr().out
+    assert serve.install(None) == 0                       # reinstall does not duplicate entries
+    assert sum(serve.CRON_TAG in line for line in table["lines"]) == 2
+    assert serve.uninstall() == 0
+    assert table["lines"] == ["0 3 * * * backup.sh"]
 
 
 def test_install_refuses_an_interpreter_launchd_cannot_use(monkeypatch, tmp_path, capsys):
