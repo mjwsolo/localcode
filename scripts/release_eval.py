@@ -57,12 +57,14 @@ def summarize_log(path: str | Path) -> dict:
             # A grader can award points for files written before the CLI
             # crashed or timed out. Keep those points for diagnosis only.
             metadata = (measured.metadata or {}) if measured is not None else {}
+            usage = metadata.get("usage_tokens")
+            output_tokens = _num(usage.get("output")) if isinstance(usage, dict) else None
             success = value.get("task_success")
             score = _num(value.get("outcome_score"))
             error = bool(s.error or metadata.get("runtime_failed") or metadata.get("timed_out")
                          or success not in (0, 1) or score is None or not 0 <= score <= 1)
             tasks[str(s.id)] = {"score": score or 0.0, "passed": not error and success == 1,
-                                "wall_s": wall, "error": error}
+                                "wall_s": wall, "error": error, "output_tokens": output_tokens}
     return {"tasks": tasks}
 
 
@@ -139,7 +141,17 @@ def compare(previous: dict, candidate: dict, score_margin: float = 0.05, max_slo
     delta = successful["slowdown"]
     if len(solved) < len(same) and delta is not None and delta > max_slowdown + 1e-12:
         reasons.append(f"{delta:.1%} slower on {len(solved)} task(s) that passed both runs (limit {max_slowdown:.1%})")
-    return {"successful_pairs": successful, "previous": pt, "candidate": ct, "score_drop": drop, "slowdown": slowdown, "speed_tasks": len(same), "ok": not reasons, "reasons": reasons,
+    # Report generation cost only for the same completed work. A partial
+    # counter or missing telemetry on either version makes totals misleading.
+    generation = {}
+    if solved:
+        for label, run in (("previous", previous), ("candidate", candidate)):
+            counts = [_num(run["tasks"][t].get("output_tokens")) for t in solved]
+            if not all(n is not None and n.is_integer() and n > 0 for n in counts):
+                generation = {}
+                break
+            generation[label] = int(sum(counts))
+    return {"generation": generation, "successful_pairs": successful, "previous": pt, "candidate": ct, "score_drop": drop, "slowdown": slowdown, "speed_tasks": len(same), "ok": not reasons, "reasons": reasons,
             "regressed": sorted(t for t in valid if previous["tasks"][t]["passed"] and not candidate["tasks"][t]["passed"]),
             "fixed": sorted(t for t in valid if candidate["tasks"][t]["passed"] and not previous["tasks"][t]["passed"])}
 
@@ -160,6 +172,9 @@ def render(result: dict, previous_label: str = "previous", candidate_label: str 
     else:
         lines.append(f"Passed both runs ({pairs['tasks']})   {pairs['previous_s']:.1f}s → {pairs['candidate_s']:.1f}s"
                      f"   time change {pairs['slowdown']:+.1%}")
+    if tokens := result.get("generation"):
+        before, after = tokens["previous"], tokens["candidate"]
+        lines.append(f"Output tokens on matched successes   {before:,} → {after:,} ({after / before - 1:+.1%})")
     if result["regressed"]:
         lines.append("passed before, fails now: " + ", ".join(result["regressed"]))
     if result["fixed"]:

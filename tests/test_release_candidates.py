@@ -385,3 +385,26 @@ def test_invalid_summary_cannot_win_release_comparison(field, value):
     candidate["tasks"]["t0"][field] = value
     with pytest.raises(release_eval.Incomparable):
         release_eval.compare(run([1], 100), candidate)
+
+
+def test_generation_counts_only_matched_successes(tmp_path, monkeypatch):
+    fake_inspect(monkeypatch, tmp_path, metadata={"usage_tokens": {"output": 1000, "input": 4000}})
+    row = release_eval.summarize_log(tmp_path)["tasks"]["repair"]
+    prev, cand = run([1, 1, 0], 20), run([1, 0, 0], 20)
+    prev["tasks"]["t0"] = row
+    cand["tasks"]["t0"]["output_tokens"] = 800
+    result = release_eval.compare(prev, cand)
+    assert result["generation"] == {"previous": 1000, "candidate": 800}
+    assert "1,000 → 800 (-20.0%)" in release_eval.render(result)
+
+
+@pytest.mark.parametrize("invalid", [None, True, 0, -1, 0.5, float("nan")])
+def test_incomplete_usage_never_claims_a_reduction(invalid):
+    prev, cand = run([1, 1], 20), run([1, 1], 20)
+    for sample in (prev, cand):
+        for row in sample["tasks"].values():
+            row["output_tokens"] = 500
+    cand["tasks"]["t1"]["output_tokens"] = invalid
+    result = release_eval.compare(prev, cand)
+    assert not result["generation"] and result["ok"]
+    assert "Output tokens" not in release_eval.render(result)

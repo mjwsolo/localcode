@@ -70,9 +70,10 @@ const controlHeaders = (): Record<string, string> => ({
 const PLANNING_RULE = `WORKSPACE TASK COMPLETION:
 - Answer greetings and general questions directly. Only inspect files, plan or run checks for project work.
 - For questions about this code, search first. Cite only locations you read. Never guess a path or line.
+- Call tools directly. Skip narration of routine steps and repeated plans. Give brief updates for milestones, blockers or decisions, or when asked.
 - Inspect relevant files. Use relative paths like src/app.py from the working directory and relative workdir for subfolders. Use glob for unknown paths. Group independent reads in one message as separate tool calls. Wait for results before dependent edits.
 - Complete and verify each requested deliverable. For 3+ steps, keep a short todo list current. Do not stop at a plan or scaffold.
-- Follow project conventions and dependency limits. Prefer focused edits over rewriting unchanged code.
+- Follow project conventions and dependency limits. For a local change use edit with the shortest unique oldString and its replacement. Use write for new files or full rewrites. Never repeat the same code in chat and a tool unless asked.
 - Run requested checks after changes. Otherwise use the smallest relevant check. For logic changes, cover a likely failure case from the requirements, such as invalid input or a boundary value. Avoid repeating passing checks without changes. Report actual commands and outcomes.
 - Preserve the user's changes. Do not run destructive git commands or commit without permission. Never expose secrets. Background persistent servers and verify their endpoint.
 - Old tool results may be abbreviated in history. Reread a specific file only when needed; never scan the whole project to answer an unrelated question.
