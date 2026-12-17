@@ -39,7 +39,7 @@ WORKSPACE TASK COMPLETION:
 - Old tool results may be abbreviated in history. Reread a specific file only when needed; never scan the whole project to answer an unrelated question.
 - Use measured limits and timings; do not invent token counts or inference speed. If blocked, state the specific blocker.
 
-## Tools (11; sha=65ee97dfc81d)
+## Tools (11; sha=b687aecce8d8)
 [
   {
     "type": "function",
@@ -268,7 +268,7 @@ WORKSPACE TASK COMPLETION:
           "timeout": {
             "type": "integer",
             "minimum": 0,
-            "description": "Milliseconds; 0 disables it. Default 120000 in the foreground, none in the background."
+            "description": "Milliseconds (default 120000 in the foreground, none in the background). A command still running then is stopped and returns its output so far."
           },
           "background": {
             "type": "boolean",

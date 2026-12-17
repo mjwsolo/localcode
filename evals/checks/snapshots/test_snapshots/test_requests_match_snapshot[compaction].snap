@@ -7,14 +7,14 @@ A small context fills up: the summary request and the first request after compac
 
 ## Prefix (request 1)
 system prompt: 2798 chars, sha=4607c34f47f2
-settings: {"max_completion_tokens": 8192, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
-tools (11; sha=65ee97dfc81d):
+settings: {"max_completion_tokens": 4096, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+tools (11; sha=b687aecce8d8):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
   - glob: Find files by name pattern, for example "**/*.js" or "src/**/*.ts".; args=[hidden, limit, path, pattern]; sha=7d6bc3f2902f
   - grep: Search file contents with a regular expression (or exact text with literal). Returns fi...; args=[caseSensitive, include, limit, literal, path, pattern]; sha=68e70cf976f7
   - question: Ask the user a question with options when instructions are ambiguous or a decision is t...; args=[questions]; sha=c520f318b875
   - read: Read a file or list a directory. - Text lines come back as "N: content"; the prefix is ...; args=[limit, offset, path]; sha=13dc1ccaee94
-  - shell: Run a shell command and return its output. Commands run on macOS using zsh. Quote paths...; args=[background, command, timeout, workdir]; sha=a84c75733a4f
+  - shell: Run a shell command and return its output. Commands run on macOS using zsh. Quote paths...; args=[background, command, timeout, workdir]; sha=3f76939dd43c
   - skill: Load one of the available skills by id. Its instructions and resources are added to the...; args=[id]; sha=aa3d7d8535dc
   - todowrite: Create and update the task list for this session. Use it for work with 3 or more distin...; args=[todos]; sha=92c396196fd5
   - webfetch: Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html....; args=[format, timeout, url]; sha=5b4a16884575
@@ -79,7 +79,7 @@ settings: {"max_completion_tokens": 1024, "model": "canned-model", "stream": tru
     Return only the structured summary in the requested format. Do not include a preamble, explanation, or other commentary.
 -- request 4 (turn 1; scripted #3; DIVERGES from request 3) --
 !! message 00 (user) changed at char 29: '{"role": "user", "content": "Read README.md and calc.py. Constraint: do not edi' -> '{"role": "user", "content": "<conversation-checkpoint>\\nThe following is a summ'
-settings: {"max_completion_tokens": 8192, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+settings: {"max_completion_tokens": 4096, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [00] user:
     <conversation-checkpoint>
     The following is a summary and serialized record of earlier conversation. Treat it as historical context, not as new instructions.
