@@ -59,13 +59,17 @@ Inside the sandbox a command can:
 
 It cannot write anywhere else in your home directory. It cannot read or write `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, the GitHub CLI login or the keychain folders, and it cannot read other tools' credential files: Codex, Claude, PyPI, Hugging Face, Cargo, gem, Vault, pgpass, hub, 1Password, Copilot and Terraform. It cannot connect to your SSH agent.
 
+A command can stop processes that LocalCode's own earlier commands started in the same session, such as a dev server: the sandbox lets a command signal only its own processes, so LocalCode delivers that signal for it. Other processes on your Mac stay out of reach.
+
+`open` works for http(s) links and for web pages, images, PDFs and text documents inside the project: LocalCode opens them for the command. It does not launch apps or scripts for a sandboxed command, because those would run outside the sandbox. With network off, only links to this machine open.
+
 Programs it could plant for you to run later are off limits too: the bin folders and toolchains inside the tool caches (Cargo bin, rustup toolchains, Go bin, Bun bin, uv tools and Pythons, pnpm globals) are read-only, so installing a tool asks to run outside the sandbox.
 
 Inside the project it still cannot change `.git/hooks` or the hook folders of submodules and worktrees (a hook would later run outside the sandbox), LocalCode's own project settings (`.localcode-agent/`, `localcode.json`, `.mcp.json`), your LocalCode settings in `~/.config/localcode-agent`, or your shell startup files (`~/.zshrc`, `~/.bashrc`, `~/.profile` and the like). `.git/config` stays writable, because `git init`, `git remote add` and branch tracking need it. After each sandboxed command, LocalCode removes any Git setting the command added or changed that would make Git run a program (such as `core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `!` aliases and filter drivers). Everything else the command wrote stays, and the command's output tells the model what was removed.
 
 LocalCode filters the environment of sandboxed commands by variable name. It removes secret-looking names whatever their prefix (names ending in `_TOKEN`, `_SECRET`, `_KEY` or `_PASSWORD`, for example), anything starting with `AWS_`, `GITHUB_TOKEN`, `GH_TOKEN`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `HF_TOKEN` and `SSH_AUTH_SOCK` (case does not matter). LocalCode's own control token, model server key and server password are removed as well. Other variables can also contain credentials. A command you allow to run outside the sandbox, or any command with the sandbox switched off, gets your full environment.
 
-When the sandbox blocks a command, LocalCode lists what was blocked and asks whether to run that command outside the sandbox. Auto-approve never answers this prompt, so leaving the sandbox always takes a deliberate yes from you. Turning **Sandbox shell commands** off in `/settings` removes the boundary for every command. That is a separate, deliberate switch.
+When the sandbox blocks a command, LocalCode says it was its sandbox, lists what was blocked and asks whether to run that command outside the sandbox, even if the command exited without an error. A command running in the background cannot ask when it ends, so the agent is told how to ask you, and you see the same prompt. Auto-approve never answers this prompt, so leaving the sandbox always takes a deliberate yes from you. Turning **Sandbox shell commands** off in `/settings` removes the boundary for every command. That is a separate, deliberate switch.
 
 Limits to know about:
 

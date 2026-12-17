@@ -1,0 +1,1296 @@
+diff --git a/packages/core/src/shell/sandbox.ts b/packages/core/src/shell/sandbox.ts
+index d462869b67..89efabae11 100644
+--- a/packages/core/src/shell/sandbox.ts
++++ b/packages/core/src/shell/sandbox.ts
+@@ -1,6 +1,17 @@
+ export * as ShellSandbox from "./sandbox.js"
+ 
+-import { lstatSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "fs"
++import {
++  chmodSync,
++  existsSync,
++  lstatSync,
++  mkdirSync,
++  readdirSync,
++  readFileSync,
++  realpathSync,
++  unlinkSync,
++  writeFileSync,
++} from "fs"
++import net from "net"
+ import { spawn } from "child_process"
+ import os from "os"
+ import path from "path"
+@@ -172,6 +183,9 @@ export function profile(network: boolean): string {
+     "(allow process-fork)",
+     "(allow signal (target same-sandbox))",
+     "(allow sysctl-read)",
++    // zsh lowers the priority of each `&` job (`nice(5) failed: operation not permitted` otherwise). Only its own:
++    // renicing another process stays denied.
++    "(allow system-sched (target self))",
+     "(allow ipc-posix-shm)",
+     "(allow pseudo-tty)",
+     // Reads are open, as in Codex's workspace-write mode and Claude Code's sandbox: toolchains
+@@ -323,11 +337,17 @@ export function readSettings(configDir: string): Settings {
+   }
+ }
+ 
+-const DENIED_TEXT = /Operation not permitted|Permission denied/i
++// "Operation not permitted" is what most programs print for a denied operation. `open` prints a misleading
++// LaunchServices error instead, because the sandbox hides the app database from it.
++const DENIED_TEXT =
++  /Operation not permitted|Permission denied|kLSExecutableIncorrectFormat|No application knows how to open/i
+ 
+-/** Whether a finished command looks like the sandbox stopped it, worth asking the system log about. */
++/**
++ * Whether a finished command looks like the sandbox stopped something, worth asking the system log about. The exit
++ * code does not matter: `kill $pid; echo done` exits 0 although the kill was denied.
++ */
+ export function suspicious(exit: number | null | undefined, output: string): boolean {
+-  return exit !== undefined && exit !== null && exit !== 0 && DENIED_TEXT.test(output)
++  return exit !== undefined && DENIED_TEXT.test(output)
+ }
+ 
+ export type Denial = {
+@@ -358,7 +378,7 @@ export function parseDenials(log: string, pids?: ReadonlySet<number>): Denial[]
+   return result
+ }
+ 
+-/** The process IDs of `root` and everything still running below it. */
++/** The process IDs of `root` and everything still running below it. `table` is `ps -o pid=,ppid=` output. */
+ export function family(root: number, table: string): Set<number> {
+   const children = new Map<number, number[]>()
+   for (const line of table.split("\n")) {
+@@ -391,23 +411,353 @@ export async function denials(pid: number | undefined, seconds: number): Promise
+     15_000,
+   )
+   if (pid === undefined) return parseDenials(log)
+-  // Children that already exited are gone from the process table; a denial of the command's own name still counts.
+-  const pids = family(pid, await run("/bin/ps", ["-A", "-o", "pid=,ppid="], 3_000))
+-  const all = parseDenials(log)
++  return ownDenials(parseDenials(log), pid, await run("/bin/ps", ["-A", "-o", "pid=,ppid="], 3_000))
++}
++
++/**
++ * The denials of the command `pid` and its children. Children that already exited are gone from the process table,
++ * so a denial of a name the command's own processes have still counts, but only from a process started after the
++ * command (pids grow), never from an earlier command's process of the same name in the same log window.
++ */
++export function ownDenials(all: readonly Denial[], pid: number, table: string): Denial[] {
++  const pids = family(pid, table)
+   const own = new Set(all.filter((item) => pids.has(item.pid)).map((item) => item.process))
+-  return all.filter((item) => pids.has(item.pid) || own.has(item.process))
++  return all.filter((item) => pids.has(item.pid) || (own.has(item.process) && item.pid > pid))
++}
++
++// ---- Signals between commands --------------------------------------------------------------------------------
++//
++// Every command runs in a sandbox of its own, and the profile lets a command signal only processes in its own
++// sandbox (`same-sandbox`). A dev server started by one command could not be stopped by the next one's `kill`, so
++// servers piled up on ports. The profile stays as it is (a command never signals arbitrary processes); instead
++// LocalCode, outside the sandbox, delivers a denied signal itself when its target is a process one of the
++// session's own commands started.
++
++export type Signal = { readonly pid: number; readonly process: string; readonly signal: number }
++
++// `deny(1) signal pgrp [sleep(66808)] signum:15`: the target and the signal number.
++const SIGNAL_TARGET = /\[(.+?)\((\d+)\)\](?:.*?signum:(\d+))?/
++
++/** The signals in `found` the sandbox denied, with their target processes. */
++export function deniedSignals(found: readonly Denial[]): Signal[] {
++  const result: Signal[] = []
++  for (const item of found) {
++    if (item.operation !== "signal") continue
++    const match = SIGNAL_TARGET.exec(item.target)
++    if (!match) continue
++    result.push({ pid: Number(match[2]), process: match[1]!, signal: match[3] ? Number(match[3]) : 15 })
++  }
++  return result
++}
++
++/** Seconds since a process started, from `ps -o etime=` (`[[dd-]hh:]mm:ss`). */
++export function elapsed(etime: string): number {
++  const [days, clock] = etime.includes("-") ? etime.split("-") : ["0", etime]
++  const parts = clock!.split(":").map(Number)
++  while (parts.length < 3) parts.unshift(0)
++  const [h, m, sec] = parts
++  return Number(days) * 86_400 + h! * 3_600 + m! * 60 + sec!
++}
++
++/** `ps -A -o pid=,ppid=,pgid=,etime=` output, read once for a relay. */
++export const PROCESS_TABLE = ["-A", "-o", "pid=,ppid=,pgid=,etime="]
++
++/**
++ * The processes the session's commands started. `roots` maps each command's pid to when LocalCode started it (ms).
++ * They are each command's process, everything running below one, and everything still in a command's process group
++ * (a server a command left behind is reparented, but keeps its group; a pid can only become a group id again once
++ * that group is empty). A pid that now names a newer process is someone else's: it and its group are left out.
++ * `table` is `ps -A -o pid=,ppid=,pgid=,etime=` output.
++ */
++export function startedBy(roots: ReadonlyMap<number, number>, table: string, now = Date.now()): Set<number> {
++  const rows = table
++    .split("\n")
++    .map((line) => line.trim().split(/\s+/))
++    .filter((cols) => cols.length >= 3 && cols.slice(0, 3).every((col) => /^\d+$/.test(col)))
++    .map(([pid, parent, group, etime]) => ({
++      pid: Number(pid),
++      parent: Number(parent),
++      group: Number(group),
++      started: etime ? now - elapsed(etime) * 1_000 : undefined,
++    }))
++  const tree = rows.map((row) => `${row.pid} ${row.parent}`).join("\n")
++  const owned = new Set<number>()
++  for (const [root, launched] of roots) {
++    // Never pid 0 or launchd: everything descends from them.
++    if (root <= 1) continue
++    const row = rows.find((item) => item.pid === root)
++    // The pid was reused by a process that started after LocalCode's command (ps counts whole seconds).
++    if (row?.started !== undefined && row.started > launched + 2_000) continue
++    if (row) for (const pid of family(root, tree)) owned.add(pid)
++    for (const item of rows) if (item.group === root) owned.add(item.pid)
++  }
++  return owned
++}
++
++export type Relayed = { readonly delivered: Signal[]; readonly refused: Signal[] }
++
++/**
++ * Delivers the denied signals whose targets the session's commands started (`roots`: pid -> launch time in ms),
++ * from outside the sandbox. Any other target is left alone and reported as refused.
++ */
++export async function relaySignals(
++  found: readonly Denial[],
++  roots: ReadonlyMap<number, number>,
++  send: (pid: number, signal: number) => void = (pid, signal) => process.kill(pid, signal),
++  table?: string,
++): Promise<Relayed> {
++  const signals = deniedSignals(found)
++  if (signals.length === 0) return { delivered: [], refused: [] }
++  const owned = startedBy(roots, table ?? (await run("/bin/ps", PROCESS_TABLE, 3_000)))
++  const delivered: Signal[] = []
++  const refused: Signal[] = []
++  const done = new Set<string>()
++  for (const item of signals) {
++    const key = `${item.pid}:${item.signal}`
++    if (done.has(key)) continue
++    done.add(key)
++    if (!owned.has(item.pid)) {
++      refused.push(item)
++      continue
++    }
++    try {
++      send(item.pid, item.signal)
++      delivered.push(item)
++    } catch {
++      // Already gone: nothing left to stop.
++      delivered.push(item)
++    }
++  }
++  return { delivered, refused }
+ }
+ 
+-/** The model-facing text for a command the sandbox stopped. */
+-export function describe(found: readonly Denial[]): string {
+-  if (found.length === 0) return "The sandbox may have blocked this command (macOS did not report what)."
++/** The note for signals LocalCode delivered on a command's behalf. */
++export function relayNotice(delivered: readonly Signal[]): string {
+   return [
+-    "The sandbox blocked these operations:",
++    "LocalCode's sandbox stopped this command from signalling processes directly, so LocalCode sent these signals itself (each target was started by one of your earlier commands):",
++    ...delivered.map((item) => `- signal ${item.signal} to ${item.process} (pid ${item.pid})`),
++    "Ignore the 'operation not permitted' message above for these processes.",
++  ].join("\n")
++}
++
++// ---- What a denial means -------------------------------------------------------------------------------------
++
++/** Denials the relay above already handled are not worth asking about. */
++export function unresolved(found: readonly Denial[], relayed: Relayed): Denial[] {
++  const handled = new Set(relayed.delivered.map((item) => item.pid))
++  return found.filter((item) => {
++    if (item.operation !== "signal") return true
++    const match = SIGNAL_TARGET.exec(item.target)
++    return !(match && handled.has(Number(match[2])))
++  })
++}
++
++const LAUNCH_SERVICES = /^com\.apple\.(lsd\.|CoreServices\.coreservicesd|coreservices\.)/
++
++/** The model-facing text for a command the sandbox stopped. `home` lets it name tool folders the profile keeps read-only. */
++export function describe(found: readonly Denial[], home?: string): string {
++  if (found.length === 0)
++    return "LocalCode's sandbox may have blocked this command (macOS did not report what). This is LocalCode's shell sandbox, not a fault in macOS or the program."
++  const toolFolder = home
++    ? HOME_EXECUTABLE.find((item) => found.some((denial) => within(home, item, denial.target)))
++    : undefined
++  const launch = found.some((item) => item.operation === "mach-lookup" && LAUNCH_SERVICES.test(item.target))
++  const signals = found.some((item) => item.operation === "signal")
++  return [
++    "Blocked by LocalCode's sandbox (LocalCode's shell sandbox did this, not macOS or the program). It denied:",
+     ...found.slice(0, 20).map((item) => `- ${item.process}: ${item.operation}${item.target ? ` ${item.target}` : ""}`),
+     ...(found.length > 20 ? [`- and ${found.length - 20} more`] : []),
++    ...(toolFolder
++      ? [
++          `~/${toolFolder} holds programs you run later outside the sandbox, so sandboxed commands may not change it (installing toolchains, targets or components there needs to run outside the sandbox).`,
++        ]
++      : []),
++    ...(launch
++      ? [
++          "Sandboxed commands cannot launch apps. `open` works for http(s) links and for documents and web pages inside the project; other uses need to run outside the sandbox.",
++        ]
++      : []),
++    ...(signals ? ["Sandboxed commands can only signal processes that LocalCode's own commands started."] : []),
++    "What the user can do: allow this one command to run outside the sandbox when LocalCode asks, run it in their own terminal, or turn off Sandbox shell commands in /permissions. Do not retry the same command or blame macOS.",
+   ].join("\n")
+ }
+ 
++// ---- Opening links and documents -----------------------------------------------------------------------------
++//
++// `open` asks LaunchServices to start an app, and that app runs outside the sandbox: allowing it would let a
++// command run `open -a Terminal x.command` or open an app it built, with the user's full access. So the
++// profile keeps LaunchServices' database out of reach, and sandboxed commands get a small `open` first on
++// their PATH instead. It hands http(s) links and documents inside the project to LocalCode, which opens them
++// outside the sandbox after checking them; anything else goes to the real `open` and is blocked.
++
++export const OPEN_SOCKET_ENV = "LOCALCODE_OPEN_SOCKET"
++
++export const OPEN_SHIM = `#!/bin/sh
++# LocalCode: sandboxed commands cannot launch apps. This opens http(s) links and documents inside the
++# project through LocalCode, which checks each one; anything else goes to the real open (and is blocked).
++sock="\${${OPEN_SOCKET_ENV}:-}"
++[ -n "$sock" ] && [ -S "$sock" ] || exec /usr/bin/open "$@"
++bg=0
++for a in "$@"; do
++  case "$a" in
++    -g) bg=1 ;;
++    -u) ;;
++    -*) exec /usr/bin/open "$@" ;;
++  esac
++done
++[ $# -gt 0 ] || exec /usr/bin/open "$@"
++rc=0
++for a in "$@"; do
++  case "$a" in
++    -g|-u) continue ;;
++    *://*) t="$a" ;;
++    /*) t="$a" ;;
++    *) t="$PWD/$a" ;;
++  esac
++  reply="$(printf 'open\\t%s\\t%s\\n' "$bg" "$t" | /usr/bin/nc -U "$sock" 2>/dev/null)"
++  case "$reply" in
++    ok*) ;;
++    *) rc=1; printf '%s\\n' "\${reply:-LocalCode could not open $t}" >&2 ;;
++  esac
++done
++exit $rc
++`
++
++// Files LocalCode opens for a sandboxed command: documents and web pages, never anything that runs.
++const OPENABLE = new Set([
++  "html",
++  "htm",
++  "xhtml",
++  "svg",
++  "pdf",
++  "png",
++  "jpg",
++  "jpeg",
++  "gif",
++  "webp",
++  "bmp",
++  "tif",
++  "tiff",
++  "ico",
++  "txt",
++  "md",
++  "csv",
++  "json",
++  "xml",
++  "mp3",
++  "mp4",
++  "m4a",
++  "mov",
++  "wav",
++  "webm",
++])
++const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1", "0.0.0.0"])
++
++export type OpenCheck = { readonly ok: true; readonly target: string } | { readonly ok: false; readonly reason: string }
++
++/** Whether LocalCode opens `target` for a sandboxed command in `options`'s project. */
++export function checkOpen(target: string, options: Pick<Options, "project" | "tmp" | "network">): OpenCheck {
++  let file = target
++  if (/^[a-z][a-z0-9+.-]*:/i.test(target)) {
++    let url: URL
++    try {
++      url = new URL(target)
++    } catch {
++      return { ok: false, reason: `LocalCode's sandbox did not open ${target}: not a valid link.` }
++    }
++    if (url.protocol === "http:" || url.protocol === "https:") {
++      if (!options.network && !LOCAL_HOSTS.has(url.hostname))
++        return {
++          ok: false,
++          reason: `LocalCode's sandbox did not open ${target}: network is off for sandboxed commands, so only links to this machine open.`,
++        }
++      return { ok: true, target: url.href }
++    }
++    if (url.protocol !== "file:")
++      return { ok: false, reason: `LocalCode's sandbox did not open ${target}: only http(s) links and files open.` }
++    file = decodeURIComponent(url.pathname)
++  }
++  const resolved = real(file)
++  const inside = [real(options.project), real(options.tmp)].some(
++    (root) => resolved === root || resolved.startsWith(root.endsWith("/") ? root : `${root}/`),
++  )
++  if (!inside) return { ok: false, reason: `LocalCode's sandbox did not open ${target}: it is outside the project.` }
++  let regular = false
++  try {
++    regular = lstatSync(resolved).isFile()
++  } catch {
++    return { ok: false, reason: `LocalCode's sandbox did not open ${target}: no such file.` }
++  }
++  const ext = path.extname(resolved).slice(1).toLowerCase()
++  if (!regular || !OPENABLE.has(ext))
++    return {
++      ok: false,
++      reason: `LocalCode's sandbox did not open ${target}: sandboxed commands open web pages, images, PDFs and text documents only, never apps or scripts.`,
++    }
++  return { ok: true, target: resolved }
++}
++
++export type OpenBroker = { readonly socket: string; readonly bin: string; readonly close: () => void }
++
++/**
++ * Starts the service the `open` shim talks to, for commands in `options`'s project, and writes the shim into
++ * `binDir`, which must be a folder sandboxed commands cannot write.
++ */
++export function openBroker(
++  options: Pick<Options, "project" | "tmp" | "network">,
++  binDir: string,
++  socket: string,
++  opener: (target: string, background: boolean) => void = (target, background) => {
++    spawn("/usr/bin/open", [...(background ? ["-g"] : []), target], { stdio: "ignore", detached: true }).unref()
++  },
++): OpenBroker {
++  mkdirSync(binDir, { recursive: true })
++  const shim = path.join(binDir, "open")
++  if (!existsSync(shim) || readFileSync(shim, "utf8") !== OPEN_SHIM) {
++    writeFileSync(shim, OPEN_SHIM)
++    chmodSync(shim, 0o755)
++  }
++  try {
++    unlinkSync(socket)
++  } catch {}
++  const server = net.createServer((client) => {
++    let text = ""
++    client.setEncoding("utf8")
++    client.on("error", () => client.destroy())
++    client.on("data", (chunk) => {
++      text += chunk
++      if (text.length > 16_384) return client.destroy()
++      const end = text.indexOf("\n")
++      if (end < 0) return
++      const [verb, background, ...rest] = text.slice(0, end).split("\t")
++      const check: OpenCheck =
++        verb === "open" ? checkOpen(rest.join("\t"), options) : { ok: false, reason: "unknown request" }
++      if (check.ok) {
++        try {
++          opener(check.target, background === "1")
++        } catch {
++          return client.end(`LocalCode could not open ${check.target}\n`)
++        }
++        return client.end(`ok opened ${check.target}\n`)
++      }
++      client.end(`${check.reason}\n`)
++    })
++  })
++  server.on("error", () => {})
++  server.listen(socket)
++  server.unref()
++  return {
++    socket,
++    bin: binDir,
++    close: () => {
++      server.close()
++      try {
++        unlinkSync(socket)
++      } catch {}
++    },
++  }
++}
++
+ // ---- Git settings that run a program --------------------------------------------------------------------------
+ //
+ // `.git/config` stays writable inside the sandbox (git init, remote add and branch tracking write it). A command could
+diff --git a/packages/core/src/tool/plugin/shell.ts b/packages/core/src/tool/plugin/shell.ts
+index 381daf11e7..ce7619007c 100644
+--- a/packages/core/src/tool/plugin/shell.ts
++++ b/packages/core/src/tool/plugin/shell.ts
+@@ -6,6 +6,8 @@ import type { SessionHooks } from "@opencode/plugin/effect/session"
+ import type { ShellCreateBefore } from "@opencode/plugin/effect/shell"
+ import type { Shell as ShellSchema } from "@opencode/schema/shell"
+ import type { Tool } from "@opencode/schema/tool"
++import os from "os"
++import path from "path"
+ import { Cause, Clock, Deferred, Effect, Fiber, Option, Schema, Struct } from "effect"
+ import { Global } from "@opencode/util/global"
+ import { Location } from "../../location.js"
+@@ -67,6 +69,10 @@ export const Input = Schema.Struct({
+     description:
+       "Run the command in the background and return immediately (useful for dev servers and long-running builds). You do not need to use '&' at the end of the command when using this parameter. You will be notified when it completes. DO NOT poll for completion.",
+   }),
++  outside_sandbox: Schema.optionalKey(Schema.Boolean).annotate({
++    description:
++      "Ask the user to run this command outside LocalCode's sandbox. Use it only after LocalCode reported that its sandbox blocked the same command, or when the user asked for it. The user is always asked first.",
++  }),
+ })
+ 
+ const StructuredOutput = Schema.Struct({
+@@ -148,14 +154,21 @@ const notify = Effect.fnUntraced(function* (
+     readonly settled: Deferred.Deferred<Output>
+     /** For a sandboxed command: removes risky git settings it added, returning what was removed. */
+     readonly guard?: () => string[]
++    /** For a sandboxed command: what LocalCode's sandbox blocked, if anything, as text for the model. */
++    readonly review?: (output: Output) => Promise<string | undefined>
+   },
+ ) {
+   const info = (yield* jobs.wait({ id: input.id })).info
+   if (!info || info.status === "running") return
+   const removed = input.guard?.() ?? []
+   const output = info.status === "completed" ? yield* Deferred.await(input.settled) : undefined
++  const reviewed = output && input.review ? yield* Effect.promise(() => input.review!(output)) : undefined
+   const base = output ? (info.output ?? "") : info.status === "error" ? (info.error ?? "Command failed") : "Cancelled"
+-  const text = removed.length ? `${base}\n\n${ShellSandbox.gitGuardNotice(removed)}` : base
++  const text = [
++    base,
++    ...(removed.length ? [ShellSandbox.gitGuardNotice(removed)] : []),
++    ...(reviewed ? [reviewed] : []),
++  ].join("\n\n")
+   // A session deleted while its command ran has no one left to tell.
+   yield* sessions
+     .synthetic({
+@@ -343,7 +356,57 @@ export const Plugin = {
+       command: string,
+       settled: Deferred.Deferred<Output>,
+       guard?: () => string[],
+-    ) => shell.watch(notify(sessions, jobs, { sessionID, id, shellID, command, settled, guard }))
++      review?: (output: Output) => Promise<string | undefined>,
++    ) => shell.watch(notify(sessions, jobs, { sessionID, id, shellID, command, settled, guard, review }))
++
++    // The processes each session's commands started, by the pid of each command: a later sandboxed command may stop
++    // them (see `ShellSandbox.relaySignals`), and nothing else.
++    const started = new Map<string, Map<number, number>>()
++    const remember = (sessionID: string, pid: number | undefined) => {
++      if (pid === undefined) return
++      const pids = started.get(sessionID) ?? new Map<number, number>()
++      pids.set(pid, Date.now())
++      started.set(sessionID, pids)
++    }
++    // One `open` service per project and network switch, started with the first sandboxed command.
++    const brokers = new Map<string, ShellSandbox.OpenBroker>()
++    const broker = (sandbox: ShellSandbox.Options) => {
++      const key = `${sandbox.project}\u0000${sandbox.network}`
++      const known = brokers.get(key)
++      if (known) return known
++      try {
++        const created = ShellSandbox.openBroker(
++          sandbox,
++          path.join(global.data, "sandbox-bin"),
++          path.join(os.tmpdir(), `localcode-open-${process.pid}-${brokers.size}.sock`),
++        )
++        brokers.set(key, created)
++        return created
++      } catch {
++        return undefined
++      }
++    }
++    /**
++     * After a sandboxed command: what the sandbox denied it, with signals to the session's own processes already
++     * delivered. Undefined when the output does not look like a denial or the log names none.
++     */
++    const inspect = async (
++      sessionID: string,
++      sandbox: ShellSandbox.Options,
++      pid: number | undefined,
++      output: { readonly exit?: number | null; readonly output: string; readonly wallTimeSeconds: number },
++    ) => {
++      if (!ShellSandbox.suspicious(output.exit, output.output)) return undefined
++      const found = await ShellSandbox.denials(pid, Math.min(3_600, Math.ceil(output.wallTimeSeconds) + 3))
++      if (found.length === 0) return undefined
++      const relayed = await ShellSandbox.relaySignals(found, started.get(sessionID) ?? new Map())
++      const rest = ShellSandbox.unresolved(found, relayed)
++      return {
++        notice: relayed.delivered.length ? ShellSandbox.relayNotice(relayed.delivered) : undefined,
++        rest,
++        blocked: rest.length ? ShellSandbox.describe(rest, sandbox.home) : undefined,
++      }
++    }
+ 
+     // Stops the command of a call the user asked to stop, and fails the call with the output so far. The command
+     // stays observable, output file included.
+@@ -405,6 +468,22 @@ export const Plugin = {
+                     const baseline = sandbox ? ShellSandbox.gitBaseline(sandbox.project) : undefined
+                     const guard = () =>
+                       sandbox && baseline ? ShellSandbox.guardGitConfig(sandbox.project, baseline) : []
++                    // A background command can't ask when it ends (its call is over), so its notification says what
++                    // was blocked and how to ask the user.
++                    const review = sandbox
++                      ? async (output: Output) => {
++                          const found = await inspect(context.sessionID, sandbox, output.pid ?? pid, output)
++                          if (!found) return undefined
++                          return [
++                            ...(found.notice ? [found.notice] : []),
++                            ...(found.blocked
++                              ? [
++                                  `${found.blocked}\nTo ask the user to run it outside the sandbox, call the shell tool again with the same command and outside_sandbox: true.`,
++                                ]
++                              : []),
++                          ].join("\n\n")
++                        }
++                      : undefined
+                     const run = Effect.gen(function* () {
+                       const info = yield* shell.create(
+                         {
+@@ -427,6 +506,12 @@ export const Plugin = {
+                             invocation.env.OPENCODE = "1"
+                             invocation.env.AI_AGENT ||= "opencode"
+                             invocation.env.OPENCODE_SESSION_ID = context.sessionID
++                            // Inside the sandbox, `open` hands links and documents to LocalCode (see `ShellSandbox.openBroker`).
++                            const opener = sandbox && process.platform === "darwin" ? broker(sandbox) : undefined
++                            if (opener) {
++                              invocation.env.PATH = [opener.bin, invocation.env.PATH].filter(Boolean).join(":")
++                              invocation.env[ShellSandbox.OPEN_SOCKET_ENV] = opener.socket
++                            }
+                             if (prepared) {
+                               invocation.cwd = prepared.cwd
+                               finalTimeout = prepared.timeout
+@@ -455,6 +540,7 @@ export const Plugin = {
+                           }),
+                       )
+                       pid = info.pid
++                      remember(context.sessionID, info.pid)
+                       yield* context.progress({ shellID: info.id })
+ 
+                       const { job, settled } = yield* startJob(jobs, shell, {
+@@ -468,7 +554,7 @@ export const Plugin = {
+                       if (input.background === true) {
+                         yield* jobs.background(job.id)
+                         handedOff = true
+-                        yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled, guard)
++                        yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled, guard, review)
+                         return backgroundResult(info, yield* Clock.currentTimeMillis)
+                       }
+ 
+@@ -512,7 +598,7 @@ export const Plugin = {
+                         const elapsed = "timedOut" in result ? finalTimeout : undefined
+                         finalTimeout = 0
+                         handedOff = true
+-                        yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled, guard)
++                        yield* notifyWhenDone(context.sessionID, job.id, info.id, info.command, settled, guard, review)
+                         return backgroundResult(info, yield* Clock.currentTimeMillis, elapsed)
+                       }
+                       if (result?.info.status === "error")
+@@ -543,21 +629,26 @@ export const Plugin = {
+                     : result
+                 return yield* Effect.gen(function* () {
+                   const sandbox = ShellSandbox.options(ShellSandbox.readSettings(global.config), location.directory)
+-                  const first = noted(yield* attempt(sandbox))
+-                  if (
+-                    !sandbox ||
+-                    input.background === true ||
+-                    !("status" in first) ||
+-                    first.status !== "completed" ||
+-                    !ShellSandbox.suspicious(first.exit, first.output)
+-                  )
+-                    return first
+-                  // A failure that names no sandbox denial in the system log is an ordinary failure.
+-                  const found = yield* Effect.promise(() =>
+-                    ShellSandbox.denials(pid, Math.ceil(first.wallTimeSeconds) + 3),
+-                  )
+-                  if (found.length === 0) return first
+-                  const blocked = `${first.output ? `${first.output}\n\n` : ""}${ShellSandbox.describe(found)}`
++                  // The model asks to leave the sandbox (after a blocked background command, or because the user
++                  // said so): ask the user before running anything.
++                  const asked = input.outside_sandbox === true && sandbox !== undefined
++                  let blocked = ""
++                  let found: ShellSandbox.Denial[] = []
++                  if (!asked) {
++                    const first = noted(yield* attempt(sandbox))
++                    if (!sandbox || input.background === true || !("status" in first) || first.status !== "completed")
++                      return first
++                    // A command whose output names no sandbox denial in the system log is an ordinary result.
++                    const inspected = yield* Effect.promise(() => inspect(context.sessionID, sandbox, pid, first))
++                    if (!inspected) return first
++                    const withNotice = inspected.notice
++                      ? { ...first, output: `${first.output ? `${first.output}\n\n` : ""}${inspected.notice}` }
++                      : first
++                    // Every denial was a signal LocalCode delivered itself: nothing to ask.
++                    if (!inspected.blocked) return withNotice
++                    found = inspected.rest
++                    blocked = `${withNotice.output ? `${withNotice.output}\n\n` : ""}${inspected.blocked}`
++                  } else blocked = "The user was asked to run this command outside LocalCode's sandbox."
+                   // Auto-approve never answers this one: leaving the sandbox needs a person's yes.
+                   yield* restore(
+                     permission.assert({
+@@ -567,6 +658,7 @@ export const Plugin = {
+                       metadata: {
+                         command: input.command,
+                         blocked: found.slice(0, 20).map((item) => `${item.operation} ${item.target}`.trim()),
++                        ...(asked ? { reason: "The model asked to run this outside the sandbox." } : {}),
+                       },
+                       ...Permission.invocation(context),
+                     }),
+diff --git a/packages/core/test/shell-sandbox-policy.test.ts b/packages/core/test/shell-sandbox-policy.test.ts
+index 0e92ece84c..45d2430fd4 100644
+--- a/packages/core/test/shell-sandbox-policy.test.ts
++++ b/packages/core/test/shell-sandbox-policy.test.ts
+@@ -4,6 +4,7 @@
+ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+ import { spawn as spawnChild, spawnSync, type ChildProcess } from "child_process"
+ import fs from "fs"
++import os from "os"
+ import path from "path"
+ import { ShellSandbox } from "../src/shell/sandbox"
+ 
+@@ -113,3 +114,96 @@ describe.skipIf(!mac)("generated sandbox policy", () => {
+     expect(run(`/usr/bin/nc -U ${socket} < /dev/null`).output).not.toContain("agent")
+   })
+ })
++
++// Runs a command in the sandbox without blocking this process, so a service here (the `open` broker) can answer it.
++const runAsync = (command: string, env: Record<string, string> = {}) =>
++  new Promise<{ ok: boolean; output: string; pid: number }>((resolve) => {
++    const spawn = ShellSandbox.wrap("/bin/sh", ["-c", command], { project, home, tmp, network: true }, "darwin")
++    const child = spawnChild(spawn.program, [...spawn.args], {
++      cwd: project,
++      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: tmp, ...env },
++    })
++    let output = ""
++    child.stdout!.on("data", (chunk) => (output += chunk))
++    child.stderr!.on("data", (chunk) => (output += chunk))
++    child.on("close", (code) => resolve({ ok: code === 0, output, pid: child.pid! }))
++  })
++
++describe.skipIf(!mac)("sandbox friction", () => {
++  test("a later command cannot signal an earlier one's server, and LocalCode delivers it when the session started it", async () => {
++    // An earlier command's server, in a sandbox of its own.
++    const spawn = ShellSandbox.wrap("/bin/sh", ["-c", "exec sleep 60"], { project, home, tmp, network: true }, "darwin")
++    const launched = Date.now()
++    const server = spawnChild(spawn.program, [...spawn.args], { cwd: project, stdio: "ignore" })
++    const exited = new Promise<number | null>((resolve) =>
++      server.on("exit", (_code, signal) => resolve(signal ? 1 : 0)),
++    )
++    try {
++      await Bun.sleep(300)
++      const kill = await runAsync(`kill ${server.pid}; echo after-kill`)
++      // The profile keeps signals inside a command's own sandbox, so the kill is denied even though the command exits 0.
++      expect(kill.ok).toBe(true)
++      expect(kill.output).toMatch(/operation not permitted/i)
++      expect(ShellSandbox.suspicious(0, kill.output)).toBe(true)
++      const found = await ShellSandbox.denials(kill.pid, 10)
++      expect(ShellSandbox.deniedSignals(found).map((item) => item.pid)).toContain(server.pid!)
++      // A session that did not start the server cannot stop it.
++      const stranger = await ShellSandbox.relaySignals(found, new Map([[kill.pid, launched]]))
++      expect(stranger.delivered).toEqual([])
++      expect(server.exitCode).toBeNull()
++      // The session that started it can.
++      const relayed = await ShellSandbox.relaySignals(found, new Map([[server.pid!, launched]]))
++      expect(relayed.delivered.map((item) => item.pid)).toEqual([server.pid!])
++      expect(await exited).toBe(1)
++    } finally {
++      server.kill("SIGKILL")
++    }
++  }, 30_000)
++
++  test("open hands project pages to LocalCode, refuses apps and scripts, and keeps the real open blocked", async () => {
++    const bin = path.join(root, "sandbox-bin")
++    const sock = path.join(os.tmpdir(), `lc-open-test-${process.pid}.sock`)
++    const opened: string[] = []
++    const broker = ShellSandbox.openBroker({ project, tmp, network: true }, bin, sock, (target) => opened.push(target))
++    const env = { PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`, [ShellSandbox.OPEN_SOCKET_ENV]: sock }
++    try {
++      fs.writeFileSync(path.join(project, "page.html"), "<h1>hi</h1>")
++      fs.writeFileSync(path.join(project, "run.command"), "#!/bin/sh\n")
++      const page = await runAsync("open page.html && open -g http://localhost:5173/", env)
++      expect(page.ok).toBe(true)
++      expect(opened).toEqual([fs.realpathSync(path.join(project, "page.html")), "http://localhost:5173/"])
++      const script = await runAsync("open run.command", env)
++      expect(script.ok).toBe(false)
++      expect(script.output).toContain("LocalCode's sandbox did not open")
++      // Anything else reaches the real open, which the profile keeps from launching apps.
++      const app = await runAsync("open -a Terminal page.html", env)
++      expect(app.ok).toBe(false)
++      expect(opened).toHaveLength(2)
++      // Sandboxed commands cannot replace the shim.
++      expect((await runAsync(`echo x > '${bin}/open'`)).ok).toBe(false)
++    } finally {
++      broker.close()
++    }
++  }, 30_000)
++
++  test("zsh can lower the priority of its own background jobs, but not renice other processes", () => {
++    const zsh = ShellSandbox.wrap(
++      "/bin/zsh",
++      ["-fc", "sleep 0.1 & wait; renice 5 -p $PPID"],
++      { project, home, tmp, network: true },
++      "darwin",
++    )
++    const result = spawnSync(zsh.program, [...zsh.args], { cwd: project, encoding: "utf8" })
++    const output = `${result.stdout}${result.stderr}`
++    expect(output).not.toContain("nice(5) failed")
++    expect(output).toMatch(/setpriority: Operation not permitted/)
++  })
++
++  test("a toolchain install into ~/.rustup/toolchains is blocked", () => {
++    fs.mkdirSync(path.join(home, ".rustup", "toolchains", "stable", "lib"), { recursive: true })
++    expect(run("mkdir ~/.rustup/toolchains/stable/lib/rustlib").ok).toBe(false)
++    // The download cache next to it stays writable.
++    fs.mkdirSync(path.join(home, ".rustup", "downloads"), { recursive: true })
++    expect(run("touch ~/.rustup/downloads/part").ok).toBe(true)
++  })
++})
+diff --git a/packages/core/test/shell-sandbox.test.ts b/packages/core/test/shell-sandbox.test.ts
+index a360ed9f05..3324eedfa3 100644
+--- a/packages/core/test/shell-sandbox.test.ts
++++ b/packages/core/test/shell-sandbox.test.ts
+@@ -84,6 +84,24 @@ describe("ShellSandbox.profile", () => {
+     expect(block).not.toContain(".git/config")
+   })
+ 
++  test("lets a command signal only its own sandbox and keeps LaunchServices' database out of reach", () => {
++    for (const network of [true, false]) {
++      const text = ShellSandbox.profile(network)
++      const signals = text.split("\n").filter((line) => line.includes("signal"))
++      expect(signals).toEqual(["(allow signal (target same-sandbox))"])
++      // `open` would launch apps outside the sandbox; LocalCode opens links and documents for it instead.
++      expect(text).not.toContain("com.apple.lsd.mapdb")
++      expect(text).not.toContain("com.apple.lsd.modifydb")
++      expect(text).not.toContain("com.apple.CoreServices.coreservicesd")
++    }
++  })
++
++  test("keeps toolchain program folders read-only", () => {
++    const text = ShellSandbox.profile(true)
++    const deny = text.slice(text.indexOf("(deny file-write*"))
++    for (const item of ["/.rustup/toolchains", "/.cargo/bin", "/go/bin", "/.bun/bin"]) expect(deny).toContain(item)
++  })
++
+   test("limits the network to this machine when network is off", () => {
+     expect(ShellSandbox.profile(true)).toContain("(allow network*)")
+     const off = ShellSandbox.profile(false)
+@@ -157,22 +175,194 @@ describe("ShellSandbox denials", () => {
+     expect(found.map((item) => item.process)).toEqual(["cat", "python3"])
+   })
+ 
++  test("a denial from an earlier command's process of the same name is not this command's", () => {
++    const found = ShellSandbox.parseDenials(
++      [
++        "Sandbox: zsh(4000) deny(1) file-write-create /earlier",
++        "Sandbox: zsh(5000) deny(1) signal pgrp [sleep(4100)] signum:15",
++        "Sandbox: zsh(5003) deny(1) file-write-create /exited-child",
++      ].join("\n"),
++    )
++    expect(ShellSandbox.ownDenials(found, 5000, "5000 1\n").map((item) => item.target)).toEqual([
++      "pgrp [sleep(4100)] signum:15",
++      "/exited-child",
++    ])
++  })
++
+   test("finds the descendants of a pid", () => {
+     expect([...ShellSandbox.family(10, "10 1\n11 10\n12 11\n13 2\n")].sort()).toEqual([10, 11, 12])
+   })
+ 
+-  test("only a failing command that says so is suspicious", () => {
++  test("a finished command that says so is suspicious, whatever its exit code", () => {
+     expect(ShellSandbox.suspicious(1, "cat: x: Operation not permitted")).toBe(true)
+     expect(ShellSandbox.suspicious(1, "ls: nope: Permission denied")).toBe(true)
+-    expect(ShellSandbox.suspicious(0, "Permission denied")).toBe(false)
++    // `kill $pid; echo done` exits 0 although the kill was denied.
++    expect(ShellSandbox.suspicious(0, "zsh:kill:1: kill 42 failed: operation not permitted\ndone")).toBe(true)
++    expect(ShellSandbox.suspicious(null, "Operation not permitted")).toBe(true)
++    // What `open` prints when the sandbox hides LaunchServices from it.
++    expect(
++      ShellSandbox.suspicious(
++        1,
++        'No application knows how to open URL file:///p/t.html (... "kLSExecutableIncorrectFormat")',
++      ),
++    ).toBe(true)
+     expect(ShellSandbox.suspicious(2, "syntax error")).toBe(false)
++    expect(ShellSandbox.suspicious(0, "ok")).toBe(false)
+     expect(ShellSandbox.suspicious(undefined, "Operation not permitted")).toBe(false)
+   })
+ 
+-  test("describes what was blocked", () => {
++  test("says plainly that LocalCode's sandbox blocked it and what the user can do", () => {
+     const text = ShellSandbox.describe(ShellSandbox.parseDenials(log, new Set([4242])))
+-    expect(text).toContain("The sandbox blocked these operations:")
++    expect(text).toStartWith("Blocked by LocalCode's sandbox")
++    expect(text).toContain("not macOS or the program")
+     expect(text).toContain("- cat: file-read-data /Users/x/.ssh/id_rsa")
++    expect(text).toContain("allow this one command to run outside the sandbox")
++    expect(text).toContain("/permissions")
++    expect(ShellSandbox.describe([])).toContain("LocalCode's sandbox")
++  })
++
++  test("explains a toolchain folder the sandbox keeps read-only", () => {
++    const text = ShellSandbox.describe(
++      ShellSandbox.parseDenials(
++        "Sandbox: rustup(7) deny(1) file-write-create /home/u/.rustup/toolchains/stable-aarch64-apple-darwin/lib/rustlib/wasm32-unknown-unknown",
++      ),
++      "/home/u",
++    )
++    expect(text).toContain("~/.rustup/toolchains holds programs")
++    expect(text).toContain("needs to run outside the sandbox")
++  })
++
++  test("explains that sandboxed commands cannot launch apps", () => {
++    const text = ShellSandbox.describe(
++      ShellSandbox.parseDenials("Sandbox: open(9) deny(1) mach-lookup com.apple.lsd.mapdb"),
++    )
++    expect(text).toContain("cannot launch apps")
++  })
++})
++
++describe("ShellSandbox signals between commands", () => {
++  const log = [
++    "2026-01-01 10:00:00.000 E  kernel[0:1] (Sandbox) Sandbox: zsh(500) deny(1) signal pgrp [node(300)] signum:15",
++    "2026-01-01 10:00:00.100 E  kernel[0:1] (Sandbox) Sandbox: zsh(500) deny(1) signal pgrp [Finder(77)] signum:9",
++    "2026-01-01 10:00:00.200 E  kernel[0:1] (Sandbox) Sandbox: zsh(500) deny(1) file-write-create /x/y",
++  ].join("\n")
++  // pid ppid pgid etime: 200 is an earlier command (its group 200); 300 a server it left behind, reparented to
++  // launchd; 310 that server's child; 77 a process nobody here started.
++  const now = Date.now()
++  const table = [
++    "1 0 1 10-00:00:00",
++    "77 1 77 01:00:00",
++    "200 1 200 00:30",
++    "300 1 200 00:29",
++    "310 300 200 00:20",
++    "400 200 200 00:10",
++    "500 1 500 00:01",
++  ].join("\n")
++  const roots = new Map([[200, now - 31_000]])
++
++  test("reads the target and signal of a denied signal", () => {
++    expect(ShellSandbox.deniedSignals(ShellSandbox.parseDenials(log))).toEqual([
++      { pid: 300, process: "node", signal: 15 },
++      { pid: 77, process: "Finder", signal: 9 },
++    ])
++  })
++
++  test("the processes a session's commands started include servers they left behind, and nothing else", () => {
++    const owned = ShellSandbox.startedBy(roots, table, now)
++    expect([...owned].sort((a, b) => a - b)).toEqual([200, 300, 310, 400])
++    expect(owned.has(77)).toBe(false)
++    // No roots, no processes; launchd is never a root, though everything descends from it.
++    expect(ShellSandbox.startedBy(new Map(), table, now).size).toBe(0)
++    expect(ShellSandbox.startedBy(new Map([[1, 0]]), table, now).size).toBe(0)
++  })
++
++  test("a command's pid reused by a newer process is not the command's", () => {
++    // LocalCode's command 77 started two hours ago and ended; pid 77 is now a process an hour old.
++    expect(ShellSandbox.startedBy(new Map([[77, now - 7_200_000]]), table, now).size).toBe(0)
++  })
++
++  test("reads ps elapsed times", () => {
++    expect(ShellSandbox.elapsed("00:05")).toBe(5)
++    expect(ShellSandbox.elapsed("01:02:03")).toBe(3723)
++    expect(ShellSandbox.elapsed("2-00:00:01")).toBe(172801)
++  })
++
++  test("delivers only signals to processes the session started", async () => {
++    const sent: [number, number][] = []
++    const found = ShellSandbox.parseDenials(log)
++    const relayed = await ShellSandbox.relaySignals(found, roots, (pid, signal) => sent.push([pid, signal]), table)
++    expect(sent).toEqual([[300, 15]])
++    expect(relayed.delivered.map((item) => item.pid)).toEqual([300])
++    expect(relayed.refused.map((item) => item.pid)).toEqual([77])
++    // The denial LocalCode handled is not asked about again; the others still are.
++    expect(ShellSandbox.unresolved(found, relayed).map((item) => item.target)).toEqual([
++      "pgrp [Finder(77)] signum:9",
++      "/x/y",
++    ])
++    expect(ShellSandbox.relayNotice(relayed.delivered)).toContain("signal 15 to node (pid 300)")
++  })
++
++  test("with no commands of its own, a session signals nothing", async () => {
++    const sent: number[] = []
++    const relayed = await ShellSandbox.relaySignals(
++      ShellSandbox.parseDenials(log),
++      new Map(),
++      (pid) => sent.push(pid),
++      table,
++    )
++    expect(sent).toEqual([])
++    expect(relayed.refused).toHaveLength(2)
++  })
++})
++
++describe("ShellSandbox open", () => {
++  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "lc-open-")))
++  const project = path.join(root, "project")
++  fs.mkdirSync(path.join(project, "App.app"), { recursive: true })
++  fs.writeFileSync(path.join(project, "index.html"), "<h1>hi</h1>")
++  fs.writeFileSync(path.join(project, "run.command"), "#!/bin/sh\necho hi\n")
++  const outside = path.join(root, "elsewhere.html")
++  fs.writeFileSync(outside, "<h1>no</h1>")
++  const on = { project, tmp: path.join(root, "tmp"), network: true }
++  const off = { ...on, network: false }
++
++  test("opens web pages and documents inside the project, and links", () => {
++    expect(ShellSandbox.checkOpen(path.join(project, "index.html"), on)).toEqual({
++      ok: true,
++      target: path.join(project, "index.html"),
++    })
++    expect(ShellSandbox.checkOpen(`file://${project}/index.html`, on)).toMatchObject({ ok: true })
++    expect(ShellSandbox.checkOpen("http://localhost:5173/", on)).toMatchObject({ ok: true })
++    expect(ShellSandbox.checkOpen("https://example.com/docs", on)).toMatchObject({ ok: true })
++  })
++
++  test("never opens apps, scripts, other schemes or files outside the project", () => {
++    for (const target of [
++      path.join(project, "App.app"),
++      path.join(project, "run.command"),
++      outside,
++      `${project}/../elsewhere.html`,
++      "/System/Applications/Utilities/Terminal.app",
++      "x-apple.systempreferences:com.apple.preference.security",
++      "ssh://host",
++      path.join(project, "missing.html"),
++    ])
++      expect(ShellSandbox.checkOpen(target, on)).toMatchObject({
++        ok: false,
++        reason: expect.stringContaining("LocalCode's sandbox"),
++      })
++  })
++
++  test("with network off, only links to this machine open", () => {
++    expect(ShellSandbox.checkOpen("https://example.com/?q=1", off)).toMatchObject({ ok: false })
++    expect(ShellSandbox.checkOpen("http://127.0.0.1:8000/", off)).toMatchObject({ ok: true })
++  })
++
++  test("the shim hands plain targets to LocalCode and everything else to the real open", () => {
++    expect(ShellSandbox.OPEN_SHIM).toStartWith("#!/bin/sh\n")
++    expect(ShellSandbox.OPEN_SHIM).toContain('sock="${LOCALCODE_OPEN_SOCKET:-}"')
++    expect(ShellSandbox.OPEN_SHIM).toContain('-*) exec /usr/bin/open "$@" ;;')
++    expect(ShellSandbox.OPEN_SHIM).toContain("/usr/bin/nc -U")
+   })
+ })
+ 
+diff --git a/packages/core/test/tool-shell.test.ts b/packages/core/test/tool-shell.test.ts
+index e9eba5cead..bc9075fdee 100644
+--- a/packages/core/test/tool-shell.test.ts
++++ b/packages/core/test/tool-shell.test.ts
+@@ -1266,41 +1266,43 @@ describe("ShellTool", () => {
+       { timeout: 15_000 },
+     )
+ 
+-  if (!isWindows) it.live(
+-    "does not ask for external_directory for project paths, wildcards inside it, or terminal devices",
+-    () =>
+-      Effect.acquireUseRelease(
+-        Effect.promise(() => tmpdir()),
+-        (tmp) =>
+-          Effect.gen(function* () {
+-            reset()
+-            const command = `mkdir -p nested && printf x > nested/a.txt && rm -rf ${path.join(tmp.path, "nested")}/* && ls > /dev/null 2>/dev/null; printf x 2>&1 >&2`
+-            const settled = yield* withSession(tmp.path, (registry) => executeTool(registry, call({ command })))
+-            expect(settled.status).toBe("completed")
+-            expect(assertions.map((entry) => entry.action)).toEqual(["shell"])
+-          }),
+-        (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
+-      ),
+-    { timeout: 15_000 },
+-  )
++  if (!isWindows)
++    it.live(
++      "does not ask for external_directory for project paths, wildcards inside it, or terminal devices",
++      () =>
++        Effect.acquireUseRelease(
++          Effect.promise(() => tmpdir()),
++          (tmp) =>
++            Effect.gen(function* () {
++              reset()
++              const command = `mkdir -p nested && printf x > nested/a.txt && rm -rf ${path.join(tmp.path, "nested")}/* && ls > /dev/null 2>/dev/null; printf x 2>&1 >&2`
++              const settled = yield* withSession(tmp.path, (registry) => executeTool(registry, call({ command })))
++              expect(settled.status).toBe("completed")
++              expect(assertions.map((entry) => entry.action)).toEqual(["shell"])
++            }),
++          (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
++        ),
++      { timeout: 15_000 },
++    )
+ 
+-  if (!isWindows) it.live(
+-    "asks for external_directory for a wildcard path's fixed folder",
+-    () =>
+-      Effect.acquireUseRelease(
+-        Effect.promise(() => tmpdir()),
+-        (tmp) =>
+-          Effect.gen(function* () {
+-            reset()
+-            denyAction = "external_directory"
+-            yield* withSession(tmp.path, (registry) => executeTool(registry, call({ command: "cat /etc/*" })))
+-            expect(assertions.map((entry) => entry.action)).toEqual(["external_directory"])
+-            expect(assertions[0]?.resources).toEqual(["/etc/*"])
+-          }),
+-        (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
+-      ),
+-    { timeout: 15_000 },
+-  )
++  if (!isWindows)
++    it.live(
++      "asks for external_directory for a wildcard path's fixed folder",
++      () =>
++        Effect.acquireUseRelease(
++          Effect.promise(() => tmpdir()),
++          (tmp) =>
++            Effect.gen(function* () {
++              reset()
++              denyAction = "external_directory"
++              yield* withSession(tmp.path, (registry) => executeTool(registry, call({ command: "cat /etc/*" })))
++              expect(assertions.map((entry) => entry.action)).toEqual(["external_directory"])
++              expect(assertions[0]?.resources).toEqual(["/etc/*"])
++            }),
++          (tmp) => Effect.promise(() => tmp[Symbol.asyncDispose]().then(() => undefined)),
++        ),
++      { timeout: 15_000 },
++    )
+ 
+   it.live("rejects malformed syntax across channels without partial execution", () =>
+     Effect.gen(function* () {
+@@ -1469,7 +1471,10 @@ describe("ShellTool", () => {
+           expect(result.content?.[1]).toMatchObject({
+             type: "text",
+             text: expect.stringMatching(
+-              new RegExp(`^Command timed out after 0\\.2 seconds and was stopped; any output above is what it printed before then\\..*\\nExit code: ${timedOutExit}$`, "s"),
++              new RegExp(
++                `^Command timed out after 0\\.2 seconds and was stopped; any output above is what it printed before then\\..*\\nExit code: ${timedOutExit}$`,
++                "s",
++              ),
+             ),
+           })
+           const shell = yield* Shell.Service
+@@ -1505,7 +1510,10 @@ describe("ShellTool", () => {
+       const target = outside()
+       return withSession(tmp.path, (registry) =>
+         Effect.gen(function* () {
+-          const result = yield* executeTool(registry, call({ command: `echo done > ${target} && echo wrote`, timeout: 20_000 }))
++          const result = yield* executeTool(
++            registry,
++            call({ command: `echo done > ${target} && echo wrote`, timeout: 20_000 }),
++          )
+           const asked = assertions.filter((item) => item.action === "shell.unsandboxed")
+           expect(asked).toHaveLength(1)
+           expect(asked[0]?.resources).toEqual([`echo done > ${target} && echo wrote`])
+@@ -1530,7 +1538,7 @@ describe("ShellTool", () => {
+             _tag: "Success",
+             value: {
+               status: "error",
+-              error: { message: expect.stringContaining("The sandbox blocked these operations") },
++              error: { message: expect.stringContaining("Blocked by LocalCode's sandbox") },
+             },
+           })
+           expect(existsSync(target)).toBe(false)
+@@ -1539,12 +1547,133 @@ describe("ShellTool", () => {
+     }),
+   )
+ 
++  sandboxIt(
++    "a later command stops a server an earlier command started, without leaving the sandbox",
++    () =>
++      withTempDir((tmp) => {
++        reset()
++        return withSession(tmp.path, (registry) =>
++          Effect.gen(function* () {
++            const server = yield* executeTool(registry, call({ command: "sleep 60", background: true }, "call-server"))
++            const pid = Number(server.metadata?.pid)
++            expect(pid).toBeGreaterThan(1)
++            yield* Effect.promise(() => Bun.sleep(300))
++            const result = yield* executeTool(
++              registry,
++              call({ command: `kill ${pid}; echo after-kill`, timeout: 20_000 }, "call-kill"),
++            )
++            // The kill was denied inside the sandbox and LocalCode delivered it; no prompt to leave the sandbox.
++            expect(assertions.filter((item) => item.action === "shell.unsandboxed")).toHaveLength(0)
++            const text = result.content?.map((item) => ("text" in item ? item.text : "")).join("\n") ?? ""
++            expect(text).toContain("after-kill")
++            expect(text).toContain(`(pid ${pid})`)
++            let alive = true
++            for (let i = 0; i < 50 && alive; i++) {
++              try {
++                process.kill(pid, 0)
++                yield* Effect.promise(() => Bun.sleep(100))
++              } catch {
++                alive = false
++              }
++            }
++            expect(alive).toBe(false)
++          }),
++        )
++      }),
++    { timeout: 40_000 },
++  )
++
++  sandboxIt("asks to leave the sandbox when a command succeeds but the sandbox denied part of it", () =>
++    withTempDir((tmp) => {
++      reset()
++      denyAction = "shell.unsandboxed"
++      const target = outside()
++      return withSession(tmp.path, (registry) =>
++        Effect.gen(function* () {
++          const result = yield* executeTool(
++            registry,
++            call({ command: `echo done > ${target}; echo still-exits-zero`, timeout: 20_000 }),
++          )
++          expect(assertions.filter((item) => item.action === "shell.unsandboxed")).toHaveLength(1)
++          expect(result.error?.message).toContain("Blocked by LocalCode's sandbox")
++        }),
++      ).pipe(Effect.ensuring(Effect.promise(() => fs.rm(target, { force: true }))))
++    }),
++  )
++
++  sandboxIt("outside_sandbox asks the user before running, also for a background command", () =>
++    withTempDir((tmp) => {
++      reset()
++      const target = outside()
++      return withSession(tmp.path, (registry) =>
++        Effect.gen(function* () {
++          const shell = yield* Shell.Service
++          const settled = yield* executeTool(
++            registry,
++            call({ command: `echo done > ${target}`, background: true, outside_sandbox: true }, "call-outside"),
++          )
++          const asked = assertions.filter((item) => item.action === "shell.unsandboxed")
++          expect(asked).toHaveLength(1)
++          expect(asked[0]?.metadata).toMatchObject({ reason: expect.stringContaining("asked") })
++          yield* shell.wait(ID.make(String(settled.metadata?.shellID))).pipe(Effect.orDie)
++          expect(existsSync(target)).toBe(true)
++        }),
++      ).pipe(Effect.ensuring(Effect.promise(() => fs.rm(target, { force: true }))))
++    }),
++  )
++
++  sandboxIt("outside_sandbox runs nothing when the user says no", () =>
++    withTempDir((tmp) => {
++      reset()
++      denyAction = "shell.unsandboxed"
++      const target = outside()
++      return withSession(tmp.path, (registry) =>
++        Effect.gen(function* () {
++          const result = yield* executeTool(registry, call({ command: `echo done > ${target}`, outside_sandbox: true }))
++          expect(result.status).toBe("error")
++          expect(existsSync(target)).toBe(false)
++        }),
++      ).pipe(Effect.ensuring(Effect.promise(() => fs.rm(target, { force: true }))))
++    }),
++  )
++
++  sandboxIt(
++    "a blocked background command's notification says LocalCode's sandbox blocked it and how to ask",
++    () =>
++      withTempDir((tmp) => {
++        reset()
++        const target = outside()
++        return withSession(tmp.path, (registry) =>
++          Effect.gen(function* () {
++            const bus = yield* Bus.Service
++            const admitted = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
++              Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
++              Stream.runHead,
++              Effect.forkScoped({ startImmediately: true }),
++            )
++            yield* executeTool(
++              registry,
++              call({ command: `echo done > ${target}`, background: true }, "call-bg-blocked"),
++            )
++            const payload = (yield* Fiber.join(admitted)).valueOrUndefined?.data.item.payload as { text?: string }
++            expect(payload?.text).toContain("Blocked by LocalCode's sandbox")
++            expect(payload?.text).toContain("outside_sandbox: true")
++            expect(existsSync(target)).toBe(false)
++          }),
++        ).pipe(Effect.ensuring(Effect.promise(() => fs.rm(target, { force: true }))))
++      }),
++    { timeout: 40_000 },
++  )
++
+   sandboxIt("does not ask when a sandboxed command succeeds or fails for another reason", () =>
+     withTempDir((tmp) => {
+       reset()
+       return withSession(tmp.path, (registry) =>
+         Effect.gen(function* () {
+-          yield* executeTool(registry, call({ command: "echo ok > inside.txt && cat inside.txt && false", timeout: 20_000 }))
++          yield* executeTool(
++            registry,
++            call({ command: "echo ok > inside.txt && cat inside.txt && false", timeout: 20_000 }),
++          )
+           expect(assertions.filter((item) => item.action === "shell.unsandboxed")).toHaveLength(0)
+         }),
+       )
+diff --git a/packages/tui/src/util/permission.ts b/packages/tui/src/util/permission.ts
+index 6c3a2b0142..8e2132924e 100644
+--- a/packages/tui/src/util/permission.ts
++++ b/packages/tui/src/util/permission.ts
+@@ -140,14 +140,19 @@ export function permissionPresentation(
+ 
+   if (action === "shell.unsandboxed") {
+     const blocked = Array.isArray(metadata.blocked) ? metadata.blocked.map(String) : []
++    const reason = typeof metadata.reason === "string" ? metadata.reason : undefined
+     return {
+       icon: "!",
+       title: "Run outside the sandbox",
+       lines: [
+         ...resources.map((item) => `$ ${item}`),
+         "",
+-        "The sandbox blocked:",
+-        ...(blocked.length > 0 ? blocked.map((item) => `- ${item}`) : ["- (not reported)"]),
++        ...(reason && blocked.length === 0
++          ? [reason]
++          : [
++              "LocalCode's sandbox blocked:",
++              ...(blocked.length > 0 ? blocked.map((item) => `- ${item}`) : ["- (not reported)"]),
++            ]),
+         "",
+         "Allowing runs this command with your full user access.",
+       ],
+@@ -174,7 +179,7 @@ export function permissionPresentation(
+ export function toolArguments(value: unknown, max = 10): string[] {
+   const entries = Object.entries(dict(value))
+   const lines = entries.slice(0, max).map(([key, item]) => {
+-    const shown = typeof item === "string" ? item : JSON.stringify(item) ?? String(item)
++    const shown = typeof item === "string" ? item : (JSON.stringify(item) ?? String(item))
+     const flat = shown.replace(/\s+/g, " ")
+     return `${key}: ${flat.length > 200 ? `${flat.slice(0, 200)}…` : flat}`
+   })
+diff --git a/packages/tui/test/sandbox-permission.test.ts b/packages/tui/test/sandbox-permission.test.ts
+index 96ca4b1a86..ebe3914c94 100644
+--- a/packages/tui/test/sandbox-permission.test.ts
++++ b/packages/tui/test/sandbox-permission.test.ts
+@@ -23,4 +23,26 @@ describe("leaving the sandbox", () => {
+     expect(view.lines).toContain("$ python3 steal.py")
+     expect(view.lines).toContain("- file-read-data /home/u/.ssh/id_rsa")
+   })
++
++  test("says it was LocalCode's sandbox, and why it asks when the model asked", () => {
++    const blocked = permissionPresentation(
++      {
++        action: UNSANDBOXED_ACTION,
++        resources: ["rustup target add wasm32-unknown-unknown"],
++        metadata: { blocked: ["file-write-create /h/.rustup/toolchains/x"] },
++      },
++      (value: string) => value,
++    )
++    expect(blocked.lines).toContain("LocalCode's sandbox blocked:")
++    const asked = permissionPresentation(
++      {
++        action: UNSANDBOXED_ACTION,
++        resources: ["npm run dev"],
++        metadata: { blocked: [], reason: "The model asked to run this outside the sandbox." },
++      },
++      (value: string) => value,
++    )
++    expect(asked.lines).toContain("The model asked to run this outside the sandbox.")
++    expect(asked.lines).not.toContain("- (not reported)")
++  })
+ })
