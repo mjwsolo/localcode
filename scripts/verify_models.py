@@ -430,6 +430,8 @@ def validate_receipt(receipt, commit, hashes, keys):
             expected.add("decision-control")
         if key in VISION_KEYS:
             expected.add("vision")
+        if key.startswith("sabi-noema"):
+            expected.add("loopres")
         assert expected <= checks, "missing checks for " + key
     expected_matrix = {(cache, legacy) for cache in ("q8_0", "turbo2", "turbo3", "turbo4") for legacy in (False, True)}
     actual_matrix = {(r.get("cache_v"), r.get("legacy_metal")) for r in receipt["models"]
