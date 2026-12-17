@@ -162,6 +162,8 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     mm = mmproj_for(gguf)
     if mm is not None and "--mmproj" not in cmd:
         cmd += ["--mmproj", str(mm)]
+    if "--mmproj" in cmd and getattr(placement, "projector_cpu", False) and "--no-mmproj-offload" not in cmd:
+        cmd.append("--no-mmproj-offload")   # the model and drafter fit the GPU only without it (placement.plan)
     if "--mmproj" in cmd:
         # The server switches both off for any launch with a projector (runtime.kv_shift_supported).
         if "--cache-reuse" in cmd:

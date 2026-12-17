@@ -28,7 +28,9 @@ GPU_WORKING_SET_SMALL_FRACTION = 2 / 3
 GPU_WORKING_SET_LARGE_FRACTION = 0.75
 # Metal's own recommendedMaxWorkingSetSize, read on real Macs of these sizes
 # (stock settings). Used instead of the fraction when such a Mac is emulated.
-GPU_WORKING_SET_MEASURED_GB = {128: 107.52}
+# 16: a 16 GB M4 on macOS 15.6 reports 12 GiB (2026-12-17), not the 2/3 (10.67 GiB) once assumed.
+# A real Mac always uses its own value; this only sets what an emulated 16 GB Mac gets.
+GPU_WORKING_SET_MEASURED_GB = {16: 12.0, 128: 107.52}
 # Kept free inside the working set.
 FIT_MARGIN_GB = 0.5
 # Decimal GB in one GiB: RAM sizes and Metal's working set are binary, file sizes decimal.
@@ -40,7 +42,12 @@ GB_PER_GIB = (1 << 30) / 1e9
 # prefix; the first match wins.
 RUNTIME_OVERHEAD: tuple[tuple[str, float, float], ...] = (
     ("gemma-4-12b", 2.2, 0.0),
-    ("gemma-4-26B-A4B", 2.9, 0.0),
+    # Measured 2026-12-17 on a 16 GB M4 with the bundled llama-server's own Metal allocation log, 64K
+    # window, q8_0 cache, -ub 512: KV 839 MiB, compute 424 MiB, the MTP drafter's compute 413 MiB
+    # (it attends over the whole window), the image projector's compute 151 MiB: 1.9 GB beyond the
+    # files. Context checkpoints (106 MiB each) are host memory, not GPU. The earlier 2.9 was over by
+    # a gigabyte and labelled the 16 GB quant "split" although it runs whole on the GPU.
+    ("gemma-4-26B-A4B", 1.9, 0.0),
     ("Qwen3.6-35B-A3B", 2.35, 0.0),
     # Qwen4: 4.0 GB at a 32K prompt in a 128K window (measured 2026-12-04, q8_0 cache, mmproj
     # loaded), rising about 0.3 GB per 30K tokens; 4.5 covers a full 64K window. The 11 GB per-layer
@@ -128,14 +135,25 @@ def runtime_overhead_gb(filename: str | None, files_gb: float) -> float:
     return flat + frac * files_gb
 
 
+# GPU bytes per token of window beyond the 64K the overheads above were measured at, for families
+# whose larger Macs get a larger window (model_config.ram_ctx_ceiling).
+# Qwen 3.8: a 96K Q8 launch reserved 3264 MiB for q8_0 target KV and 384 MiB for MTP.
+# Gemma 4 26B: KV 10,880 B/token (global layers, q8_0) plus the model's and drafter's compute
+# buffers, which grew by 5,000 B/token each between 32K and 64K (measured 2026-12-17).
+CTX_GROWTH_BYTES_PER_TOKEN: tuple[tuple[str, int], ...] = (
+    ("Qwen3.8-27B", 34816 + 4096),
+    ("gemma-4-26B-A4B", 10880 + 2 * 5000),
+)
+
+
 def _launch_overhead_gb(filename: str | None, files_gb: float, ram_gb: float) -> float:
     overhead = runtime_overhead_gb(filename, files_gb)
-    if (filename or "").startswith("Qwen3.8-27B"):
-        # 64K is already included. A 96K Q8 launch reserved 3264 MiB for q8_0
-        # target KV and 384 MiB for MTP. Budget both before the headers are known.
-        from .model_config import ram_ctx_ceiling
-        extra_tokens = max(0, ram_ctx_ceiling(ram_gb) - 65536)
-        overhead += extra_tokens * (34816 + 4096) / 1e9
+    for prefix, per_token in CTX_GROWTH_BYTES_PER_TOKEN:
+        if (filename or "").startswith(prefix):
+            # 64K is already included; budget the rest before the headers are known.
+            from .model_config import ram_ctx_ceiling
+            overhead += max(0, ram_ctx_ceiling(ram_gb) - 65536) * per_token / 1e9
+            break
     return overhead
 
 

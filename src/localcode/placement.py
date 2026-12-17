@@ -214,6 +214,9 @@ class Plan:
     # False: everything is on the GPU only without the vendor drafter, so it is left out
     # (a model without its drafter beats one with half its experts on the CPU).
     drafter: bool = True
+    # True: the weights (and drafter) fit on the GPU only with the image projector on the CPU
+    # (llama-server --no-mmproj-offload). Images still work; each one is encoded on the CPU.
+    projector_cpu: bool = False
 
 
 def split_overhead_gb(filename: str, files_gb: float) -> float:
@@ -239,6 +242,16 @@ def plan(lay: Layout, ram_gb: float, filename: str, extras_gb: float = 0.0, draf
     full = fit(resident + extras_gb + drafter_gb, ram_gb, filename)
     if full != "too_big":
         return Plan("gpu", fit=full)
+    if extras_gb:
+        # The image projector is the one part that works as well on the CPU: it runs once per
+        # image, not per token. Keeping it there leaves the model and its drafter whole on the GPU.
+        # Measured 2026-12-17 on a 16 GB M4 (12 GiB working set), Gemma 4 26B UD-IQ2_M with its MTP
+        # drafter at a 64K window: projector on the GPU, Metal ran out of memory mid-request at 32K
+        # and 64K (one image answer came back wrong); on the CPU, 12.56 GB in use at a 57K prompt,
+        # no errors, the image read right in 14.9 s instead of 2.4 s, replies at the same speed.
+        on_cpu = fit(resident + drafter_gb, ram_gb, filename)
+        if on_cpu != "too_big":
+            return Plan("gpu", fit=on_cpu, projector_cpu=True)
     if drafter_gb:
         bare = fit(resident + extras_gb, ram_gb, filename)
         if bare != "too_big":

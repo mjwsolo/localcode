@@ -131,8 +131,8 @@ def test_fast_chip_drops_to_faster_quant_of_same_model(monkeypatch):
 
 def test_nothing_fast_enough_returns_fastest(monkeypatch):
     m1 = parse_chip("Apple M1", 8, 16)
-    # Only Gemma 12B fits a 16 GB Mac; it stays the pick even below the floor.
-    assert catalog.recommend(16, chip=m1).key == "gemma-12b"
+    # Gemma 4 26B Q2 (3.8B active) is the 16 GB pick and reaches the floor even on an M1.
+    assert catalog.recommend(16, chip=m1).key == "gemma-q2"
     monkeypatch.setattr(catalog, "MIN_USABLE_DECODE_TOK_S", 10_000.0)
     m2 = parse_chip("Apple M2", 10, 24)
     pick = catalog.recommend(24, chip=m2)

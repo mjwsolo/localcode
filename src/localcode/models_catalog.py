@@ -417,6 +417,29 @@ CHOICES: list[ModelChoice] = [
         drafter=DRAFTER_GEMMA_26B,
     ),
     ModelChoice(
+        key="gemma-q2",
+        revision="c099eb48e663fd284577b04978a94ffccb261841",
+        sha256="3fe245f4436ab44c103291222e81c514e53ca382871b555df24fea11e36b3c3a",
+        size_bytes=10014755296,
+        name="Gemma 4 26B-A4B (Q2)",
+        hf_repo="unsloth/gemma-4-26B-A4B-it-GGUF",
+        filename="gemma-4-26B-A4B-it-UD-IQ2_M.gguf",
+        size_gb=10.01,
+        active_params="3.8B (top-8 of 128 experts)",
+        architecture="gemma4-iswa",
+        license="Gemma (Google) — research + commercial w/ attribution",
+        humaneval_pass_at_1=None,
+        notes=(
+            "The 16 GB pick of the 26B MoE. On a 16 GB M4 it ran the 14-task regression set 28/28 in "
+            "7.6-8.6 min (31 tok/s replies) against 27 min for Qwen 3.8 27B IQ2_XXS (2026-12-16). With "
+            "its drafter it fits the GPU only with the image projector on the CPU (placement.plan)."
+        ),
+        mmproj_filename="mmproj-gemma-4-26B-A4B-F16.gguf",
+        mmproj_size_gb=1.2,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        drafter=DRAFTER_GEMMA_26B,
+    ),
+    ModelChoice(
         key="gemma-12b",
         sha256="90fd944d227e9d9b68e7e2c7d5b57b79d4c66ed521b0919fbbd932cf834f6f8e",
         size_bytes=7366423360,
@@ -1039,6 +1062,7 @@ _RECOMMEND_ORDER = [
     "gemma-q8",        # 26B-A4B MoE, near-lossless Q8
     "qwen",            # 35B-A3B MoE Q2 — 94.7% HumanEval
     "gemma",           # 26B-A4B MoE Q3 — 95.1% HumanEval
+    "gemma-q2",        # 26B-A4B MoE Q2 — 28/28 regression tasks on a 16 GB M4, 3x Qwen 3.8's speed
     "gemma-12b-bf16",  # 12B dense, full precision
     "gemma-12b",       # 12B dense Q4
 ]
@@ -1082,16 +1106,28 @@ def _step_seconds(c: "ModelChoice", chip) -> float:
     return (_STEP_PROMPT_TOKENS / pre if pre else 0.0) + _STEP_OUTPUT_TOKENS / dec
 
 
+# Unified-memory sizes Apple sells (GB), smallest first.
+_APPLE_RAM_SIZES = (8, 16, 18, 24, 32, 36, 48, 64, 96, 128, 192, 256, 512)
+
+
+def _launch_fits(c: "ModelChoice", ram_gb: float) -> bool:
+    """The launch LocalCode would make (localcode.placement.plan) keeps the model and its drafter
+    whole on the GPU with room to spare. The image projector may run on the CPU: images still work."""
+    from .placement import estimate_layout, plan
+    draft = float(getattr(getattr(c, "drafter", None), "size_gb", 0.0) or 0.0)
+    vision = float(c.mmproj_size_gb or 0.0) if c.mmproj_filename else 0.0
+    p = plan(estimate_layout(c.filename, int(round(c.size_gb * 1e9))), ram_gb, c.filename,
+             extras_gb=vision, drafter_gb=draft)
+    return p.where == "gpu" and p.fit == "fits" and p.drafter
+
+
 def best_fitting(choices, ram_gb: int | None = None, chip=None) -> ModelChoice | None:
     """Steps 1-3 of ``recommend`` over ``choices`` (for example only the models
     already on disk); None when none of them fits this Mac."""
     if ram_gb is None:
         ram_gb = _system_ram_gb()
-    from .fit import comfortable, fit
-    fitting = [
-        c for c in choices
-        if _auto_recommendable(c) and fit(footprint_gb(c.size_gb, c), ram_gb, c.filename) == "fits"
-    ]
+    from .fit import comfortable
+    fitting = [c for c in choices if _auto_recommendable(c) and _launch_fits(c, ram_gb)]
     # Prefer models that leave max(8 GB, 20% of RAM) free; fall back to any that fit.
     candidates = [c for c in fitting if comfortable(footprint_gb(c.size_gb, c), ram_gb, c.filename)] or fitting
     if not candidates:
@@ -1125,6 +1161,16 @@ def recommend(ram_gb: int | None = None, chip=None) -> ModelChoice:
     """
     best = best_fitting(CHOICES, ram_gb, chip)
     if best is not None:
+        if ram_gb is None:
+            ram_gb = _system_ram_gb()
+        # More memory never means a less capable pick. The headroom preference can choose a smaller
+        # model on a larger Mac (an 18 GB Mac has room to leave free around Gemma 4 12B, a 16 GB Mac
+        # has none either way and gets the 26B); the smaller Mac's pick wins when it fits here too.
+        smaller = [r for r in _APPLE_RAM_SIZES if r < ram_gb]
+        if smaller:
+            lower = recommend(smaller[-1], chip)
+            if _capability_rank(lower) < _capability_rank(best) and _launch_fits(lower, ram_gb):
+                return lower
         return best
     # Nothing fits the budget — smallest production-ready model so the user still
     # gets something runnable rather than an impossible recommendation.

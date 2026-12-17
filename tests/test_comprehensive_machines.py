@@ -46,12 +46,12 @@ def test_small_ram_gets_smallest_model():
     assert catalog.recommend(8) is smallest
 
 
-def test_16gb_mac_gets_the_new_12b():
-    """The user's headline case: a 16 GB Mac should land on a model that
-    fits its ~55% budget — the Gemma 4 12B Q4 we just added."""
+def test_16gb_mac_gets_the_26b_q2():
+    """The user's headline case: a 16 GB Mac lands on Gemma 4 26B-A4B UD-IQ2_M, whose launch keeps
+    the model and its drafter on the GPU (28/28 regression tasks, 3x Qwen 3.8's speed on an M4)."""
     choice = catalog.recommend(16)
-    assert choice.size_gb <= 16 * 0.55
-    assert "12b" in choice.key
+    assert choice.key == "gemma-q2"
+    assert catalog._launch_fits(choice, 16)
 
 
 def test_large_ram_gets_a_large_model():

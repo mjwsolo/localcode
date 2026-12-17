@@ -73,6 +73,7 @@ def test_north_mini_code_profile_and_aliases() -> None:
 # mmproj sidecar; this is the contract the runtime relies on.
 _EXPECTED_VISION = {
     "gemma": True,
+    "gemma-q2": True,
     "gemma-12b": True,
     "gemma-12b-bf16": True,
     "qwen": True,
@@ -334,6 +335,7 @@ def test_drafters_are_pinned_and_attached_to_every_quant_of_their_model():
         "inkling-2-mini": "dspark-Inkling-2-Mini-Q8_0.gguf",
         "inkling-2-mini-q8": "dspark-Inkling-2-Mini-Q8_0.gguf",
         "gemma": "mtp-gemma-4-26B-A4B-it-Q8_0.gguf", "gemma-q8": "mtp-gemma-4-26B-A4B-it-Q8_0.gguf",
+        "gemma-q2": "mtp-gemma-4-26B-A4B-it-Q8_0.gguf",
         "gemma-12b": "mtp-gemma-4-12b-it-Q8_0.gguf", "gemma-12b-bf16": "mtp-gemma-4-12b-it-Q8_0.gguf",
         "qwen": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf", "qwen-q8": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf",
         "muse-glimmer": "dflash2-Muse-Glimmer-30B-Q4_K_M.gguf",

@@ -11,22 +11,24 @@ def emulate(monkeypatch):
 
 
 def test_gpu_budget_fractions():
-    assert F.gpu_budget_gib(16) == pytest.approx(10.667, abs=0.01)
+    # 16: Metal's own value on a 16 GB M4 (macOS 15.6), measured 2026-12-17; 24: the 2/3 fraction.
+    assert F.gpu_budget_gib(16) == pytest.approx(12.0)
+    assert F.gpu_budget_gib(24) == pytest.approx(16.0)
     assert F.gpu_budget_gib(36) == pytest.approx(24.0)
     assert F.gpu_budget_gib(64) == pytest.approx(48.0)
 
 
 def test_budget_is_in_the_unit_of_file_sizes():
-    """A 16 GB Mac has 16 GiB; its 10.67 GiB working set is 11.45e9 bytes. File sizes are
+    """A 16 GB Mac has 16 GiB; its 12 GiB working set is 12.88e9 bytes. File sizes are
     bytes / 1e9, so the budget compares in decimal GB (it used to compare GiB with GB)."""
-    assert F.gpu_budget_gb(16) == pytest.approx(10.667 * 1.073741824, abs=0.01)
+    assert F.gpu_budget_gb(16) == pytest.approx(12 * 1.073741824, abs=0.01)
     assert F.gpu_budget_gb(64) == pytest.approx(48 * 1.073741824)
     assert F.ram_in_gb(16) == pytest.approx(17.18, abs=0.01)
     # Gemma 4 12B Q4 + projector (8.02 GB) + 2.2 run time = 10.22 GB: measured to fit a 16 GB
     # Mac (9.9 of 10.67 GiB used). In GiB-vs-GB it read "tight".
     assert F.fit(8.02, 16, "gemma-4-12b-it-UD-Q4_K_XL.gguf") == "fits"
-    # 11.0 GB of need is inside 11.45 GB, just not with the 0.5 GB margin.
-    assert F.fit(8.8, 16, "gemma-4-12b-it-UD-Q4_K_XL.gguf") == "tight"
+    # 12.6 GB of need is inside 12.88 GB, just not with the 0.5 GB margin.
+    assert F.fit(10.4, 16, "gemma-4-12b-it-UD-Q4_K_XL.gguf") == "tight"
     assert F.free_gb(8.0, 16, "gemma-4-12b-it-UD-Q4_K_XL.gguf") == pytest.approx(17.18 - 10.2, abs=0.01)
 
 
