@@ -5,6 +5,10 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- When you reopen a session (`--continue`, or picking an older session), your first question now comes with the project's current source lines that match it, read from disk at that moment. Before this, the model often answered from what the earlier conversation said, even after the files had changed. On new held-out reopen questions, exact answers went from 16 to 22 of 27 on Qwen 3.6 and from 14 to 22 of 27 on Gemma 4 12B. The lines are limited to a sixteenth of the session's context budget, nothing is added when the question names nothing in the project, and the earlier conversation is left as it was, so the cached prompt is reused.
+
 ### Fixed
 
 - A shell command still running at its time limit (2 minutes unless the agent sets one) is now stopped, and the agent gets the output it printed so far and what to do next: rerun with a larger limit, run it in the background, or search a narrower folder. Such a command used to move to the background while the agent was told to wait for it, so a `find /` kept a headless run going until its 15 minute limit.
