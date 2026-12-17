@@ -133,3 +133,28 @@ def attributed(changes: list[str], taints: list[str], owned: list[str]) -> tuple
                 pass
         (mine if hit else other).append(p)
     return mine, other
+
+
+def changed_paths(workspace: Path, noise: re.Pattern | None = None) -> list[str]:
+    """Paths changed since the workspace's initial commit, as the graders' `.eval/diff.txt` lists them.
+
+    Read with `git status -z`: the plain porcelain output wraps a path with spaces or quotes in double quotes
+    and escapes it, so `Client Work/plan.md` came back as `"Client Work/plan.md"` and a correct edit was graded
+    as a change to another file. Harness folders (`.eval/`, `.localcode-agent/`) and `noise` matches are left out."""
+    import subprocess
+    out = subprocess.run(["git", "-c", "core.quotePath=false", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+                         cwd=workspace, capture_output=True, text=True).stdout
+    entries = out.split("\0")
+    paths: set[str] = set()
+    i = 0
+    while i < len(entries):
+        entry = entries[i]; i += 1
+        if len(entry) < 4:
+            continue
+        status, path = entry[:2], entry[3:]
+        if "R" in status or "C" in status:
+            i += 1                      # a rename or copy is followed by its old path; the new one is what changed
+        if path.startswith((".eval/", ".localcode-agent/")) or (noise is not None and noise.search(path)):
+            continue
+        paths.add(path)
+    return sorted(paths)

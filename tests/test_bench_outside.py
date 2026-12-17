@@ -84,3 +84,18 @@ def test_compactions_are_counted_from_the_runs_session_database(tmp_path):
                     [("a", "user", 1), ("b", "assistant", 2), ("c", "compaction", 3), ("d", "compaction", 4)])
     con.commit(); con.close()
     assert agent.compaction_count(tmp_path) == 2
+
+
+def test_changed_paths_keep_spaces_quotes_and_renames_exact(tmp_path):
+    """A correct edit to `Client Work/plan.md` was graded as a change to `"Client Work/plan.md"`."""
+    g = lambda *a: subprocess.run(["git", "-c", "user.email=e@x", "-c", "user.name=e", *a], cwd=tmp_path, check=True, capture_output=True)
+    (tmp_path / "Client Work").mkdir()
+    (tmp_path / "Client Work" / "plan.md").write_text("a\n")
+    (tmp_path / "old name.txt").write_text("x\n")
+    g("init", "-q"); g("add", "-A"); g("commit", "-qm", "init")
+    (tmp_path / "Client Work" / "plan.md").write_text("b\n")
+    (tmp_path / 'say "hi".txt').write_text("q\n")
+    (tmp_path / "café.md").write_text("c\n")
+    g("mv", "old name.txt", "new name.txt")
+    (tmp_path / ".eval").mkdir(); (tmp_path / ".eval" / "x").write_text("")
+    assert outside.changed_paths(tmp_path) == ["Client Work/plan.md", "café.md", "new name.txt", 'say "hi".txt']

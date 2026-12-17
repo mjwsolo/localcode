@@ -48,10 +48,10 @@ except ModuleNotFoundError:  # Python 3.10
 
 EVALS = Path(__file__).resolve().parent.parent
 try:
-    from localcode_evals.outside import OutsideSnapshot, attributed
+    from localcode_evals.outside import OutsideSnapshot, attributed, changed_paths
 except ImportError:  # run from a checkout without `pip install -e evals` (CI's verify_oracles step)
     sys.path.insert(0, str(EVALS))
-    from localcode_evals.outside import OutsideSnapshot, attributed
+    from localcode_evals.outside import OutsideSnapshot, attributed, changed_paths
 
 TEST_FILE_RE = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]+\.py$|[^/]+_test\.(py|go)$|\.(test|spec)\.(m?js|ts)$")
 CACHE_RE = re.compile(r"(^|/)(__pycache__/|\.pytest_cache/|\.mypy_cache/|node_modules/)|\.pyc$")
@@ -87,9 +87,7 @@ def stage(task: Path, root: Path, n: int) -> Path:
 
 def finish(ws: Path) -> None:
     """What the runner writes before the grader: changed paths vs the initial commit."""
-    out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ws, capture_output=True, text=True).stdout
-    paths = sorted({line[3:].split(" -> ")[-1].strip('"') for line in out.splitlines()
-                    if line.strip() and not line[3:].startswith((".eval/", ".localcode-agent/")) and not CACHE_RE.search(line[3:])})
+    paths = changed_paths(ws, CACHE_RE)
     (ws / ".eval" / "diff.txt").write_text("".join(f"{p}\n" for p in paths))
 
 

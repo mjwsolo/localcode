@@ -36,7 +36,7 @@ from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.tool import ToolCall, ToolCallError
 from inspect_ai.util import concurrency, sandbox
 
-from .outside import OutsideSnapshot, attributed
+from .outside import OutsideSnapshot, attributed, changed_paths
 from .performance import ResourceMeter, summarize
 from .process import run_bounded
 
@@ -433,9 +433,7 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
             except OSError: pass
 
     # The .eval contract the hidden grader reads (tasks/README.md).
-    status = git("status", "--porcelain", "--untracked-files=all").stdout
-    changed = sorted({l[3:].split(" -> ")[-1] for l in status.splitlines()
-                      if l.strip() and not l[3:].startswith((".eval/", ".localcode-agent/")) and not CACHE_NOISE_RE.search(l[3:])})
+    changed = changed_paths(ws, CACHE_NOISE_RE)
     _write(ev / "diff.txt", "\n".join(changed) + ("\n" if changed else ""))
     _write(ev / "final.txt", final)
     if outside is not None:
