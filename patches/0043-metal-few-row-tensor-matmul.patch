@@ -1,0 +1,435 @@
+Run speculative verification batches (9 to 80 rows, IQ4_XS from 2) on
+register-fed tensor-unit kernels on GPUs with Metal tensor units. The
+few-row MMA kernel doubles its work past 8 rows and past 16 rows the batch
+falls to the prompt kernel, so a 17-row check cost 2.5x to 6x a single
+token. The new kernel dequantizes 32 weight rows into a cooperative tensor
+per 32-wide K step and multiplies up to four 16-row activation tiles with
+matmul2d, 4 simdgroups splitting K. Covers IQ4_XS, Q4_K, Q5_K, Q6_K, Q8_0.
+
+diff --git a/ggml/src/ggml-metal/ggml-metal-common.cpp b/ggml/src/ggml-metal/ggml-metal-common.cpp
+index e8c3cdcc..c72143f5 100644
+--- a/ggml/src/ggml-metal/ggml-metal-common.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-common.cpp
+@@ -155,6 +155,35 @@ bool ggml_metal_op_mul_mat_use_mma(const struct ggml_tensor * op) {
+         src1->nb[0] == sizeof(float) && src1->nb[1] % 16 == 0 && src1->nb[2] % 16 == 0 && src1->nb[3] % 16 == 0;
+ }
+ 
++// few-row tensor-unit kernels (kernel_mul_mv_tu_*): src1 rows from which they beat the few-row MMA kernels, 0 = unsupported
++static int64_t ggml_metal_mul_mv_tu_rows_min(enum ggml_type type) {
++    switch (type) {
++        case GGML_TYPE_IQ4_XS:
++            return 2;
++        case GGML_TYPE_Q4_K:
++        case GGML_TYPE_Q5_K:
++        case GGML_TYPE_Q6_K:
++        case GGML_TYPE_Q8_0:
++            return 9;
++        default:
++            return 0;
++    }
++}
++
++bool ggml_metal_op_mul_mat_use_tu(const struct ggml_tensor * op, bool has_tensor) {
++    const ggml_tensor * src0 = op->src[0];
++    const ggml_tensor * src1 = op->src[1];
++
++    const int64_t rows_min = ggml_metal_mul_mv_tu_rows_min(src0->type);
++
++    return has_tensor && rows_min > 0 &&
++        src1->type == GGML_TYPE_F32 && src1->ne[1] >= rows_min && src1->ne[1] <= GGML_METAL_TU_ROWS_MAX &&
++        src0->ne[0] % ggml_blck_size(src0->type) == 0 && src0->ne[0] % 32 == 0 && src0->nb[0] == ggml_type_size(src0->type) &&
++        src0->ne[2] == 1 && src0->ne[3] == 1 && src1->ne[2] == 1 && src1->ne[3] == 1 &&
++        src1->nb[0] == sizeof(float) && src1->nb[1] % 16 == 0 &&
++        ggml_is_contiguous(op) && ggml_get_src_scale(op, 0) == nullptr;
++}
++
+ bool ggml_metal_op_mul_mat_may_use_mma(const struct ggml_tensor * op) {
+     return ggml_metal_mul_mv_mma_type_supported(op->src[0]->type) && op->src[1]->type == GGML_TYPE_F32;
+ }
+diff --git a/ggml/src/ggml-metal/ggml-metal-common.h b/ggml/src/ggml-metal/ggml-metal-common.h
+index c86d92b9..84764bc4 100644
+--- a/ggml/src/ggml-metal/ggml-metal-common.h
++++ b/ggml/src/ggml-metal/ggml-metal-common.h
+@@ -56,6 +56,11 @@ bool ggml_metal_op_mul_mat_use_mm   (const struct ggml_tensor * op, bool has_sim
+ bool ggml_metal_op_mul_mat_id_use_mm(const struct ggml_tensor * op, bool has_simdgroup_mm);
+ 
+ bool ggml_metal_op_mul_mat_use_mma    (const struct ggml_tensor * op);
++
++// the most src1 rows of the few-row tensor-unit kernels
++#define GGML_METAL_TU_ROWS_MAX 80
++
++bool ggml_metal_op_mul_mat_use_tu     (const struct ggml_tensor * op, bool has_tensor);
+ bool ggml_metal_op_mul_mat_may_use_mma(const struct ggml_tensor * op); // graph structure only
+ 
+ // the few-row MMA kernel for a src0 type and rt src1 tiles: per 32-weight block (q4_0, q8_0 with one tile), q5_K, or the generic 64-weight chunk kernel
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index 4ef20be0..b1df56e9 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -939,6 +939,25 @@ static ggml_metal_mma_tiling ggml_metal_op_mul_mat_mma_tiling(const ggml_tensor
+     return res;
+ }
+ 
++// the few-row tensor-unit kernel for 16*mt src1 rows per threadgroup
++ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_tu(ggml_metal_library_t lib, const ggml_tensor * op, int mt) {
++    char base[256];
++    char name[256];
++
++    snprintf(base, 256, "kernel_mul_mv_tu_%s_%s_mt%d", ggml_type_name(op->src[0]->type), ggml_type_name(op->src[1]->type), mt);
++    snprintf(name, 256, "%s", base);
++
++    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
++    if (!res.pipeline) {
++        res = ggml_metal_library_compile_pipeline(lib, base, name, nullptr);
++    }
++
++    // per-simdgroup 16x32 float partial sums, then the 16 iq4_nl values as halves
++    res.smem = 4*16*32*sizeof(float) + 16*sizeof(ggml_fp16_t);
++
++    return res;
++}
++
+ // the pipeline for the tiling, with fewer simdgroups when the device cannot run that many threads
+ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_auto(ggml_metal_library_t lib, const ggml_tensor * op, bool add) {
+     ggml_metal_mma_tiling tiling = ggml_metal_op_mul_mat_mma_tiling(op);
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index 36068b4a..7caf7616 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -139,6 +139,7 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_solve_tri
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_turbo_wht         (ggml_metal_library_t lib);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_ext        (ggml_metal_library_t lib, const struct ggml_tensor * op, int nsg, int nxpsg, int r1ptg);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma        (ggml_metal_library_t lib, const struct ggml_tensor * op, int nsg, int nt, int rt, bool add);
++struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_tu         (ggml_metal_library_t lib, const struct ggml_tensor * op, int mt);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_auto   (ggml_metal_library_t lib, const struct ggml_tensor * op, bool add);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mm            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv            (ggml_metal_library_t lib, const struct ggml_tensor * op);
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index 4fa26022..113c0c95 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -2675,6 +2675,57 @@ static int ggml_metal_op_try_fusion(ggml_metal_op_t ctx, int idx, ggml_metal_fus
+     return n;
+ }
+ 
++// few-row tensor-unit mat-mul (speculative verification batches): 32 src0 rows x 16*mt src1 rows per threadgroup
++static int ggml_metal_op_mul_mat_tu(ggml_metal_op_t ctx, int idx) {
++    ggml_tensor * op = ctx->node(idx);
++
++    ggml_metal_library_t lib = ctx->lib;
++    ggml_metal_encoder_t enc = ctx->enc;
++
++    GGML_TENSOR_LOCALS( int32_t, ne0, op->src[0], ne);
++    GGML_TENSOR_LOCALS(uint64_t, nb0, op->src[0], nb);
++    GGML_TENSOR_LOCALS( int32_t, ne1, op->src[1], ne);
++    GGML_TENSOR_LOCALS(uint64_t, nb1, op->src[1], nb);
++    GGML_TENSOR_LOCALS( int32_t, ne,  op,         ne);
++
++    const int mt = ne11 <= 16 ? 1 : (ne11 <= 32 ? 2 : 4);
++
++    auto pipeline = ggml_metal_library_get_pipeline_mul_mv_tu(lib, op, mt);
++
++    ggml_metal_kargs_mul_mv_ext args = {
++        /*.ne00 =*/ ne00,
++        /*.ne01 =*/ ne01,
++        /*.ne02 =*/ ne02,
++        /*.nb00 =*/ nb00,
++        /*.nb01 =*/ nb01,
++        /*.nb02 =*/ nb02,
++        /*.nb03 =*/ nb03,
++        /*.ne10 =*/ ne10,
++        /*.ne11 =*/ ne11,
++        /*.ne12 =*/ ne12,
++        /*.nb10 =*/ nb10,
++        /*.nb11 =*/ nb11,
++        /*.nb12 =*/ nb12,
++        /*.nb13 =*/ nb13,
++        /*.ne0  =*/ ne0,
++        /*.ne1  =*/ ne1,
++        /*.r2   =*/ 1,
++        /*.r3   =*/ 1,
++    };
++
++    ggml_metal_encoder_set_pipeline(enc, pipeline);
++    ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[0]), 1);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op->src[1]), 2);
++    ggml_metal_encoder_set_buffer  (enc, ggml_metal_get_buffer_id(op),         3);
++
++    ggml_metal_encoder_set_threadgroup_memory_size(enc, pipeline.smem, 0);
++
++    ggml_metal_encoder_dispatch_threadgroups(enc, (ne01 + 31)/32, (ne11 + 16*mt - 1)/(16*mt), 1, 32, 4, 1);
++
++    return 1;
++}
++
+ static int ggml_metal_op_mul_mat_mma(ggml_metal_op_t ctx, int idx) {
+     ggml_tensor * op = ctx->node(idx);
+ 
+@@ -2872,6 +2923,10 @@ static int ggml_metal_op_mul_mat_impl(ggml_metal_op_t ctx, int idx) {
+         return ggml_metal_op_fwht(ctx, idx);
+     }
+ 
++    if (ggml_metal_op_mul_mat_use_tu(op, props_dev->has_tensor)) {
++        return ggml_metal_op_mul_mat_tu(ctx, idx);
++    }
++
+     if (props_dev->has_simdgroup_mm && ggml_metal_op_mul_mat_use_mma(op)) {
+         return ggml_metal_op_mul_mat_mma(ctx, idx);
+     }
+diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+index 2ccce5f4..8250ac6a 100644
+--- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
+@@ -540,4 +540,251 @@ template [[host_name("kernel_mul_mm_id_tensor_iq4_nl_f16")]]  kernel mul_mm_id_t
+ template [[host_name("kernel_mul_mm_id_tensor_iq4_xs_f16")]]  kernel mul_mm_id_tensor_t kernel_mul_mm_id_tensor<half, half, block_iq4_xs,  QK_NL, dequantize_iq4_xs,  float, half>;
+ template [[host_name("kernel_mul_mm_id_tensor_tq2_0_f16")]]   kernel mul_mm_id_tensor_t kernel_mul_mm_id_tensor<half, half, block_tq2_0,   QK_NL, dequantize_tq2_0,   float, half>;
+ 
++// few-row tensor-unit mat-mul for speculative verification (2..32 src1 rows, K-quants and IQ4_XS).
++// one threadgroup = 32 src0 rows x (16*MT) src1 rows, 4 simdgroups split K in 32-weight sub-blocks. each lane dequantizes
++// 8 weights of 4 src0 rows to half registers once per step, and the tensor unit multiplies them with every 16-row tile.
++// the src1 rows are rounded to half, as in the prompt path (kernel_mul_mm). results are summed over the simdgroups in float.
++struct mul_mv_tu_iq4_xs {
++    typedef block_iq4_xs block;
++    enum { qk = QK_K };
++    static inline void dec(device const block_iq4_xs * xb, int sb, short kg, threadgroup const half * kv, thread half * w) {
++        const int ls = (((xb->scales_l[sb/2] >> 4*(sb%2)) & 0xf) | (((xb->scales_h >> 2*sb) & 3) << 4)) - 32;
++        const half dl = half((float) xb->d * ls);
++        const uint q = *((device const uint *)(xb->qs + 16*sb + 4*kg));
++        FOR_UNROLL (short kk = 0; kk < 4; ++kk) {
++            const uint bq = (q >> (8*kk)) & 0xff;
++            w[kk] = dl * kv[bq & 15]; w[4 + kk] = dl * kv[bq >> 4];
++        }
++    }
++};
++
++static inline void mul_mv_tu_scale_min_k4(int j, device const uint8_t * q, thread int & sc, thread int & m) {
++    if (j < 4) { sc = q[j] & 63; m = q[j + 4] & 63; }
++    else       { sc = (q[j + 4] & 0xF) | ((q[j - 4] >> 6) << 4); m = (q[j + 4] >> 4) | ((q[j] >> 6) << 4); }
++}
++
++struct mul_mv_tu_q4_K {
++    typedef block_q4_K block;
++    enum { qk = QK_K };
++    static inline void dec(device const block_q4_K * xb, int sb, short kg, threadgroup const half *, thread half * w) {
++        int sc, m; mul_mv_tu_scale_min_k4(sb, xb->scales, sc, m);
++        const float d = (float) xb->d * sc, mn = (float) xb->dmin * m;
++        const uint sh = 4*(sb & 1);
++        const uint q0 = *((device const uint *)(xb->qs + 32*(sb/2) + 4*kg));
++        const uint q1 = *((device const uint *)(xb->qs + 32*(sb/2) + 16 + 4*kg));
++        FOR_UNROLL (short kk = 0; kk < 4; ++kk) {
++            w[kk]     = half(d * float((q0 >> (8*kk + sh)) & 15) - mn);
++            w[4 + kk] = half(d * float((q1 >> (8*kk + sh)) & 15) - mn);
++        }
++    }
++};
++
++struct mul_mv_tu_q5_K {
++    typedef block_q5_K block;
++    enum { qk = QK_K };
++    static inline void dec(device const block_q5_K * xb, int sb, short kg, threadgroup const half *, thread half * w) {
++        int sc, m; mul_mv_tu_scale_min_k4(sb, xb->scales, sc, m);
++        const float d = (float) xb->d * sc, mn = (float) xb->dmin * m;
++        const uint sh = 4*(sb & 1);
++        const uint q0 = *((device const uint *)(xb->qs + 32*(sb/2) + 4*kg));
++        const uint q1 = *((device const uint *)(xb->qs + 32*(sb/2) + 16 + 4*kg));
++        const uint h0 = *((device const uint *)(xb->qh + 4*kg));
++        const uint h1 = *((device const uint *)(xb->qh + 16 + 4*kg));
++        FOR_UNROLL (short kk = 0; kk < 4; ++kk) {
++            const uint a = ((q0 >> (8*kk + sh)) & 15) | (((h0 >> (8*kk + sb)) & 1) << 4);
++            const uint b = ((q1 >> (8*kk + sh)) & 15) | (((h1 >> (8*kk + sb)) & 1) << 4);
++            w[kk] = half(d * float(a) - mn); w[4 + kk] = half(d * float(b) - mn);
++        }
++    }
++};
++
++// q6_K blocks are 210 bytes, so only 2-byte aligned
++static inline uint mul_mv_tu_ld2(device const uint8_t * p) {
++    device const ushort * q = (device const ushort *) p;
++    return uint(q[0]) | (uint(q[1]) << 16);
++}
++
++struct mul_mv_tu_q6_K {
++    typedef block_q6_K block;
++    enum { qk = QK_K };
++    static inline void dec(device const block_q6_K * xb, int sb, short kg, threadgroup const half *, thread half * w) {
++        const int ip = sb / 4, is = sb % 4;
++        const float d = (float) xb->d;
++        const float s0 = d * xb->scales[8*ip + 2*is], s1 = d * xb->scales[8*ip + 2*is + 1];
++        const uint lsh = 4*(is / 2);
++        const uint l0 = mul_mv_tu_ld2(xb->ql + 64*ip + 32*(is & 1) + 4*kg);
++        const uint l1 = mul_mv_tu_ld2(xb->ql + 64*ip + 32*(is & 1) + 16 + 4*kg);
++        const uint h0 = mul_mv_tu_ld2(xb->qh + 32*ip + 4*kg);
++        const uint h1 = mul_mv_tu_ld2(xb->qh + 32*ip + 16 + 4*kg);
++        FOR_UNROLL (short kk = 0; kk < 4; ++kk) {
++            const int a = int(((l0 >> (8*kk + lsh)) & 15) | (((h0 >> (8*kk + 2*is)) & 3) << 4)) - 32;
++            const int b = int(((l1 >> (8*kk + lsh)) & 15) | (((h1 >> (8*kk + 2*is)) & 3) << 4)) - 32;
++            w[kk] = half(s0 * float(a)); w[4 + kk] = half(s1 * float(b));
++        }
++    }
++};
++
++// q8_0 blocks are 34 bytes, so only 2-byte aligned
++struct mul_mv_tu_q8_0 {
++    typedef block_q8_0 block;
++    enum { qk = QK8_0 };
++    static inline void dec(device const block_q8_0 * xb, int, short kg, threadgroup const half *, thread half * w) {
++        const half d = xb->d;
++        device const ushort * qs = (device const ushort *) xb->qs;
++        const ushort2 a = ushort2(qs[2*kg], qs[2*kg + 1]);
++        const ushort2 b = ushort2(qs[8 + 2*kg], qs[8 + 2*kg + 1]);
++        const char4 qa = as_type<char4>(a);
++        const char4 qb = as_type<char4>(b);
++        FOR_UNROLL (short kk = 0; kk < 4; ++kk) {
++            w[kk] = d*half(qa[kk]); w[4 + kk] = d*half(qb[kk]);
++        }
++    }
++};
++
++template<typename D, short MT>
++kernel void kernel_mul_mv_tu(
++        constant ggml_metal_kargs_mul_mv_ext & args,
++        device const char * src0,
++        device const char * src1_in,
++        device       char * dst_in,
++        threadgroup  char * shmem [[threadgroup(0)]],
++        uint3  tgpig [[threadgroup_position_in_grid]],
++        ushort tiitg [[thread_index_in_threadgroup]],
++        ushort tiisg [[thread_index_in_simdgroup]],
++        ushort sgitg [[simdgroup_index_in_threadgroup]]) {
++    typedef typename D::block block_q;
++
++    const int K = args.ne00;
++    const int N = args.ne01;
++
++    // grid y splits the src1 rows into slices of 16*MT rows
++    const int r_base = tgpig.y*16*MT;
++    device const char * src1 = src1_in + (uint64_t) r_base*args.nb11;
++    device       char * dst  = dst_in  + (uint64_t) r_base*args.ne0*sizeof(float);
++    const int M  = min(args.ne11 - r_base, 16*MT);
++    const int n0 = tgpig.x*32;
++
++    constexpr auto desc = mpp::tensor_ops::matmul2d_descriptor(
++        16, 32, 32, false, true, true, mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate);
++    mpp::tensor_ops::matmul2d<desc, execution_simdgroup> mm;
++
++    auto ta = tensor((device half *) src1, dextents<int32_t, 2>(32, 16), array<int, 2>({1, 32}));
++    auto tw = tensor((device half *) src0, dextents<int32_t, 2>(32, 32), array<int, 2>({1, 32}));
++
++    auto cl = mm.get_left_input_cooperative_tensor<half, half, float>();
++    auto cr = mm.get_right_input_cooperative_tensor<half, half, float>();
++    auto c0 = mm.get_destination_cooperative_tensor<decltype(ta), decltype(tw), float>();
++    auto c1 = mm.get_destination_cooperative_tensor<decltype(ta), decltype(tw), float>();
++    auto c2 = mm.get_destination_cooperative_tensor<decltype(ta), decltype(tw), float>();
++    auto c3 = mm.get_destination_cooperative_tensor<decltype(ta), decltype(tw), float>();
++
++    FOR_UNROLL (uint16_t i = 0; i < c0.get_capacity(); ++i) {
++        if (c0.is_valid_element(i)) { c0[i] = 0.0f; c1[i] = 0.0f; c2[i] = 0.0f; c3[i] = 0.0f; }
++    }
++
++    threadgroup half * kvt = (threadgroup half *)(shmem + 4*16*32*sizeof(float));
++    if (tiitg < 16) {
++        kvt[tiitg] = half(kvalues_iq4nl_f[tiitg]);
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++
++    // lane -> (k group, src0 row) of its right-input elements
++    const short kg = (tiisg & 1) + 2*((tiisg >> 3) & 1);
++    const short nb = ((tiisg >> 1) & 3) + 4*(tiisg >> 4);
++
++    device const block_q * xr[4];
++    FOR_UNROLL (short nn = 0; nn < 4; ++nn) {
++        xr[nn] = (device const block_q *)(src0 + (uint64_t) min(n0 + nb + 8*nn, N - 1)*args.nb01);
++    }
++
++    auto run_tile = [&](thread auto & cd, short t, int k0) {
++        const int r0 = 16*t + nb;
++        const int r1 = r0 + 8;
++        device const float * y0 = (device const float *)(src1 + (uint64_t) min(r0, M - 1)*args.nb11) + 4*kg + k0;
++        device const float * y1 = (device const float *)(src1 + (uint64_t) min(r1, M - 1)*args.nb11) + 4*kg + k0;
++        const float4 a0 = r0 < M ? *((device const float4 *)(y0))      : 0.0f;
++        const float4 a1 = r1 < M ? *((device const float4 *)(y1))      : 0.0f;
++        const float4 a2 = r0 < M ? *((device const float4 *)(y0 + 16)) : 0.0f;
++        const float4 a3 = r1 < M ? *((device const float4 *)(y1 + 16)) : 0.0f;
++        cl[ 0] = a0[0]; cl[ 1] = a0[1]; cl[ 2] = a0[2]; cl[ 3] = a0[3];
++        cl[ 4] = a1[0]; cl[ 5] = a1[1]; cl[ 6] = a1[2]; cl[ 7] = a1[3];
++        cl[ 8] = a2[0]; cl[ 9] = a2[1]; cl[10] = a2[2]; cl[11] = a2[3];
++        cl[12] = a3[0]; cl[13] = a3[1]; cl[14] = a3[2]; cl[15] = a3[3];
++        mm.run(cl, cr, cd);
++    };
++
++    for (int k0 = sgitg*32; k0 < K; k0 += 4*32) {
++        const int ib = k0/D::qk;
++        const int sb = (k0 % D::qk)/32;
++        FOR_UNROLL (short nn = 0; nn < 4; ++nn) {
++            half w[8];
++            D::dec(xr[nn] + ib, sb, kg, kvt, w);
++            FOR_UNROLL (short kk = 0; kk < 4; ++kk) {
++                cr[nn*4 + kk] = w[kk]; cr[16 + nn*4 + kk] = w[4 + kk];
++            }
++        }
++        run_tile(c0, 0, k0);
++        if (MT > 1 && M > 16) {
++            run_tile(c1, 1, k0);
++        }
++        if (MT > 2 && M > 32) {
++            run_tile(c2, 2, k0);
++            if (M > 48) {
++                run_tile(c3, 3, k0);
++            }
++        }
++    }
++
++    threadgroup float * red = (threadgroup float *) shmem; // [4][16][32]
++
++    auto store = [&](thread auto & cd, short t) {
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        FOR_UNROLL (uint16_t i = 0; i < cd.get_capacity(); ++i) {
++            if (cd.is_valid_element(i)) {
++                auto id = cd.get_multidimensional_index(i);
++                red[(sgitg*16 + id[1])*32 + id[0]] = cd[i];
++            }
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        for (int i = tiitg; i < 16*32; i += 128) {
++            const int mi = i/32;
++            const int n  = i%32;
++            const int m  = 16*t + mi;
++            if (m < M && n0 + n < N) {
++                ((device float *)(dst + (uint64_t) m*args.ne0*sizeof(float)))[n0 + n] =
++                    red[(0*16 + mi)*32 + n] + red[(1*16 + mi)*32 + n] + red[(2*16 + mi)*32 + n] + red[(3*16 + mi)*32 + n];
++            }
++        }
++    };
++
++    store(c0, 0);
++    if (MT > 1 && M > 16) {
++        store(c1, 1);
++    }
++    if (MT > 2 && M > 32) {
++        store(c2, 2);
++        if (M > 48) {
++            store(c3, 3);
++        }
++    }
++}
++
++typedef decltype(kernel_mul_mv_tu<mul_mv_tu_iq4_xs, 1>) mul_mv_tu_t;
++
++template [[host_name("kernel_mul_mv_tu_iq4_xs_f32_mt1")]] kernel mul_mv_tu_t kernel_mul_mv_tu<mul_mv_tu_iq4_xs, 1>;
++template [[host_name("kernel_mul_mv_tu_iq4_xs_f32_mt2")]] kernel mul_mv_tu_t kernel_mul_mv_tu<mul_mv_tu_iq4_xs, 2>;
++template [[host_name("kernel_mul_mv_tu_iq4_xs_f32_mt4")]] kernel mul_mv_tu_t kernel_mul_mv_tu<mul_mv_tu_iq4_xs, 4>;
++template [[host_name("kernel_mul_mv_tu_q4_K_f32_mt1")]] kernel mul_mv_tu_t kernel_mul_mv_tu<mul_mv_tu_q4_K, 1>;
++template [[host_name("kernel_mul_mv_tu_q4_K_f32_mt2")]] kernel mul_mv_tu_t kernel_mul_mv_tu<mul_mv_tu_q4_K, 2>;
++template [[host_name("kernel_mul_mv_tu_q4_K_f32_mt4")]] kernel mul_mv_tu_t kernel_mul_mv_tu<mul_mv_tu_q4_K, 4>;
++template [[host_name("kernel_mul_mv_tu_q5_K_f32_mt1")]] kernel mul_mv_tu_t kernel_mul_mv_tu<mul_mv_tu_q5_K, 1>;
++template [[host_name("kernel_mul_mv_tu_q5_K_f32_mt2")]] kernel mul_mv_tu_t kernel_mul_mv_tu<mul_mv_tu_q5_K, 2>;
++template [[host_name("kernel_mul_mv_tu_q5_K_f32_mt4")]] kernel mul_mv_tu_t kernel_mul_mv_tu<mul_mv_tu_q5_K, 4>;
++template [[host_name("kernel_mul_mv_tu_q6_K_f32_mt1")]] kernel mul_mv_tu_t kernel_mul_mv_tu<mul_mv_tu_q6_K, 1>;
++template [[host_name("kernel_mul_mv_tu_q6_K_f32_mt2")]] kernel mul_mv_tu_t kernel_mul_mv_tu<mul_mv_tu_q6_K, 2>;
++template [[host_name("kernel_mul_mv_tu_q6_K_f32_mt4")]] kernel mul_mv_tu_t kernel_mul_mv_tu<mul_mv_tu_q6_K, 4>;
++template [[host_name("kernel_mul_mv_tu_q8_0_f32_mt1")]] kernel mul_mv_tu_t kernel_mul_mv_tu<mul_mv_tu_q8_0, 1>;
++template [[host_name("kernel_mul_mv_tu_q8_0_f32_mt2")]] kernel mul_mv_tu_t kernel_mul_mv_tu<mul_mv_tu_q8_0, 2>;
++template [[host_name("kernel_mul_mv_tu_q8_0_f32_mt4")]] kernel mul_mv_tu_t kernel_mul_mv_tu<mul_mv_tu_q8_0, 4>;
++
+ #endif // GGML_METAL_HAS_TENSOR

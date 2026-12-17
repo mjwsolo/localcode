@@ -799,6 +799,42 @@ position comes from the request's message spans, so nothing extra is stored.
 Measured with Qwen 3.8 27B IQ2_S, 4 checkpoints, min step 2048: new chats
 re-read 95-101 tokens instead of 509-515, follow-ups unchanged.
 
+### `0043-metal-few-row-tensor-matmul.patch` - speculative verification on the tensor units
+
+Speculative decoding checks a batch of drafted tokens in one pass: 5 rows for
+the 4-token MTP drafts, 8 for DFlash blocks and up to 65 when copy drafting
+(ngram-mod, 48 to 64 tokens) fires on a file rewrite. Stock Metal runs 2-8
+rows on the few-row MMA kernels, doubles their work at 9-16 rows and sends 17
+and more to the prompt kernel, so Qwen 3.8 27B Q4_K_XL took 37 ms for one
+token, 93-101 ms for 9-16 and 234-274 ms for 17-65.
+
+On GPUs with Metal tensor units (`has_tensor`) a register-fed kernel
+(`kernel_mul_mv_tu_*` in `mul_mm_tensor.metal`) now takes 9 to 80 src1 rows
+for Q4_K, Q5_K, Q6_K and Q8_0, and 2 to 80 for IQ4_XS. Each lane dequantizes
+8 weights of 4 of the threadgroup's 32 src0 rows straight into the right
+input of a 16x32x32 `matmul2d`; activations are rounded to half; 4
+simdgroups split K and reduce through threadgroup memory. Grid y covers the
+rows in slices of 16, 32 or 64. No weight repacking and no extra memory.
+The thresholds are where it measured faster: K-quants at 2-8 rows were
+1.0-1.3x slower, and from 128 rows the prompt kernel wins (it is 1.4x at 512).
+
+Checked against an f64 CPU reference on dequantized weights with signed,
+peaked and outlier activations for every type, real shapes and 2-200 rows:
+NMSE at most 1.4e-7 (342 cases); against the CPU backend, which also
+quantizes the activations, at most 5e-5 (162 cases). Isolated matmul time (real Qwen 3.8 shapes,
+stock / new): IQ4_XS 17408x5120 at 9 rows 258 / 136 us, at 32 rows 439 / 190;
+Q5_K at 17 rows 474 / 207; Q6_K at 32 rows 188 / 100. Whole forward pass of a
+verify-sized batch, llama-bench, alternating stock and patched:
+
+| model | 9 rows | 17 rows | 32 rows | 64 rows |
+| --- | --- | --- | --- | --- |
+| Qwen 3.8 27B Q4_K_XL | 93-115 -> 69-85 ms | 234-300 -> 90-116 | 242-286 -> 108-134 | 273-281 -> 187-200 |
+| Qwen 3.6 35B-A3B Q4_K_XL | 23.0 -> 21.9 | 54.2 -> 39.9 | 54.6 -> 40.4 | 64.2 -> 52.8 |
+| Qwen4 35B-A3B Q4_K_XL | 25.3 -> 25.4 | 76.7 -> 43.8 | 81.1 -> 47.8 | 92.1 -> 64.5 |
+
+Single-token decode and prompt batches above 80 rows run the stock kernels.
+Drop this patch when upstream routes small batches to the tensor units.
+
 ### `0042-moe-expert-pool.patch` - permanent + dynamic expert pool, GPU-only, on top of 0020
 
 The permanent-plus-dynamic expert bank comes from Betelgeuse
