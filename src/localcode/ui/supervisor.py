@@ -170,6 +170,8 @@ class Supervisor:
         # {"group", "filename", "model", "state": downloading|done|error|cancelled, "detail", "pct"}
         self.download: dict | None = None
         self.download_cancel = threading.Event()
+        self._draft_upgrade: threading.Thread | None = None
+        self._draft_attempts: set[Path] = set()
         self.ram_gb = _system_ram_gb()
         self.bandwidth = _bandwidth()
         self.log = open(HERE / "server.log", "ab", buffering=0)  # noqa: SIM115 (lives with the server)
@@ -558,6 +560,37 @@ class Supervisor:
         sizes = {local_name(p): n for p, n in (getattr(quant, "shards", None) or ())}
         return split_complete(target, sizes)
 
+    def _upgrade_drafter(self, gguf: Path, cmd: list[str]) -> None:
+        """Backfill a missing curated drafter for the next launch. Never restart a live model."""
+        if any(flag in cmd for flag in ("--spec-type", "--model-draft", "--lookup-cache-dynamic", "--n-cpu-moe")):
+            return
+        if self.downloading() or self._closing.is_set():
+            return
+        worker = getattr(self, "_draft_upgrade", None)
+        if worker and worker.is_alive():
+            return
+
+        def run():
+            try:
+                from localcode.ui.draft_upgrade import eligible, install
+                directory = self.models_dir
+                choice = eligible(gguf, directory, self.ram_gb)
+                if not choice or self._closing.is_set() or self.downloading() or self._current_path != gguf.absolute():
+                    return
+                dest = directory / choice.drafter.filename
+                if self.models_dir != directory or dest in self._draft_attempts:
+                    return
+                self._draft_attempts.add(dest)
+                install(choice.drafter, dest, self._closing)
+            except Exception as exc:
+                log(f"supervisor: skipped optional drafter ({type(exc).__name__})")
+
+        try:
+            self._draft_upgrade = threading.Thread(target=run, daemon=True, name="drafter-upgrade")
+            self._draft_upgrade.start()
+        except RuntimeError:
+            pass  # The supervisor is shutting down.
+
     def start(self, alias: str, *, prepared: list[str] | None = None) -> bool:
         """Launch llama-server for ``alias`` and wait while the load progresses.
 
@@ -622,6 +655,7 @@ class Supervisor:
                 self.current = alias
                 self._current_path = gguf.absolute()
                 self._start_warmup(alias)
+                self._upgrade_drafter(gguf, cmd)
                 return True
             if not watch.progressing():
                 log(f"supervisor: {alias} made no load progress for {int(watch.stall_s)} s "

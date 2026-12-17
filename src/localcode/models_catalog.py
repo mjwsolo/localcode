@@ -48,7 +48,7 @@ class Drafter:
     filename: str          # local name (unique across families)
     hf_repo: str           # repo that ships it (may differ from the model's)
     hf_filename: str       # path inside that repo
-    spec_type: str         # llama-server --spec-type: "draft-mtp" | "draft-dflash"
+    spec_type: str         # llama-server --spec-type: "draft-mtp" | "draft-dflash" | "draft-dspark"
     size_gb: float
     size_bytes: int        # exact, from the HF API (download completeness)
     sha256: str            # verified after download
@@ -123,7 +123,15 @@ DRAFTER_QWEN4 = Drafter(
     sha256="09ee7bbed8eb6e8108c4d5eadbfb34f24e899a74ebae65a6675e7b0d660d7cf6",
     revision="252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c",
 )
-DRAFTERS: list[Drafter] = [DRAFTER_GEMMA_12B, DRAFTER_GEMMA_26B, DRAFTER_QWEN36, DRAFTER_MUSE, DRAFTER_QWEN4]
+# Unsloth's DSpark block drafter, shipped in the same repo as the Inkling GGUFs we use.
+DRAFTER_INKLING = Drafter(
+    filename="dspark-Inkling-2-Mini-Q8_0.gguf", hf_repo="unsloth/Inkling-2-Mini-GGUF",
+    hf_filename="dspark-Inkling-2-Mini-Q8_0.gguf", spec_type="draft-dspark",
+    size_gb=0.50, size_bytes=503889952,
+    sha256="3da00cf7c31bbe5662b3c0d373ecf782d74d32ef43990acc158ce60c2add72e0",
+    revision="8078d149286eec7193795413b9e0643da6d11fa1",
+)
+DRAFTERS: list[Drafter] = [DRAFTER_GEMMA_12B, DRAFTER_GEMMA_26B, DRAFTER_QWEN36, DRAFTER_MUSE, DRAFTER_QWEN4, DRAFTER_INKLING]
 # Sidecar files earlier releases downloaded on the user's behalf (the user never
 # picked them) that a newer Drafter record has replaced. The supervisor deletes
 # them from the models directory; nothing else ever references these names.
@@ -532,6 +540,7 @@ CHOICES: list[ModelChoice] = [
         size_gb=17.6,
         active_params="about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
         architecture="inkling2_loop",
+        drafter=DRAFTER_INKLING,
         license="Apache 2.0",
         humaneval_pass_at_1=None,
         notes=INKLING2_MINI_NOTES + " UD-Q4_K_XL: for 36 GB Macs and up.",
@@ -553,6 +562,7 @@ CHOICES: list[ModelChoice] = [
         size_gb=22.9,
         active_params="about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
         architecture="inkling2_loop",
+        drafter=DRAFTER_INKLING,
         license="Apache 2.0",
         humaneval_pass_at_1=None,
         notes=INKLING2_MINI_NOTES + " UD-Q8_K_XL: near-lossless, for 48 GB Macs and up.",
@@ -1421,6 +1431,7 @@ MODEL_GROUPS: list[ModelGroup] = [
         hf_repo="unsloth/Inkling-2-Mini-GGUF",
         family="inkling",
         architecture="inkling2_loop",
+        drafter=DRAFTER_INKLING,
         license="Apache 2.0",
         notes=INKLING2_MINI_NOTES,
         mmproj_filename="mmproj-Inkling-2-Mini-F16.gguf",

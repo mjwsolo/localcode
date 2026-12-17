@@ -4,8 +4,7 @@ description: The network paths localcode can use, what triggers them, and what s
 ---
 
 **Inference runs on your Mac. It needs no API key, model provider, or account.**
-A few features use the network, and each one starts with something you asked
-for. This page lists every path.
+The table below includes automatic downloads for installed models.
 
 ## What stays on your Mac
 
@@ -29,6 +28,7 @@ Loopback alone is not a boundary, since a web page can send requests to a local 
 | # | What | Where it goes | When |
 | --- | --- | --- | --- |
 | 1 | **Model download** | `huggingface.co` | Only when you press Enter on a `Download` row in the picker. The size is shown first |
+| 1a | **Draft model** | Hugging Face | With a supported model download. When a previously verified model loads without a drafter, LocalCode can fetch a missing one in the background if memory and storage allow. Hugging Face sees the requested file and your IP address. Set `HF_HUB_OFFLINE=1` to skip this background check. |
 | 2 | **Quant listing** | Hugging Face repo API | When you open a model in the picker, to list the quants its repo ships |
 | 3 | **Image projector** | `huggingface.co` | With a vision model's download, included in the size you agree to, or when you paste an image into a model downloaded without it and confirm the size |
 | 4 | **Voice** | The recorder runtime (about 60 MB) and speech model (about 514 MB) | The first time you use voice input, after a consent screen that lists both |

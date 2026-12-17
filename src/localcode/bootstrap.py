@@ -130,9 +130,8 @@ def _remember_verified(path: Path, sha256: str, ok: bool) -> None:
             pass
 
 
-def _matches_pinned_sha(path: Path, sha256: str) -> bool:
-    """True when ``path`` hashes to ``sha256``. Hashed once per (path, size, mtime); later calls
-    read the recorded answer."""
+def verified_receipt(path: Path, sha256: str) -> bool | None:
+    """Return the cached verification result, never read the weights on a cache miss."""
     stamp = _verified_stamp(path, sha256)
     if stamp is None:
         return False
@@ -143,6 +142,15 @@ def _matches_pinned_sha(path: Path, sha256: str) -> bool:
         seen = None
     if isinstance(seen, list) and len(seen) == 4 and seen[:3] == stamp[1]:
         return bool(seen[3])
+    return None
+
+
+def _matches_pinned_sha(path: Path, sha256: str) -> bool:
+    """True when ``path`` hashes to ``sha256``. Hashed once per (path, size, mtime); later calls
+    read the recorded answer."""
+    seen = verified_receipt(path, sha256)
+    if seen is not None:
+        return seen
     try:
         ok = _sha256_file(path) == str(sha256).lower()
     except OSError:

@@ -116,7 +116,7 @@ Quality
 
 ## Network
 
-Inference is local. Three features use the network: model downloads, the `web_search` and `web_fetch` tools, and any MCP servers you add. `/remote` and `localcode serve` listen on your Tailscale address only while they are on. See [Network Boundary](https://mjwsolo.github.io/localcode/concepts/network-boundary/) for the full list.
+Inference is local. For verified models, LocalCode can download a missing drafter in the background for the next launch. Three features use the network: model downloads, the `web_search` and `web_fetch` tools, and any MCP servers you add. `/remote` and `localcode serve` listen on your Tailscale address only while they are on. See [Network Boundary](https://mjwsolo.github.io/localcode/concepts/network-boundary/) for the full list.
 
 ## Why local?
 
