@@ -863,6 +863,46 @@ choices match the split's at the same places where both differ from the laptop (
 differs between chips); all-GPU does not fit there, so exact identity was checked on the laptop.
 `-ub 2048` read prompts 17% faster but pushed swap up with 8K-token prompts, so it stays 512.
 
+### `0046-moe-pool-scales-and-loops.patch` - the expert pool for Gemma 4 and looped MoEs, on top of 0042
+
+0020 kept any expert weight with a per-expert scale off the stream, so Gemma 4 26B (and Inkling 2)
+could not use the pool. Per-expert F32 scale vectors now stream with their experts into a slot-indexed
+copy (4 bytes per slot, read in the same worker pass), single scales load as before, and the stream
+cache's buffer type is checked together with the weight's scale (NVFP4 and FP8 experts need one).
+Looped models (Inkling 2 runs layers 6-17 three times) look up the stream layer that owns the exps
+tensors when the graph layer index has no stream layer of its own. Placement finds the
+`moe-stream-scales` text in the binary before it pools a family that needs this.
+
+Routing profiles (decode only, synthetic coding prompts: 18 calibration and 18 held-out agent turns
+and fresh prompts), share of held-out routings that land in each layer's top experts by calibration rank:
+
+| model | experts (used) | top 1/8 | top 1/4 | top 1/2 | flat router |
+|---|---|---|---|---|---|
+| Qwen 3.6 35B-A3B UD-IQ2_M | 256 (8) | 50% | 68% | 88% | 12/25/50% |
+| Gemma 4 26B-A4B UD-IQ3_S | 128 (8) | 64% | 84% | 97% | 12/25/50% |
+
+Laptop, experts capped at what a 16 GB Mac gives them, 9 held-out prompts x 400 tokens, greedy,
+"identical" = every token and its top-2 log-probabilities equal to the all-GPU run:
+
+| setup | decode tok/s | prompt tok/s | identical |
+|---|---|---|---|
+| Qwen 3.6 IQ2_M all on the GPU | 79.8 | 1183 | - |
+| Qwen 3.6 split `--n-cpu-moe 10` (shipping 16 GB), A / A | 42.5 / 38.6 | 794 / 783 | 0/9 |
+| Qwen 3.6 pool 7037 MiB, B / B | 55.2 / 54.8 | 843 / 813 | 9/9 |
+| Gemma 26B IQ3_S all on the GPU | 49.3 | 1267 | - |
+| Gemma 26B split `--n-cpu-moe 7`, A / A | 17.5 / 16.6 | 844 / 752 | 0/9 |
+| Gemma 26B pool 6882 MiB, B / B | 39.4 / 39.8 | 767 / 887 | 9/9 |
+
+Real 16 GB Mac, 64K window, image projector loaded, A B B A (+B):
+Qwen 3.6 IQ2_M split decodes 13.6 / 17.6 tok/s and reads prompts at 66 / 61; the pool (7037 MiB)
+19.2 / 21.8 / 23.4 and 178-197; agent turns 10.6-12.7 vs 17.2-19.8.
+Gemma 26B IQ2_M on 16 GB stays on the release tree's plan (all on the GPU with the MTP drafter, image
+projector on the CPU): 39.6 tok/s decode, 19-20 s per image. The pool with the projector back on the
+GPU reads images in 3.7-4.2 s but decodes 25 tok/s (the all-GPU run without drafter or projector does
+31; adding the drafter to the pool gives 25.4, a 4-token verify touches too many experts). Coding turns
+far outnumber images, so the drafter plan stays. Polling the host-callback event from a host thread
+instead of a listener notification was tried: +6% on the 16 GB Mac, -28% on the laptop, not kept.
+
 ## Retired at the 2026-10-27 bump
 
 **Do not resurrect these.**

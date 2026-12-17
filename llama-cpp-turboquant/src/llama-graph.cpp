@@ -2599,6 +2599,16 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     // MoE expert streaming: make the selected experts cache-resident and remap the ids fed to the
     //   expert GEMMs to cache slots; the routing itself (weights, scales, biases) keeps the original ids
     llama_moe_stream_layer * msl = mstream ? mstream->layer(il) : nullptr;
+    if (mstream && (msl == nullptr || !msl->matches(gate_exps, up_exps, down_exps, gate_up_exps))) {
+        // LocalCode: a looped model (Inkling 2) runs a physical layer's experts again under a later graph
+        //   layer index; find the streamed layer that owns these exps tensors
+        for (const auto & l : mstream->layers) {
+            if (l && l->matches(gate_exps, up_exps, down_exps, gate_up_exps)) {
+                msl = l.get();
+                break;
+            }
+        }
+    }
     if (msl && !msl->matches(gate_exps, up_exps, down_exps, gate_up_exps)) {
         msl = nullptr; // a different expert group of the same layer (e.g. grovemoe chexps), not streamed
     }

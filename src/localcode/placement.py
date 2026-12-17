@@ -185,11 +185,52 @@ STREAM: tuple[tuple[str, tuple[float, float]], ...] = (
 # are loaded at start and never evicted, a small dynamic pool per layer takes the rest, and every expert
 # runs on the GPU. The pool takes the GPU room the weights outside the experts leave, so it is sized
 # from this Mac, never a literal. It replaces the CPU split, whose experts live in the page cache that a
-# small Mac does not have to spare. See PATCHES.md (0042) for the measurements.
-POOL: tuple[str, ...] = ("Qwen4-35B-A3B",)
+# small Mac does not have to spare. See PATCHES.md (0042, 0046) for the measurements.
+# Decode routing on held-out synthetic coding prompts, share served by the profile's top quarter of each
+# layer's experts (a flat router would give 25%): Qwen 4 78%, Qwen 3.6 68%, Gemma 4 26B 85%.
+POOL: tuple[str, ...] = ("Qwen4-35B-A3B", "Qwen3.6-35B-A3B", "gemma-4-26B-A4B")
 # The pool must hold at least this share of the expert bytes: below it nearly every token reads experts
 # from the SSD.
 POOL_MIN_SHARE = 0.25
+# Families that run only on the GPU or with the pool, never with experts on the CPU: the CPU split
+# was never measured for them, so when the pool cannot be sized they do not load.
+POOL_ONLY: tuple[str, ...] = ()
+
+
+# The bundled llama-server only understands the pool once it is built with patch 0042. Until then
+# a pool launch would fail to start, so the CPU split stays in use (found by the flag's own name in
+# the binary, read once per binary file).
+POOL_FLAG = b"--moe-stream-hot"
+# Families whose expert weights carry per-expert scale vectors (Gemma 4, Inkling 2) also need patch 0046:
+# a server without it keeps those experts off the stream and loads them all onto the GPU.
+SCALED_POOL: tuple[str, ...] = ("gemma-4-26B-A4B",)
+SCALES_FLAG = b"moe-stream-scales"
+
+
+@lru_cache(maxsize=4)
+def _binary_has(path: str, size: int, mtime: float, needle: bytes) -> bool:
+    import mmap
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            return m.find(needle) >= 0
+    except (OSError, ValueError):
+        return False
+
+
+def pool_supported(filename: str = "") -> bool:
+    """True when the bundled llama-server was built with the expert pool (patch 0042), and with the
+    scale streaming (patch 0046) for a family that needs it."""
+    from localcode.bootstrap import _turboquant_binary_path
+    path = _turboquant_binary_path()
+    if path is None:
+        return False
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    if not _binary_has(str(path), st.st_size, st.st_mtime, POOL_FLAG):
+        return False
+    return not filename.startswith(SCALED_POOL) or _binary_has(str(path), st.st_size, st.st_mtime, SCALES_FLAG)
 
 
 def pool_profile(filename: str) -> Path | None:
@@ -242,6 +283,22 @@ class Plan:
     projector_cpu: bool = False
 
 
+def pool_plan(lay: Layout, ram_gb: float, filename: str, extras_gb: float = 0.0) -> Plan | None:
+    """The expert pool for this quant on this Mac, or None when its family has no routing profile or
+    the room left for the pool would hold under ``POOL_MIN_SHARE`` of the experts (the caller then
+    keeps the CPU split, which is slower but still works there)."""
+    if pool_profile(filename) is None or not lay.moe or not pool_supported(filename):
+        return None
+    from .fit import FIT_MARGIN_GB, gpu_budget_gb
+    experts = sum(lay.experts) / 1e9
+    base = lay.resident / 1e9 + extras_gb - experts
+    available = gpu_budget_gb(ram_gb) - FIT_MARGIN_GB - base - split_overhead_gb(filename, base)
+    if available < POOL_MIN_SHARE * experts:
+        return None
+    pool_mib = int(min(available, experts) * 1e9 / (1 << 20))
+    return Plan("split", fit="fits", cpu_bytes=max(0, sum(lay.experts) - pool_mib * (1 << 20)), pool_mib=pool_mib)
+
+
 def split_overhead_gb(filename: str, files_gb: float) -> float:
     measured = _family(filename, SPLIT_OVERHEAD)
     if measured is not None:
@@ -279,16 +336,12 @@ def plan(lay: Layout, ram_gb: float, filename: str, extras_gb: float = 0.0, draf
         bare = fit(resident + extras_gb, ram_gb, filename)
         if bare != "too_big":
             return Plan("gpu", fit=bare, drafter=False)
-    profile = pool_profile(filename)
-    if profile is not None and lay.moe and resident + extras_gb <= SPLIT_MAX_RAM_FACTOR * ram_in_gb(ram_gb):
-        experts = sum(lay.experts) / 1e9
-        base = resident + extras_gb - experts
-        available = gpu_budget_gb(ram_gb) - FIT_MARGIN_GB - base - split_overhead_gb(filename, base)
-        if available < POOL_MIN_SHARE * experts:
+    if resident + extras_gb <= SPLIT_MAX_RAM_FACTOR * ram_in_gb(ram_gb):
+        pool = pool_plan(lay, ram_gb, filename, extras_gb)
+        if pool is not None:
+            return pool
+        if filename.startswith(POOL_ONLY):
             return Plan("too_big")
-        pool_mib = int(min(available, experts) * 1e9 / (1 << 20))
-        on_ssd = max(0, sum(lay.experts) - pool_mib * (1 << 20))
-        return Plan("split", fit="fits", cpu_bytes=on_ssd, pool_mib=pool_mib)
     cache = stream_cache_gib(lay, ram_gb, filename)
     if cache:
         # Keep runtime and OS headroom even for larger quants of the same family.
