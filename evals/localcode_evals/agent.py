@@ -391,7 +391,7 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
                         # Refusals caused by the harness (headless permission policy, the
                         # plugin's own guards) are not the model's fault; everything else
                         # is a call the model emitted that could not execute.
-                        if "rejected permission" in msg: rejected += 1
+                        if "rejected permission" in msg or "cannot ask the user for permission" in msg: rejected += 1
                         elif msg.startswith("SYSTEM:") or "LocalCode" in msg or "head, tail" in msg: guarded += 1
                         else: invalid += 1; invalid_samples.append(msg[:160])
                     if tool == "bash": commands.append(str((st.get("input") or {}).get("command", "")))

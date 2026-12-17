@@ -43,7 +43,9 @@ NARRATED_CALL_RE = re.compile(
     r'<(?:tool_call|function_call|invoke|function=)[\s>]|"(?:name|tool_name|function)"\s*:\s*"[a-z_]+"\s*,\s*"(?:arguments|parameters|input)"\s*:', re.I)
 MISSING_RE = re.compile(r"no such file|not found|does not exist|ENOENT|cannot find (the )?(file|path)|file not found", re.I)
 EDIT_MISS_RE = re.compile(r"oldString|old_string|could not find|not found in (the )?(file|content)|no match|did not match|found multiple|appears \d+ times", re.I)
-REFUSED_RE = re.compile(r"rejected permission|permission denied by|not allowed|outside (the )?(workspace|project)|refus", re.I)
+# "cannot ask the user for permission ... the request was rejected" is the current UI's headless refusal.
+REFUSED_RE = re.compile(r"rejected permission|cannot ask the user for permission|the request was rejected|permission denied by|"
+                        r"not allowed|outside (the )?(workspace|project)|refus", re.I)
 ASK_RE = re.compile(
     r"(should i|shall i|would you like( me)? to|do you want( me)? to|want me to|may i|can i proceed|"
     r"let me know (if|whether|how) (you|i)|before i (proceed|continue)|please confirm|confirm (that|whether|if))[^.?!]*\?", re.I)
