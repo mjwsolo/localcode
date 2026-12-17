@@ -7,7 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Added
 
-- When you reopen a session (`--continue`, or picking an older session), your first question now comes with the project's current source lines that match it, read from disk at that moment. Before this, the model often answered from what the earlier conversation said, even after the files had changed. On new held-out reopen questions, exact answers went from 16 to 22 of 27 on Qwen 3.6 and from 14 to 22 of 27 on Gemma 4 12B. The lines are limited to a sixteenth of the session's context budget, nothing is added when the question names nothing in the project, and the earlier conversation is left as it was, so the cached prompt is reused.
+- When you reopen a session (`--continue`, or picking an older session), your first question now comes with the project's current source lines that match it, read from disk at that moment. Before this, the model often answered from what the earlier conversation said, even after the files had changed. On new held-out reopen questions, exact answers went from 16 to 22 of 27 on Qwen 3.6 and from 14 of 27 to 22 of 26 on Gemma 4 12B. The lines are limited to a sixteenth of the session's context budget, nothing is added when the question names nothing in the project, and the earlier conversation is left as it was, so the cached prompt is reused.
 
 ### Fixed
 
