@@ -131,7 +131,7 @@ def cmd_run(a) -> int:
     names = a.families.split(",") if a.families else list(fam.FAMILIES)
     ram_gb = a.ram_gb or a.tier
     epochs = a.epochs or d.get("epochs", 5)
-    tasks = _bench_tasks(a.split, names, seed, int(d.get("compaction_context", 12288)), None)
+    tasks = _bench_tasks(a.split, names, seed, int(d.get("compaction_context", 16384)), None)
     log_dir = _log_dir(a.log_dir, f"bench-{a.split}")
     models = [a.model] if a.model else [m["model"] for m in cfg.get("tier", {}).get(str(a.tier), {}).get("models", [])]
     if not models:

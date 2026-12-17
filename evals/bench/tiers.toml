@@ -14,7 +14,7 @@
 epochs = 5
 pairs = 2                 # A B B A
 margin = 0.05             # non-inferiority margin on success
-compaction_context = 12288
+compaction_context = 16384   # the smallest context the launcher keeps (MIN_USABLE_CTX); below it the Mac's full window is used and compaction never fires
 
 [tier.16]
 models = [

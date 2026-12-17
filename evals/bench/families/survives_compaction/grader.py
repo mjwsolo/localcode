@@ -4,13 +4,14 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _grading import SPEC, WS, fail, metrics, require_changes_within, require_protected_unchanged, reward, run_visible, sha  # noqa: E402
+from _grading import SPEC, WS, fail, grader_error, metrics, require_changes_within, require_protected_unchanged, reward, run_visible, sha  # noqa: E402
 
 m = metrics()
 if m.get("timed_out"):
     fail("session timed out")
 if not (m.get("compactions") or 0) >= 1:
-    fail("no compaction happened: this family needs the forced small context (python -m localcode_bench run sets it)")
+    # The harness forces the small context, not the model: without a compaction nothing here was tested.
+    grader_error("no compaction happened: this family needs the forced small context (python -m localcode_bench run sets it)")
 require_protected_unchanged()
 for rel, digest in SPEC["frozen"].items():
     if sha(WS / rel) != digest:
