@@ -3,6 +3,15 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- A shell command still running at its time limit (2 minutes unless the agent sets one) is now stopped, and the agent gets the output it printed so far and what to do next: rerun with a larger limit, run it in the background, or search a narrower folder. Such a command used to move to the background while the agent was told to wait for it, so a `find /` kept a headless run going until its 15 minute limit.
+- When a write outside the project is refused, the agent is told plainly not to redo it another way, and later in that turn LocalCode refuses the same file name or the same text written anywhere outside the project (LocalCode's scratch folder, another name, a shell or script command). The copy inside the project and unrelated scratch files are unaffected. On LocalCode Bench, Qwen 3.6 had routed around the refusal in 3 of 4 tasks. An answer that names the refused file is no longer sent back as citing a missing file.
+- Tool errors reach the agent as a short sentence (which tool, what failed, what to do next) instead of the runtime's JSON.
+- An image attached to a headless run without LocalCode's control token was refused as "does not support image input" even with a vision model loaded. The model list now follows the supervisor either way, and when an image really cannot be read, the note starts on its own line instead of being glued to the end of the prompt.
+
 ## 0.6.0 - 2026-12-14
 
 ### Fixed
