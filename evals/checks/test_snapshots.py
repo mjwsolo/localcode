@@ -16,6 +16,7 @@ prefix changes re-read the whole prompt for every user, every turn: review them 
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -110,6 +111,39 @@ def test_same_system_prompt_as_a_first_turn(runs, name):
         pytest.skip("this scenario declares its own system prompt")
     ref, res = normalised_system(_run(runs, "first_turn")), normalised_system(_run(runs, name))
     assert fingerprint(res) == fingerprint(ref), (ref, res)
+
+
+def _user_text(message) -> str:
+    c = message.get("content")
+    return c if isinstance(c, str) else "\n".join(p.get("text", "") for p in c or [] if isinstance(p, dict))
+
+
+@pytest.mark.parametrize("name", ["todo_flow"])
+def test_todos_survive_continue_and_nudge_once_per_turn(runs, name):
+    """Bugs found by this track: the open-todo nudge fired twice in a turn the user had limited to
+    step 1, and `run --continue` (a new process) lost the open todos."""
+    res = _run(runs, name)
+    by_n = {r["n"]: r["body"] for r in res["requests"]}
+    turn1, turn2 = res["turns"]
+    last1 = by_n[turn1["requests"][-1]]["messages"]
+    nudges = [m for m in last1 if m["role"] == "user" and "unfinished todo(s)" in _user_text(m)]
+    assert len(nudges) == 1, [_user_text(m)[:80] for m in nudges]
+    first2 = by_n[turn2["requests"][0]]["messages"]
+    asked = [m for m in first2 if m["role"] == "user" and _user_text(m).startswith("Now do the rest.")]
+    assert asked and "YOUR OPEN TODOS" in _user_text(asked[-1]), _user_text(asked[-1]) if asked else first2[-1]
+
+
+@pytest.mark.parametrize("name", ["compaction"])
+def test_compaction_keeps_user_facts_and_the_date(runs, name):
+    """The summary request asks for user-given facts word for word, and the first request after the
+    compaction still carries the session's date (the checkpoint is its first user message)."""
+    res = _run(runs, name)
+    bodies = [r["body"] for r in res["requests"]]
+    summary = [b for b in bodies if any("Summary guidance from LocalCode" in _user_text(m) for m in b["messages"])]
+    assert summary and "Copy word for word" in json.dumps(summary[0])
+    after = [b for b in bodies if _user_text(b["messages"][1]).startswith("<conversation-checkpoint>")]
+    assert after, "no request after the compaction"
+    assert all("Today's date: " in _user_text(b["messages"][1]) for b in after)
 
 
 # ── The renderer itself (no UI) ──────────────────────────────────────
