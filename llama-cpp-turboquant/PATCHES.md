@@ -776,7 +776,15 @@ layout as published, no reconversion:
   and `tokenizer.ggml.tekken_special_count`. BPE merge ranks are then read from
   token ids (tiktoken semantics, ids under the special count excluded) and the
   pre-tokenizer is `TEKKEN_NUM3`.
-- The MTP head (`mtp.*`, 30 tensors) is skipped at load. No chat template in
+- The MTP head (`mtp.*`, 30 tensors) is renamed to a trailing block at load
+  (`blk.44.*`, `nextn.*` for enorm/hnorm/eh_proj/shared_head_norm) and runs as
+  `graph_mtp` (ds4's `mistral5_ref_mtp_predict`): `eh_proj([enorm(e); hnorm(h)])`
+  with h the normed trunk output, NoPE MQA with its own indexer, the shortcut
+  latent MoE, `shared_head_norm`, the shared output. The MTP draft context keeps
+  only that block's KV and indexer cache; rejected drafts roll the recurrent
+  state back through the server's checkpoints. It drafts best one token per
+  step: 56.6 -> 66.1 tok/s on fresh code (93% accepted) and 52.1 -> 62.0 on a
+  file rewrite (99.9%), greedy output byte-identical. No chat template in
   the GGUF; LocalCode passes `ui/templates/mistral5.jinja`, which the Ministral 3
   parser handles ([THINK], [TOOL_CALLS]name[ARGS]json).
 

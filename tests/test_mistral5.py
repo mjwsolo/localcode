@@ -54,7 +54,7 @@ def test_block_pattern_parses_into_44_blocks():
     assert mistral5_blocks("") == [] and mistral5_blocks("MXE") == []
 
 
-def test_cache_and_state_come_from_the_pattern_and_mtp_is_off(tmp_path):
+def test_cache_and_state_come_from_the_pattern_and_mtp_is_on(tmp_path):
     g = LocalCodeRuntimeGateway(RuntimeConfig())
     meta = g._gguf_kv_meta(str(_header(tmp_path)))
     assert meta["architecture"] == "mistral5"
@@ -62,8 +62,8 @@ def test_cache_and_state_come_from_the_pattern_and_mtp_is_off(tmp_path):
     assert meta["layers"] == [(1, 256, 256, False)] * 8
     # 32 GDP blocks: a 128x128 state per value head plus the conv tail of q, k (x3) and v (x3), f32
     assert meta["recurrent_state_bytes"] == 32 * (128 * 128 * 24 + 3 * (24 * 128 * 4 + 24 * 64 * 3)) * 4
-    # the MTP head is in the file but the bundled server does not run it: never launch draft-mtp
-    assert meta["n_mtp_layers"] == 0 and g._gguf_mtp_layers(str(_header(tmp_path))) == 0
+    # the built-in MTP head drives draft-mtp
+    assert meta["n_mtp_layers"] == 1 and g._gguf_mtp_layers(str(_header(tmp_path))) == 1
     assert meta["has_chat_template"] is False
 
 
@@ -77,6 +77,13 @@ def test_server_command_supplies_the_packaged_template_only_when_the_gguf_has_no
     assert "[MODEL_SETTINGS]" in text and "[TOOL_CALLS]" in text and "[ARGS]" in text and "[CALL_ID]" not in text
     with_template = _header(tmp_path, with_template=True)
     assert "--chat-template-file" not in g.llama_server_command(str(with_template), 8081)
+
+
+def test_server_command_drafts_one_token_from_the_built_in_mtp_head(tmp_path):
+    g = LocalCodeRuntimeGateway(RuntimeConfig())
+    cmd = g.llama_server_command(str(_header(tmp_path)), 8081)
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp,ngram-mod"
+    assert cmd[cmd.index("--spec-draft-n-max") + 1] == "1"
 
 
 def test_catalog_entry_is_pinned_and_never_a_default():

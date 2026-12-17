@@ -3452,6 +3452,7 @@ struct llama_model_mistral5 : public llama_model_base {
 
     struct graph : public llm_build_delta_net_base {
         graph(const llm_graph_params & params);
+        graph(const llm_graph_params & params, bool build);
 
         // wide residual: R is [n_wide, n_embd, n_tokens], the streams of a value side by side
         ggml_tensor * wide_read(ggml_tensor * R, ggml_tensor * read_logits);
@@ -3462,6 +3463,11 @@ struct llama_model_mistral5 : public llama_model_base {
                                     ggml_tensor * cur, const llama_layer & layer, int il);
         ggml_tensor * build_sqrelu_ffn(ggml_tensor * cur, ggml_tensor * up, ggml_tensor * down, int il);
         ggml_tensor * build_latent_moe(ggml_tensor * rx, ggml_tensor * sx, const llama_layer & layer, int il);
+    };
+
+    // LLM_GRAPH_TYPE_DECODER_MTP: the built-in MTP head drafts the next token from the trunk's hidden state
+    struct graph_mtp : public graph {
+        graph_mtp(const llm_graph_params & params);
     };
 
     std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;

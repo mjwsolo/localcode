@@ -238,6 +238,8 @@ def _log_disconnect_context(stage: str, error: Any, *, mid_stream: bool = False)
 # drafts poorly on fresh text, so it only rides with a drafter. Every drafted
 # token is verified by the target model.
 COPY_DRAFT = ",ngram-mod"
+# architectures whose in-GGUF MTP head drafts best one token per step
+_MTP_ONE_TOKEN_ARCHS = frozenset({"mistral5"})
 
 
 # Context checkpoints the server keeps for sliding-window models (--ctx-checkpoints).
@@ -603,8 +605,15 @@ class LocalCodeRuntimeGateway:
             # (30 tok/s) because the misses cost more than the hits save.
             # `llama_cpp_spec_type = "none"` or `llama_cpp_mtp_draft = 0`
             # turns it off. Models without the metadata are untouched.
+            # NemoChonk Nano's head (Mistral 5) was trained to draft one token:
+            # measured on Apple Silicon, 1 token gives 56.6 -> 66.1 tok/s on fresh
+            # code (93% accepted) and 52.1 -> 62.0 on a file rewrite; 3 tokens
+            # is slower than 1 (58.5 / 53.5).
+            n_max = self.config.llama_cpp_mtp_draft
+            if self._gguf_architecture(model_path) in _MTP_ONE_TOKEN_ARCHS:
+                n_max = 1
             cmd.extend(["--spec-type", "draft-mtp" + COPY_DRAFT,
-                        "--spec-draft-n-max", str(self.config.llama_cpp_mtp_draft)])
+                        "--spec-draft-n-max", str(n_max)])
         # Otherwise NO speculative decoding. An empty `llama_cpp_spec_type`
         # means OFF — NOT a cue to fall back to in-context n-gram decoding.
         # The previous default here emitted `--spec-type ngram-mod`, which
@@ -955,8 +964,6 @@ class LocalCodeRuntimeGateway:
                                 meta["recurrent_state_bytes"] = recurrent * per_layer * 4  # f32 state
                             if architecture == "mistral5":
                                 meta["has_chat_template"] = bool(found.get("has_chat_template"))
-                                # Its MTP head (mtp.*) is not run by the bundled server yet: no draft-mtp.
-                                meta["n_mtp_layers"] = 0
                                 blocks = mistral5_blocks(found.get("hybrid_layer_pattern", ""))
                                 qk_h, v_h = found.get("gdp_qk_head_count", 0), found.get("gdp_v_head_count", 0)
                                 qk_d, v_d = found.get("gdp_qk_head_dim", 0), found.get("gdp_v_head_dim", 0)
@@ -1000,6 +1007,10 @@ class LocalCodeRuntimeGateway:
         Cheap heuristic on the repo's model name prefix."""
         stem = group.hf_repo.split("/", 1)[-1].removesuffix("-GGUF").lower()
         return name.lower().startswith(stem.lower())
+
+    def _gguf_architecture(self, model_path: str | None = None) -> str:
+        """`general.architecture` of the GGUF, "" when the file can't be read."""
+        return str((self._gguf_kv_meta(model_path) or {}).get("architecture") or "")
 
     def _gguf_mtp_layers(self, model_path: str | None = None) -> int:
         """Number of multi-token-prediction (MTP) draft layers stored in the
