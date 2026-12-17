@@ -138,7 +138,8 @@ llama_kv_cache::llama_kv_cache(
         }
     }
 
-    const uint32_t n_layer = hparams.n_layer_all;
+    // LoopRes models keep one cache per pass: the extra slots follow the physical layers
+    const uint32_t n_layer = hparams.n_layer_mem();
 
     // define a comparator for the buft -> ctx map to ensure that the order is well-defined:
     struct ggml_backend_buft_comparator {
@@ -307,34 +308,35 @@ llama_kv_cache::llama_kv_cache(
             const bool is_turbo = (type_k == GGML_TYPE_TURBO3_0 || type_k == GGML_TYPE_TURBO4_0 || type_k == GGML_TYPE_TURBO2_0);
             const bool v_is_turbo = (type_v == GGML_TYPE_TURBO3_0 || type_v == GGML_TYPE_TURBO4_0 || type_v == GGML_TYPE_TURBO2_0);
             const uint32_t n_layer = hparams.n_layer();
+            const uint32_t il_l    = hparams.phys_layer(il);
             if (adaptive_mode == 1 && is_turbo && n_layer >= 8) {
-                if (il < 4 || il >= n_layer - 4) {
+                if (il_l < 4 || il_l >= n_layer - 4) {
                     layer_type_k = GGML_TYPE_Q8_0;
                     layer_type_v = GGML_TYPE_Q8_0;
                 }
             } else if (adaptive_mode == 2 && is_turbo && n_layer >= 8) {
-                if (il >= n_layer - 8) {
+                if (il_l >= n_layer - 8) {
                     layer_type_k = GGML_TYPE_Q8_0;
                     layer_type_v = GGML_TYPE_Q8_0;
                 }
             } else if (adaptive_mode == 5 && v_is_turbo && n_layer >= 8) {
                 // Boundary V (turbo4 boundaries): first2+last2 V=turbo4, rest V=turbo2
-                const bool is_boundary = (il < 2 || il >= n_layer - 2);
+                const bool is_boundary = (il_l < 2 || il_l >= n_layer - 2);
                 layer_type_v = is_boundary ? GGML_TYPE_TURBO4_0 : GGML_TYPE_TURBO2_0;
-                if (il == 0) {
+                if (il_l == 0) {
                     LLAMA_LOG_INFO("llama_kv_cache: Boundary V mode 5: first2+last2 V=turbo4, rest V=turbo2\n");
                 }
             } else if (adaptive_mode == 6 && v_is_turbo && n_layer >= 8) {
                 // V-only: last 8 V=turbo4, rest V=turbo2
-                layer_type_v = (il >= n_layer - 8) ? GGML_TYPE_TURBO4_0 : GGML_TYPE_TURBO2_0;
-                if (il == 0) {
+                layer_type_v = (il_l >= n_layer - 8) ? GGML_TYPE_TURBO4_0 : GGML_TYPE_TURBO2_0;
+                if (il_l == 0) {
                     LLAMA_LOG_INFO("llama_kv_cache: V-only LA mode 6: last8 V=turbo4, rest V=turbo2\n");
                 }
             } else if (adaptive_mode == 7 && v_is_turbo && n_layer >= 8) {
                 // Boundary V (recommended): first2+last2 V=q8_0, rest V=turbo2
-                const bool is_boundary = (il < 2 || il >= n_layer - 2);
+                const bool is_boundary = (il_l < 2 || il_l >= n_layer - 2);
                 layer_type_v = is_boundary ? GGML_TYPE_Q8_0 : GGML_TYPE_TURBO2_0;
-                if (il == 0) {
+                if (il_l == 0) {
                     LLAMA_LOG_INFO("llama_kv_cache: Boundary V mode 7: first2+last2 V=q8_0, rest V=turbo2\n");
                 }
             }
@@ -382,7 +384,8 @@ llama_kv_cache::llama_kv_cache(
 
         map_layer_ids[il] = layers.size();
 
-        layers.push_back({ il, k, v, model.layers[il].k_cache_s, model.layers[il].v_cache_s, k_stream, v_stream, });
+        const uint32_t il_phys = hparams.phys_layer(il);
+        layers.push_back({ il, k, v, model.layers[il_phys].k_cache_s, model.layers[il_phys].v_cache_s, k_stream, v_stream, });
 
         // TurboQuant: create rotation matrix tensors (once, shared across layers)
         if (turbo_rotation == nullptr &&
@@ -1856,7 +1859,7 @@ ggml_tensor * llama_kv_cache::build_input_v_idxs(ggml_context * ctx, const llama
 }
 
 std::vector<ggml_tensor *> llama_kv_cache::get_k_rot() const {
-    std::vector<ggml_tensor *> res(hparams.n_layer_all, nullptr);
+    std::vector<ggml_tensor *> res(hparams.n_layer_mem(), nullptr);
     for (const auto & [il, idx] : map_layer_ids) {
         res[il] = layers[idx].k_rot;
     }
@@ -1864,7 +1867,7 @@ std::vector<ggml_tensor *> llama_kv_cache::get_k_rot() const {
 }
 
 std::vector<ggml_tensor *> llama_kv_cache::get_v_rot() const {
-    std::vector<ggml_tensor *> res(hparams.n_layer_all, nullptr);
+    std::vector<ggml_tensor *> res(hparams.n_layer_mem(), nullptr);
     for (const auto & [il, idx] : map_layer_ids) {
         res[il] = layers[idx].v_rot;
     }

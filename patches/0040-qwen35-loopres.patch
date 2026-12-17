@@ -1,0 +1,965 @@
+LoopRes for qwen35 (Sabi-Noema 1.5). Optional `qwen35.loopres.*` keys make the
+layers [loop_start, loop_end) run num_loops times per token. Before each
+super-block (4 layers) of pass 2 and later, and once after the last pass, a
+router mixes the earlier super-block outputs (softmax per head over RMS-normed
+values plus a learned key per slot and a relative-lag bias, queried by a
+per-site pseudo-query plus a low-rank token query; the 7 `loopres.*` tensors,
+F32). Each extra pass has its own KV cache and Gated DeltaNet state: memory
+slots n_layer_all.. map back to their physical layer (`phys_layer`), so the KV
+cache, the recurrent state, state save/load and the hybrid filters size and
+place them like the layer they repeat. A GGUF without the keys, or with
+num_loops < 2, builds the same graph as before.
+
+Ported from Sabi's llama_cpp_loopres.patch (sabicap/sabi-noema-1.5-GGUF,
+Apache 2.0) onto this tree: the graph and router are theirs. Added here:
+kv_source, the TurboQuant layer-adaptive cache types, the per-layer K/V
+rotation lists and the k/v scale lookup also map pass slots to physical
+layers, and a loop that reaches the last layer is refused at load (the output
+rows are selected there). The converter changes are not carried (we only load
+GGUFs).
+
+diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
+index fe3dc513..edbbff60 100644
+--- a/src/llama-arch.cpp
++++ b/src/llama-arch.cpp
+@@ -288,6 +288,16 @@ static const std::map<llm_kv, const char *> LLM_KV_NAMES = {
+     { LLM_KV_TOKEN_SHIFT_COUNT,                 "%s.token_shift_count"                 },
+     { LLM_KV_INTERLEAVE_MOE_LAYER_STEP,         "%s.interleave_moe_layer_step"         },
+     { LLM_KV_FULL_ATTENTION_INTERVAL,           "%s.full_attention_interval"           },
++    { LLM_KV_LOOPRES_NUM_LOOPS,                 "%s.loopres.num_loops"                 },
++    { LLM_KV_LOOPRES_MAX_LOOPS,                 "%s.loopres.max_loops"                 },
++    { LLM_KV_LOOPRES_LOOP_START,                "%s.loopres.loop_start"                },
++    { LLM_KV_LOOPRES_LOOP_END,                  "%s.loopres.loop_end"                  },
++    { LLM_KV_LOOPRES_WINDOW,                    "%s.loopres.window"                    },
++    { LLM_KV_LOOPRES_INCLUDE_PRELUDE,           "%s.loopres.include_prelude"           },
++    { LLM_KV_LOOPRES_QUERY_RANK,                "%s.loopres.query_rank"                },
++    { LLM_KV_LOOPRES_EXIT_ATTN,                 "%s.loopres.exit_attn"                 },
++    { LLM_KV_LOOPRES_NUM_HEADS,                 "%s.loopres.num_heads"                 },
++    { LLM_KV_LOOPRES_GRANULARITY,               "%s.loopres.granularity"               },
+     { LLM_KV_NUM_LOOPS,                         "%s.num_loops"                         },
+     { LLM_KV_SKIP_LOOP_FINAL_NORM,              "%s.skip_loop_final_norm"              },
+     { LLM_KV_HRM_LAYERS_PER_STACK,              "%s.hrm.layers_per_stack"              },
+@@ -808,6 +818,13 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
+     { LLM_TENSOR_NEXTN_HNORM,                            "blk.%d.nextn.hnorm" },
+     { LLM_TENSOR_NEXTN_SHARED_HEAD_HEAD,                 "blk.%d.nextn.shared_head_head" },
+     { LLM_TENSOR_NEXTN_SHARED_HEAD_NORM,                 "blk.%d.nextn.shared_head_norm" },
++    { LLM_TENSOR_LOOPRES_NORM_KEY,                       "loopres.norm_key" },
++    { LLM_TENSOR_LOOPRES_NORM_QUERY,                     "loopres.norm_query" },
++    { LLM_TENSOR_LOOPRES_K_LOOP,                         "loopres.k_loop" },
++    { LLM_TENSOR_LOOPRES_W_PSEUDO,                       "loopres.w_pseudo" },
++    { LLM_TENSOR_LOOPRES_REL_BIAS,                       "loopres.rel_bias" },
++    { LLM_TENSOR_LOOPRES_A_Q,                            "loopres.a_q" },
++    { LLM_TENSOR_LOOPRES_B_Q,                            "loopres.b_q" },
+     { LLM_TENSOR_NEXTN_HC_HEAD_NORM,                     "blk.%d.nextn.hc_head_norm" },
+     { LLM_TENSOR_NEXTN_HC_HEAD_DOWN,                     "blk.%d.nextn.hc_head_down" },
+     { LLM_TENSOR_NEXTN_HC_HEAD_UP,                       "blk.%d.nextn.hc_head_up" },
+@@ -1310,6 +1327,13 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
+     {LLM_TENSOR_NEXTN_HNORM,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
+     {LLM_TENSOR_NEXTN_SHARED_HEAD_HEAD,     {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_NEXTN_SHARED_HEAD_NORM,     {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_LOOPRES_NORM_KEY,           {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}},
++    {LLM_TENSOR_LOOPRES_NORM_QUERY,         {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL}},
++    {LLM_TENSOR_LOOPRES_K_LOOP,             {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_ADD}},
++    {LLM_TENSOR_LOOPRES_W_PSEUDO,           {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_ADD}},
++    {LLM_TENSOR_LOOPRES_REL_BIAS,           {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_ADD}},
++    {LLM_TENSOR_LOOPRES_A_Q,                {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_LOOPRES_B_Q,                {LLM_TENSOR_LAYER_OUTPUT,    GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_NEXTN_HC_HEAD_NORM,         {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
+     {LLM_TENSOR_NEXTN_HC_HEAD_DOWN,         {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_NEXTN_HC_HEAD_UP,           {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+diff --git a/src/llama-arch.h b/src/llama-arch.h
+index afd94aac..42ebb793 100644
+--- a/src/llama-arch.h
++++ b/src/llama-arch.h
+@@ -292,6 +292,16 @@ enum llm_kv {
+     LLM_KV_TOKEN_SHIFT_COUNT,
+     LLM_KV_INTERLEAVE_MOE_LAYER_STEP,
+     LLM_KV_FULL_ATTENTION_INTERVAL,
++    LLM_KV_LOOPRES_NUM_LOOPS,
++    LLM_KV_LOOPRES_MAX_LOOPS,
++    LLM_KV_LOOPRES_LOOP_START,
++    LLM_KV_LOOPRES_LOOP_END,
++    LLM_KV_LOOPRES_WINDOW,
++    LLM_KV_LOOPRES_INCLUDE_PRELUDE,
++    LLM_KV_LOOPRES_QUERY_RANK,
++    LLM_KV_LOOPRES_EXIT_ATTN,
++    LLM_KV_LOOPRES_NUM_HEADS,
++    LLM_KV_LOOPRES_GRANULARITY,
+     LLM_KV_NUM_LOOPS,
+     LLM_KV_SKIP_LOOP_FINAL_NORM,
+     LLM_KV_HRM_LAYERS_PER_STACK,
+@@ -921,6 +931,13 @@ enum llm_tensor {
+     LLM_TENSOR_NEXTN_HNORM,
+     LLM_TENSOR_NEXTN_SHARED_HEAD_HEAD,
+     LLM_TENSOR_NEXTN_SHARED_HEAD_NORM,
++    LLM_TENSOR_LOOPRES_NORM_KEY,
++    LLM_TENSOR_LOOPRES_NORM_QUERY,
++    LLM_TENSOR_LOOPRES_K_LOOP,
++    LLM_TENSOR_LOOPRES_W_PSEUDO,
++    LLM_TENSOR_LOOPRES_REL_BIAS,
++    LLM_TENSOR_LOOPRES_A_Q,
++    LLM_TENSOR_LOOPRES_B_Q,
+     LLM_TENSOR_NEXTN_HC_HEAD_NORM, // qwen4exp: the MTP block's own hyper-connection mixer
+     LLM_TENSOR_NEXTN_HC_HEAD_DOWN,
+     LLM_TENSOR_NEXTN_HC_HEAD_UP,
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 10f79f77..bf69a1ca 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -2940,6 +2940,10 @@ void llama_context::output_reorder() {
+ 
+ uint32_t llama_context::graph_max_nodes() const {
+     uint32_t res = std::max<uint32_t>(1024u, model.graph_nodes_per_tensor()*model.n_tensors());
++    // a LoopRes model runs its middle layers once per pass, plus a router before each super-block
++    if (model.hparams.has_loopres()) {
++        res *= model.hparams.loopres_num_loops;
++    }
+     for (const auto & lora : model.loras) {
+         res += lora->get_n_nodes();
+     }
+diff --git a/src/llama-hparams.cpp b/src/llama-hparams.cpp
+index 807f7987..b83a4aa6 100644
+--- a/src/llama-hparams.cpp
++++ b/src/llama-hparams.cpp
+@@ -48,6 +48,7 @@ bool llama_hparams::is_swa_any() const {
+ }
+ 
+ uint32_t llama_hparams::n_head(uint32_t il) const {
++    il = phys_layer(il);
+     if (il < n_layer_all) {
+         return n_head_arr[il];
+     }
+@@ -56,6 +57,7 @@ uint32_t llama_hparams::n_head(uint32_t il) const {
+ }
+ 
+ uint32_t llama_hparams::n_head_kv(uint32_t il) const {
++    il = phys_layer(il);
+     if (il < n_layer_all) {
+         return n_head_kv_arr[il];
+     }
+@@ -64,6 +66,7 @@ uint32_t llama_hparams::n_head_kv(uint32_t il) const {
+ }
+ 
+ uint32_t llama_hparams::n_ff(uint32_t il) const {
++    il = phys_layer(il);
+     if (il < n_layer_all) {
+         return n_ff_arr[il];
+     }
+@@ -72,6 +75,7 @@ uint32_t llama_hparams::n_ff(uint32_t il) const {
+ }
+ 
+ uint32_t llama_hparams::n_ff_exp(uint32_t il) const {
++    il = phys_layer(il);
+     if (il < n_layer_all) {
+         return n_ff_exp_arr[il];
+     }
+@@ -80,6 +84,7 @@ uint32_t llama_hparams::n_ff_exp(uint32_t il) const {
+ }
+ 
+ uint32_t llama_hparams::n_expert_used(uint32_t il) const {
++    il = phys_layer(il);
+     if (il < n_layer_all) {
+         return n_expert_used_arr[il];
+     }
+@@ -108,6 +113,7 @@ uint32_t llama_hparams::n_gqa(uint32_t il) const {
+ }
+ 
+ uint32_t llama_hparams::n_rot(uint32_t il) const {
++    il = phys_layer(il);
+     if (il < n_layer_all) {
+         return is_swa(il) ? n_rot_swa : n_rot_full;
+     }
+@@ -138,6 +144,7 @@ uint32_t llama_hparams::n_embd_out() const {
+ }
+ 
+ uint32_t llama_hparams::n_embd_head_k(uint32_t il) const {
++    il = phys_layer(il);
+     if (il < n_layer_all) {
+         return is_swa(il) ? n_embd_head_k_swa : n_embd_head_k_full;
+     }
+@@ -146,6 +153,7 @@ uint32_t llama_hparams::n_embd_head_k(uint32_t il) const {
+ }
+ 
+ uint32_t llama_hparams::n_embd_head_v(uint32_t il) const {
++    il = phys_layer(il);
+     if (il < n_layer_all) {
+         return is_swa(il) ? n_embd_head_v_swa : n_embd_head_v_full;
+     }
+@@ -273,6 +281,7 @@ uint32_t llama_hparams::n_embd_s() const {
+ }
+ 
+ bool llama_hparams::is_recr(uint32_t il) const {
++    il = phys_layer(il);
+     if (il < n_layer_all) {
+         return is_recr_impl[il];
+     }
+@@ -290,6 +299,7 @@ uint32_t llama_hparams::ple_conv_state() const {
+ }
+ 
+ bool llama_hparams::is_ple(uint32_t il) const {
++    il = phys_layer(il);
+     if (il < n_layer_all) {
+         return is_ple_impl[il];
+     }
+@@ -303,6 +313,7 @@ uint32_t llama_hparams::n_pos_per_embd() const {
+ }
+ 
+ bool llama_hparams::is_swa(uint32_t il) const {
++    il = phys_layer(il);
+     if (il < n_layer_all) {
+         return is_swa_impl[il];
+     }
+@@ -341,6 +352,10 @@ uint32_t llama_hparams::kv_source(uint32_t il) const {
+     if (il < n_layer_all) {
+         return kv_source_impl[il];
+     }
++    // a LoopRes pass slot keeps its own KV cache
++    if (il < n_layer_mem()) {
++        return il;
++    }
+ 
+     GGML_ABORT("%s: il (%u) out of bounds (n_layer_all: %u)\n", __func__, il, n_layer_all);
+ }
+@@ -352,6 +367,7 @@ bool llama_hparams::has_rope(uint32_t il) const {
+         return false;
+     }
+ 
++    il = phys_layer(il);
+     if (il < n_layer_all) {
+         return rope_pattern[il] != 0;
+     }
+diff --git a/src/llama-hparams.h b/src/llama-hparams.h
+index bc93fe59..9d137716 100644
+--- a/src/llama-hparams.h
++++ b/src/llama-hparams.h
+@@ -559,6 +559,51 @@ struct llama_hparams {
+ 
+     bool has_rope(uint32_t il) const;
+ 
++    // LoopRes recurrent-depth routing parameters (0 or 1 = disabled)
++    uint32_t loopres_num_loops        = 0;
++    uint32_t loopres_max_loops        = 0;
++    uint32_t loopres_loop_start       = 0;
++    uint32_t loopres_loop_end         = 0;
++    uint32_t loopres_window           = 0;
++    uint32_t loopres_query_rank       = 0;
++    uint32_t loopres_num_heads        = 1;
++    bool     loopres_include_prelude  = true;
++    bool     loopres_exit_attn        = true;
++    bool     loopres_granularity_loop = false; // false = superblock, true = loop
++
++    bool has_loopres() const {
++        return loopres_num_loops >= 2 && loopres_loop_end > loopres_loop_start;
++    }
++
++    uint32_t n_layer_loopres_extra() const {
++        return has_loopres() ? (loopres_num_loops - 1) * (loopres_loop_end - loopres_loop_start) : 0;
++    }
++
++    // total memory-indexed layers (physical layers + MTP + virtual LoopRes pass slots)
++    uint32_t n_layer_mem() const {
++        return n_layer_all + n_layer_loopres_extra();
++    }
++
++    // map (physical layer, 1-indexed pass) to its A_FULL virtual memory layer slot
++    uint32_t loopres_mem_layer(uint32_t il, uint32_t pass_idx) const {
++        if (pass_idx <= 1) {
++            return il;
++        }
++        return n_layer_all + (pass_idx - 2) * (loopres_loop_end - loopres_loop_start) + (il - loopres_loop_start);
++    }
++
++    // map a virtual memory layer slot back to its physical layer index
++    uint32_t phys_layer(uint32_t il_mem) const {
++        if (il_mem < n_layer_all) {
++            return il_mem;
++        }
++        if (has_loopres() && il_mem < n_layer_mem()) {
++            const uint32_t core_len = loopres_loop_end - loopres_loop_start;
++            return loopres_loop_start + ((il_mem - n_layer_all) % core_len);
++        }
++        return il_mem;
++    }
++
+     // number of effective layers (excludes nextn layers)
+     uint32_t n_layer() const;
+ 
+diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
+index 08f11565..421dc8dd 100644
+--- a/src/llama-kv-cache.cpp
++++ b/src/llama-kv-cache.cpp
+@@ -138,7 +138,8 @@ llama_kv_cache::llama_kv_cache(
+         }
+     }
+ 
+-    const uint32_t n_layer = hparams.n_layer_all;
++    // LoopRes models keep one cache per pass: the extra slots follow the physical layers
++    const uint32_t n_layer = hparams.n_layer_mem();
+ 
+     // define a comparator for the buft -> ctx map to ensure that the order is well-defined:
+     struct ggml_backend_buft_comparator {
+@@ -307,34 +308,35 @@ llama_kv_cache::llama_kv_cache(
+             const bool is_turbo = (type_k == GGML_TYPE_TURBO3_0 || type_k == GGML_TYPE_TURBO4_0 || type_k == GGML_TYPE_TURBO2_0);
+             const bool v_is_turbo = (type_v == GGML_TYPE_TURBO3_0 || type_v == GGML_TYPE_TURBO4_0 || type_v == GGML_TYPE_TURBO2_0);
+             const uint32_t n_layer = hparams.n_layer();
++            const uint32_t il_l    = hparams.phys_layer(il);
+             if (adaptive_mode == 1 && is_turbo && n_layer >= 8) {
+-                if (il < 4 || il >= n_layer - 4) {
++                if (il_l < 4 || il_l >= n_layer - 4) {
+                     layer_type_k = GGML_TYPE_Q8_0;
+                     layer_type_v = GGML_TYPE_Q8_0;
+                 }
+             } else if (adaptive_mode == 2 && is_turbo && n_layer >= 8) {
+-                if (il >= n_layer - 8) {
++                if (il_l >= n_layer - 8) {
+                     layer_type_k = GGML_TYPE_Q8_0;
+                     layer_type_v = GGML_TYPE_Q8_0;
+                 }
+             } else if (adaptive_mode == 5 && v_is_turbo && n_layer >= 8) {
+                 // Boundary V (turbo4 boundaries): first2+last2 V=turbo4, rest V=turbo2
+-                const bool is_boundary = (il < 2 || il >= n_layer - 2);
++                const bool is_boundary = (il_l < 2 || il_l >= n_layer - 2);
+                 layer_type_v = is_boundary ? GGML_TYPE_TURBO4_0 : GGML_TYPE_TURBO2_0;
+-                if (il == 0) {
++                if (il_l == 0) {
+                     LLAMA_LOG_INFO("llama_kv_cache: Boundary V mode 5: first2+last2 V=turbo4, rest V=turbo2\n");
+                 }
+             } else if (adaptive_mode == 6 && v_is_turbo && n_layer >= 8) {
+                 // V-only: last 8 V=turbo4, rest V=turbo2
+-                layer_type_v = (il >= n_layer - 8) ? GGML_TYPE_TURBO4_0 : GGML_TYPE_TURBO2_0;
+-                if (il == 0) {
++                layer_type_v = (il_l >= n_layer - 8) ? GGML_TYPE_TURBO4_0 : GGML_TYPE_TURBO2_0;
++                if (il_l == 0) {
+                     LLAMA_LOG_INFO("llama_kv_cache: V-only LA mode 6: last8 V=turbo4, rest V=turbo2\n");
+                 }
+             } else if (adaptive_mode == 7 && v_is_turbo && n_layer >= 8) {
+                 // Boundary V (recommended): first2+last2 V=q8_0, rest V=turbo2
+-                const bool is_boundary = (il < 2 || il >= n_layer - 2);
++                const bool is_boundary = (il_l < 2 || il_l >= n_layer - 2);
+                 layer_type_v = is_boundary ? GGML_TYPE_Q8_0 : GGML_TYPE_TURBO2_0;
+-                if (il == 0) {
++                if (il_l == 0) {
+                     LLAMA_LOG_INFO("llama_kv_cache: Boundary V mode 7: first2+last2 V=q8_0, rest V=turbo2\n");
+                 }
+             }
+@@ -382,7 +384,8 @@ llama_kv_cache::llama_kv_cache(
+ 
+         map_layer_ids[il] = layers.size();
+ 
+-        layers.push_back({ il, k, v, model.layers[il].k_cache_s, model.layers[il].v_cache_s, k_stream, v_stream, });
++        const uint32_t il_phys = hparams.phys_layer(il);
++        layers.push_back({ il, k, v, model.layers[il_phys].k_cache_s, model.layers[il_phys].v_cache_s, k_stream, v_stream, });
+ 
+         // TurboQuant: create rotation matrix tensors (once, shared across layers)
+         if (turbo_rotation == nullptr &&
+@@ -1856,7 +1859,7 @@ ggml_tensor * llama_kv_cache::build_input_v_idxs(ggml_context * ctx, const llama
+ }
+ 
+ std::vector<ggml_tensor *> llama_kv_cache::get_k_rot() const {
+-    std::vector<ggml_tensor *> res(hparams.n_layer_all, nullptr);
++    std::vector<ggml_tensor *> res(hparams.n_layer_mem(), nullptr);
+     for (const auto & [il, idx] : map_layer_ids) {
+         res[il] = layers[idx].k_rot;
+     }
+@@ -1864,7 +1867,7 @@ std::vector<ggml_tensor *> llama_kv_cache::get_k_rot() const {
+ }
+ 
+ std::vector<ggml_tensor *> llama_kv_cache::get_v_rot() const {
+-    std::vector<ggml_tensor *> res(hparams.n_layer_all, nullptr);
++    std::vector<ggml_tensor *> res(hparams.n_layer_mem(), nullptr);
+     for (const auto & [il, idx] : map_layer_ids) {
+         res[il] = layers[idx].v_rot;
+     }
+diff --git a/src/llama-memory-recurrent.cpp b/src/llama-memory-recurrent.cpp
+index 0af05571..4c97d3b1 100644
+--- a/src/llama-memory-recurrent.cpp
++++ b/src/llama-memory-recurrent.cpp
+@@ -28,7 +28,8 @@ llama_memory_recurrent::llama_memory_recurrent(
+                  uint32_t   n_rs_seq,
+                      bool   rs_replay,
+     const layer_filter_cb & filter) : hparams(model.hparams), n_seq_max(n_seq_max), ctxs_bufs(no_alloc) {
+-    const int32_t n_layer = hparams.n_layer();
++    // LoopRes models keep one state per pass: the extra slots follow the physical layers
++    const int32_t n_layer = hparams.has_loopres() ? (int32_t) hparams.n_layer_mem() : (int32_t) hparams.n_layer();
+ 
+     head = 0;
+     size = mem_size;
+@@ -980,7 +981,7 @@ void llama_memory_recurrent::state_write_meta(llama_io_write_i & io, const std::
+ 
+ void llama_memory_recurrent::state_write_data(llama_io_write_i & io, const std::vector<std::pair<uint32_t, uint32_t>> & cell_ranges) const {
+     const uint32_t s_trans = 0;
+-    const uint32_t n_layer = hparams.n_layer();
++    const uint32_t n_layer = hparams.has_loopres() ? hparams.n_layer_mem() : hparams.n_layer();
+ 
+     io.write(&s_trans, sizeof(s_trans));
+     io.write(&n_layer, sizeof(n_layer));
+@@ -1211,8 +1212,9 @@ bool llama_memory_recurrent::state_read_data(llama_io_read_i & io, uint32_t cell
+     io.read(&s_trans, sizeof(s_trans));
+     io.read(&n_layer, sizeof(n_layer));
+ 
+-    if (n_layer != hparams.n_layer()) {
+-        LLAMA_LOG_ERROR("%s: mismatched layer count (%u instead of %u)\n", __func__, n_layer, hparams.n_layer());
++    const uint32_t n_layer_expected = hparams.has_loopres() ? hparams.n_layer_mem() : hparams.n_layer();
++    if (n_layer != n_layer_expected) {
++        LLAMA_LOG_ERROR("%s: mismatched layer count (%u instead of %u)\n", __func__, n_layer, n_layer_expected);
+         return false;
+     }
+     if (cell_count > size) {
+@@ -1377,7 +1379,7 @@ void llama_memory_recurrent::state_clear(llama_seq_id seq_id, uint32_t cell_head
+         return;
+     }
+ 
+-    const uint32_t n_layer = hparams.n_layer();
++    const uint32_t n_layer = hparams.has_loopres() ? hparams.n_layer_mem() : hparams.n_layer();
+ 
+     for (uint32_t il = 0; il < n_layer; ++il) {
+         if (r_l[il] != nullptr) {
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 76fd7582..4325c2c2 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -2693,6 +2693,14 @@ void llama_model::print_info() const {
+         LLAMA_LOG_INFO("%s: n_embd_v_gqa          = %s\n",     __func__, print_f([&](uint32_t il) { return hparams.n_embd_v_gqa(il); }, hparams.n_layer_all).c_str());
+         LLAMA_LOG_INFO("%s: f_norm_eps            = %.1e\n",   __func__, hparams.f_norm_eps);
+         LLAMA_LOG_INFO("%s: f_norm_rms_eps        = %.1e\n",   __func__, hparams.f_norm_rms_eps);
++        if (hparams.has_loopres()) {
++            LLAMA_LOG_INFO("%s: loopres               = R=%u (max=%u, L%u..%u, H=%u, q_rank=%u, window=%u, pre=%d, exit=%d, gran=%s)\n",
++                __func__, hparams.loopres_num_loops, hparams.loopres_max_loops,
++                hparams.loopres_loop_start, hparams.loopres_loop_end,
++                hparams.loopres_num_heads, hparams.loopres_query_rank, hparams.loopres_window,
++                hparams.loopres_include_prelude ? 1 : 0, hparams.loopres_exit_attn ? 1 : 0,
++                hparams.loopres_granularity_loop ? "loop" : "superblock");
++        }
+         LLAMA_LOG_INFO("%s: f_clamp_kqv           = %.1e\n",   __func__, hparams.f_clamp_kqv);
+         LLAMA_LOG_INFO("%s: f_max_alibi_bias      = %.1e\n",   __func__, hparams.f_max_alibi_bias);
+         LLAMA_LOG_INFO("%s: f_logit_scale         = %.1e\n",   __func__, hparams.f_logit_scale);
+@@ -2864,7 +2872,7 @@ void llama_model::print_info() const {
+ }
+ 
+ ggml_backend_dev_t llama_model::dev_layer(int il) const {
+-    return pimpl->dev_layer.at(il).dev;
++    return pimpl->dev_layer.at(hparams.phys_layer(il)).dev;
+ }
+ 
+ ggml_backend_dev_t llama_model::dev_output() const {
+@@ -3446,11 +3454,12 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                         };
+                     } else if (arch == LLM_ARCH_QWEN3NEXT || arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_QWEN35MOE || arch == LLM_ARCH_CLOVER_MOE || arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_MINIMAX_01 ||
+                                arch == LLM_ARCH_ZONOS3) {
++                        // slots past n_layer_all are LoopRes pass slots, they get memory like their physical layer
+                         filter_attn = [&](uint32_t il) {
+-                            return il < hparams.n_layer() && !hparams.is_recr(il);
++                            return (il < hparams.n_layer() || il >= hparams.n_layer_all) && !hparams.is_recr(il);
+                         };
+                         filter_recr = [&](uint32_t il) {
+-                            return il < hparams.n_layer() && hparams.is_recr(il);
++                            return (il < hparams.n_layer() || il >= hparams.n_layer_all) && hparams.is_recr(il);
+                         };
+ 
+                         if (arch == LLM_ARCH_QWEN4EXP && hparams.indexer_head_size > 0) {
+diff --git a/src/llama-model.h b/src/llama-model.h
+index 7ec82934..24c0bec9 100644
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -865,6 +865,15 @@ struct llama_model {
+     // hrm-text initial low-cycle state
+     struct ggml_tensor * hrm_z_l_init = nullptr;
+ 
++    // LoopRes depth router (qwen35, FP32)
++    struct ggml_tensor * loopres_norm_key   = nullptr;
++    struct ggml_tensor * loopres_norm_query = nullptr;
++    struct ggml_tensor * loopres_k_loop     = nullptr;
++    struct ggml_tensor * loopres_w_pseudo   = nullptr;
++    struct ggml_tensor * loopres_rel_bias   = nullptr;
++    struct ggml_tensor * loopres_a_q        = nullptr;
++    struct ggml_tensor * loopres_b_q        = nullptr;
++
+     // metis16 hyper-connection stream embeddings, depth memory and continuation head
+     struct ggml_tensor * stream_embd             = nullptr;
+     struct ggml_tensor * depth_mem_state_write   = nullptr;
+diff --git a/src/llama-quant.cpp b/src/llama-quant.cpp
+index bdb72209..e7b03ff3 100644
+--- a/src/llama-quant.cpp
++++ b/src/llama-quant.cpp
+@@ -421,6 +421,9 @@ static bool tensor_allows_quantization(const llama_model_quantize_params * param
+         quantize &= name.compare(0, 9, "decision.") != 0;
+     }
+ 
++    // keep LoopRes recurrent-depth router weights in F32
++    quantize &= name.compare(0, 8, "loopres.") != 0;
++
+     // do not quantize RWKV's small yet 2D weights
+     quantize &= name.find("time_mix_first.weight") == std::string::npos;
+     quantize &= name.find("time_mix_w0.weight") == std::string::npos;
+diff --git a/src/models/models.h b/src/models/models.h
+index ded29606..71cec9a6 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -3043,16 +3043,35 @@ struct llama_model_qwen35 : public llama_model_base {
+     struct graph : public llm_build_delta_net_base {
+         graph(const llm_graph_params & params);
+     private:
++        // one decoder block of physical layer il; il_mem selects its KV / recurrent state slot (LoopRes passes)
++        ggml_tensor * build_decoder_layer(
++     llm_graph_input_mem_hybrid * inp,
++                    ggml_tensor * inp_pos,
++                    ggml_tensor * inpL,
++                            int   il,
++                            int   il_mem,
++                           bool   crop_before,
++                    ggml_tensor * inp_out_ids);
++
++        // LoopRes depth router: softmax mix of earlier super-block outputs before a pass-2+ super-block
++        ggml_tensor * build_loopres_route(
++            const std::vector<ggml_tensor *> & bank_v,
++            const std::vector<ggml_tensor *> & bank_kn,
++                                   uint32_t   pass_idx,
++                                   uint32_t   site_idx);
++
+         ggml_tensor * build_layer_attn(
+         llm_graph_input_attn_kv * inp_attn,
+                     ggml_tensor * cur,
+                     ggml_tensor * inp_pos,
+-                            int   il);
++                            int   il,
++                            int   il_mem);
+ 
+         ggml_tensor * build_layer_attn_linear(
+              llm_graph_input_rs * inp,
+                     ggml_tensor * cur,
+-                            int   il);
++                            int   il,
++                            int   il_mem);
+ 
+         ggml_tensor * build_layer_ffn(
+                     ggml_tensor * cur,
+diff --git a/src/models/qwen35.cpp b/src/models/qwen35.cpp
+index 129f6ddc..55da8184 100644
+--- a/src/models/qwen35.cpp
++++ b/src/models/qwen35.cpp
+@@ -22,6 +22,36 @@ void llama_model_qwen35::load_arch_hparams(llama_model_loader & ml) {
+         }
+     }
+ 
++    // LoopRes (optional): the layers [loop_start, loop_end) run num_loops times per token, with a router before each pass-2+ super-block
++    ml.get_key(LLM_KV_LOOPRES_NUM_LOOPS,       hparams.loopres_num_loops,       false);
++    ml.get_key(LLM_KV_LOOPRES_MAX_LOOPS,       hparams.loopres_max_loops,       false);
++    ml.get_key(LLM_KV_LOOPRES_LOOP_START,      hparams.loopres_loop_start,      false);
++    ml.get_key(LLM_KV_LOOPRES_LOOP_END,        hparams.loopres_loop_end,        false);
++    ml.get_key(LLM_KV_LOOPRES_WINDOW,          hparams.loopres_window,          false);
++    ml.get_key(LLM_KV_LOOPRES_INCLUDE_PRELUDE, hparams.loopres_include_prelude, false);
++    ml.get_key(LLM_KV_LOOPRES_QUERY_RANK,      hparams.loopres_query_rank,      false);
++    ml.get_key(LLM_KV_LOOPRES_EXIT_ATTN,       hparams.loopres_exit_attn,       false);
++    ml.get_key(LLM_KV_LOOPRES_NUM_HEADS,       hparams.loopres_num_heads,       false);
++    std::string loopres_granularity;
++    if (ml.get_key(LLM_KV_LOOPRES_GRANULARITY, loopres_granularity, false)) {
++        if (loopres_granularity == "loop") {
++            hparams.loopres_granularity_loop = true;
++        } else if (loopres_granularity == "superblock") {
++            hparams.loopres_granularity_loop = false;
++        } else {
++            throw std::runtime_error("unsupported loopres.granularity: " + loopres_granularity);
++        }
++    }
++    if (hparams.loopres_num_loops >= 2) {
++        hparams.loopres_max_loops = std::max(hparams.loopres_max_loops, hparams.loopres_num_loops);
++        // the last layer must stay outside the loop: it is where the output rows are selected
++        if (hparams.loopres_loop_start >= hparams.loopres_loop_end || hparams.loopres_loop_end >= hparams.n_layer() ||
++            (hparams.loopres_loop_end - hparams.loopres_loop_start) % 4 != 0 ||
++            hparams.loopres_num_heads < 1 || hparams.n_embd % hparams.loopres_num_heads != 0) {
++            throw std::runtime_error("invalid loopres parameters");
++        }
++    }
++
+     switch (hparams.n_layer()) {
+         case 24: type = hparams.n_embd == 1024 ? LLM_TYPE_0_8B : LLM_TYPE_2B; break;
+         case 32: type = hparams.n_embd == 2560 ? LLM_TYPE_4B : LLM_TYPE_9B; break;
+@@ -135,6 +165,26 @@ void llama_model_qwen35::load_arch_tensors(llama_model_loader & ml) {
+     for (int i = n_layer; i < n_layer_all; ++i) {
+         load_block_mtp(i);
+     }
++
++    if (hparams.has_loopres()) {
++        const int64_t num_sb      = (hparams.loopres_loop_end - hparams.loopres_loop_start) / 4;
++        const int64_t num_sites   = num_sb + (hparams.loopres_exit_attn ? 1 : 0);
++        const int64_t num_passes  = std::max<int64_t>(1, (int64_t) hparams.loopres_max_loops - 1);
++        const int64_t num_key_ids = 1 + (int64_t) hparams.loopres_max_loops * num_sb;
++        const int64_t num_heads   = hparams.loopres_num_heads;
++        const int64_t query_rank  = hparams.loopres_query_rank;
++
++        loopres_norm_key = create_tensor(tn(LLM_TENSOR_LOOPRES_NORM_KEY, "weight"), { n_embd }, 0);
++        loopres_k_loop   = create_tensor(tn(LLM_TENSOR_LOOPRES_K_LOOP,   "weight"), { n_embd, num_key_ids }, 0);
++        loopres_w_pseudo = create_tensor(tn(LLM_TENSOR_LOOPRES_W_PSEUDO, "weight"), { n_embd, num_sites, num_passes }, 0);
++        loopres_rel_bias = create_tensor(tn(LLM_TENSOR_LOOPRES_REL_BIAS, "weight"), { num_key_ids, num_heads, num_sites }, 0);
++
++        if (query_rank > 0) {
++            loopres_norm_query = create_tensor(tn(LLM_TENSOR_LOOPRES_NORM_QUERY, "weight"), { n_embd }, 0);
++            loopres_a_q        = create_tensor(tn(LLM_TENSOR_LOOPRES_A_Q,        "weight"), { n_embd, query_rank, num_sites }, 0);
++            loopres_b_q        = create_tensor(tn(LLM_TENSOR_LOOPRES_B_Q,        "weight"), { query_rank, n_embd, num_sites }, 0);
++        }
++    }
+ }
+ 
+ std::unique_ptr<llm_graph_context> llama_model_qwen35::build_arch_graph(const llm_graph_params & params) const {
+@@ -162,55 +212,68 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
+     ggml_tensor * inp_pos     = build_inp_pos();
+     ggml_tensor * inp_out_ids = build_inp_out_ids();
+ 
+-    // MTP/NextN layers are loaded as extra decoder blocks but not executed in the main pass.
+-    for (int il = 0; il < n_layer; ++il) {
+-        res->t_layer_inp[il] = inpL;
+-
+-        ggml_tensor * inpSA = inpL;
+-
+-        cur = build_norm(inpL, model.layers[il].attn_norm, nullptr, LLM_NORM_RMS, il);
+-        cb(cur, "attn_norm", il);
+-
+-        ggml_build_forward_expand(gf, cur);
+-
+-        // Determine layer type and build appropriate attention mechanism
+-        if (hparams.is_recr(il)) {
+-            // Linear attention layer (gated delta net)
+-            cur = build_layer_attn_linear(inp->get_recr(), cur, il);
+-        } else {
+-            // Full attention layer
+-            cur = build_layer_attn(inp->get_attn(), cur, inp_pos, il);
++    if (!hparams.has_loopres()) {
++        // MTP/NextN layers are loaded as extra decoder blocks but not executed in the main pass.
++        for (int il = 0; il < n_layer; ++il) {
++            res->t_layer_inp[il] = inpL;
++            const bool crop_before = il == n_layer - 1 && crop_before_nextn(inp_out_ids);
++            inpL = build_decoder_layer(inp, inp_pos, inpL, il, il, crop_before, inp_out_ids);
+         }
+-
+-        if (il == n_layer - 1 && crop_before_nextn(inp_out_ids)) {
+-            cur   = ggml_get_rows(ctx0, cur,   inp_out_ids);
+-            inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
++    } else {
++        const uint32_t loop_start = hparams.loopres_loop_start;
++        const uint32_t loop_end   = hparams.loopres_loop_end;
++        const uint32_t n_loops    = hparams.loopres_num_loops;
++        const uint32_t num_sb     = (loop_end - loop_start) / 4;
++
++        // router sources: slot 0 = prelude output, then one slot per (pass, super-block) output
++        std::vector<ggml_tensor *> bank_v (1 + n_loops * num_sb, nullptr);
++        std::vector<ggml_tensor *> bank_kn(1 + n_loops * num_sb, nullptr);
++
++        auto store_bank = [&](size_t slot, ggml_tensor * v) {
++            bank_v [slot] = v;
++            bank_kn[slot] = build_norm(v, model.loopres_norm_key, nullptr, LLM_NORM_RMS, -1);
++        };
++
++        // prelude
++        for (uint32_t il = 0; il < loop_start; ++il) {
++            res->t_layer_inp[il] = inpL;
++            inpL = build_decoder_layer(inp, inp_pos, inpL, il, il, false, inp_out_ids);
++        }
++        store_bank(0, inpL);
++
++        // pass 1: the plain layers and their own state slots
++        for (uint32_t sb = 0; sb < num_sb; ++sb) {
++            for (uint32_t k = 0; k < 4; ++k) {
++                const uint32_t il = loop_start + 4*sb + k;
++                res->t_layer_inp[il] = inpL;
++                inpL = build_decoder_layer(inp, inp_pos, inpL, il, il, false, inp_out_ids);
++            }
++            store_bank(1 + sb, inpL);
+         }
+ 
+-        // Residual connection
+-        cur = ggml_add(ctx0, cur, inpSA);
+-        cb(cur, "attn_residual", il);
+-
+-        // Save the tensor before post-attention norm for residual connection
+-        ggml_tensor * ffn_residual = cur;
+-
+-        // Post-attention norm
+-        ggml_tensor * attn_post_norm = build_norm(cur, model.layers[il].attn_post_norm, nullptr, LLM_NORM_RMS, il);
+-        cb(attn_post_norm, "attn_post_norm", il);
+-
+-        // Dense FFN layer - without residual connection
+-        cur = build_layer_ffn(attn_post_norm, il);
+-        cb(cur, "ffn_out", il);
+-
+-        // Residual connection for FFN - add to the tensor from before post_attention_layernorm
+-        cur = ggml_add(ctx0, cur, ffn_residual);
+-        cb(cur, "post_ffn", il);
+-
+-        cur = build_cvec(cur, il);
+-        cb(cur, "l_out", il);
++        // passes 2..R: routed input, same weights, separate state slots
++        for (uint32_t r = 2; r <= n_loops; ++r) {
++            for (uint32_t sb = 0; sb < num_sb; ++sb) {
++                if (!hparams.loopres_granularity_loop || sb == 0) {
++                    inpL = build_loopres_route(bank_v, bank_kn, r, sb);
++                }
++                for (uint32_t k = 0; k < 4; ++k) {
++                    const uint32_t il = loop_start + 4*sb + k;
++                    inpL = build_decoder_layer(inp, inp_pos, inpL, il, hparams.loopres_mem_layer(il, r), false, inp_out_ids);
++                }
++                store_bank(1 + (r - 1)*num_sb + sb, inpL);
++            }
++            if (r == n_loops && hparams.loopres_exit_attn) {
++                inpL = build_loopres_route(bank_v, bank_kn, r, num_sb);
++            }
++        }
+ 
+-        // Input for next layer
+-        inpL = cur;
++        // coda
++        for (uint32_t il = loop_end; il < (uint32_t) n_layer; ++il) {
++            res->t_layer_inp[il] = inpL;
++            const bool crop_before = (int) il == n_layer - 1 && crop_before_nextn(inp_out_ids);
++            inpL = build_decoder_layer(inp, inp_pos, inpL, il, il, crop_before, inp_out_ids);
++        }
+     }
+     cur = inpL;
+ 
+@@ -243,6 +306,191 @@ llama_model_qwen35::graph::graph(const llm_graph_params & params) :
+     res->t_logits = cur;
+ }
+ 
++ggml_tensor * llama_model_qwen35::graph::build_decoder_layer(
++        llm_graph_input_mem_hybrid * inp,
++        ggml_tensor *                inp_pos,
++        ggml_tensor *                inpL,
++        int                          il,
++        int                          il_mem,
++        bool                         crop_before,
++        ggml_tensor *                inp_out_ids) {
++    ggml_tensor * inpSA = inpL;
++
++    ggml_tensor * cur = build_norm(inpL, model.layers[il].attn_norm, nullptr, LLM_NORM_RMS, il);
++    cb(cur, "attn_norm", il);
++
++    ggml_build_forward_expand(gf, cur);
++
++    // Determine layer type and build appropriate attention mechanism
++    if (hparams.is_recr(il)) {
++        // Linear attention layer (gated delta net)
++        cur = build_layer_attn_linear(inp->get_recr(), cur, il, il_mem);
++    } else {
++        // Full attention layer
++        cur = build_layer_attn(inp->get_attn(), cur, inp_pos, il, il_mem);
++    }
++
++    if (crop_before) {
++        cur   = ggml_get_rows(ctx0, cur,   inp_out_ids);
++        inpSA = ggml_get_rows(ctx0, inpSA, inp_out_ids);
++    }
++
++    // Residual connection
++    cur = ggml_add(ctx0, cur, inpSA);
++    cb(cur, "attn_residual", il);
++
++    // Save the tensor before post-attention norm for residual connection
++    ggml_tensor * ffn_residual = cur;
++
++    // Post-attention norm
++    ggml_tensor * attn_post_norm = build_norm(cur, model.layers[il].attn_post_norm, nullptr, LLM_NORM_RMS, il);
++    cb(attn_post_norm, "attn_post_norm", il);
++
++    // Dense FFN layer - without residual connection
++    cur = build_layer_ffn(attn_post_norm, il);
++    cb(cur, "ffn_out", il);
++
++    // Residual connection for FFN - add to the tensor from before post_attention_layernorm
++    cur = ggml_add(ctx0, cur, ffn_residual);
++    cb(cur, "post_ffn", il);
++
++    cur = build_cvec(cur, il);
++    cb(cur, "l_out", il);
++
++    return cur;
++}
++
++// LoopRes router (Sabi-Noema 1.5, arXiv:2611.31094): per head, a softmax over the earlier super-block outputs,
++// keyed by their RMS-normed values plus a learned key per slot and a relative-lag bias, queried by a per-site
++// pseudo-query (plus a low-rank query of the current state when query_rank > 0). Returns the convex mix of the values.
++ggml_tensor * llama_model_qwen35::graph::build_loopres_route(
++        const std::vector<ggml_tensor *> & bank_v,
++        const std::vector<ggml_tensor *> & bank_kn,
++        uint32_t                           pass_idx,
++        uint32_t                           site_idx) {
++    const uint32_t S           = (hparams.loopres_loop_end - hparams.loopres_loop_start) / 4;
++    const uint32_t num_passes  = std::max<uint32_t>(1, hparams.loopres_max_loops - 1);
++    const uint32_t num_key_ids = 1 + hparams.loopres_max_loops * S;
++    const uint32_t p_idx       = std::min<uint32_t>(pass_idx - 2, num_passes - 1);
++    const int64_t  H           = hparams.loopres_num_heads;
++    const int64_t  d_h         = n_embd / H;
++    const int64_t  query_rank  = hparams.loopres_query_rank;
++
++    std::vector<ggml_tensor *> src_v;
++    std::vector<ggml_tensor *> src_kn;
++    std::vector<uint32_t>      key_ids;
++    std::vector<uint32_t>      rel_ids;
++
++    auto add_src = [&](size_t slot, uint32_t kid, uint32_t rid) {
++        if (slot < bank_v.size() && bank_v[slot] != nullptr) {
++            src_v.push_back(bank_v[slot]);
++            src_kn.push_back(bank_kn[slot]);
++            key_ids.push_back(std::min<uint32_t>(kid, num_key_ids - 1));
++            rel_ids.push_back(std::min<uint32_t>(rid, num_key_ids - 1));
++        }
++    };
++
++    // the prelude output
++    if (hparams.loopres_include_prelude) {
++        add_src(0, 0, 0);
++    }
++
++    // super-blocks of the previous passes inside the window
++    const uint32_t r_start = hparams.loopres_window == 0 ? 1 : (pass_idx > hparams.loopres_window ? pass_idx - hparams.loopres_window : 1);
++    for (uint32_t r_prev = r_start; r_prev < pass_idx; ++r_prev) {
++        const uint32_t lag = pass_idx - r_prev;
++        for (uint32_t s_prev = hparams.loopres_granularity_loop ? S - 1 : 0; s_prev < S; ++s_prev) {
++            const uint32_t slot = 1 + (r_prev - 1)*S + s_prev;
++            add_src(slot, slot, 1 + lag*S + s_prev);
++        }
++    }
++
++    // super-blocks already done in this pass
++    if (site_idx > 0) {
++        const uint32_t s_upper = std::min(site_idx, S);
++        for (uint32_t s_cur = hparams.loopres_granularity_loop ? S - 1 : 0; s_cur < s_upper; ++s_cur) {
++            const uint32_t slot = 1 + (pass_idx - 1)*S + s_cur;
++            add_src(slot, slot, 1 + s_cur);
++        }
++    }
++
++    const size_t K = src_v.size();
++    GGML_ASSERT(K > 0 && "LoopRes router has no source");
++
++    auto concat_list = [&](std::vector<ggml_tensor *> list, int dim) -> ggml_tensor * {
++        while (list.size() > 1) {
++            std::vector<ggml_tensor *> next;
++            next.reserve((list.size() + 1) / 2);
++            for (size_t i = 0; i < list.size(); i += 2) {
++                next.push_back(i + 1 < list.size() ? ggml_concat(ctx0, list[i], list[i + 1], dim) : list[i]);
++            }
++            list = std::move(next);
++        }
++        return list[0];
++    };
++
++    // query: the pseudo-query of this site and pass, plus the low-rank token query
++    ggml_tensor * h_curr = src_v.back();
++    ggml_tensor * w_ps = ggml_view_1d(ctx0, model.loopres_w_pseudo, n_embd,
++            site_idx*model.loopres_w_pseudo->nb[1] + p_idx*model.loopres_w_pseudo->nb[2]);
++    ggml_tensor * q;
++    if (query_rank > 0) {
++        ggml_tensor * hc_norm = build_norm(h_curr, model.loopres_norm_query, nullptr, LLM_NORM_RMS, -1);
++        ggml_tensor * a_q = ggml_view_2d(ctx0, model.loopres_a_q, n_embd, query_rank, model.loopres_a_q->nb[1], site_idx*model.loopres_a_q->nb[2]);
++        ggml_tensor * b_q = ggml_view_2d(ctx0, model.loopres_b_q, query_rank, n_embd, model.loopres_b_q->nb[1], site_idx*model.loopres_b_q->nb[2]);
++        ggml_tensor * q_tok = ggml_mul_mat(ctx0, a_q, hc_norm);
++        ggml_prec_set_acc(q_tok, GGML_PREC_F32);
++        q_tok = ggml_silu(ctx0, q_tok);
++        q_tok = ggml_mul_mat(ctx0, b_q, q_tok);
++        ggml_prec_set_acc(q_tok, GGML_PREC_F32);
++        q = ggml_add(ctx0, q_tok, w_ps);
++    } else {
++        q = ggml_repeat(ctx0, w_ps, h_curr);
++    }
++    ggml_tensor * q_h = ggml_reshape_4d(ctx0, q, d_h, 1, H, n_tokens);
++
++    // keys { d_h, K, H, n_tokens }
++    std::vector<ggml_tensor *> k_list;
++    k_list.reserve(K);
++    for (size_t j = 0; j < K; ++j) {
++        ggml_tensor * k_loop_j = ggml_view_1d(ctx0, model.loopres_k_loop, n_embd, key_ids[j]*model.loopres_k_loop->nb[1]);
++        ggml_tensor * k_j = ggml_add(ctx0, src_kn[j], k_loop_j);
++        k_list.push_back(ggml_reshape_4d(ctx0, k_j, d_h, 1, H, n_tokens));
++    }
++    ggml_tensor * k_all  = concat_list(std::move(k_list), 1);
++    ggml_tensor * logits = ggml_mul_mat(ctx0, k_all, q_h); // { K, 1, H, n_tokens }
++    ggml_prec_set_acc(logits, GGML_PREC_F32);
++    logits = ggml_scale(ctx0, logits, 1.0f / sqrtf((float) d_h));
++
++    // relative-lag bias { K, 1, H, 1 }
++    ggml_tensor * bias_site = ggml_view_2d(ctx0, model.loopres_rel_bias, num_key_ids, H, model.loopres_rel_bias->nb[1], site_idx*model.loopres_rel_bias->nb[2]);
++    ggml_tensor * bias_t = ggml_cont(ctx0, ggml_transpose(ctx0, bias_site)); // { H, num_key_ids }
++    std::vector<ggml_tensor *> b_list;
++    b_list.reserve(K);
++    for (size_t j = 0; j < K; ++j) {
++        b_list.push_back(ggml_view_2d(ctx0, bias_t, H, 1, bias_t->nb[1], rel_ids[j]*bias_t->nb[1]));
++    }
++    ggml_tensor * bias_hk = concat_list(std::move(b_list), 1);                // { H, K }
++    ggml_tensor * bias_kh = ggml_cont(ctx0, ggml_transpose(ctx0, bias_hk));   // { K, H }
++    logits = ggml_add(ctx0, logits, ggml_reshape_4d(ctx0, bias_kh, (int64_t) K, 1, H, 1));
++
++    ggml_tensor * alpha = ggml_soft_max(ctx0, logits); // { K, 1, H, n_tokens }
++
++    // convex mix of the values
++    std::vector<ggml_tensor *> v_list;
++    v_list.reserve(K);
++    for (size_t j = 0; j < K; ++j) {
++        v_list.push_back(ggml_reshape_4d(ctx0, src_v[j], d_h, 1, H, n_tokens));
++    }
++    ggml_tensor * v_all   = concat_list(std::move(v_list), 1);                // { d_h, K, H, n_tokens }
++    ggml_tensor * v_all_t = ggml_cont(ctx0, ggml_transpose(ctx0, v_all));     // { K, d_h, H, n_tokens }
++    ggml_tensor * out     = ggml_mul_mat(ctx0, v_all_t, alpha);               // { d_h, 1, H, n_tokens }
++    ggml_prec_set_acc(out, GGML_PREC_F32);
++    out = ggml_reshape_2d(ctx0, out, n_embd, n_tokens);
++    cb(out, "loopres_route", (int) (pass_idx*100 + site_idx));
++    return out;
++}
++
+ std::pair<ggml_tensor *, ggml_tensor *> llama_model_qwen35::graph::build_qkvz(
+                 ggml_tensor * input,
+                         int   il) {
+@@ -290,7 +538,8 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn(
+         llm_graph_input_attn_kv * inp,
+         ggml_tensor *             cur,
+         ggml_tensor *             inp_pos,
+-        int                       il) {
++        int                       il,
++        int                       il_mem) {
+     const int64_t n_embd_head = hparams.n_embd_head_v();
+     GGML_ASSERT(n_embd_head == hparams.n_embd_head_k());
+ 
+@@ -342,7 +591,7 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn(
+ 
+     cur = build_attn(inp,
+                 nullptr, nullptr,
+-                Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
++                Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il_mem);
+     cb(cur, "attn_pregate", il);
+ 
+     ggml_tensor * gate_sigmoid = ggml_sigmoid(ctx0, gate);
+@@ -360,7 +609,8 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn(
+ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
+         llm_graph_input_rs * inp,
+         ggml_tensor *        cur,
+-        int                  il) {
++        int                  il,
++        int                  il_mem) {
+     const auto * mctx_cur = inp->mctx;
+ 
+     const int64_t d_inner      = hparams.ssm_d_inner;
+@@ -412,14 +662,14 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
+ 
+     gate = ggml_reshape_4d(ctx0, gate, 1, num_v_heads, n_seq_tokens, n_seqs);
+ 
+-    ggml_tensor * conv_states_all = mctx_cur->get_r_l(il);
+-    ggml_tensor * ssm_states_all  = mctx_cur->get_s_l(il);
++    ggml_tensor * conv_states_all = mctx_cur->get_r_l(il_mem);
++    ggml_tensor * ssm_states_all  = mctx_cur->get_s_l(il_mem);
+ 
+     ggml_tensor * conv_kernel      = model.layers[il].ssm_conv1d;
+     const int64_t conv_kernel_size = conv_kernel->ne[0];
+     const int64_t conv_channels    = d_inner + 2 * hparams.ssm_n_group * hparams.ssm_d_state;
+ 
+-    ggml_tensor * conv_input = build_conv_state(inp, conv_states_all, qkv_mixed, conv_kernel_size, conv_channels, il);
++    ggml_tensor * conv_input = build_conv_state(inp, conv_states_all, qkv_mixed, conv_kernel_size, conv_channels, il_mem);
+ 
+     ggml_tensor * state = build_rs(inp, ssm_states_all, hparams.n_embd_s(), n_seqs);
+     state = ggml_reshape_4d(ctx0, state, head_v_dim, head_v_dim, num_v_heads, n_seqs);
+@@ -474,7 +724,7 @@ ggml_tensor * llama_model_qwen35::graph::build_layer_attn_linear(
+     cb(k_conv, "k_conv_predelta", il);
+     cb(v_conv, "v_conv_predelta", il);
+ 
+-    ggml_tensor * output = build_recurrent_attn(inp, ssm_states_all, q_conv, k_conv, v_conv, gate, beta, state, il);
++    ggml_tensor * output = build_recurrent_attn(inp, ssm_states_all, q_conv, k_conv, v_conv, gate, beta, state, il_mem);
+ 
+     // z: [head_dim, n_heads, n_tokens, n_seqs] -> [n_heads * n_tokens * n_seqs, head_dim]
+     ggml_tensor * z_2d = ggml_view_4d(ctx0, z, head_v_dim, num_v_heads, n_seq_tokens, n_seqs,

@@ -51,6 +51,10 @@ RUNTIME_OVERHEAD: tuple[tuple[str, float, float], ...] = (
     # cache, the rest a 512-token window. Peaks measured 2026-12-02 with a 55K
     # prompt: 1.9 GB in a 96K window, 2.4 GB in a 128K window, Q4 and Q8 alike.
     ("flint", 2.5, 0.0),
+    # Sabi-Noema 1.5: Qwen 3.8 27B with its middle 32 layers run twice, so 24 KV layers instead of
+    # 16 and 72 recurrent states instead of 48. ESTIMATE until measured: Qwen 3.8 Q4's overhead
+    # (8.8 GB) scaled by 1.5 for the cache and state, rounded up.
+    ("sabi-noema", 13.5, 0.0),
 )
 RUNTIME_OVERHEAD_DEFAULT = (3.0, 0.3)
 

@@ -318,6 +318,20 @@
         "experimental": false
       },
       {
+        "name": "Sabi-Noema 1.5 27B (Q4)",
+        "base": "Sabi-Noema 1.5 27B",
+        "quant": "Q4",
+        "total": "27B",
+        "active": "27B dense, middle 32 of 64 layers run twice (about 1.5x the compute of Qwen 3.8 27B per token)",
+        "kind": "Dense",
+        "detail": "about 1.5x the compute of Qwen 3.8 27B per token",
+        "file": "sabi-noema-1.5-Q4_K_M.gguf",
+        "size": 16.6,
+        "maker": "Sabi",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
         "name": "Inkling 2 Mini 26B-A5B (Q4)",
         "base": "Inkling 2 Mini 26B-A5B",
         "quant": "Q4",
@@ -508,6 +522,20 @@
         "experimental": false
       },
       {
+        "name": "Sabi-Noema 1.5 27B (Q4)",
+        "base": "Sabi-Noema 1.5 27B",
+        "quant": "Q4",
+        "total": "27B",
+        "active": "27B dense, middle 32 of 64 layers run twice (about 1.5x the compute of Qwen 3.8 27B per token)",
+        "kind": "Dense",
+        "detail": "about 1.5x the compute of Qwen 3.8 27B per token",
+        "file": "sabi-noema-1.5-Q4_K_M.gguf",
+        "size": 16.6,
+        "maker": "Sabi",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
         "name": "Inkling 2 Mini 26B-A5B (Q4)",
         "base": "Inkling 2 Mini 26B-A5B",
         "quant": "Q4",
@@ -620,6 +648,20 @@
         "experimental": false
       },
       {
+        "name": "Sabi-Noema 1.5 27B (Q8)",
+        "base": "Sabi-Noema 1.5 27B",
+        "quant": "Q8",
+        "total": "27B",
+        "active": "27B dense, middle 32 of 64 layers run twice (about 1.5x the compute of Qwen 3.8 27B per token)",
+        "kind": "Dense",
+        "detail": "about 1.5x the compute of Qwen 3.8 27B per token",
+        "file": "sabi-noema-1.5-Q8_0.gguf",
+        "size": 28.6,
+        "maker": "Sabi",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
         "name": "Qwen 3.8 27B (Q8)",
         "base": "Qwen 3.8 27B",
         "quant": "Q8",
@@ -630,6 +672,20 @@
         "file": "Qwen3.8-27B-UD-Q8_K_XL.gguf",
         "size": 31.5,
         "maker": "Alibaba",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
+        "name": "Qwen 4 35B-A3B ISTA (IQ2_S)",
+        "base": "Qwen 4 35B-A3B ISTA",
+        "quant": "IQ2_S",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
+        "size": 35.1,
+        "maker": "Alibaba \u00b7 ISTA-DASLab",
         "logo": "qwen",
         "experimental": false
       },
@@ -754,6 +810,20 @@
         "experimental": false
       },
       {
+        "name": "Sabi-Noema 1.5 27B (Q4)",
+        "base": "Sabi-Noema 1.5 27B",
+        "quant": "Q4",
+        "total": "27B",
+        "active": "27B dense, middle 32 of 64 layers run twice (about 1.5x the compute of Qwen 3.8 27B per token)",
+        "kind": "Dense",
+        "detail": "about 1.5x the compute of Qwen 3.8 27B per token",
+        "file": "sabi-noema-1.5-Q4_K_M.gguf",
+        "size": 16.6,
+        "maker": "Sabi",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
         "name": "Inkling 2 Mini 26B-A5B (Q4)",
         "base": "Inkling 2 Mini 26B-A5B",
         "quant": "Q4",
@@ -866,6 +936,20 @@
         "experimental": false
       },
       {
+        "name": "Sabi-Noema 1.5 27B (Q8)",
+        "base": "Sabi-Noema 1.5 27B",
+        "quant": "Q8",
+        "total": "27B",
+        "active": "27B dense, middle 32 of 64 layers run twice (about 1.5x the compute of Qwen 3.8 27B per token)",
+        "kind": "Dense",
+        "detail": "about 1.5x the compute of Qwen 3.8 27B per token",
+        "file": "sabi-noema-1.5-Q8_0.gguf",
+        "size": 28.6,
+        "maker": "Sabi",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
         "name": "Qwen 3.8 27B (Q8)",
         "base": "Qwen 3.8 27B",
         "quant": "Q8",
@@ -876,6 +960,20 @@
         "file": "Qwen3.8-27B-UD-Q8_K_XL.gguf",
         "size": 31.5,
         "maker": "Alibaba",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
+        "name": "Qwen 4 35B-A3B ISTA (IQ2_S)",
+        "base": "Qwen 4 35B-A3B ISTA",
+        "quant": "IQ2_S",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
+        "size": 35.1,
+        "maker": "Alibaba \u00b7 ISTA-DASLab",
         "logo": "qwen",
         "experimental": false
       },
@@ -1014,6 +1112,20 @@
         "experimental": false
       },
       {
+        "name": "Sabi-Noema 1.5 27B (Q4)",
+        "base": "Sabi-Noema 1.5 27B",
+        "quant": "Q4",
+        "total": "27B",
+        "active": "27B dense, middle 32 of 64 layers run twice (about 1.5x the compute of Qwen 3.8 27B per token)",
+        "kind": "Dense",
+        "detail": "about 1.5x the compute of Qwen 3.8 27B per token",
+        "file": "sabi-noema-1.5-Q4_K_M.gguf",
+        "size": 16.6,
+        "maker": "Sabi",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
         "name": "Inkling 2 Mini 26B-A5B (Q4)",
         "base": "Inkling 2 Mini 26B-A5B",
         "quant": "Q4",
@@ -1126,6 +1238,20 @@
         "experimental": false
       },
       {
+        "name": "Sabi-Noema 1.5 27B (Q8)",
+        "base": "Sabi-Noema 1.5 27B",
+        "quant": "Q8",
+        "total": "27B",
+        "active": "27B dense, middle 32 of 64 layers run twice (about 1.5x the compute of Qwen 3.8 27B per token)",
+        "kind": "Dense",
+        "detail": "about 1.5x the compute of Qwen 3.8 27B per token",
+        "file": "sabi-noema-1.5-Q8_0.gguf",
+        "size": 28.6,
+        "maker": "Sabi",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
         "name": "Qwen 3.8 27B (Q8)",
         "base": "Qwen 3.8 27B",
         "quant": "Q8",
@@ -1136,6 +1262,20 @@
         "file": "Qwen3.8-27B-UD-Q8_K_XL.gguf",
         "size": 31.5,
         "maker": "Alibaba",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
+        "name": "Qwen 4 35B-A3B ISTA (IQ2_S)",
+        "base": "Qwen 4 35B-A3B ISTA",
+        "quant": "IQ2_S",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
+        "size": 35.1,
+        "maker": "Alibaba \u00b7 ISTA-DASLab",
         "logo": "qwen",
         "experimental": false
       },

@@ -278,6 +278,12 @@ if ! grep -q 'first_user_message_pos' "$SRC/tools/server/server-context.cpp"; th
   af "prefix-end checkpoint protection missing from tools/server/server-context.cpp - new chats re-read 4 + n_ubatch tokens"
 fi
 
+# 0040: Sabi-Noema 1.5 runs its middle layers twice (LoopRes). Without the patch a stock
+# build loads the GGUF, silently skips the second pass and the router, and answers worse.
+if ! grep -q 'build_loopres_route' "$SRC/src/models/qwen35.cpp" || ! grep -q 'n_layer_mem()' "$SRC/src/llama-kv-cache.cpp"; then
+  af "LoopRes missing from src/models/qwen35.cpp or src/llama-kv-cache.cpp - Sabi-Noema 1.5 runs one pass instead of two"
+fi
+
 if [ "$assert_fail" -ne 0 ]; then
   emit STATUS delta-missing
   die "the patch series applied but the fork delta is not in the tree - a patch is a no-op or applied to the wrong place" 40

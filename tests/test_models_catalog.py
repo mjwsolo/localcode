@@ -94,6 +94,8 @@ _EXPECTED_VISION = {
     "deepseek-v4-flash": True,
     "inkling-2-mini": True,
     "inkling-2-mini-q8": True,
+    "sabi-noema": True,
+    "sabi-noema-q8": True,
     "openjev": True,
 }
 
@@ -423,3 +425,23 @@ def test_qwen4_ista_is_its_own_group_and_never_a_default() -> None:
     assert "mmproj-Qwen4-35B-A3B-F16.gguf" in choice.mmproj_previous
     for ram in (16, 24, 32, 48, 64, 96, 128):
         assert recommend(ram).key != "qwen4-ista-q2"
+
+
+def test_sabi_noema_is_pinned_not_a_default_and_maps_to_its_group() -> None:
+    from localcode import models_catalog as mc
+    from localcode.fit import fit
+    q4, q8 = mc.by_key("sabi-noema"), mc.by_key("sabi-noema-q8")
+    for c in (q4, q8):
+        assert c.architecture == "qwen35" and c.revision == mc.SABI_NOEMA_REVISION
+        assert len(c.sha256) == 64 and c.size_bytes and abs(c.size_bytes / 1e9 - c.size_gb) < 0.05
+        assert not mc._auto_recommendable(c)
+        assert c.mmproj_filename == "mmproj-sabi-noema-1.5-F16.gguf"
+    assert mc.group_for_filename("sabi-noema-1.5-BF16.gguf").key == "sabi-noema-1.5"
+    assert mc.by_filename("sabi-noema-1.5-Q4_K_M.gguf").key == "sabi-noema"
+    for ram in (8, 16, 24, 32, 48, 64, 96, 128):
+        assert mc.recommend(ram).key not in ("sabi-noema", "sabi-noema-q8")
+    # 1.5x the cache of Qwen 3.8: the 4-bit file is a 48 GB Mac model, the 8-bit one a 64 GB one
+    assert fit(mc.footprint_gb(q4.size_gb, q4), 32, q4.filename) == "too_big"
+    assert fit(mc.footprint_gb(q4.size_gb, q4), 48, q4.filename) == "fits"
+    assert fit(mc.footprint_gb(q8.size_gb, q8), 48, q8.filename) == "too_big"
+    assert fit(mc.footprint_gb(q8.size_gb, q8), 64, q8.filename) == "fits"

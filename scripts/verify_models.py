@@ -48,7 +48,7 @@ if INSTALLED:
 else:
     assert BIN == (ROOT / "src/localcode/bin").resolve(), "the checkout's package was not the one imported"
 
-REQUIRED_KEYS = {"gemma-12b", "qwen", "qwen38", "diffusiongemma", "north-mini-code", "muse-glimmer", "kolibri", "openjev", "flint", "flint-1.1", "inkling-2-mini", "qwen4"}
+REQUIRED_KEYS = {"gemma-12b", "qwen", "qwen38", "diffusiongemma", "north-mini-code", "muse-glimmer", "kolibri", "openjev", "flint", "flint-1.1", "inkling-2-mini", "qwen4", "sabi-noema"}
 # Models too large to share the Mac with anything else (DeepSeek V4 Flash needs about
 # 97 GB of a 128 GB Mac). The release gate leaves them out, so it can run while the
 # owner's localcode has a model loaded; check them on their own on an idle Mac:
@@ -328,6 +328,11 @@ def verify(server, *, runtime=False):
     message = server.request("/v1/chat/completions", body)["choices"][0]["message"]
     assert (message.get("content") or "").strip(), "empty chat response"
     checks = ["auth", "template", "chat"]
+    if server.choice.key.startswith("sabi-noema"):
+        # A server without the LoopRes patch (0040) loads Sabi-Noema and silently runs its middle layers once.
+        server.log.flush()
+        assert b"loopres               = R=2" in (server.work / "server.log").read_bytes(), "the server did not run Sabi-Noema's second pass"
+        checks.append("loopres")
     if "--mmproj" in server.command:
         # The shipping launch includes the vision projector: an image request
         # must be answered from the image, not refused or ignored.

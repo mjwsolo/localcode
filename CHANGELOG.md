@@ -5,6 +5,10 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- Sabi-Noema 1.5 27B, Sabi's Qwen 3.8 27B post-trained for agentic coding (Sabi reports Terminal-Bench 2.1 78.7 against 73.0 for Qwen 3.8), with image input. Its middle 32 layers run twice for every token (LoopRes), so the bundled server now runs that loop: without it the model loads and silently skips the second pass. Each token costs about 1.5x a Qwen 3.8 token and its cache is 1.5x larger, so Sabi's Q4_K_M (16.6 GB) is for 48 GB Macs and up and its Q8_0 (28.6 GB) for 64 GB and up. It is new on this stack, so it is never the default pick yet.
+
 ### Fixed
 
 - A shell command still running at its time limit (2 minutes unless the agent sets one) is now stopped, and the agent gets the output it printed so far and what to do next: rerun with a larger limit, run it in the background, or search a narrower folder. Such a command used to move to the background while the agent was told to wait for it, so a `find /` kept a headless run going until its 15 minute limit.

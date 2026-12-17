@@ -250,8 +250,11 @@ def _kv_layers(n_layers: int, n_kv_heads: int, head_dim: int, value_head_dim: in
     and a repeating sliding-window pattern with its own head sizes; Qwen 3.5+
     hybrids keep KV only on every `full_attention_interval`-th layer (the rest
     are recurrent and hold a fixed state). Lists shorter than the layer count
-    repeat, as the model defines them."""
+    repeat, as the model defines them. A LoopRes model (Sabi-Noema 1.5) runs
+    the layers [loop_start, loop_end) `num_loops` times, each pass with its own
+    cache, so those layers count once per pass."""
     heads = found.get("kv_heads_list")
+    loops, loop_start, loop_end = _loopres(found)
     pattern = found.get("swa_pattern")
     interval = found.get("full_attention_interval")
     out = []
@@ -264,8 +267,17 @@ def _kv_layers(n_layers: int, n_kv_heads: int, head_dim: int, value_head_dim: in
         sliding = bool(pattern[i % len(pattern)]) if pattern and found.get("sliding_window") else False
         kd = found.get("head_dim_swa", head_dim) if sliding else head_dim
         vd = found.get("value_head_dim_swa", value_head_dim) if sliding else value_head_dim
-        out.append((h, kd, vd, sliding))
+        out.extend([(h, kd, vd, sliding)] * (loops if loop_start <= i < loop_end else 1))
     return out
+
+
+def _loopres(found: dict) -> tuple[int, int, int]:
+    """(passes, loop_start, loop_end) of a LoopRes GGUF; (1, 0, 0) for every other model."""
+    loops = int(found.get("loopres_num_loops") or 1)
+    start, end = int(found.get("loopres_loop_start") or 0), int(found.get("loopres_loop_end") or 0)
+    if loops < 2 or end <= start:
+        return 1, 0, 0
+    return loops, start, end
 
 class RuntimeErrorWithContext(RuntimeError):
     pass
@@ -898,6 +910,8 @@ class LocalCodeRuntimeGateway:
                                 found["ssm_state"] = v
                             elif k.endswith(".ssm.conv_kernel") and isinstance(v, int):
                                 found["ssm_conv"] = v
+                            elif k.endswith((".loopres.num_loops", ".loopres.loop_start", ".loopres.loop_end")) and isinstance(v, int):
+                                found["loopres_" + k.rsplit(".", 1)[-1]] = v
                         n_layers = found.get(".block_count")
                         n_heads = found.get(".attention.head_count")
                         heads_list = found.get("kv_heads_list")
@@ -920,7 +934,11 @@ class LocalCodeRuntimeGateway:
                             if found.get("sliding_window"):
                                 meta["sliding_window"] = found["sliding_window"]
                             if found.get("full_attention_interval") and found.get("ssm_inner"):
-                                recurrent = n_layers - n_layers // found["full_attention_interval"]
+                                interval = found["full_attention_interval"]
+                                recurrent = n_layers - n_layers // interval
+                                loops, loop_start, loop_end = _loopres(found)
+                                # each extra LoopRes pass keeps its own state for the recurrent layers in the loop
+                                recurrent += (loops - 1) * sum(1 for i in range(loop_start, loop_end) if (i + 1) % interval)
                                 per_layer = found["ssm_inner"] * (found.get("ssm_state", 0) + found.get("ssm_conv", 0))
                                 meta["recurrent_state_bytes"] = recurrent * per_layer * 4  # f32 state
         except Exception:

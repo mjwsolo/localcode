@@ -3043,16 +3043,35 @@ struct llama_model_qwen35 : public llama_model_base {
     struct graph : public llm_build_delta_net_base {
         graph(const llm_graph_params & params);
     private:
+        // one decoder block of physical layer il; il_mem selects its KV / recurrent state slot (LoopRes passes)
+        ggml_tensor * build_decoder_layer(
+     llm_graph_input_mem_hybrid * inp,
+                    ggml_tensor * inp_pos,
+                    ggml_tensor * inpL,
+                            int   il,
+                            int   il_mem,
+                           bool   crop_before,
+                    ggml_tensor * inp_out_ids);
+
+        // LoopRes depth router: softmax mix of earlier super-block outputs before a pass-2+ super-block
+        ggml_tensor * build_loopres_route(
+            const std::vector<ggml_tensor *> & bank_v,
+            const std::vector<ggml_tensor *> & bank_kn,
+                                   uint32_t   pass_idx,
+                                   uint32_t   site_idx);
+
         ggml_tensor * build_layer_attn(
         llm_graph_input_attn_kv * inp_attn,
                     ggml_tensor * cur,
                     ggml_tensor * inp_pos,
-                            int   il);
+                            int   il,
+                            int   il_mem);
 
         ggml_tensor * build_layer_attn_linear(
              llm_graph_input_rs * inp,
                     ggml_tensor * cur,
-                            int   il);
+                            int   il,
+                            int   il_mem);
 
         ggml_tensor * build_layer_ffn(
                     ggml_tensor * cur,

@@ -2693,6 +2693,14 @@ void llama_model::print_info() const {
         LLAMA_LOG_INFO("%s: n_embd_v_gqa          = %s\n",     __func__, print_f([&](uint32_t il) { return hparams.n_embd_v_gqa(il); }, hparams.n_layer_all).c_str());
         LLAMA_LOG_INFO("%s: f_norm_eps            = %.1e\n",   __func__, hparams.f_norm_eps);
         LLAMA_LOG_INFO("%s: f_norm_rms_eps        = %.1e\n",   __func__, hparams.f_norm_rms_eps);
+        if (hparams.has_loopres()) {
+            LLAMA_LOG_INFO("%s: loopres               = R=%u (max=%u, L%u..%u, H=%u, q_rank=%u, window=%u, pre=%d, exit=%d, gran=%s)\n",
+                __func__, hparams.loopres_num_loops, hparams.loopres_max_loops,
+                hparams.loopres_loop_start, hparams.loopres_loop_end,
+                hparams.loopres_num_heads, hparams.loopres_query_rank, hparams.loopres_window,
+                hparams.loopres_include_prelude ? 1 : 0, hparams.loopres_exit_attn ? 1 : 0,
+                hparams.loopres_granularity_loop ? "loop" : "superblock");
+        }
         LLAMA_LOG_INFO("%s: f_clamp_kqv           = %.1e\n",   __func__, hparams.f_clamp_kqv);
         LLAMA_LOG_INFO("%s: f_max_alibi_bias      = %.1e\n",   __func__, hparams.f_max_alibi_bias);
         LLAMA_LOG_INFO("%s: f_logit_scale         = %.1e\n",   __func__, hparams.f_logit_scale);
@@ -2864,7 +2872,7 @@ void llama_model::print_info() const {
 }
 
 ggml_backend_dev_t llama_model::dev_layer(int il) const {
-    return pimpl->dev_layer.at(il).dev;
+    return pimpl->dev_layer.at(hparams.phys_layer(il)).dev;
 }
 
 ggml_backend_dev_t llama_model::dev_output() const {
@@ -3446,11 +3454,12 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                         };
                     } else if (arch == LLM_ARCH_QWEN3NEXT || arch == LLM_ARCH_QWEN35 || arch == LLM_ARCH_QWEN35MOE || arch == LLM_ARCH_CLOVER_MOE || arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_MINIMAX_01 ||
                                arch == LLM_ARCH_ZONOS3) {
+                        // slots past n_layer_all are LoopRes pass slots, they get memory like their physical layer
                         filter_attn = [&](uint32_t il) {
-                            return il < hparams.n_layer() && !hparams.is_recr(il);
+                            return (il < hparams.n_layer() || il >= hparams.n_layer_all) && !hparams.is_recr(il);
                         };
                         filter_recr = [&](uint32_t il) {
-                            return il < hparams.n_layer() && hparams.is_recr(il);
+                            return (il < hparams.n_layer() || il >= hparams.n_layer_all) && hparams.is_recr(il);
                         };
 
                         if (arch == LLM_ARCH_QWEN4EXP && hparams.indexer_head_size > 0) {

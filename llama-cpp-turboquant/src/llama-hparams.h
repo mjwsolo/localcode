@@ -559,6 +559,51 @@ struct llama_hparams {
 
     bool has_rope(uint32_t il) const;
 
+    // LoopRes recurrent-depth routing parameters (0 or 1 = disabled)
+    uint32_t loopres_num_loops        = 0;
+    uint32_t loopres_max_loops        = 0;
+    uint32_t loopres_loop_start       = 0;
+    uint32_t loopres_loop_end         = 0;
+    uint32_t loopres_window           = 0;
+    uint32_t loopres_query_rank       = 0;
+    uint32_t loopres_num_heads        = 1;
+    bool     loopres_include_prelude  = true;
+    bool     loopres_exit_attn        = true;
+    bool     loopres_granularity_loop = false; // false = superblock, true = loop
+
+    bool has_loopres() const {
+        return loopres_num_loops >= 2 && loopres_loop_end > loopres_loop_start;
+    }
+
+    uint32_t n_layer_loopres_extra() const {
+        return has_loopres() ? (loopres_num_loops - 1) * (loopres_loop_end - loopres_loop_start) : 0;
+    }
+
+    // total memory-indexed layers (physical layers + MTP + virtual LoopRes pass slots)
+    uint32_t n_layer_mem() const {
+        return n_layer_all + n_layer_loopres_extra();
+    }
+
+    // map (physical layer, 1-indexed pass) to its A_FULL virtual memory layer slot
+    uint32_t loopres_mem_layer(uint32_t il, uint32_t pass_idx) const {
+        if (pass_idx <= 1) {
+            return il;
+        }
+        return n_layer_all + (pass_idx - 2) * (loopres_loop_end - loopres_loop_start) + (il - loopres_loop_start);
+    }
+
+    // map a virtual memory layer slot back to its physical layer index
+    uint32_t phys_layer(uint32_t il_mem) const {
+        if (il_mem < n_layer_all) {
+            return il_mem;
+        }
+        if (has_loopres() && il_mem < n_layer_mem()) {
+            const uint32_t core_len = loopres_loop_end - loopres_loop_start;
+            return loopres_loop_start + ((il_mem - n_layer_all) % core_len);
+        }
+        return il_mem;
+    }
+
     // number of effective layers (excludes nextn layers)
     uint32_t n_layer() const;
 

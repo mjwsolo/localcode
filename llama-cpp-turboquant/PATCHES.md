@@ -748,6 +748,37 @@ position comes from the request's message spans, so nothing extra is stored.
 Measured with Qwen 3.8 27B IQ2_S, 4 checkpoints, min step 2048: new chats
 re-read 95-101 tokens instead of 509-515, follow-ups unchanged.
 
+### `0040-qwen35-loopres.patch` - Sabi-Noema 1.5 runs its middle layers twice
+
+`src/models/qwen35.cpp`, `src/models/models.h`, `src/llama-hparams.*`,
+`src/llama-arch.*`, `src/llama-kv-cache.cpp`, `src/llama-memory-recurrent.cpp`,
+`src/llama-model.*`, `src/llama-context.cpp`, `src/llama-quant.cpp`.
+Sabi-Noema 1.5 (sabicap, Apache 2.0) is Qwen 3.8 27B with LoopRes (arXiv
+2611.31094): its GGUF stays `qwen35` and adds `qwen35.loopres.*` keys (R=2,
+layers 16..48, 8 router heads, query rank 128, window 2, exit router) and seven
+F32 `loopres.*` tensors. A stock build loads it, runs each layer once and
+ignores the router, with no error. The patch runs the loop: pass 1 is the plain
+layers; before each 4-layer super-block of pass 2+ (and once after the last
+pass) a router replaces the hidden state with a softmax mix of the prelude
+output and the earlier super-block outputs. Each extra pass keeps its own KV
+cache and Gated DeltaNet state in memory slots past `n_layer_all`, mapped back
+to their physical layer by `hparams.phys_layer()`; for Sabi that is 24 KV layers
+instead of 16 and 72 recurrent states instead of 48.
+
+Port of Sabi's `llama_cpp_loopres.patch` (written against upstream
+`cbe28bb3c`, 1392 commits before our pin). The graph and router are theirs.
+Added for this tree: `kv_source()` for pass slots (else the KV cache aborts),
+TurboQuant's per-layer K/V rotation lists sized for the slots, its
+layer-adaptive cache types and the k/v scale lookup read the physical layer,
+and a loop that reaches the last layer is refused at load. The converter is not
+carried. Checked on a 16-layer random-weight `qwen35` GGUF (loop 4..12,
+CPU): R=1 metadata gives bit-identical logprobs to the same file without the
+keys; R=2 changes them (the loop runs); token-by-token and batched prompts
+agree to 8e-5 (pass slots do not overwrite each other); and our build matches
+Sabi's patch on its own base to 3.6e-3 with the same greedy tokens (the plain
+model differs by 1.3e-3 between the two upstreams). **Delete it** if upstream
+adds LoopRes.
+
 ## Retired at the 2026-10-27 bump
 
 **Do not resurrect these.**

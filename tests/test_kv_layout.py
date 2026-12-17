@@ -47,3 +47,60 @@ def test_plain_models_are_unchanged():
     q8 = g._KV_DTYPE_BYTES["q8_0"]
     assert g._kv_bytes_per_token("m.gguf") == 8 * (32 * 128 * q8 + 32 * 128 * q8)
     assert g._kv_fixed_bytes("m.gguf") == 0
+
+
+def _write_gguf_header(path, kvs):
+    """A GGUF with metadata only (no tensors): enough for the header reader."""
+    import struct
+    out = [b"GGUF", struct.pack("<I", 3), struct.pack("<Q", 0), struct.pack("<Q", len(kvs))]
+    for key, (vtype, value) in kvs.items():
+        kb = key.encode()
+        out += [struct.pack("<Q", len(kb)), kb, struct.pack("<I", vtype)]
+        if vtype == 8:
+            vb = value.encode()
+            out += [struct.pack("<Q", len(vb)), vb]
+        else:
+            out.append(struct.pack({4: "<I", 7: "<?"}[vtype], value))
+    path.write_bytes(b"".join(out))
+
+
+def _qwen38_like(path, loopres):
+    kvs = {
+        "general.architecture": (8, "qwen35"),
+        "qwen35.block_count": (4, 64),
+        "qwen35.embedding_length": (4, 5120),
+        "qwen35.attention.head_count": (4, 24),
+        "qwen35.attention.head_count_kv": (4, 4),
+        "qwen35.attention.key_length": (4, 256),
+        "qwen35.attention.value_length": (4, 256),
+        "qwen35.ssm.conv_kernel": (4, 4),
+        "qwen35.ssm.state_size": (4, 128),
+        "qwen35.ssm.inner_size": (4, 6144),
+        "qwen35.full_attention_interval": (4, 4),
+    }
+    if loopres:
+        # Sabi-Noema 1.5: the middle 32 layers run twice, each pass with its own cache and state
+        kvs.update({"qwen35.loopres.num_loops": (4, 2), "qwen35.loopres.max_loops": (4, 3),
+                    "qwen35.loopres.loop_start": (4, 16), "qwen35.loopres.loop_end": (4, 48),
+                    "qwen35.loopres.exit_attn": (7, True)})
+    _write_gguf_header(path, kvs)
+    return LocalCodeRuntimeGateway(RuntimeConfig())._gguf_kv_meta(str(path))
+
+
+def test_loopres_passes_keep_their_own_cache_and_state(tmp_path):
+    plain = _qwen38_like(tmp_path / "qwen.gguf", loopres=False)
+    looped = _qwen38_like(tmp_path / "sabi.gguf", loopres=True)
+    assert len(plain["layers"]) == 16
+    # 8 of the 16 attention layers sit in [16, 48): llama.cpp logs 24 KV layers for Sabi
+    assert len(looped["layers"]) == 24
+    per_layer_state = 6144 * (128 + 4) * 4
+    assert plain["recurrent_state_bytes"] == 48 * per_layer_state
+    assert looped["recurrent_state_bytes"] == (48 + 24) * per_layer_state
+    g = LocalCodeRuntimeGateway(RuntimeConfig())
+    g._effective_kv_dtypes = lambda *_a, **_k: ("f16", "f16")
+    assert g._kv_bytes_per_token(str(tmp_path / "sabi.gguf")) == 1.5 * g._kv_bytes_per_token(str(tmp_path / "qwen.gguf"))
+
+
+def test_loopres_with_one_pass_is_plain():
+    found = {"full_attention_interval": 4, "loopres_num_loops": 1, "loopres_loop_start": 16, "loopres_loop_end": 48}
+    assert len(_kv_layers(64, 4, 256, 256, found)) == 16

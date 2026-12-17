@@ -357,6 +357,21 @@ QWEN4_ISTA_NOTES = (
     "Image input. Apache 2.0."
 )
 
+# Sabi-Noema 1.5 (Sabi, 2026-12-16): Qwen 3.8 27B post-trained for agentic coding, with LoopRes:
+# the middle 32 of its 64 layers run twice per token, each pass with its own cache, and a small
+# router mixes the earlier block outputs before each second-pass block. Sabi's own GGUFs keep the
+# qwen35 architecture plus `qwen35.loopres.*` keys; the bundled server runs the loop with patch 0040
+# (a stock llama.cpp silently runs one pass). No MTP head ships with it.
+SABI_NOEMA_REPO = "sabicap/sabi-noema-1.5-GGUF"
+SABI_NOEMA_REVISION = "87a26989f9ece8fe9fbecc7ebd5d74d12e40f6d0"
+SABI_NOEMA_NOTES = (
+    "Sabi's Qwen 3.8 27B, post-trained for agentic coding with an emphasis on "
+    "writing and running tests (Sabi reports Terminal-Bench 2.1 78.7 vs 73.0 for "
+    "Qwen 3.8). LoopRes: the middle 32 of its 64 layers run twice for every "
+    "token, so each token costs about 1.5x a Qwen 3.8 27B token and the cache "
+    "is 1.5x larger. Image input with its F16 projector. Apache 2.0."
+)
+
 CHOICES: list[ModelChoice] = [
     ModelChoice(
         key="gemma",
@@ -707,6 +722,43 @@ CHOICES: list[ModelChoice] = [
         mmproj_hf_filename="mmproj-F16.gguf",
     ),
     ModelChoice(
+        key="sabi-noema",
+        # Pinned: a re-upload must be a visible change here.
+        revision=SABI_NOEMA_REVISION,
+        sha256="fb1e6e524689e2fce023fcd0b2d44c5158059afd8bba42efad564414035fdaa8",
+        size_bytes=16595515648,
+        name="Sabi-Noema 1.5 27B (Q4)",
+        hf_repo=SABI_NOEMA_REPO,
+        filename="sabi-noema-1.5-Q4_K_M.gguf",
+        size_gb=16.6,
+        active_params="27B dense, middle 32 of 64 layers run twice (about 1.5x the compute of Qwen 3.8 27B per token)",
+        architecture="qwen35",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=SABI_NOEMA_NOTES + " Q4_K_M: for 48 GB Macs and up.",
+        mmproj_filename="mmproj-sabi-noema-1.5-F16.gguf",
+        mmproj_size_gb=0.93,
+        mmproj_hf_filename="mmproj-sabi-noema-1.5-F16.gguf",
+    ),
+    ModelChoice(
+        key="sabi-noema-q8",
+        revision=SABI_NOEMA_REVISION,
+        sha256="558f085516fc26b1b9d7a629c49e2c3bd2b257a22a0e6ffd70d064731b8cc351",
+        size_bytes=28643879168,
+        name="Sabi-Noema 1.5 27B (Q8)",
+        hf_repo=SABI_NOEMA_REPO,
+        filename="sabi-noema-1.5-Q8_0.gguf",
+        size_gb=28.6,
+        active_params="27B dense, middle 32 of 64 layers run twice (about 1.5x the compute of Qwen 3.8 27B per token)",
+        architecture="qwen35",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=SABI_NOEMA_NOTES + " Q8_0: near-lossless, for 64 GB Macs and up.",
+        mmproj_filename="mmproj-sabi-noema-1.5-F16.gguf",
+        mmproj_size_gb=0.93,
+        mmproj_hf_filename="mmproj-sabi-noema-1.5-F16.gguf",
+    ),
+    ModelChoice(
         key="kolibri",
         # Pinned: a community quant under a mutable `main`. A re-upload must be
         # a visible change here, never a silent swap under the same filename.
@@ -948,13 +1000,14 @@ _NO_AUTO_RECOMMEND_ARCHS = {"diffusion_gemma", "kolibri1"}
 # recommended one: OpenJev is a qwen35 like Qwen 3.8, but it is a decision
 # model and must never be a first-run coding default. Flint reasons on every
 # step (no off switch) and timed out where Qwen 3.6 finished on the 48 GB tier.
-# Qwen4 is new: it becomes a default only after the release eval measures it.
+# Qwen4 and Sabi-Noema 1.5 are new: they become defaults only after the release eval measures them.
 # DeepSeek V4 Flash is a 97 GB first download that leaves a 128 GB Mac about
 # 30 GB for everything else, so it is a choice the user makes, never a default.
 _NO_AUTO_RECOMMEND_KEYS = {"openjev", "flint", "flint-q8", "flint-1.1", "flint-1.1-q8",
                            "deepseek-v4-flash",
                            "inkling-2-mini", "inkling-2-mini-q8",
-                           "qwen4", "qwen4-q2", "qwen4-ista-q2"}
+                           "qwen4", "qwen4-q2", "qwen4-ista-q2",
+                           "sabi-noema", "sabi-noema-q8"}
 
 
 def _auto_recommendable(c: "ModelChoice") -> bool:
@@ -1304,6 +1357,20 @@ MODEL_GROUPS: list[ModelGroup] = [
         mmproj_filename="mmproj-Qwen3.8-27B-F16.gguf",
         mmproj_size_gb=0.9,
         mmproj_hf_filename="mmproj-F16.gguf",
+    ),
+    ModelGroup(
+        key="sabi-noema-1.5",
+        display_name="Sabi-Noema 1.5 27B",
+        maker="Sabi",
+        hf_repo=SABI_NOEMA_REPO,
+        family="qwen",
+        architecture="qwen35",
+        license="Apache 2.0",
+        notes=SABI_NOEMA_NOTES,
+        mmproj_filename="mmproj-sabi-noema-1.5-F16.gguf",
+        mmproj_size_gb=0.93,
+        mmproj_hf_filename="mmproj-sabi-noema-1.5-F16.gguf",
+        revision=SABI_NOEMA_REVISION,
     ),
     ModelGroup(
         key="north-mini-code-1.0",

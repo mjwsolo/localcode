@@ -2940,6 +2940,10 @@ void llama_context::output_reorder() {
 
 uint32_t llama_context::graph_max_nodes() const {
     uint32_t res = std::max<uint32_t>(1024u, model.graph_nodes_per_tensor()*model.n_tensors());
+    // a LoopRes model runs its middle layers once per pass, plus a router before each super-block
+    if (model.hparams.has_loopres()) {
+        res *= model.hparams.loopres_num_loops;
+    }
     for (const auto & lora : model.loras) {
         res += lora->get_n_nodes();
     }

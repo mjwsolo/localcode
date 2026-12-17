@@ -865,6 +865,15 @@ struct llama_model {
     // hrm-text initial low-cycle state
     struct ggml_tensor * hrm_z_l_init = nullptr;
 
+    // LoopRes depth router (qwen35, FP32)
+    struct ggml_tensor * loopres_norm_key   = nullptr;
+    struct ggml_tensor * loopres_norm_query = nullptr;
+    struct ggml_tensor * loopres_k_loop     = nullptr;
+    struct ggml_tensor * loopres_w_pseudo   = nullptr;
+    struct ggml_tensor * loopres_rel_bias   = nullptr;
+    struct ggml_tensor * loopres_a_q        = nullptr;
+    struct ggml_tensor * loopres_b_q        = nullptr;
+
     // metis16 hyper-connection stream embeddings, depth memory and continuation head
     struct ggml_tensor * stream_embd             = nullptr;
     struct ggml_tensor * depth_mem_state_write   = nullptr;
