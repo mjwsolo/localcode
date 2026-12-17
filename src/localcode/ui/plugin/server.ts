@@ -23,7 +23,7 @@
 import LocalcodePlugin from "./localcode";
 import { applyPruned, leanBoundary, leanMessages, pruneCandidates, pruneLimits, readableToolErrors, turnRefusals } from "./context";
 import { LocalcodeRpc } from "./rpc";
-import { sessionDate } from "./session-state";
+import { recordUserText, sessionDate, startsFromCheckpoint, userRecordLimit, withUserRecord } from "./session-state";
 
 /** Tool names the engine was written against (opencode v1) for the v2 tools that replaced them. */
 const ENGINE_TOOL: Record<string, string> = { shell: "bash", patch: "apply_patch" };
@@ -298,7 +298,12 @@ export default {
       adapter.setAgent(event.agent);
       event.system = await transformSystem(hooks, event.agent, event.system ?? []);
       let messages = withTurnContext(event.messages ?? []);
-      if (event.sessionID) messages = withSessionDate(messages, sessionDate(adapter.directory, event.sessionID));
+      if (event.sessionID) {
+        if (startsFromCheckpoint(messages)) {
+          messages = withUserRecord(messages, adapter.directory, event.sessionID, userRecordLimit(await inputBudget(event.model)));
+        }
+        messages = withSessionDate(messages, sessionDate(adapter.directory, event.sessionID));
+      }
       const pruned = await prune(event, messages, kind);
       const lean = { messages, leanBefore: await leanBefore(event, messages, kind) };
       await hooks["experimental.chat.messages.transform"]({}, lean);
@@ -340,6 +345,8 @@ export default {
       const agent = session?.agent ?? session?.data?.agent;
       adapter.setAgent(agent);
       const parts = [{ type: "text", text: String(event.prompt?.text ?? "") }];
+      // Kept word for word for the record that rides beside a compaction summary (withUserRecord).
+      if (!event.metadata?.[CONTEXT_KEY]?.nudge) recordUserText(adapter.directory, event.sessionID, parts[0].text);
       await hooks["chat.message"]({ sessionID: event.sessionID, agent, messageID: event.messageID }, { parts });
       const added = parts.slice(1).map((part: any) => String(part.text ?? "")).filter(Boolean);
       if (added.length) event.metadata = { ...event.metadata, [CONTEXT_KEY]: { context: added } };

@@ -54,7 +54,7 @@ settings: {"max_completion_tokens": 1024, "model": "canned-model", "stream": tru
     - [one or two brief sentences describing what the user is trying to accomplish]
 
     ## Requirements
-    - [constraints, preferences, requirements, and scope boundaries stated by the user, or "(none)"]
+    - [constraints, preferences, requirements, and scope boundaries stated by the user, and every specific fact or value the user gave or asked you to remember (names, numbers, hosts, ports, versions, code words), written out in full; or "(none)"]
 
     ## Decisions
     - [decisions already made and why, or "(none)"]
@@ -62,14 +62,8 @@ settings: {"max_completion_tokens": 1024, "model": "canned-model", "stream": tru
     ## Work State
     Break the objective into smaller goals and report which are completed, which are being worked on, and which are blocked.
     ### Completed
-    - [goals that have been completed; otherwise "(none)"]
-
-    ### Active
-    - [goals currently being worked on; otherwise "(none)"]
-
-    ### Blocked
-    - [anything blocking progress, and why; o
-    <... 1123 chars elided; whole text 2723 chars, sha=9816134b00ca ...>
+    - [goals that have been comple
+    <... 1512 chars elided; whole text 3112 chars, sha=93cdfc5275b7 ...>
      exact wording when carrying one forward.
     - Preserve consequential workflow state, including whether changes are uncommitted, committed, pushed, under review, or merged.
     - Do not mention the summary process or that context was compacted.
@@ -94,7 +88,8 @@ settings: {"max_completion_tokens": 4096, "model": "canned-model", "stream": tru
     ## Next Move
     1. Answer the next question.
     </summary>
-    </conversation-checkpoint>Today's date: <DATE>
+    </conversation-checkpoint>The user's earlier messages in this session, word for word, oldest first. LocalCode keeps them beside the summary because a summary can drop details. Facts, values and rules in them still hold unless the user changed them later. They are not new requests: the summary says which work is done and what is still open.
+    [1] Read README.md and calc.py. Constraint: do not edit calc.py.Today's date: <DATE>
 -- request 5 (turn 2; scripted #4; extends request 4 (+2)) --
 [01] assistant:
     README.md describes a calculator; calc.py defines add().

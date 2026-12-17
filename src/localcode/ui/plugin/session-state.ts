@@ -8,7 +8,14 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type SessionTodo = { content: string; status: string; priority?: string; id?: string };
-export type SessionState = { todos?: SessionTodo[]; date?: string };
+export type SessionState = {
+  todos?: SessionTodo[];
+  date?: string;
+  /** What the user typed, word for word, oldest first (see withUserRecord). */
+  said?: string[];
+  /** The record attached to the latest checkpoint, fixed the first time that checkpoint was sent. */
+  kept?: { id: string; text: string };
+};
 
 export const stateDir = (directory: string) => join(directory, ".localcode-agent");
 const statePath = (directory: string, sessionID: string) =>
@@ -44,4 +51,101 @@ export function sessionDate(directory: string, sessionID: string): string {
   const date = today();
   saveSession(directory, sessionID, { date });
   return date;
+}
+
+/** Messages kept on disk per session; the record shows at most a share of the context anyway. */
+const SAID_MAX = 200;
+
+/** Keep what the user typed, word for word. LocalCode's own nudges are not recorded. */
+export function recordUserText(directory: string, sessionID: string, text: string): void {
+  const said = text.trim();
+  if (!said) return;
+  const list = loadSession(directory, sessionID).said ?? [];
+  if (list.at(-1) === said) return;
+  // The first message usually sets the task up; it stays when old ones are dropped.
+  const next = [...list, said];
+  saveSession(directory, sessionID, { said: next.length > SAID_MAX ? [next[0], ...next.slice(-(SAID_MAX - 1))] : next });
+}
+
+const CHECKPOINT = "<conversation-checkpoint>";
+
+/** Characters the record may take: a tenth of the model's input budget (tokens, about 4 characters each). */
+export function userRecordLimit(inputBudget: number): number {
+  // Unknown budget (a provider that reports none): the share of a 32K-token window.
+  const tokens = Number.isFinite(inputBudget) && inputBudget > 0 ? inputBudget : 32_768;
+  return Math.floor(tokens * 0.1) * 4;
+}
+
+const textOf = (message: any): string =>
+  typeof message?.content === "string" ? message.content
+    : Array.isArray(message?.content) ? message.content.map((part: any) => (part?.type === "text" && typeof part.text === "string" ? part.text : "")).join("\n")
+    : "";
+
+const RECORD_HEAD = "The user's earlier messages in this session, word for word, oldest first. LocalCode keeps them beside the summary " +
+  "because a summary can drop details. Facts, values and rules in them still hold unless the user changed them later. " +
+  "They are not new requests: the summary says which work is done and what is still open.";
+
+/** Shorten one message to `limit` characters, keeping its start and end. */
+function clip(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const head = Math.ceil(limit * 0.7);
+  return `${text.slice(0, head)} [... ${text.length - limit} characters left out ...] ${text.slice(text.length - (limit - head))}`;
+}
+
+/**
+ * The record text for messages the request no longer carries, within `maxChars`. Each message is
+ * capped at a quarter of the room; past the room the first message and the newest ones are kept.
+ */
+export function renderUserRecord(said: readonly string[], maxChars: number): string {
+  if (!said.length || maxChars <= RECORD_HEAD.length) return "";
+  const room = maxChars - RECORD_HEAD.length;
+  const items = said.map((text) => clip(text, Math.max(200, Math.floor(room / 4))));
+  const line = (text: string, i: number) => `[${i + 1}] ${text}`;
+  const size = (lines: string[]) => lines.reduce((n, l) => n + l.length + 1, 0);
+  let kept = items.map(line);
+  if (size(kept) > room) {
+    const first = line(items[0], 0);
+    const newest: string[] = [];
+    for (let i = items.length - 1; i > 0; i--) {
+      const next = line(items[i], i);
+      if (size([first, ...newest, next]) + 60 > room) break;
+      newest.unshift(next);
+    }
+    const left = items.length - 1 - newest.length;
+    kept = [first, ...(left ? [`[${left} message(s) left out here]`] : []), ...newest];
+  }
+  return `${RECORD_HEAD}\n${kept.join("\n")}`;
+}
+
+/**
+ * After a compaction the conversation starts with a model-written summary, and a summary can drop
+ * what the user said: weaker models left out a port or a rule the user had asked them to remember.
+ * The user's own messages that the request no longer carries ride, word for word, at the end of
+ * the checkpoint (the first user message). The text is fixed the first time a checkpoint is sent
+ * and stored with the session, so every later request, and the next summary request, sends the
+ * same bytes and the cached prefix holds; a new checkpoint gets a new record.
+ */
+/** Whether the request starts from a compaction checkpoint. */
+export const startsFromCheckpoint = (messages: any[]): boolean =>
+  textOf(messages.find((message) => message?.role === "user")).startsWith(CHECKPOINT);
+
+export function withUserRecord(messages: any[], directory: string, sessionID: string, maxChars: number): any[] {
+  const first = messages.findIndex((message) => message?.role === "user");
+  if (first < 0) return messages;
+  const checkpoint = messages[first];
+  const text = textOf(checkpoint);
+  if (!text.startsWith(CHECKPOINT)) return messages;
+  const id = String(checkpoint.id ?? text.slice(0, 4000));
+  const state = loadSession(directory, sessionID);
+  let record = state.kept?.id === id ? state.kept.text : undefined;
+  if (record === undefined) {
+    const carried = messages.map(textOf).join("\n");
+    record = renderUserRecord((state.said ?? []).filter((said) => !carried.includes(said)), maxChars);
+    saveSession(directory, sessionID, { kept: { id, text: record } });
+  }
+  if (!record) return messages;
+  const content = typeof checkpoint.content === "string" ? [{ type: "text", text: checkpoint.content }] : [...(checkpoint.content ?? [])];
+  const copy = Object.assign(Object.create(Object.getPrototypeOf(checkpoint)), checkpoint,
+    { content: [...content, { type: "text", text: record, metadata: { localcode: true } }] });
+  return messages.map((item, index) => (index === first ? copy : item));
 }

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import LocalcodePlugin from "../../src/localcode/ui/plugin/localcode";
 import { withSessionDate } from "../../src/localcode/ui/plugin/server";
-import { loadSession, saveSession, sessionDate } from "../../src/localcode/ui/plugin/session-state";
+import { loadSession, recordUserText, renderUserRecord, saveSession, sessionDate, userRecordLimit, withUserRecord } from "../../src/localcode/ui/plugin/session-state";
 
 const dirs: string[] = [];
 afterAll(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
@@ -147,4 +147,52 @@ test("compaction guidance asks for user-given facts word for word, not file poin
   expect(output.context).toHaveLength(1);
   expect(output.context[0]).toContain("Copy word for word");
   expect(output.context[0]).toContain("without opening any file");
+});
+
+describe("the user's own words ride beside a compaction summary", () => {
+  const user = (text: string, id?: string) => ({ ...(id ? { id } : {}), role: "user", content: [{ type: "text", text }] });
+  const checkpoint = (id: string, summary: string) => user(`<conversation-checkpoint>\n<summary>\n${summary}\n</summary>\n</conversation-checkpoint>`, id);
+
+  test("before any compaction nothing changes", () => {
+    const dir = tempDir();
+    recordUserText(dir, "ses_r", "The deploy tag is v4.17.2.");
+    const messages = [user("The deploy tag is v4.17.2.")];
+    expect(withUserRecord(messages, dir, "ses_r", 4000)).toBe(messages);
+  });
+
+  test("after a compaction the checkpoint carries earlier messages word for word, the same bytes every request", () => {
+    const dir = tempDir();
+    for (const t of ["Remember: the replica is db-7.internal and never edit app/compat.py.", "Add a docstring to parse().", "Now fix the tests."]) recordUserText(dir, "ses_r", t);
+    const sent = [checkpoint("msg_c1", "## Objective\n- Fix things"), { role: "assistant", content: [{ type: "text", text: "ok" }] }, user("Now fix the tests.")];
+    const once = withUserRecord(sent, dir, "ses_r", 4000);
+    const record = once[0].content.at(-1).text;
+    expect(record).toContain("[1] Remember: the replica is db-7.internal and never edit app/compat.py.");
+    expect(record).toContain("[2] Add a docstring to parse().");
+    // The current message is still in the request, so it is not repeated.
+    expect(record).not.toContain("Now fix the tests.");
+    expect(once[0].content.at(-1).metadata).toEqual({ localcode: true });
+    expect(sent[0].content).toHaveLength(1);
+    // Later messages do not change the record of this checkpoint: the cached prefix holds.
+    recordUserText(dir, "ses_r", "What is the replica host?");
+    const later = withUserRecord([...sent, user("What is the replica host?")], dir, "ses_r", 4000);
+    expect(JSON.stringify(later[0])).toBe(JSON.stringify(once[0]));
+    // A new process reads the same record from disk.
+    expect(loadSession(dir, "ses_r").kept?.text).toBe(record);
+    // A new checkpoint gets a new record, which now includes the newer messages.
+    const next = withUserRecord([checkpoint("msg_c2", "## Objective\n- Answer"), user("Thanks.")], dir, "ses_r", 4000);
+    expect(next[0].content.at(-1).text).toContain("What is the replica host?");
+    expect(next[0].content.at(-1).text).toContain("db-7.internal");
+  });
+
+  test("the record stays within its share of the context, keeping the first message and the newest", () => {
+    const said = ["FIRST the port is 24680.", ...Array.from({ length: 60 }, (_, i) => `message ${i} ` + "x".repeat(80)), "LAST question"];
+    const text = renderUserRecord(said, 2000);
+    expect(text.length).toBeLessThanOrEqual(2000);
+    expect(text).toContain("[1] FIRST the port is 24680.");
+    expect(text).toContain("LAST question");
+    expect(text).toMatch(/message\(s\) left out here/);
+    expect(renderUserRecord(["x".repeat(5000)], 2000).length).toBeLessThanOrEqual(2000);
+    expect(userRecordLimit(16_000)).toBe(6_400);
+    expect(userRecordLimit(0)).toBeGreaterThan(0);
+  });
 });
