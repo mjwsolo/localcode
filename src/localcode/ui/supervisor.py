@@ -573,7 +573,11 @@ class Supervisor:
         def run():
             try:
                 from localcode.ui.draft_upgrade import eligible, install
+                from localcode import qwen38_head
                 directory = self.models_dir
+                if gguf.name == qwen38_head.TARGET:
+                    qwen38_head.prepare_local(gguf, directory, self.ram_gb, cmd, self._closing)
+                    return
                 choice = eligible(gguf, directory, self.ram_gb)
                 if not choice or self._closing.is_set() or self.downloading() or self._current_path != gguf.absolute():
                     return

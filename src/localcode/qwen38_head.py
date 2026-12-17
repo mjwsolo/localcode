@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import shutil
 import struct
 import tempfile
 from pathlib import Path
@@ -68,7 +69,7 @@ def extract(fetch: Callable[[int, int], bytes], dest: Path) -> None:
                 digest.update(data)
             if f.tell() != HEAD_SIZE or digest.hexdigest() != HEAD_SHA256:
                 raise ValueError("Qwen 3.8 MTP checksum mismatch")
-        os.replace(path, dest)
+        os.link(path, dest)  # Never overwrite a sidecar installed concurrently.
     finally:
         path.unlink(missing_ok=True)
 
@@ -109,3 +110,37 @@ def attach(cmd: list[str], model: Path, cfg, meta: dict, spare_bytes: int) -> bo
     cmd.extend(["--shard", str(head), "--override-kv", OVERRIDES,
                 "--spec-type", "draft-mtp" + COPY_DRAFT, "--spec-draft-n-max", "4"])
     return True
+
+
+def prepare_local(model: Path, directory: Path, ram_gb: float, cmd: list[str], cancel) -> None:
+    """Reuse a local Q4 donor, in the background, for the next IQ2_S launch."""
+    from .bootstrap import _matches_pinned_sha
+    from .config import load_config
+    from .fit import fit
+    from .models_catalog import by_key
+
+    if (model.name != TARGET or model.is_symlink() or model.parent.resolve() != directory.resolve()
+            or cancel.is_set() or model.stat().st_size != TARGET_SIZE):
+        return
+    dest = directory / HEAD_FILE
+    donor = directory / by_key("qwen38").filename
+    if (dest.exists() or dest.is_symlink() or not donor.is_file() or donor.stat().st_size != DONOR_SIZE
+            or shutil.disk_usage(directory).free < HEAD_SIZE + (2 << 30)):
+        return
+    cfg = load_config().runtime
+    if (cfg.llama_cpp_spec_type or cfg.llama_cpp_mtp_draft != 4 or cfg.llama_cpp_lookup_cache
+            or cfg.llama_cpp_draft_model or "--override-kv" in cmd or "--shard" in cmd):
+        return
+    projector = Path(cmd[cmd.index("--mmproj") + 1]).stat().st_size if "--mmproj" in cmd else 0
+    if fit((TARGET_SIZE + HEAD_SIZE + projector) / 1e9, ram_gb, TARGET) != "fits":
+        return
+    if not _matches_pinned_sha(model, TARGET_SHA256) or cancel.is_set():
+        return
+    with donor.open("rb") as f:
+        def fetch(start: int, end: int) -> bytes:
+            if cancel.is_set():
+                raise InterruptedError("MTP extraction cancelled")
+            f.seek(start)
+            return f.read(end - start)
+
+        extract(fetch, dest)
