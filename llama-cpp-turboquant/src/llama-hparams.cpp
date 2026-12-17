@@ -226,6 +226,12 @@ uint32_t llama_hparams::n_embd_r() const {
         return 2 * (ssm_d_conv - 1) * n_cca_qk;
     }
 
+    if (m5_n_wide != 0) {
+        // mistral5 GDP: one conv history over q | k (one per Householder step) | v (likewise)
+        const uint32_t ch = m5_gdp_qk_heads*m5_gdp_qk_head_dim*(1 + m5_gdp_householder) + m5_gdp_v_heads*m5_gdp_v_head_dim*m5_gdp_householder;
+        return (ssm_d_conv - 1) * ch;
+    }
+
     if (n_embd_head_kda != 0) {
         // for Kimi KDA layers
         // Conv state for Q, K, V: 3 * (d_conv - 1) * n_head * head_dim
@@ -252,6 +258,12 @@ uint32_t llama_hparams::n_embd_s() const {
     if (n_cca_qk != 0) {
         // for ZAYA CCA layers: the delayed value of the previous token
         return n_embd_v_gqa() / 2;
+    }
+
+    if (m5_n_wide != 0) {
+        // mistral5 GDP: the gdn op keeps a square state, v is zero-padded up to the key size
+        const uint32_t s = std::max(m5_gdp_qk_head_dim, m5_gdp_v_head_dim);
+        return s * s * m5_gdp_v_heads;
     }
 
     if (n_embd_head_kda != 0) {
