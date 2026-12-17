@@ -1,0 +1,49 @@
+"""The computer-use proxy: short tool list, calls passed through, other tools refused."""
+
+import json
+from pathlib import Path
+
+from localcode import addons, computer_mcp as c
+
+FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "cua-driver-0.73.7-tools.json").read_text())
+TOOLS = FIXTURE["result"]["tools"]
+
+
+def test_offers_exactly_the_tools_the_permission_rules_cover():
+    assert set(c.TOOLS) == set(addons.READ_TOOLS) | set(addons.ACTION_TOOLS)
+    assert set(c.TOOLS) <= {t["name"] for t in TOOLS}       # every one exists in Cua Driver 0.73.7
+
+
+def test_tools_list_is_short_and_keeps_required_arguments():
+    reply = c.rewrite({"jsonrpc": "2.0", "id": 7, "result": {"tools": TOOLS}}, {7: "tools/list"})
+    tools = reply["result"]["tools"]
+    assert sorted(t["name"] for t in tools) == sorted(c.TOOLS)
+    before = sum(len(json.dumps(t)) for t in TOOLS if t["name"] in c.TOOLS)
+    after = len(json.dumps(tools))
+    assert after < before / 5, (before, after)                 # about 92k characters down to about 12k
+    full = {t["name"]: t for t in TOOLS}
+    for t in tools:
+        for name in full[t["name"]]["inputSchema"].get("required") or []:
+            assert name in t["inputSchema"]["properties"]
+    click = next(t for t in tools if t["name"] == "click")["inputSchema"]["properties"]
+    assert {"element_token", "x", "y", "pid", "window_id"} <= set(click)
+    assert "session" not in click and "ui_tree_revision" not in click
+
+
+def test_initialize_gets_our_instructions_and_no_skills_extension():
+    reply = c.rewrite({"id": 1, "result": {"instructions": "x" * 2000, "capabilities": {"tools": {}, "extensions": {"skills": {}}}}},
+                      {1: "initialize"})
+    assert reply["result"]["instructions"] == c.INSTRUCTIONS
+    assert reply["result"]["capabilities"] == {"tools": {}}
+
+
+def test_other_messages_pass_through_unchanged():
+    call = {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": "ok"}]}}
+    assert c.rewrite(call, {}) == call
+    assert c.rewrite({"jsonrpc": "2.0", "method": "notifications/progress", "params": {}}, {7: "tools/list"})["method"]
+
+
+def test_calls_to_other_tools_are_refused():
+    assert c.refuse({"id": 4, "method": "tools/call", "params": {"name": "run_script"}})["error"]
+    assert c.refuse({"id": 5, "method": "tools/call", "params": {"name": "click"}}) is None
+    assert c.refuse({"id": 6, "method": "tools/list"}) is None

@@ -117,3 +117,101 @@ def test_harnessbench_prompt_uses_actual_mount_only_for_workspace_paths(tmp_path
     assert benchmark_prompt(text, tmp_path) == (
         f"Work in `{tmp_path}/repo`. See '{tmp_path}', /workspace-old, /opt/workspace/x and https://workspace/x."
     )
+
+
+def test_harnessbench_speed_gate_uses_task_success_instead_of_partial_credit(tmp_path):
+    import subprocess
+    import sys
+
+    from inspect_ai.log import EvalConfig, EvalDataset, EvalLog, EvalSample, EvalSpec, write_eval_log
+    from inspect_ai.scorer import Score
+
+    spec = EvalSpec(created="2026-01-01T00:00:00+00:00", task="harnessbench", dataset=EvalDataset(),
+                    model="localcode/m", config=EvalConfig())
+    paths = [tmp_path / name for name in ("base.eval", "candidate.eval")]
+    for path, times in zip(paths, [(10, 80), (12, 1)]):
+        samples = [
+            EvalSample(id=str(i), epoch=1, input="x", target="t", scores={
+                "harnessbench_outcome": Score(value={"task_success": float(i == 0), "outcome_score": 0.95}),
+                "measurements": Score(value={"wall_s": float(wall)}),
+            }) for i, wall in enumerate(times)
+        ]
+        write_eval_log(EvalLog(status="success", eval=spec, samples=samples), str(path))
+    result = subprocess.run([sys.executable, str(ROOT / "evals/gate.py"), *paths,
+                             "--set", "all", "--require-task-speedup"], capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "shared pass time 10.0s -> 12.0s" in result.stdout
+
+
+@pytest.mark.parametrize("flag", ["runtime_failed", "timed_out"])
+def test_speed_gate_excludes_incomplete_trials_even_with_perfect_files(tmp_path, flag):
+    import subprocess
+    import sys
+
+    from inspect_ai.log import EvalConfig, EvalDataset, EvalLog, EvalSample, EvalSpec, write_eval_log
+    from inspect_ai.scorer import Score
+
+    spec = EvalSpec(created="2026-01-01T00:00:00+00:00", task="harnessbench", dataset=EvalDataset(),
+                    model="localcode/m", config=EvalConfig())
+    paths = [tmp_path / name for name in ("base.eval", "candidate.eval")]
+    for i, path in enumerate(paths):
+        samples = [
+            EvalSample(id=task, epoch=1, input="x", target="t", scores={
+                "harnessbench_outcome": Score(value={"task_success": 1.0, "outcome_score": 1.0}),
+                "measurements": Score(value={"wall_s": 1.0 if i else 10.0},
+                                      metadata={flag: bool(i and task == "incomplete")}),
+            }) for task in ("completed", "incomplete")
+        ]
+        write_eval_log(EvalLog(status="success", eval=spec, samples=samples), str(path))
+    result = subprocess.run([sys.executable, str(ROOT / "evals/gate.py"), *paths,
+                             "--set", "all", "--require-task-speedup"], capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "shared passes 1/2, lost 1, gained 0" in result.stdout
+
+
+def test_gate_takes_power_from_the_bench_mac_state(tmp_path):
+    import subprocess
+    import sys
+
+    from inspect_ai.log import EvalConfig, EvalDataset, EvalLog, EvalSample, EvalSpec, write_eval_log
+    from inspect_ai.scorer import Score
+
+    def log(path, source):
+        samples = [EvalSample(id="fix", epoch=1, input="x", target="t", metadata={"purpose": "regression"},
+                              scores={"bench_tests": Score(value="C"),
+                                      "measurements": Score(value={"decode_tps": 50.0, "wall_s": 9.0})})]
+        write_eval_log(EvalLog(status="success", eval=EvalSpec(created="2026-01-01T00:00:00+00:00", task="fresh_codegen", dataset=EvalDataset(),
+                                                                model="localcode/m", config=EvalConfig(),
+                                                                metadata={"mac_before": {"power_source": source}}),
+                               samples=samples), str(path))
+    log(tmp_path / "a.eval", "ac"); log(tmp_path / "b.eval", "ac"); log(tmp_path / "c.eval", "battery")
+    run = lambda x, y: subprocess.run([sys.executable, str(ROOT / "evals/gate.py"), str(tmp_path / x), str(tmp_path / y)],
+                                      capture_output=True, text=True).stdout
+    assert "power source unreported" not in run("a.eval", "b.eval")
+    assert "power mismatch" in run("a.eval", "c.eval")
+
+
+def test_a_reply_cut_off_at_the_token_cap_fails(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from localcode_evals import suite
+
+    class Box:
+        async def exec(self, cmd, **kw):
+            return SimpleNamespace(returncode=0, stdout="/ws\n", stderr="")
+
+        async def read_file(self, name):
+            return '{"pass": true, "notes": "tests ran"}'
+
+    monkeypatch.setattr(suite, "sandbox", lambda: Box())
+
+    def grade(metrics):
+        store = {"metrics": metrics}
+        state = SimpleNamespace(store=SimpleNamespace(get=lambda k, d=None: store.get(k, d)), metadata={"task_dir": "/t"},
+                                output=SimpleNamespace(completion="code"))
+        return asyncio.run(suite.hidden_tests()(state, None))
+
+    assert grade({}).value == "C"
+    cut = grade({"truncated": True})
+    assert cut.value == "I" and "token cap" in cut.explanation

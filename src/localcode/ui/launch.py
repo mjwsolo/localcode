@@ -23,6 +23,7 @@ from urllib.parse import quote
 
 from localcode.ui import plugin_path, run_dir, ui_binary_path
 from localcode.ui.auth import KEY_ENV, TOKEN_ENV, control_headers, new_secret, read_auth_file, server_key
+from localcode.ui.context_budget import TOOL_PREVIEW_BYTES
 from localcode.ui.ports import choose_ports, find_running
 
 WAIT_S = 240
@@ -210,7 +211,7 @@ def write_config(path: Path, *, port: int, ctx: int, alias: str | None) -> None:
         "compaction": {"buffer": 0},
         # The runtime saves the complete result to disk and exposes its path.
         # Keep the preview affordable, including on small context windows.
-        "tool_output": {"max_bytes": max(4096, min(16384, ctx)), "max_lines": 400},
+        "tool_output": {"max_bytes": max(4096, min(TOOL_PREVIEW_BYTES, ctx)), "max_lines": 400},
         # No subagents, and no code mode: the model calls each tool directly
         # (code mode's catalog and execute tool would cost every request).
         "permissions": [
@@ -243,10 +244,27 @@ def write_config(path: Path, *, port: int, ctx: int, alias: str | None) -> None:
     }
     if alias:
         cfg["model"] = {"providerID": "localcode", "model": alias}
+    _add_plugins(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(cfg, indent=2))
     os.replace(tmp, path)
+
+
+def _add_plugins(cfg: dict) -> None:
+    """Installed LocalCode plugins (Settings > Plugins) join the agent: computer use is an
+    MCP server whose actions each ask first. Its rules go before edit.protected so that
+    rule stays last."""
+    from localcode import addons
+    try:
+        server = addons.mcp_server()
+    except Exception:  # noqa: BLE001 - a broken plugin must never stop LocalCode starting
+        server = None
+    if server is None:
+        return
+    cfg.setdefault("mcp", {}).setdefault("servers", {})[addons.SERVER] = server
+    rules = cfg["permissions"]
+    rules[-1:-1] = addons.permission_rules()
 
 
 def _resume_args(resume: str | None) -> list[str]:

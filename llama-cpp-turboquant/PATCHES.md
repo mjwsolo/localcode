@@ -708,6 +708,46 @@ when it is complete instead of token by token. Both the extracted-reasoning and
 the `reasoning_format=none` branches. **Delete it** if upstream handles the
 misplaced block itself.
 
+### `0018-qwen4exp-mtp-hnorm.patch` - Qwen4 MTP drafts accepted more often
+
+`src/models/qwen4exp.cpp`. A backport of upstream `0a069810e6` (#33778), which
+landed two days after the pinned commit. The MTP head's hidden-input norm was
+applied per hyper-connection stream; the reference (vLLM, SGLang) applies one
+RMSNorm over the whole `hc*n_embd` residual and splits afterwards. The target's
+output is unchanged (MTP drafts are always verified); only draft acceptance
+changes. **Delete it** at the next upstream bump: it is in upstream master.
+
+### `0024-server-keep-first-checkpoint.patch` - the checkpoint after the instructions survives
+
+On hybrid and sliding-window models a rewrite can require a checkpoint before
+the first differing token. The earliest checkpoint often covers the instructions
+and tool schemas. Preserve it at capacity when at least two checkpoints fit,
+both during generation and on slot restore. Refresh an existing position before
+evicting anything for capacity. A four-entry cache then retains four positions
+when the latest one is refreshed. A new position displaces the second oldest.
+
+This trades one recent position for an earlier one. A change inside the saved
+prefix can still force a full reread. Revisit when upstream handles both cases.
+
+### `0037-server-keep-prefix-end-checkpoint.patch` - a new chat resumes after the instructions
+
+The first request of a chat takes checkpoints at the start of the user message
+(the end of the system prompt and tools), at n - (4 + n_ubatch) and at n - 4.
+When the first user message is shorter than 4 + n_ubatch tokens, the
+n - (4 + n_ubatch) checkpoint falls inside the shared prefix. At the next
+request thinning keeps the earliest checkpoint of a min-step window and 0024
+keeps the earliest at capacity, so the prefix-end checkpoint was dropped and
+every new chat restored the earlier one and re-read 4 + n_ubatch tokens
+(516 at ubatch 512).
+
+The checkpoint at the current prompt's first user message is now exempt from
+thinning and is the one kept at capacity (0024's earliest-checkpoint rule
+still applies when there is none). Batching and the checkpoints created are
+unchanged, so replies are identical; only the eviction choice differs. The
+position comes from the request's message spans, so nothing extra is stored.
+Measured with Qwen 3.8 27B IQ2_S, 4 checkpoints, min step 2048: new chats
+re-read 95-101 tokens instead of 509-515, follow-ups unchanged.
+
 ## Retired at the 2026-10-27 bump
 
 **Do not resurrect these.**

@@ -94,7 +94,23 @@ DRAFTER_MUSE = Drafter(
     sha256="93dbfb6f88e4645dec1347cf93f9d6fc80b90d413038722385b2a8e53565c949",
     revision="880882627431093d99d3b2368efb4a6fcf12d4cb",
 )
-DRAFTERS: list[Drafter] = [DRAFTER_GEMMA_12B, DRAFTER_GEMMA_26B, DRAFTER_QWEN36, DRAFTER_MUSE]
+# Qwen4's quants carry an MTP layer, but Unsloth retrained it on 2026-12-07 and ships the new head
+# as a separate file (their B200 test: mean accepted length 2.51 -> 3.07; 1.31x -> 1.63x decode).
+# The file beats the layer inside the quants we pin, and it saves re-downloading a 25 GB shard.
+# Needs patches/0018 (upstream #33778) for the head's input norm. Measured on Apple Silicon,
+# UD-Q4_K_XL, greedy, fresh server per prompt (code / file edit / long-context answer):
+# no drafter 69 / 72 / 71 tok/s; in-GGUF layer at 4 tokens 95 / 73 / 74 (34-52% accepted);
+# this file at 4 tokens 105 / 78 / 86 (49-78% accepted). 3 tokens was ~4% faster, within
+# noise of the shared default, so it keeps llama_cpp_mtp_draft. Output differs from no-drafter
+# only at near-tie tokens, the same places the in-GGUF layer already differs.
+DRAFTER_QWEN4 = Drafter(
+    filename="mtp-Qwen4-35B-A3B-Q8_0.gguf", hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
+    hf_filename="MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf", spec_type="draft-mtp",
+    size_gb=2.01, size_bytes=2006805984,
+    sha256="09ee7bbed8eb6e8108c4d5eadbfb34f24e899a74ebae65a6675e7b0d660d7cf6",
+    revision="252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c",
+)
+DRAFTERS: list[Drafter] = [DRAFTER_GEMMA_12B, DRAFTER_GEMMA_26B, DRAFTER_QWEN36, DRAFTER_MUSE, DRAFTER_QWEN4]
 # Sidecar files earlier releases downloaded on the user's behalf (the user never
 # picked them) that a newer Drafter record has replaced. The supervisor deletes
 # them from the models directory; nothing else ever references these names.
@@ -323,6 +339,22 @@ QWEN4_NOTES = (
     "sparse-attention indexer and 1M native context. Image input with the "
     "F16 mmproj. Every quant includes an 11.5 GB per-layer embedding table, "
     "so even the smallest is a 21 GB download. Apache 2.0."
+)
+
+# ISTA-DASLab's GSQ-RCO quants of the same Qwen4 (2026-12-11): a quantizer that keeps more quality at
+# 2-3 bits. Their measured average over AIME25, GPQA-D, LiveCodeBench v6, Terminal-Bench 2.1 and
+# DeepSWE 1.1: IQ2_S 72.31 vs 75.91 for BF16 (95.3%), IQ3_XXS 76.08. Each quant is one file plus
+# the repo's shared n-gram table (hf_quants.SHARED_LAST_SHARD), stored once for every size.
+QWEN4_ISTA_REPO = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+QWEN4_ISTA_REVISION = "5ad37d0645bfce69cab202c1077fad1243e25bed"
+QWEN4_ISTA_NGRAM = "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf"
+QWEN4_ISTA_NOTES = (
+    "Alibaba's Qwen4 35B-A3B quantized by ISTA-DASLab with GSQ-RCO, which keeps more "
+    "quality at 2-3 bits: their IQ2_S scores 95.3% of the full model's average on "
+    "AIME25, GPQA-D, LiveCodeBench, Terminal-Bench 2.1 and DeepSWE. Every size shares "
+    "one 21.8 GB n-gram table, downloaded once and read from disk as needed. On Macs "
+    "where a size is too big for the GPU alone, part of it runs on the CPU, more slowly. "
+    "Image input. Apache 2.0."
 )
 
 CHOICES: list[ModelChoice] = [
@@ -590,6 +622,7 @@ CHOICES: list[ModelChoice] = [
             ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", 11520258240),
         ),
         # The server's --reasoning off sets enable_thinking=false, which the template maps to effort "off".
+        drafter=DRAFTER_QWEN4,
     ),
     ModelChoice(
         key="qwen4-q2",
@@ -612,6 +645,32 @@ CHOICES: list[ModelChoice] = [
             ("UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf", 15092736096),
             ("UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00002-of-00002.gguf", 11520258240),
         ),
+        drafter=DRAFTER_QWEN4,
+    ),
+    ModelChoice(
+        key="qwen4-ista-q2",
+        revision=QWEN4_ISTA_REVISION,
+        # sha256 is the quant file (the header llama-server reads); the shared table is checked on download.
+        sha256="d7d93422aa6c6dc9b98aec2e641f4d623c01345e51a7252056694c794e09af11",
+        size_bytes=35146879456,
+        name="Qwen 4 35B-A3B ISTA (IQ2_S)",
+        hf_repo=QWEN4_ISTA_REPO,
+        filename="Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
+        size_gb=35.1,
+        active_params="3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        architecture="qwen4exp",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=QWEN4_ISTA_NOTES + " IQ2_S: the smallest, for 16 and 24 GB Macs.",
+        mmproj_filename="mmproj-Qwen4-35B-A3B-BF16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-Qwen4-35B-A3B-BF16.gguf",
+        mmproj_previous=("mmproj-Qwen4-35B-A3B-F16.gguf",),
+        shards=(
+            ("Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf", 13386391840),
+            (QWEN4_ISTA_NGRAM, 21760487616),
+        ),
+        drafter=DRAFTER_QWEN4,
     ),
     ModelChoice(
         key="qwen38",
@@ -895,7 +954,7 @@ _NO_AUTO_RECOMMEND_ARCHS = {"diffusion_gemma", "kolibri1"}
 _NO_AUTO_RECOMMEND_KEYS = {"openjev", "flint", "flint-q8", "flint-1.1", "flint-1.1-q8",
                            "deepseek-v4-flash",
                            "inkling-2-mini", "inkling-2-mini-q8",
-                           "qwen4", "qwen4-q2"}
+                           "qwen4", "qwen4-q2", "qwen4-ista-q2"}
 
 
 def _auto_recommendable(c: "ModelChoice") -> bool:
@@ -978,14 +1037,28 @@ def by_filename(filename: str) -> ModelChoice | None:
     # downstream consumers (status bar, fit checks, and CRITICALLY the
     # runtime's architecture dispatch for diffusion models) see correct
     # metadata instead of None.
-    return _minted_for_filename(filename)
+    minted = _minted_for_filename(filename)
+    if minted is not None:
+        return minted
+    # A community download (Experimental features). Not cached: the registry
+    # gains the file when its download starts, after earlier lookups said None.
+    try:
+        from .hf_community import group_for_filename as community_group
+        g = community_group(filename)
+    except Exception:  # noqa: BLE001
+        g = None
+    return _choice_with_cached_size(g, filename) if g is not None else None
 
 
 @lru_cache(maxsize=64)
 def _minted_for_filename(filename: str) -> ModelChoice | None:
-    g = group_for_filename(filename)
+    g = _catalog_group_for_filename(filename)
     if g is None:
         return None
+    return _choice_with_cached_size(g, filename)
+
+
+def _choice_with_cached_size(g, filename: str) -> ModelChoice:
     # Fill the real size from the picker's 24h quant-listing cache when
     # available (cache-only — by_filename runs on the status bar's 2 s
     # tick, so NO network here). With a real size, completeness checks
@@ -1006,8 +1079,7 @@ def _minted_for_filename(filename: str) -> ModelChoice | None:
     return choice_for_quant(g, filename, size_gb, shards)
 
 
-def group_for_filename(filename: str) -> ModelGroup | None:
-    """Match a GGUF filename to the MODEL_GROUPS repo it came from."""
+def _catalog_group_for_filename(filename: str) -> ModelGroup | None:
     for g in MODEL_GROUPS:
         stem = g.hf_repo.rsplit("/", 1)[-1]
         if stem.endswith("-GGUF"):
@@ -1015,6 +1087,28 @@ def group_for_filename(filename: str) -> ModelGroup | None:
         if stem and filename.startswith(stem):
             return g
     return None
+
+
+def group_for_filename(filename: str) -> ModelGroup | None:
+    """Match a GGUF filename to the MODEL_GROUPS repo it came from, else to the
+    community repo it was downloaded from (hf_community's local registry)."""
+    g = _catalog_group_for_filename(filename)
+    if g is not None:
+        return g
+    try:
+        from .hf_community import group_for_filename as community_group
+        return community_group(filename)
+    except Exception:  # noqa: BLE001 - a broken registry must never break the catalog
+        return None
+
+
+def group_by_key(key: str) -> ModelGroup | None:
+    """A catalog group by key, or a community repo (``hf:<owner>/<repo>``)."""
+    g = next((g for g in MODEL_GROUPS if g.key == key), None)
+    if g is not None or not key.startswith("hf:"):
+        return g
+    from .hf_community import group as community_group
+    return community_group(key)
 
 
 def current(config) -> ModelChoice | None:
@@ -1065,6 +1159,13 @@ class ModelGroup:
     supports_systemone: bool = False
     # Vendor-trained speculative drafter, same file for every quant of the model.
     drafter: Drafter | None = None
+    # Community repos (hf_community, Experimental features): downloads are pinned to the commit
+    # seen when the repo was opened, and the picker labels the model as not verified.
+    revision: str = "main"
+    community: bool = False
+    # /models section: "official" (the maker's own release) or "community" (someone else's version
+    # of it, verified here like any catalog model).
+    section: str = "official"
 
     @property
     def supports_vision(self) -> bool:
@@ -1134,6 +1235,24 @@ MODEL_GROUPS: list[ModelGroup] = [
         ),
         # Text-only: no vision sidecar.
     ),
+    # Before the Unsloth group: both repos' files start "Qwen4-35B-A3B", and the first match wins.
+    ModelGroup(
+        key="qwen-4-35b-a3b-ista",
+        display_name="Qwen 4 35B-A3B ISTA",
+        maker="Alibaba · ISTA-DASLab",
+        hf_repo=QWEN4_ISTA_REPO,
+        family="qwen",
+        architecture="qwen4exp",
+        license="Apache 2.0",
+        notes=QWEN4_ISTA_NOTES,
+        mmproj_filename="mmproj-Qwen4-35B-A3B-BF16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-Qwen4-35B-A3B-BF16.gguf",
+        mmproj_previous=("mmproj-Qwen4-35B-A3B-F16.gguf",),
+        drafter=DRAFTER_QWEN4,
+        revision=QWEN4_ISTA_REVISION,
+        section="community",
+    ),
     ModelGroup(
         key="qwen-4-35b-a3b",
         display_name="Qwen 4 35B-A3B",
@@ -1146,6 +1265,7 @@ MODEL_GROUPS: list[ModelGroup] = [
         mmproj_filename="mmproj-Qwen4-35B-A3B-F16.gguf",
         mmproj_size_gb=0.9,
         mmproj_hf_filename="mmproj-F16.gguf",
+        drafter=DRAFTER_QWEN4,
     ),
     ModelGroup(
         key="qwen-3.6-35b-a3b",
@@ -1359,7 +1479,7 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
     canonical = next((c for c in CHOICES if c.hf_repo == group.hf_repo), None)
     return ModelChoice(
         key=f"{group.key}:{label}",
-        revision=canonical.revision if canonical and canonical.filename == filename else "main",
+        revision=canonical.revision if canonical and canonical.filename == filename else group.revision,
         sha256=canonical.sha256 if canonical and canonical.filename == filename else None,
         size_bytes=canonical.size_bytes if canonical and canonical.filename == filename else None,
         name=f"{group.display_name} ({label})",

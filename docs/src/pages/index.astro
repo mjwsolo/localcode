@@ -20,8 +20,6 @@ const href = (path: string) => `${base}/${path.replace(/^\//, '')}`;
 
 const install = 'uv pip install localcode';
 const version = '0.5.49';
-// The release video below was recorded for this version.
-const videoVersion = '0.5.47';
 const changelog = 'https://github.com/mjwsolo/localcode/blob/main/CHANGELOG.md';
 const github = 'https://github.com/mjwsolo/localcode';
 
@@ -50,39 +48,6 @@ const agent = [
   { title: 'Sees images', body: 'Paste a screenshot or a mockup. Models with image support download it with the model.' },
 ];
 
-const stats = [
-  { n: 'About 2x', l: 'faster replies with each model maker\'s own drafter' },
-  { n: '3.5 to 4x', l: 'faster when it rewrites a file it already read' },
-  { n: 'Half', l: 'the cache memory, so longer context fits' },
-];
-
-const tuning = [
-  {
-    title: 'Speed',
-    items: [
-      'The prompt stays the same every turn, so only new text is read',
-      'Your first message is read while the model loads',
-      'GPU kernels ship precompiled, no wait on first start',
-    ],
-  },
-  {
-    title: 'Memory',
-    items: [
-      'Context sized from what the server reports',
-      'Long chats compact before they run out of room',
-      'The picker recommends the most capable model that fits',
-    ],
-  },
-  {
-    title: 'Reliability',
-    items: [
-      'Hidden thinking off by default, so answers come straight away',
-      'A model that gets stuck is nudged, then stopped with a report',
-      'Every release is tested live on every model before it ships',
-    ],
-  },
-];
-
 const more = [
   {
     title: 'MCP servers and skills',
@@ -109,9 +74,9 @@ const more = [
     body: 'Type /bench for load time, first token, speeds and peak memory, with past runs beside them.',
   },
   {
-    title: 'Your iPhone',
-    badge: 'Experimental',
-    body: 'Pair once over your own Tailscale network and keep the same chat going from your phone.',
+    title: 'Everything from the prompt',
+    body: 'Switch models, resume a chat, compact it or export it with a slash command. No config files to edit.',
+    link: { label: 'Slash commands', href: href('reference/slash-commands') },
   },
 ];
 ---
@@ -173,9 +138,7 @@ const more = [
           <p class="lc-sub">{description}</p>
           <div class="lc-hero__actions" id="install">
             <CopyCommand command={install} label="Install" />
-            <a class="lc-btn lc-btn--ghost" href={href('start-here/first-change')}>Read the docs</a>
           </div>
-          <p class="lc-hint">Then <code>cd</code> into a project, run <code>localcode</code> and type <code>/models</code>.</p>
         </div>
 
         <div class="lc-wrap lc-wrap--wide">
@@ -261,38 +224,6 @@ const more = [
         </div>
       </section>
 
-      <!-- Tuned for local models -->
-      <section class="lc-section">
-        <div class="lc-wrap">
-          <div class="lc-section__head" data-reveal>
-            <p class="lc-eyebrow">Built for local models</p>
-            <h2 class="lc-h2">Not a wrapper. Tuned for your Mac.</h2>
-            <p class="lc-lede">
-              localcode ships its own model server and sets it up for your machine. Then it
-              does the work that makes small models fast and reliable at coding.
-            </p>
-          </div>
-          <div class="lc-stats" data-reveal>
-            {stats.map((st) => (
-              <div class="lc-stat">
-                <span class="lc-stat__n">{st.n}</span>
-                <span class="lc-stat__l">{st.l}</span>
-              </div>
-            ))}
-          </div>
-          <div class="lc-cols">
-            {tuning.map((col) => (
-              <div class="lc-col" data-reveal>
-                <h3 class="lc-col__title">{col.title}</h3>
-                <ul class="lc-ticks">
-                  {col.items.map((it) => <li>{it}</li>)}
-                </ul>
-              </div>
-            ))}
-          </div>
-        </div>
-      </section>
-
       <!-- Feature: sandbox -->
       <section class="lc-feature lc-feature--flip">
         <div class="lc-wrap lc-feature__grid">
@@ -349,13 +280,6 @@ const more = [
                 width="1600" height="503" loading="lazy" decoding="async"
               />
             </div>
-            <div class="lc-panel lc-panel--phone">
-              <img
-                src={href('shots/phone-commands.webp')}
-                alt="localcode on an iPhone, ready for a new chat in a project"
-                width="393" height="852" loading="lazy" decoding="async"
-              />
-            </div>
           </figure>
         </div>
       </section>
@@ -394,32 +318,6 @@ const more = [
 <span class="lc-term__p">$</span> localcode
 <span class="lc-term__c">  then type /models and pick one</span></code></pre>
           </div>
-        </div>
-      </section>
-
-      <!-- Release video -->
-      <section class="lc-section">
-        <div class="lc-wrap">
-          <div class="lc-section__head lc-center" data-reveal>
-            <p class="lc-eyebrow">Release video, {videoVersion}</p>
-            <h2 class="lc-h2">See it in action.</h2>
-          </div>
-          <figure class="lc-stage lc-stage--plain" data-reveal>
-            <div class="lc-window">
-              <video
-                class="lc-window__media"
-                src={href('demo/localcode-release.mp4')}
-                poster={href('demo/localcode-release-poster.webp')}
-                controls
-                playsinline
-                preload="none"
-                width="1920"
-                height="1080"
-                aria-label="Release video: importing MCP servers and skills, the sandbox declining a write, the model picker, and pairing an iPhone"
-              ></video>
-            </div>
-            <figcaption class="lc-caption">With sound. About a minute and a half.</figcaption>
-          </figure>
         </div>
       </section>
 

@@ -1,0 +1,13 @@
+# sha256 of held-out variant ids, one per line. Release candidates only; harness tuning never reads them.
+# A held-out id is in neither file above. The ids are enumerable from the generators, so this is a procedural
+# guard against tuning on them, not a secret; freshness comes from the per-release seed.
+4cf27acfde9bcfec11e5d7611b2e31e4cc29a2a277931d3ba0cbd382f85210fa
+a9c3a9f2b93754b065ef4104decabc66905ea3703466089b900864548382b51f
+0d845e01f1e158f58e17b20883778683ce2c541f9f2f540df6f84cf3c2f8cab5
+08f10bf958cc3a71c5f53d63c7661216fea9635a7f9de1da14f57ab381b8c6da
+e8975288d84951b837cd385d8e431de3a4bab085b282eb32d97508546091cb6f
+eba10a1a73dbb0be77102fa2fe0c2bd7b6aac19ad9895fc1726b2fc82df68b86
+3f6c328dca132bbf28d35ae02ce14d054260af0dd092cd07b49f83e43c52258f
+b47d31d82401b11ae47c235cc1aa71c65382685e2d67637ad217de533d2f819a
+90a2b6f97bc1c0c2134374b658a7e1b177b1545129c48da631d530d6c2e44d15
+c5a2beffbd053cbe09d02ba249b718622396425ce9091c4039e4008aef88822d

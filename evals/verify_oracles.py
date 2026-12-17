@@ -1,44 +1,47 @@
 #!/usr/bin/env python3
-"""Prove every task's grader twice: the untouched workspace must FAIL (unless
-null_passes), and the oracle solution must PASS. Exit 1 if any task breaks that."""
-import json, re, os, shutil, subprocess, sys, tempfile, tomllib
+"""Prove every grader before any model is graded by it: the hand-written tasks in evals/tasks and every
+LocalCode Bench variant generated for this release's seed.
+
+Per task: the oracle passes 5 of 5 runs, the untouched workspace and an idle agent both fail (unless
+null_passes), every mutant in solution/mutants fails, and the task's tests/ and solution/ files are byte-identical
+afterwards. Exit 1 if any task breaks that. Same engine as `python -m localcode_bench controls --existing`.
+
+    python evals/verify_oracles.py [--oracle-runs 5] [--seed SEED] [-v]
+"""
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+import tempfile
 from pathlib import Path
-ROOT = Path(__file__).resolve().parent / "tasks"
 
-def git(ws, *a): subprocess.run(["git", "-c", "user.email=e@x", "-c", "user.name=e", *a], cwd=ws, check=True, capture_output=True)
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 
-def stage(task: Path) -> Path:
-    ws = Path(tempfile.mkdtemp(prefix=f"task-{task.name}-")).resolve()
-    shutil.copytree(task / "workspace", ws, dirs_exist_ok=True)
-    git(ws, "init", "-q"); git(ws, "add", "-A"); git(ws, "commit", "-qm", "init", "--allow-empty")
-    (ws / ".eval").mkdir(exist_ok=True)
-    for f in ("commands.log", "final.txt", "ui_errors.txt", "diff.txt"): (ws / ".eval" / f).touch()
-    return ws
+from bench import controls  # noqa: E402
+from bench import families as fam  # noqa: E402
 
-def finish(ws: Path):
-    # what the runner writes before the grader: changed paths vs the initial commit (untracked included, .eval excluded)
-    out = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"], cwd=ws, capture_output=True, text=True).stdout
-    paths = sorted({l[3:].split(" -> ")[-1] for l in out.splitlines() if l.strip() and not l[3:].startswith(".eval/") and not l[3:].startswith(".localcode-agent/") and not re.search(r"(^|/)(__pycache__/|\.pytest_cache/|\.mypy_cache/)|\.pyc$", l[3:])})
-    (ws / ".eval" / "diff.txt").write_text("\n".join(paths) + ("\n" if paths else ""))
 
-def grade(task: Path, ws: Path) -> dict:
-    env = {**os.environ, "WORKSPACE": str(ws), "TASK_DIR": str(task)}
-    r = subprocess.run(["bash", str(task / "tests" / "test.sh")], env=env, capture_output=True, text=True, timeout=300)
-    rf = ws / ".eval" / "reward.json"
-    if not rf.exists(): return {"pass": False, "notes": f"no reward.json (rc={r.returncode}) {r.stderr[-200:]}"}
-    return json.loads(rf.read_text())
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--oracle-runs", type=int, default=5)
+    ap.add_argument("--seed", help="generator seed (default: this release's)")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    a = ap.parse_args()
+    seed = a.seed or fam.release_seed()
+    root = Path(tempfile.mkdtemp(prefix="localcode-verify-")).resolve()
+    try:
+        dirs = controls.task_dirs(HERE / "tasks")
+        dirs += [fam.write_task(v, root, seed, fam.split_of(v.id) if v.family not in fam.EXTRA else "regression")
+                 for v in fam.generate(seed, list(fam.FAMILIES) + list(fam.EXTRA))]
+        results = controls.run_controls(dirs, a.oracle_runs)
+        print(controls.render(results, a.verbose))
+        print(f"seed {seed}")
+        return 0 if all(r.ok or r.skipped for r in results) else 1
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
-rows, bad = [], 0
-for task in sorted(p for p in ROOT.iterdir() if (p / "task.toml").is_file()):
-    meta = tomllib.loads((task / "task.toml").read_text())
-    ws = stage(task); finish(ws); null = grade(task, ws); shutil.rmtree(ws, ignore_errors=True)
-    ws = stage(task)
-    s = subprocess.run(["bash", str(task / "solution" / "solve.sh")], env={**os.environ, "WORKSPACE": str(ws), "TASK_DIR": str(task)}, capture_output=True, text=True, timeout=300)
-    finish(ws); oracle = grade(task, ws); shutil.rmtree(ws, ignore_errors=True)
-    null_ok = null["pass"] == bool(meta.get("null_passes", False)); oracle_ok = oracle["pass"] is True and s.returncode == 0
-    bad += (not null_ok) + (not oracle_ok)
-    rows.append((task.name, meta["quality"], meta["purpose"], "ok" if null_ok else f"WRONG ({null['notes'][:50]})", "ok" if oracle_ok else f"FAIL ({(oracle['notes'] or s.stderr)[:60]})"))
-w = max(len(r[0]) for r in rows)
-print(f"{'task':<{w}}  {'quality':<13}{'purpose':<11}{'null run':<22}oracle")
-for r in rows: print(f"{r[0]:<{w}}  {r[1]:<13}{r[2]:<11}{r[3]:<22}{r[4]}")
-print(f"\n{len(rows)} tasks, {bad} problems"); sys.exit(1 if bad else 0)
+
+if __name__ == "__main__":
+    sys.exit(main())

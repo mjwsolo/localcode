@@ -1,0 +1,282 @@
+Scenario: long_output_truncated
+A shell command prints far more than the preview limit; the model sees a truncated result and where the rest is saved.
+
+## Turns
+1. 'Print the numbers 1 to 20000 and tell me the last one.' (exit 0; new session) -> requests 1, 2
+
+## Prefix (request 1)
+system prompt: 2798 chars, sha=4607c34f47f2
+settings: {"max_completion_tokens": 8192, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+tools (11; sha=b687aecce8d8):
+  - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
+  - glob: Find files by name pattern, for example "**/*.js" or "src/**/*.ts".; args=[hidden, limit, path, pattern]; sha=7d6bc3f2902f
+  - grep: Search file contents with a regular expression (or exact text with literal). Returns fi...; args=[caseSensitive, include, limit, literal, path, pattern]; sha=68e70cf976f7
+  - question: Ask the user a question with options when instructions are ambiguous or a decision is t...; args=[questions]; sha=c520f318b875
+  - read: Read a file or list a directory. - Text lines come back as "N: content"; the prefix is ...; args=[limit, offset, path]; sha=13dc1ccaee94
+  - shell: Run a shell command and return its output. Commands run on macOS using zsh. Quote paths...; args=[background, command, timeout, workdir]; sha=3f76939dd43c
+  - skill: Load one of the available skills by id. Its instructions and resources are added to the...; args=[id]; sha=aa3d7d8535dc
+  - todowrite: Create and update the task list for this session. Use it for work with 3 or more distin...; args=[todos]; sha=92c396196fd5
+  - webfetch: Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html....; args=[format, timeout, url]; sha=5b4a16884575
+  - websearch: Search the web using the user's selected search integration. Use this for current infor...; args=[query]; sha=33496ae02815
+  - write: Write a whole file, overwriting any existing file at that path; missing parent director...; args=[content, path]; sha=8550b07038ce
+
+## Requests
+-- request 1 (turn 1; scripted #1) --
+[00] user:
+    Print the numbers 1 to 20000 and tell me the last one.Today's date: <DATE>
+-- request 2 (turn 1; scripted #2; extends request 1 (+2)) --
+[01] assistant:
+    -> shell {"command": "seq 1 20000"} (call_001)
+[02] tool (call_001):
+    19601
+    19602
+    19603
+    19604
+    19605
+    19606
+    19607
+    19608
+    19609
+    19610
+    19611
+    19612
+    19613
+    19614
+    19615
+    19616
+    19617
+    19618
+    19619
+    19620
+    19621
+    19622
+    19623
+    19624
+    19625
+    19626
+    19627
+    19628
+    19629
+    19630
+    19631
+    19632
+    19633
+    19634
+    19635
+    19636
+    19637
+    19638
+    19639
+    19640
+    19641
+    19642
+    19643
+    19644
+    19645
+    19646
+    19647
+    19648
+    19649
+    19650
+    19651
+    19652
+    19653
+    19654
+    19655
+    19656
+    19657
+    19658
+    19659
+    19660
+    19661
+    19662
+    19663
+    19664
+    19665
+    19666
+    19667
+    19668
+    19669
+    19670
+    19671
+    19672
+    19673
+    19674
+    19675
+    19676
+    19677
+    19678
+    19679
+    19680
+    19681
+    19682
+    19683
+    19684
+    19685
+    19686
+    19687
+    19688
+    19689
+    19690
+    19691
+    19692
+    19693
+    19694
+    19695
+    19696
+    19697
+    19698
+    19699
+    19700
+    19701
+    19702
+    19703
+    19704
+    19705
+    19706
+    19707
+    19708
+    19709
+    19710
+    19711
+    19712
+    19713
+    19714
+    19715
+    19716
+    19717
+    19718
+    19719
+    19720
+    19721
+    19722
+    19723
+    19724
+    19725
+    19726
+    19727
+    19728
+    19729
+    19730
+    19731
+    19732
+    19733
+    19734
+    19735
+    19736
+    19737
+    19738
+    19739
+    19740
+    19741
+    19742
+    19743
+    19744
+    19745
+    19746
+    19747
+    19748
+    19749
+    19750
+    19751
+    19752
+    19753
+    19754
+    19755
+    19756
+    19757
+    19758
+    19759
+    19760
+    19761
+    19762
+    19763
+    19764
+    19765
+    19766
+    19767
+    19768
+    19769
+    19770
+    19771
+    19772
+    19773
+    19774
+    19775
+    19776
+    19777
+    19778
+    19779
+    19780
+    19781
+    19782
+    19783
+    19784
+    19785
+    19786
+    19787
+    19788
+    19789
+    19790
+    19791
+    19792
+    19793
+    19794
+    19795
+    19796
+    19797
+    19798
+    19799
+    19800
+
+    <... 917 chars elided; whole text 2517 chars, sha=fd7c11f4e2e0 ...>
+
+    19954
+    19955
+    19956
+    19957
+    19958
+    19959
+    19960
+    19961
+    19962
+    19963
+    19964
+    19965
+    19966
+    19967
+    19968
+    19969
+    19970
+    19971
+    19972
+    19973
+    19974
+    19975
+    19976
+    19977
+    19978
+    19979
+    19980
+    19981
+    19982
+    19983
+    19984
+    19985
+    19986
+    19987
+    19988
+    19989
+    19990
+    19991
+    19992
+    19993
+    19994
+    19995
+    19996
+    19997
+    19998
+    19999
+    20000
+
+    [showing lines 19601-20000 of 20000; full output saved to <HOME>/.local/share/localcode-agent/shell/<HASH>/<ID>.out]

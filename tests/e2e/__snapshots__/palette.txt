@@ -23,9 +23,9 @@
    /mcps       MCP servers
    /models     Switch model
    /new        New session
+   /plugins    Plugins
    /resume     Switch session
    /server     Model server connection and port
    /settings   Open settings
-   /skills     Skills
 
      /
