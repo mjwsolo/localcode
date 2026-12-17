@@ -106,7 +106,7 @@ jobs:
           python-version: "3.13"
       - name: Python from the self-hosted runner's cache
         if: runner.environment != 'github-hosted'
-        run: echo "$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin" >> "$GITHUB_PATH"
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2   # the UI runtime (opencode v2) requires bun 1.4.2
@@ -130,7 +130,7 @@ jobs:
           python-version: "3.13"
       - name: Python from the self-hosted runner's cache
         if: runner.environment != 'github-hosted'
-        run: echo "$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin" >> "$GITHUB_PATH"
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - run: python -m pip install -e . pytest pytest-timeout syrupy
       - name: Task graders prove both ways (null run fails, oracle passes)
         run: python evals/verify_oracles.py
@@ -160,7 +160,7 @@ jobs:
           python-version: "3.13"
       - name: Python from the self-hosted runner's cache
         if: runner.environment != 'github-hosted'
-        run: echo "$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin" >> "$GITHUB_PATH"
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -189,7 +189,7 @@ jobs:
           python-version: "3.13"
       - name: Python from the self-hosted runner's cache
         if: runner.environment != 'github-hosted'
-        run: echo "$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin" >> "$GITHUB_PATH"
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - run: python -m pip install --upgrade pip build cython wheel setuptools
       - run: python -m build
       - name: Wheel carries both binaries and is tagged for macOS arm64
@@ -228,7 +228,7 @@ jobs:
           python-version: "3.13"
       - name: Python from the self-hosted runner's cache
         if: runner.environment != 'github-hosted'
-        run: echo "$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin" >> "$GITHUB_PATH"
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: candidate-wheel
@@ -257,7 +257,7 @@ jobs:
           python-version: "3.13"
       - name: Python from the self-hosted runner's cache
         if: runner.environment != 'github-hosted'
-        run: echo "$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin" >> "$GITHUB_PATH"
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - uses: actions/download-artifact@v4
         with:
           name: candidate-wheel
@@ -285,7 +285,7 @@ jobs:
           python-version: "3.13"
       - name: Python from the self-hosted runner's cache
         if: runner.environment != 'github-hosted'
-        run: echo "$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin" >> "$GITHUB_PATH"
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: candidate-wheel
