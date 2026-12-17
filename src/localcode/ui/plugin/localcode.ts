@@ -291,6 +291,7 @@ function trimToolDefinition(toolID: string, output: { description: string }): vo
 const PLATEAU_MIN_ROUND = 4;        // never act before this many tool rounds
 const PLATEAU_NUDGE_AFTER = 6;      // consecutive no-progress rounds -> nudge once
 const PLATEAU_STOP_AFTER = 8;       // further no-progress rounds after the nudge -> stop
+const PLATEAU_VERIFY_ROUNDS = 12;   // after delivering, this many rounds of new run/observe calls count as progress
 const PLATEAU_RECENT_PASS = 2;      // a check that passed within this many rounds blocks the stop...
 const PLATEAU_PASS_GRACE = 3;       // ...and grants this many more rounds after a "finish now" nudge
 const SAME_CALL_NUDGE_AFTER = 3;    // identical call + identical result, consecutively -> nudge once
@@ -695,6 +696,22 @@ class RepeatedCheckTracker {
   }
 }
 
+// Tools that only look at files or bookkeeping: a new one of these after delivering is not testing.
+const LOOK_TOOLS = new Set(["read", "glob", "grep", "list", "ls", "todowrite", "todoread", "webfetch", "websearch", "skill"]);
+const LOOK_CMD = /^\s*(?:cd\s+\S+\s*&&\s*)?(?:cat|head|tail|less|ls|tree|find|grep|rg|ag|wc|file|stat|du|pwd|which|echo|sed\s+-n|awk|diff|git\s+(?:status|diff|log|show))\b/;
+
+/** A call that runs or observes the deliverable (starting it, curl, a test client, a browser click or
+ *  screenshot) rather than reading files. After something is delivered, new calls like these are
+ *  checking the work, not experimenting. */
+function verifiesWork(ev: ToolEvent): boolean {
+  if (LOOK_TOOLS.has(ev.tool)) return false;
+  if (ev.tool === "bash") {
+    const cmd = String(ev.args?.command ?? "");
+    return cmd.trim() !== "" && !cmd.split(/\n|;|&&|\|\|/).map((c) => c.trim()).filter(Boolean).every((c) => LOOK_CMD.test(c));
+  }
+  return editedPaths(ev).length === 0;
+}
+
 /** Identity of a tool call for repetition detection: same tool, same arguments. */
 function callSignature(ev: ToolEvent): string {
   const args = ev.tool === "bash" ? { command: String(ev.args?.command ?? "").replace(/\s+/g, " ").trim(), workdir: ev.args?.workdir } : ev.args;
@@ -715,6 +732,8 @@ class PlateauTracker {
   private open = false;      // a round is open once a tool ran in the current step
   private reasons: string[] = [];
   private novel = false;     // this round made a tool call not seen before in the turn
+  private verifying = false; // this round ran or observed the deliverable with a call not seen before
+  private verifyRounds = 0;  // rounds credited as verification since the last deliverable
   private callSigs = new Set<string>();
   readonly repeated = new RepeatedCheckTracker();
   private repairDecision: PlateauDecision = "none";
@@ -732,7 +751,7 @@ class PlateauTracker {
     const r = progressOf(ev, this.mem, this.directory);
     if (r) this.reasons.push(r);
     const sig = callSignature(ev);
-    if (!this.callSigs.has(sig)) { this.callSigs.add(sig); this.novel = true; }
+    if (!this.callSigs.has(sig)) { this.callSigs.add(sig); this.novel = true; if (verifiesWork(ev)) this.verifying = true; }
     const result = String(ev.output ?? "");
     if (ev.tool !== "todowrite") {
       // A call with no result to compare is a different call: it breaks the run.
@@ -773,8 +792,14 @@ class PlateauTracker {
     // covering new ground: a round with at least one never-seen tool call is
     // progress. Once something has been delivered, only deliverables count.
     const exploring = this.novel && this.mem.changedPaths.size === 0 && this.mem.completedTodos === 0;
-    const progressed = this.reasons.length > 0 || exploring;
-    this.reasons = []; this.novel = false;
+    // After delivering, running and looking at the result (start the server, curl it, click through it
+    // in a browser) is checking the work. Seen 2026-12-17: six such rounds on a just-built game drew
+    // "Stop experimenting", and the model declared done with its start screen still stuck. Bounded,
+    // so a model that only keeps testing is still asked to finish.
+    const verified = !exploring && this.reasons.length === 0 && this.verifying && this.verifyRounds < PLATEAU_VERIFY_ROUNDS;
+    if (this.reasons.length > 0) this.verifyRounds = 0; else if (verified) this.verifyRounds += 1;
+    const progressed = this.reasons.length > 0 || exploring || verified;
+    this.reasons = []; this.novel = false; this.verifying = false;
     if (progressed) { this.noProgress = 0; this.nudged = false; this.passNudged = false; return "none"; }
     this.noProgress += 1;
     if (this.round < PLATEAU_MIN_ROUND) return "none";
@@ -1468,5 +1493,5 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
 
 // Tests read the helpers from `default`.
-Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills, routesAroundRefusal, citesRefused });
+Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, PLATEAU_VERIFY_ROUNDS, verifiesWork, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills, routesAroundRefusal, citesRefused });
 export default LocalcodePlugin;

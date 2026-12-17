@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import LocalcodePluginDefault from "../../src/localcode/ui/plugin/localcode";
 type ToolEvent = { tool: string; args: any; output?: string; metadata?: any };
-const { PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, PlateauTracker, checkPassed, editedPaths, failureSignatures, isCheckCommand, isTempPath, newProgressMemory, plateauNudgeText, progressOf } = LocalcodePluginDefault as any;
+const { PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, PLATEAU_VERIFY_ROUNDS, verifiesWork, PlateauTracker, checkPassed, editedPaths, failureSignatures, isCheckCommand, isTempPath, newProgressMemory, plateauNudgeText, progressOf } = LocalcodePluginDefault as any;
 
 const edit = (filePath: string): ToolEvent => ({ tool: "edit", args: { filePath, oldString: "a", newString: "b" } });
 const write = (filePath: string): ToolEvent => ({ tool: "write", args: { filePath, content: "x" } });
@@ -684,4 +684,34 @@ test("targeted verification prompts once through tools and never executes a repo
   await h.idle();
   await h.idle();
   expect(h.prompts.filter((p: string) => p.includes("smallest relevant existing check"))).toHaveLength(1);
+});
+
+describe("verifying the delivered work", () => {
+  test("new run/observe calls after delivering are progress, bounded", () => {
+    // 2026-12-17: server start, curl, a websocket client, a browser launch, click and screenshot after
+    // building a game drew "Stop experimenting" and a false done.
+    const t = new PlateauTracker();
+    t.observe(edit("/p/a.ts")); expect(t.endRound()).toBe("none");
+    const calls = [
+      { tool: "bash", args: { command: "cd app && PORT=8091 ./target/debug/server" } },
+      { tool: "bash", args: { command: "curl -s http://127.0.0.1:8091/api/state" } },
+      { tool: "bash", args: { command: "node -e \"const ws = new WebSocket('ws://127.0.0.1:8091/ws')\"" } },
+      { tool: "computer_launch_app", args: { name: "Safari", urls: ["http://127.0.0.1:8091/"] } },
+      { tool: "computer_get_window_state", args: { pid: 711, window_id: 131 } },
+      { tool: "computer_click", args: { pid: 711, x: 10, y: 10 } },
+      { tool: "computer_press_key", args: { key: "arrowup", pid: 711 } },
+    ];
+    for (const c of calls) { t.observe(c as ToolEvent); expect(t.endRound()).toBe("none"); }
+    expect(t.noProgress).toBe(0);
+    const d: string[] = [];
+    for (let i = 0; i < 40 && !d.includes("nudge"); i++) { t.observe({ tool: "bash", args: { command: `curl -s http://127.0.0.1:8091/x${i}` } }); d.push(t.endRound()); }
+    expect(d.at(-1)).toBe("nudge");
+    expect(d.length).toBe(PLATEAU_VERIFY_ROUNDS - calls.length + PLATEAU_NUDGE_AFTER);
+  });
+  test("reading files and repeating the same check still do not count", () => {
+    expect(verifiesWork({ tool: "read", args: { filePath: "/p/a.ts" } })).toBe(false);
+    expect(verifiesWork({ tool: "bash", args: { command: "cat a.txt && grep -n x b.txt" } })).toBe(false);
+    expect(verifiesWork({ tool: "bash", args: { command: "curl -s localhost:3000" } })).toBe(true);
+    expect(verifiesWork({ tool: "computer_click", args: { x: 1 } })).toBe(true);
+  });
 });
