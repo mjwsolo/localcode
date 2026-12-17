@@ -39,7 +39,8 @@ def rows_of(path):
         if log.status != "success": raise ValueError(f"{f.name}: run status is {log.status}")
         for s in log.samples or []:
             scores = s.scores or {}
-            kinds = scores.keys() & {"hidden_tests", "harnessbench_outcome"}
+            # bench_tests is hidden_tests with LocalCode Bench's family metrics (localcode_evals/bench_tasks.py).
+            kinds = scores.keys() & {"hidden_tests", "bench_tests", "harnessbench_outcome"}
             if s.error or len(kinds) != 1:
                 raise ValueError(f"{f.name}: sample {s.id} epoch {s.epoch} needs exactly one supported grade")
             kind = kinds.pop()
@@ -51,7 +52,7 @@ def rows_of(path):
                 passed = bool(success)
             else:
                 if grade not in ("C", "I"):
-                    raise ValueError(f"invalid hidden_tests grade for {s.id}")
+                    raise ValueError(f"invalid {kind} grade for {s.id}")
                 passed = grade == "C"
             metrics = scores.get("measurements")
             nums = metrics.value if metrics and isinstance(metrics.value, dict) else {}

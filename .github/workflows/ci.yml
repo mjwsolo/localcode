@@ -119,9 +119,11 @@ jobs:
         run: python -m pytest evals/checks -q -p no:cacheprovider --timeout=600
       - name: Inspect AI suite loads and covers every task (no model)
         run: |
-          python -m pip install -e evals
+          python -m pip install -e "evals[stats]"
           python -m pytest tests/test_eval_suite.py -q -p no:cacheprovider
           inspect list tasks evals/localcode_evals
+      - name: LocalCode Bench (generators, graders, controls, stats, scorer; no model)
+        run: python -m pytest tests/test_bench_*.py -q -p no:cacheprovider --timeout=1200
 
   # ── Terminal UI screen snapshots: the real UI in a pseudo-terminal against a
   # mock model server (no model). Separate job so it never gates the others. ──
