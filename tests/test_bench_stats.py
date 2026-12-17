@@ -70,3 +70,19 @@ def test_power_and_tasks_needed():
 def test_non_inferiority(low, high, verdict):
     e = stats.Estimate((low + high) / 2, 0.1, low, high, 10, 5)
     assert stats.non_inferiority(e, 0.05) == verdict
+
+
+def test_time_cost_keeps_failed_attempts_apart():
+    from localcode_bench.report import Row, time_cost
+
+    def row(passed, wall):
+        return Row(log="x", task="bench", arm="A", position=0, model="m", sample="s", epoch=1, family="f",
+                   split="regression", kind="", passed=passed, nums={} if wall is None else {"wall_s": wall})
+    c = time_cost([row(True, 100), row(True, 300), row(False, 50), row(False, 70)])
+    assert c["time_per_success_s"] == 200          # median of passes only
+    assert c["wasted_s"] == 120 and c["failed_trials"] == 2
+    assert c["time_per_success_incl_failures_s"] == 260   # (100 + 300 + 50 + 70) / 2
+    # One trial without a wall time: totals are unavailable, never undercounted.
+    c = time_cost([row(True, 100), row(False, None)])
+    assert c["wasted_s"] is None and c["time_per_success_incl_failures_s"] is None and c["untimed"] == 1
+    assert c["time_per_success_s"] == 100

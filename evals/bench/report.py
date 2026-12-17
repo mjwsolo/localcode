@@ -136,14 +136,21 @@ def process_rates(rows: list[Row]) -> dict:
 
 
 def time_cost(rows: list[Row]) -> dict:
-    """Time per success (passing trials only) and the time spent on failed attempts, reported apart."""
-    timed = [r for r in rows if r.passed is not None and r.wall is not None]
-    wins = [r.wall for r in timed if r.passed]
-    lost = [r.wall for r in timed if not r.passed]
-    return {"time_per_success_s": stats.median(wins), "wasted_s": sum(lost) if timed else None,
-            "failed_trials": len(lost),
-            "time_per_success_incl_failures_s": (sum(wins) + sum(lost)) / len(wins) if wins else None,
-            "untimed": sum(1 for r in rows if r.passed is not None and r.wall is None)}
+    """Time per success (median over passing trials) and the time spent on failed attempts, reported apart.
+
+    Same definitions as evals/gate.py's failed-attempt lines (which the paired report prints verbatim): wasted
+    time and total time per success including failures are unavailable when any graded trial has no wall time,
+    rather than undercounted.
+    """
+    graded = [r for r in rows if r.passed is not None]
+    untimed = sum(1 for r in graded if r.wall is None)
+    wins = [r.wall for r in graded if r.passed and r.wall is not None]
+    lost = [r.wall for r in graded if not r.passed and r.wall is not None]
+    complete = bool(graded) and not untimed
+    return {"time_per_success_s": stats.median(wins), "wasted_s": sum(lost) if complete else None,
+            "failed_trials": sum(1 for r in graded if not r.passed),
+            "time_per_success_incl_failures_s": (sum(wins) + sum(lost)) / len(wins) if complete and wins else None,
+            "untimed": untimed}
 
 
 def speed_summary(rows: list[Row]) -> dict:
