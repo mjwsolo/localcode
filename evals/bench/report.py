@@ -110,7 +110,7 @@ def success(rows: list[Row]) -> stats.Estimate | None:
     graded = [r for r in rows if r.passed is not None]
     if not graded:
         return None
-    return stats.clustered_mean([float(r.passed) for r in graded], [r.sample for r in graded])
+    return stats.clustered_mean([float(r.passed) for r in graded], [r.sample for r in graded], bounds=(0.0, 1.0))
 
 
 def pass_k(rows: list[Row], k: int) -> float | None:

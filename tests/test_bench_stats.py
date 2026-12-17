@@ -86,3 +86,11 @@ def test_time_cost_keeps_failed_attempts_apart():
     c = time_cost([row(True, 100), row(False, None)])
     assert c["wasted_s"] is None and c["time_per_success_incl_failures_s"] is None and c["untimed"] == 1
     assert c["time_per_success_s"] == 100
+
+
+def test_pass_rate_intervals_stay_inside_zero_to_one():
+    single = stats.clustered_mean([1.0, 0.0], ["a", "a"], bounds=(0.0, 1.0))
+    assert (single.low, single.high) == (0.0, 1.0)
+    wide = stats.clustered_mean([1, 1, 1, 0], list("abcd"), bounds=(0.0, 1.0))
+    assert 0.0 <= wide.low <= wide.mean <= wide.high <= 1.0
+    assert stats.clustered_mean([1.0, 0.0], ["a", "a"]).high == math.inf

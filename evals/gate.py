@@ -58,11 +58,18 @@ def rows_of(path):
             nums = metrics.value if metrics and isinstance(metrics.value, dict) else {}
             status = (metrics.metadata or {}) if metrics else {}
             rows.append({**{k: (v if type(v) in (int, float) and math.isfinite(v) else None) for k, v in nums.items()},
-                         "on_battery": status.get("on_battery"),
+                         "on_battery": _on_battery(status, log),
                          "runtime_failed": status.get("runtime_failed"), "timed_out": status.get("timed_out"),
                          "task": str(s.id), "model": log.eval.model, "trial": s.epoch,
                          "purpose": (s.metadata or {}).get("purpose"), "scorer": kind, "pass": passed})
     return rows
+
+def _on_battery(status, log):
+    """The trial's own power reading, else the bench's Mac state recorded for the whole arm."""
+    if status.get("on_battery") is not None:
+        return status.get("on_battery")
+    source = ((log.eval.metadata or {}).get("mac_before") or {}).get("power_source")
+    return {"battery": True, "ac": False}.get(source)
 
 def load(path):
     by = defaultdict(list)

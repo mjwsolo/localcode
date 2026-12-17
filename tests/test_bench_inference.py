@@ -94,3 +94,14 @@ def test_inspect_tasks_and_report(fake, tmp_path, monkeypatch):
         ids = tracking.log_run(rows, f"sqlite:///{tmp_path / 'mlflow.db'}")
         assert len(ids) == 4                                    # 2 tasks x 2 arms
         assert list((tmp_path / "mlartifacts").rglob("*.eval"))  # the Inspect logs ride along as artifacts
+
+
+def test_an_idle_ollama_daemon_is_not_a_model_engine(monkeypatch):
+    from localcode_bench import macstate
+    table = {"pid=,args=": "11 /usr/local/bin/ollama serve\n12 /usr/local/bin/llama-server -m x.gguf\n",
+             "pid=,comm=": "11 /usr/local/bin/ollama\n12 /usr/local/bin/llama-server\n"}
+    monkeypatch.setattr(macstate, "_out", lambda cmd: table.get(cmd[-1], ""))
+    assert macstate.gpu_processes() == ["llama-server"]
+    table["pid=,args="] += "13 /usr/local/bin/ollama runner --model blob\n"
+    table["pid=,comm="] += "13 /usr/local/bin/ollama\n"
+    assert macstate.gpu_processes() == ["llama-server", "ollama"]

@@ -41,12 +41,21 @@ def _t(df: int, level: float) -> float:
     return float(stats.t.ppf(0.5 + level / 2, df)) if df > 0 else float("inf")
 
 
-def clustered_mean(values, clusters, level: float = 0.95) -> Estimate:
+def clustered_mean(values, clusters, level: float = 0.95, bounds: tuple[float, float] | None = None) -> Estimate:
     """Mean of `values` with a standard error clustered on `clusters`.
 
     With one observation per cluster this is the ordinary standard error. With
-    a single cluster no interval exists and the bounds are infinite.
+    a single cluster no interval exists and the bounds are infinite, or the whole
+    of `bounds` when given (a pass rate cannot leave 0..1).
     """
+    est = _clustered_mean(values, clusters, level)
+    if bounds is None:
+        return est
+    lo, hi = bounds
+    return Estimate(est.mean, est.se, max(lo, est.low), min(hi, est.high), est.n, est.clusters)
+
+
+def _clustered_mean(values, clusters, level: float) -> Estimate:
     import numpy as np
     import statsmodels.api as sm
 

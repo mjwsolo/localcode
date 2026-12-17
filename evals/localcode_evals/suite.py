@@ -75,7 +75,10 @@ def hidden_tests() -> Scorer:
         notes = str(reward.get("notes", ""))
         if m.get("timed_out"): notes = f"timed out after {m.get('wall_s')}s; {notes}"
         if m.get("runtime_failed"): notes = f"UI exited non-zero; {notes}"
-        ok = bool(reward.get("pass")) and run.returncode == 0 and not m.get("timed_out") and not m.get("runtime_failed")
+        # A reply cut off at the token cap did not finish, even when the code it got out happens to run.
+        if m.get("truncated"): notes = f"reply hit the token cap; {notes}"
+        ok = (bool(reward.get("pass")) and run.returncode == 0 and not m.get("timed_out") and not m.get("runtime_failed")
+              and not m.get("truncated"))
         return Score(value="C" if ok else "I", answer=(state.output.completion or "")[:2000], explanation=notes,
                      metadata={k: m.get(k) for k in ("changed_files", "diff", "tool_invalid_samples", "ui_error_lines", "stderr_tail", "compactions")})
     return score

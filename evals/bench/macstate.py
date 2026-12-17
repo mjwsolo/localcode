@@ -38,6 +38,11 @@ def tier_of(ram_gb: int | None) -> int | None:
 def gpu_processes(exclude: set[int] | None = None) -> list[str]:
     """Names of other model engines running now (ours are excluded by pid)."""
     found = []
+    args = {}
+    for line in _out(["ps", "-axo", "pid=,args="]).splitlines():
+        parts = line.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].isdigit():
+            args[int(parts[0])] = parts[1]
     for line in _out(["ps", "-axo", "pid=,comm="]).splitlines():
         parts = line.strip().split(None, 1)
         if len(parts) != 2 or not parts[0].isdigit():
@@ -45,9 +50,14 @@ def gpu_processes(exclude: set[int] | None = None) -> list[str]:
         pid, comm = int(parts[0]), parts[1]
         if pid == os.getpid() or (exclude and pid in exclude):
             continue
-        if GPU_ENGINES.search(comm):
+        if GPU_ENGINES.search(comm) and not _idle_daemon(comm, args.get(pid, "")):
             found.append(os.path.basename(comm))
     return sorted(found)
+
+
+def _idle_daemon(comm: str, args: str) -> bool:
+    """`ollama serve` holds no model: Ollama loads each model in its own `ollama runner` process."""
+    return os.path.basename(comm).lower() == "ollama" and " runner" not in f" {args}"
 
 
 def snapshot(ram_gb: int | None = None, exclude: set[int] | None = None) -> dict:
