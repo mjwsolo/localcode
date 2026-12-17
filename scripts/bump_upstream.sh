@@ -278,6 +278,19 @@ if ! grep -q 'first_user_message_pos' "$SRC/tools/server/server-context.cpp"; th
   af "prefix-end checkpoint protection missing from tools/server/server-context.cpp - new chats re-read 4 + n_ubatch tokens"
 fi
 
+# 0042: the permanent + dynamic expert pool and Metal in-stream host callbacks; without them the
+# 16 GB Qwen 4 launch (--moe-stream-hot) fails to start.
+if ! grep -q 'moe-stream-hot' "$SRC/common/arg.cpp" || ! grep -q 'GGML_TENSOR_FLAG_HOST_CALLBACK' "$SRC/ggml/src/ggml-metal/ggml-metal-context.m"; then
+  af "expert pool or Metal host callbacks missing (0042) - Qwen 4 on 16 GB Macs will not start"
+fi
+
+# 0047: Mistral 5 (NemoChonk). Without it the mistral5 GGUF does not load at all ("unknown model
+# architecture"); a half-applied patch loads it with the ds4 tokenizer reading no merges.
+if ! grep -q 'LLM_ARCH_MISTRAL5' "$SRC/src/llama-model.cpp" || ! grep -q 'bpe_ranks_from_ids' "$SRC/src/llama-vocab.cpp" \
+   || [ ! -f "$SRC/src/models/mistral5.cpp" ]; then
+  af "Mistral 5 support missing (src/models/mistral5.cpp, llama-model.cpp or the tekken rank merges in llama-vocab.cpp) - NemoChonk Nano does not load"
+fi
+
 if [ "$assert_fail" -ne 0 ]; then
   emit STATUS delta-missing
   die "the patch series applied but the fork delta is not in the tree - a patch is a no-op or applied to the wrong place" 40

@@ -226,9 +226,17 @@ def test_release_workflow_is_owner_only_and_never_runs_on_pull_requests():
     assert wf["jobs"]["installed-checks"]["runs-on"] == "macos-15"
     assert "local model gate" in text and "release eval" in text and "scripts/ui_e2e.sh --installed" in text
     assert wf["concurrency"]["group"] and wf["concurrency"]["cancel-in-progress"] is False
+    # A self-hosted runner may only be chosen for pull requests opened from this repository's own
+    # branches: fork pull requests, pushes and anything that publishes stay on GitHub-hosted images.
+    same_repo = "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository"
     for other in path.parent.glob("*.yml"):
-        if other.name != "release.yml":
-            assert all("self-hosted" not in str(j.get("runs-on")) for j in yaml.safe_load(other.read_text())["jobs"].values()), other.name
+        if other.name == "release.yml":
+            continue
+        for name, job in yaml.safe_load(other.read_text())["jobs"].items():
+            runs_on = str(job.get("runs-on"))
+            if "self-hosted" in runs_on:
+                assert other.name not in {"publish.yml", "upstream-candidate.yml"}, (other.name, name)
+                assert same_repo in runs_on, (other.name, name)
 
 
 def test_refuses_without_inspect_before_publishing(repo, tmp_path, monkeypatch):

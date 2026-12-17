@@ -176,6 +176,32 @@ SCENARIOS_LIST = [
         summary="## Objective\n- Explain the calculator project. Do not edit calc.py.\n\n## Files\n- README.md, calc.py (read)\n\n## Next Move\n1. Answer the next question.",
     ),
     Scenario(
+        "compaction_facts",
+        "Facts given in chat and in a notes file, then two compactions whose summaries drop them (a lossy "
+        "model): the user's own earlier messages ride word for word at the end of each checkpoint, fixed for "
+        "that checkpoint, and the summary request asks for user-given facts in full.",
+        [
+            Turn("Keep in mind for this session: the staging host is stage-4.internal, and never edit calc.py. Read README.md.", [
+                {"tool_calls": [call("read", path=W("README.md"))], "prompt_tokens": 1200},
+                {"text": "Noted. README.md describes a tiny calculator project.", "prompt_tokens": 1300},
+            ]),
+            Turn("Read SETUP.md and remember what it says.", [
+                {"tool_calls": [call("read", path=W("SETUP.md"))], "prompt_tokens": 1400},
+                {"text": "Done.", "prompt_tokens": 15500},
+            ]),
+            Turn("What does test_calc.py check?", [
+                {"tool_calls": [call("read", path=W("test_calc.py"))], "prompt_tokens": 1500},
+                {"text": "It checks that add(2, 3) == 5.", "prompt_tokens": 15600},
+            ]),
+            Turn("Without opening any file: what is the staging host?", [
+                {"text": "stage-4.internal"},
+            ]),
+        ],
+        {**BASE, "SETUP.md": "# Setup\n\nThe build cache lives in .cache/build-7.\n"},
+        ctx=16384,
+        summary="## Objective\n- Answer questions about the calculator project.\n\n## Next Move\n1. Answer the next question.",
+    ),
+    Scenario(
         "lean_history",
         "Lean steps: earlier turns are only abbreviated when that reclaims enough context, so a "
         "short follow-up resends the previous turn unchanged and the cached prefix holds.",

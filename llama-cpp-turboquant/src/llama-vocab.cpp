@@ -2168,6 +2168,11 @@ struct llama_vocab::impl {
     std::deque<std::string> bpe_rank_strs; // stable backing storage for bpe_ranks keys
     std::unordered_map<bpe_rank_key, int, pair_hash> bpe_ranks;
 
+    // tiktoken-style vocab stored without merges (ds4 Mistral 5 GGUFs): the rank of a pair is
+    // the id of the concatenated token, which is exactly how tiktoken picks the next merge
+    bool     bpe_ranks_from_ids = false;
+    uint32_t n_tekken_special   = 0;
+
     // set of all tokens that cause "end of generation"
     std::set<llama_token> special_eog_ids;
 
@@ -2341,7 +2346,11 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
             const bool is_kimi_k2 = (tokenizer_pre == "kimi-k2");
 
             // read bpe merges and populate bpe ranks
-            if (!load_bpe_ranks(ctx, kv)) {
+            // ds4 Mistral 5 GGUFs store the Tekken vocab in rank order and no merges (see bpe_ranks_from_ids)
+            const bool is_tekken_ranks = tokenizer_pre == "tekken" &&
+                gguf_find_key(ctx, "tokenizer.ggml.tekken_special_count") != -1;
+
+            if (!load_bpe_ranks(ctx, kv) && !is_tekken_ranks) {
                 if (!is_kimi_k2) {
                     throw std::runtime_error("cannot find tokenizer merges in model file\n");
                 }
@@ -2627,6 +2636,13 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
                 tokenizer_pre == "jais") {
                 pre_type = LLAMA_VOCAB_PRE_TYPE_JAIS;
             } else if (
+                tokenizer_pre == "tekken" && ml.get_arch() == LLM_ARCH_MISTRAL5) {
+                // Mistral 5 ships Tekken v15, which splits numbers into right-aligned groups of 3
+                pre_type = LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3;
+                clean_spaces = false;
+                ignore_merges = true;
+                add_bos = true;
+            } else if (
                 tokenizer_pre == "tekken" ||
                 tokenizer_pre == "pixtral") {
                 pre_type = LLAMA_VOCAB_PRE_TYPE_TEKKEN;
@@ -2906,6 +2922,22 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
         }
     }
     GGML_ASSERT(id_to_token.size() == token_to_id.size());
+
+    // ds4 Mistral 5 GGUFs carry the Tekken vocab in rank order with no merges and no token types:
+    // the first tekken_special_count ids are control tokens and merges come from the ranks
+    if (type == LLAMA_VOCAB_TYPE_BPE && bpe_ranks.empty() && tokenizer_pre == "tekken") {
+        const int sc_idx = gguf_find_key(ctx, "tokenizer.ggml.tekken_special_count");
+        if (sc_idx != -1) {
+            n_tekken_special   = gguf_get_val_u32(ctx, sc_idx);
+            bpe_ranks_from_ids = true;
+            if (!toktypes) {
+                for (uint32_t i = 0; i < std::min<uint32_t>(n_tekken_special, n_tokens); i++) {
+                    id_to_token[i].attr = LLAMA_TOKEN_ATTR_CONTROL;
+                }
+            }
+            LLAMA_LOG_INFO("%s: Tekken vocab without merges: %u special tokens, merge ranks from token ids\n", __func__, n_tekken_special);
+        }
+    }
 
     // hybriddna: the marker suffix kept k-mer ids distinct in token_to_id; erase
     // it from id_to_token so the k-mers detokenize to the bare DNA sequence. The
@@ -4629,6 +4661,18 @@ int llama_vocab::max_token_len() const {
 int llama_vocab::find_bpe_rank(std::string_view token_left, std::string_view token_right) const {
     GGML_ASSERT(token_left.find(' ')  == std::string_view::npos);
     GGML_ASSERT(token_right.find(' ') == std::string_view::npos);
+
+    if (pimpl->bpe_ranks_from_ids) {
+        std::string merged;
+        merged.reserve(token_left.size() + token_right.size());
+        merged.append(token_left);
+        merged.append(token_right);
+        const auto id = pimpl->token_to_id.find(merged);
+        if (id == pimpl->token_to_id.end() || (uint32_t) id->second < pimpl->n_tekken_special) {
+            return -1;
+        }
+        return id->second;
+    }
 
     auto it = pimpl->bpe_ranks.find(std::make_pair(token_left, token_right));
     if (it == pimpl->bpe_ranks.end()) {

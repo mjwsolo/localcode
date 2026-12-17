@@ -473,6 +473,37 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
     return messages, metrics
 
 
+# What the UI prints when the model server itself failed: a Metal compute
+# error from llama.cpp, or no server to talk to. An agent or UI fault never
+# matches, so it stays a scored zero.
+SERVER_FAILURE_RE = re.compile(
+    r"Compute error|ECONNREFUSED|ECONNRESET|socket hang up|Unable to connect|fetch failed"
+    r"|(?:status|code)\W{0,3}50[0-4]\b", re.I)
+
+
+def dead_server(metrics: dict) -> str | None:
+    """Why a trial measured the model server rather than the agent, or None.
+
+    Only a trial in which the model produced nothing (no tool call, no text)
+    and the UI reported the model server failing (SERVER_FAILURE_RE) counts.
+    A UI that crashed on its own, a timeout, or an empty reply with an
+    unrelated error line is the agent's result and is scored. Raising makes
+    Inspect record the sample as an error: the harnessbench task leaves it out
+    and eval-retry reruns it; a suite run stops on it and the release gate
+    blocks until it is rerun, since the server was not working.
+    """
+    if metrics.get("timed_out"):
+        return None
+    if metrics.get("tool_calls") or (metrics.get("final") or "").strip():
+        return None
+    evidence = "\n".join(metrics.get("ui_error_lines") or []) + "\n" + (metrics.get("stderr_tail") or "")
+    m = SERVER_FAILURE_RE.search(evidence)
+    if not m:
+        return None
+    line = next((l for l in evidence.splitlines() if SERVER_FAILURE_RE.search(l)), m.group(0))
+    return f"the model server failed and the model produced no output ({line.strip()[:300]}): an infrastructure error, not an agent result"
+
+
 def _record_usage(state: TaskState, usage: dict | None) -> ModelUsage | None:
     """Count the server's tokens against the sample so Inspect's totals are real."""
     if not usage:
@@ -510,6 +541,9 @@ def localcode_ui(ram_gb: int | None = None, env: dict[str, str] | None = None) -
             messages, metrics = await anyio.to_thread.run_sync(run_trial, rt, workspace, turns_of(state.user_prompt.text), state.metadata)
             runtime = rt.describe()
         state.messages = messages
+        dead = dead_server(metrics)
+        if dead:
+            raise RuntimeError(dead)
         usage = _record_usage(state, metrics.get("usage_tokens"))
         state.output = ModelOutput.from_content(model=str(state.model), content=metrics.pop("final") or "")
         if usage: state.output.usage = usage
