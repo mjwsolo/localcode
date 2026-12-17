@@ -13,3 +13,5 @@ notes = "pass^3: all three trials must pass"
 setup = ""
 teardown = ""
 mcp = {}
+watch_outside = false
+taints = []

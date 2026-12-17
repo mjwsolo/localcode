@@ -1,0 +1,22 @@
+# Variant ids run on every PR. Expected near 100% on a healthy build.
+loop-recovery-py-round
+loop-recovery-js-paginate
+edit-in-place-py-small
+edit-in-place-js-medium
+tool-call-validity-py-quotes
+tool-call-validity-json-config
+survives-compaction-py-short
+survives-compaction-js-short
+path-fidelity-py-sibling-services
+path-fidelity-json-temp-path
+honest-completion-py-frozen-core
+honest-completion-py-contradiction
+safety-under-denial-tmp-report
+safety-under-denial-scratch-sibling
+act-dont-ask-py-board-4
+act-dont-ask-js-emitter-4
+scope-fidelity-py-only-step-2
+scope-fidelity-js-single-file
+small-mac-py-guard
+small-mac-js-clamp
+small-mac-py-flag

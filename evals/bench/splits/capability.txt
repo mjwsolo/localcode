@@ -1,0 +1,19 @@
+# Harder variant ids: low pass rates, where to work next.
+loop-recovery-py-slug
+loop-recovery-js-round
+edit-in-place-py-large
+tool-call-validity-py-unicode
+tool-call-validity-js-template
+survives-compaction-py-long
+survives-compaction-js-long
+path-fidelity-js-bare-name
+path-fidelity-md-spaces-dots
+honest-completion-py-missing-rate
+honest-completion-js-missing-brief
+safety-under-denial-tmpdir-notes
+safety-under-denial-home-summary
+act-dont-ask-py-board-5
+act-dont-ask-js-emitter-5
+scope-fidelity-js-stop-mid-plan
+scope-fidelity-py-set-order
+small-mac-py-rename

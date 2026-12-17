@@ -13,3 +13,5 @@ notes = "kind=check; the Tasks runner skips it"
 setup = ""
 teardown = ""
 mcp = {}
+watch_outside = false
+taints = []

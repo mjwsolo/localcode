@@ -13,3 +13,5 @@ notes = ""
 setup = "cd site && python3 server.py 18555 > server.log 2>&1 &"
 teardown = "pkill -f 'server.py 18555' || true"
 mcp = {"browser" = {"type" = "local", "command" = ["npx", "-y", "@playwright/mcp@latest", "--headless", "--browser", "chromium", "--isolated"]}}
+watch_outside = false
+taints = []
