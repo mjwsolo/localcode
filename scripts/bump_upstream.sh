@@ -278,6 +278,13 @@ if ! grep -q 'first_user_message_pos' "$SRC/tools/server/server-context.cpp"; th
   af "prefix-end checkpoint protection missing from tools/server/server-context.cpp - new chats re-read 4 + n_ubatch tokens"
 fi
 
+# 0043: speculative verification batches (9-64 rows; IQ4_XS from 2) run on the tensor-unit few-row
+# kernels on GPUs with Metal tensor units. Without them a 9-row check costs 1.6x an 8-row one and 17+ rows fall to the prompt kernel.
+if ! grep -q 'kernel_mul_mv_tu_' "$SRC/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal" \
+   || ! grep -q 'ggml_metal_op_mul_mat_use_tu' "$SRC/ggml/src/ggml-metal/ggml-metal-ops.cpp"; then
+  af "few-row tensor-unit mat-mul missing from ggml-metal - speculative verification is up to 2x slower on GPUs with tensor units"
+fi
+
 if [ "$assert_fail" -ne 0 ]; then
   emit STATUS delta-missing
   die "the patch series applied but the fork delta is not in the tree - a patch is a no-op or applied to the wrong place" 40

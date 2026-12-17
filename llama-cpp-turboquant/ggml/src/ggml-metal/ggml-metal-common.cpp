@@ -155,6 +155,35 @@ bool ggml_metal_op_mul_mat_use_mma(const struct ggml_tensor * op) {
         src1->nb[0] == sizeof(float) && src1->nb[1] % 16 == 0 && src1->nb[2] % 16 == 0 && src1->nb[3] % 16 == 0;
 }
 
+// few-row tensor-unit kernels (kernel_mul_mv_tu_*): src1 rows from which they beat the few-row MMA kernels, 0 = unsupported
+static int64_t ggml_metal_mul_mv_tu_rows_min(enum ggml_type type) {
+    switch (type) {
+        case GGML_TYPE_IQ4_XS:
+            return 2;
+        case GGML_TYPE_Q4_K:
+        case GGML_TYPE_Q5_K:
+        case GGML_TYPE_Q6_K:
+        case GGML_TYPE_Q8_0:
+            return 9;
+        default:
+            return 0;
+    }
+}
+
+bool ggml_metal_op_mul_mat_use_tu(const struct ggml_tensor * op, bool has_tensor) {
+    const ggml_tensor * src0 = op->src[0];
+    const ggml_tensor * src1 = op->src[1];
+
+    const int64_t rows_min = ggml_metal_mul_mv_tu_rows_min(src0->type);
+
+    return has_tensor && rows_min > 0 &&
+        src1->type == GGML_TYPE_F32 && src1->ne[1] >= rows_min && src1->ne[1] <= GGML_METAL_TU_ROWS_MAX &&
+        src0->ne[0] % ggml_blck_size(src0->type) == 0 && src0->ne[0] % 32 == 0 && src0->nb[0] == ggml_type_size(src0->type) &&
+        src0->ne[2] == 1 && src0->ne[3] == 1 && src1->ne[2] == 1 && src1->ne[3] == 1 &&
+        src1->nb[0] == sizeof(float) && src1->nb[1] % 16 == 0 &&
+        ggml_is_contiguous(op) && ggml_get_src_scale(op, 0) == nullptr;
+}
+
 bool ggml_metal_op_mul_mat_may_use_mma(const struct ggml_tensor * op) {
     return ggml_metal_mul_mv_mma_type_supported(op->src[0]->type) && op->src[1]->type == GGML_TYPE_F32;
 }

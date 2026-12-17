@@ -939,6 +939,25 @@ static ggml_metal_mma_tiling ggml_metal_op_mul_mat_mma_tiling(const ggml_tensor 
     return res;
 }
 
+// the few-row tensor-unit kernel for 16*mt src1 rows per threadgroup
+ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_tu(ggml_metal_library_t lib, const ggml_tensor * op, int mt) {
+    char base[256];
+    char name[256];
+
+    snprintf(base, 256, "kernel_mul_mv_tu_%s_%s_mt%d", ggml_type_name(op->src[0]->type), ggml_type_name(op->src[1]->type), mt);
+    snprintf(name, 256, "%s", base);
+
+    ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+    if (!res.pipeline) {
+        res = ggml_metal_library_compile_pipeline(lib, base, name, nullptr);
+    }
+
+    // per-simdgroup 16x32 float partial sums, then the 16 iq4_nl values as halves
+    res.smem = 4*16*32*sizeof(float) + 16*sizeof(ggml_fp16_t);
+
+    return res;
+}
+
 // the pipeline for the tiling, with fewer simdgroups when the device cannot run that many threads
 ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_mma_auto(ggml_metal_library_t lib, const ggml_tensor * op, bool add) {
     ggml_metal_mma_tiling tiling = ggml_metal_op_mul_mat_mma_tiling(op);
