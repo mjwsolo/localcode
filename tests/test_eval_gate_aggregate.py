@@ -86,3 +86,15 @@ def test_task_speed_requires_matched_power_per_trial(tmp_path):
                                  str(tmp_path / "c"), "--require-task-speedup"], capture_output=True, text=True)
         assert result.returncode == 1
         assert "power mismatch" in result.stdout
+
+
+def test_failed_attempts_count_toward_cost_but_never_prove_a_speedup(tmp_path):
+    base = [("m", 1, True, 30), ("m", 2, False, 100)]
+    result = _task_speed(tmp_path, base, [("m", 1, True, 31), ("m", 2, False, 2)])
+    assert result.returncode == 1
+    assert "time spent on failed attempts 100.0s -> 2.0s" in result.stdout
+    assert "total time per success including failures 130.0s -> 33.0s" in result.stdout
+    assert "reproducible regressions confirmed" not in result.stdout
+    result = _task_speed(tmp_path, base, [("m", 1, False, 1), ("m", 2, False, 1)])
+    assert result.returncode == 1
+    assert "total time per success" not in result.stdout

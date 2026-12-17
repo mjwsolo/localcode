@@ -132,6 +132,17 @@ for model in sorted({key[1] for key in common}):
     gained = sum(c["pass"] and not b["pass"] for b, c in pairs)
     shared = [(b.get("wall_s"), c.get("wall_s")) for b, c in pairs if b["pass"] and c["pass"]]
     print(f"  {model}: shared passes {len(shared)}/{len(pairs)}, lost {lost}, gained {gained}")
+    # Account for retry costs separately. A shorter failed attempt never earns
+    # a speed win: the gate below still requires faster matched successes.
+    if all(type(t := r.get("wall_s")) in (int, float) and math.isfinite(t) and t > 0 for r in rows_b + rows_c):
+        failed_b, failed_c = (sum(r["wall_s"] for r in rows if not r["pass"]) for rows in (rows_b, rows_c))
+        print(f"  time spent on failed attempts {failed_b:.1f}s -> {failed_c:.1f}s")
+        if any(r["pass"] for r in rows_b) and any(r["pass"] for r in rows_c):
+            cost_b, cost_c = (sum(r["wall_s"] for r in rows) / sum(r["pass"] for r in rows)
+                              for rows in (rows_b, rows_c))
+            print(f"  total time per success including failures {cost_b:.1f}s -> {cost_c:.1f}s")
+    else:
+        print("  total time including failures unavailable")
     if shared and all(type(t) in (int, float) and math.isfinite(t) and t > 0 for pair in shared for t in pair):
         baseline, candidate = map(sum, zip(*shared))
         ratio = statistics.median(c / b for b, c in shared)
@@ -165,5 +176,5 @@ if vB is not None and vC is not None: print(f"  median tool-call validity: basel
 # all-fail (every task losing half its trials is not noise).
 clear_drop = len(diffs) >= 5 and math.isfinite(se) and -mean > threshold and -mean >= 20.0
 blocked = ((-mean > threshold) and (bool(regressed) or clear_drop)) or speed_blocked
-print("\nRESULT:", "BLOCKED" if blocked else "OK", "(reproducible regressions confirmed)" if (regressed or clear_drop) and blocked else "")
+print("\nRESULT:", "BLOCKED" if blocked else "OK")
 sys.exit(1 if blocked else 0)
