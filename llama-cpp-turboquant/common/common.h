@@ -627,6 +627,13 @@ struct common_params {
     bool no_host           = false; // bypass host buffer allowing extra buffers to be used
     bool load_mtp          = false; // load MTP/NextN layers
 
+    bool     moe_stream            = false; // stream MoE routed expert weights from disk on demand
+    uint32_t moe_stream_slots      = 0;     // expert cache slots per streamed layer (0 = auto)
+    uint64_t moe_stream_budget     = 0;     // total expert cache byte budget, used when slots == 0 (0 = auto)
+    int32_t  moe_stream_io_threads = 0;     // expert load I/O threads (<= 0 = default)
+    bool     moe_stream_direct     = false; // use O_DIRECT for expert reads (bypass page cache)
+    std::string moe_stream_hot;             // expert routing profile for the permanent + dynamic pool (empty = none)
+
     bool single_turn       = false; // single turn chat conversation
 
     ggml_type cache_type_k = GGML_TYPE_F16; // KV cache data type for the K
