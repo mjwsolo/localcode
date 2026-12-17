@@ -20,7 +20,7 @@ localcode_evals = "localcode_evals._registry"
 [tool.setuptools]
 packages = ["localcode_evals", "localcode_bench", "localcode_bench.inference", "localcode_bench.families",
             "localcode_bench.families.fresh_codegen", "localcode_bench.families.loop_recovery",
-            "localcode_bench.families.edit_in_place"]
+            "localcode_bench.families.edit_in_place", "localcode_bench.families.tool_call_validity"]
 
 [tool.setuptools.package-dir]
 localcode_bench = "bench"

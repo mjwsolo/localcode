@@ -3,3 +3,5 @@ loop-recovery-py-round
 loop-recovery-js-paginate
 edit-in-place-py-small
 edit-in-place-js-medium
+tool-call-validity-py-quotes
+tool-call-validity-json-config

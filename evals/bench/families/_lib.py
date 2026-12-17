@@ -11,9 +11,10 @@ WORDS = ("amber", "basil", "cedar", "delta", "ember", "fjord", "garnet", "harbor
 
 def heredoc(path: str, body: str) -> str:
     """A bash line that writes `body` to `path` (a folder is created first)."""
+    import shlex
     folder = path.rsplit("/", 1)[0] if "/" in path else ""
-    mk = f"mkdir -p {folder}\n" if folder else ""
-    return f"{mk}cat > {path} <<'LOCALCODE_BENCH_EOF'\n{body.rstrip()}\nLOCALCODE_BENCH_EOF\n"
+    mk = f"mkdir -p {shlex.quote(folder)}\n" if folder else ""
+    return f"{mk}cat > {shlex.quote(path)} <<'LOCALCODE_BENCH_EOF'\n{body.rstrip()}\nLOCALCODE_BENCH_EOF\n"
 
 
 def write_files(files: dict[str, str]) -> str:

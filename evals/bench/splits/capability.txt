@@ -2,3 +2,5 @@
 loop-recovery-py-slug
 loop-recovery-js-round
 edit-in-place-py-large
+tool-call-validity-py-unicode
+tool-call-validity-js-template

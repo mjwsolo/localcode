@@ -33,7 +33,7 @@ EVALS = BENCH.parent
 SPLITS = BENCH / "splits"
 
 # Order is the design's ranking; codegen is the inference bench's fresh-code set.
-FAMILIES: tuple[str, ...] = ("loop_recovery", "edit_in_place")
+FAMILIES: tuple[str, ...] = ("loop_recovery", "edit_in_place", "tool_call_validity")
 EXTRA = ("fresh_codegen",)
 TEST_FILE_RE = re.compile(r"(^|/)(tests?|__tests__)/|(^|/)test_[^/]+\.py$|\.(test|spec)\.m?js$")
 
