@@ -88,31 +88,6 @@ class Quant:
 _SIDECAR_PREFIXES = ("mmproj", "mtp-", "mtp_", "dflash", "dspark", "ngram-")
 
 
-@dataclass(frozen=True)
-class SharedShard:
-    """One file a repo ships once and every quant uses as its last part.
-
-    ISTA's Qwen 4 quants are named ``…-00001-of-00002.gguf``, and part 2 is always the same
-    per-layer n-gram table (``ngram/…-Q8_0.gguf``, 21.8 GB). It is stored once under ``filename``
-    and hard-linked beside each quant under that quant's part-2 name, so the usual split handling
-    (sizes, completeness, loading) applies and the disk holds it once.
-    """
-    hf_filename: str     # path in the repo
-    filename: str        # local name, stored once
-    size_bytes: int
-    sha256: str
-
-
-SHARED_LAST_SHARD: dict[str, SharedShard] = {
-    "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF": SharedShard(
-        hf_filename="ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf",
-        filename="ngram-Qwen4-35B-A3B-Q8_0.gguf",
-        size_bytes=21760487616,
-        sha256="537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e",
-    ),
-}
-
-
 # Repos whose root GGUFs use a layout the bundled llama.cpp cannot read, with
 # the standard-layout copies in a subfolder. Unsloth's Inkling 2 Mini repo keeps
 # its own looped layout at the root and mainline copies in `Mainline_Support/`,
@@ -197,11 +172,10 @@ def _entry_bytes(entry: dict) -> int:
     return int(lfs.get("size") or entry.get("size") or 0)
 
 
-def _split_quants(entries: list[dict], shared: SharedShard | None = None) -> list[Quant]:
+def _split_quants(entries: list[dict]) -> list[Quant]:
     """Group shard files (``<stem>-00001-of-00003.gguf``, top level or in a
     subfolder) into one Quant per split. A split is listed only when every shard
-    is present, or every shard but the last when the repo ships that one as a
-    ``shared`` file. Sidecars (mmproj, mtp, dflash, dspark) are skipped by file or folder name."""
+    is present. Sidecars (mmproj, mtp, dflash, dspark) are skipped by file or folder name."""
     groups: dict[tuple[str, str, int], dict[int, dict]] = {}
     for entry in entries:
         path = entry.get("path", "")
@@ -219,8 +193,6 @@ def _split_quants(entries: list[dict], shared: SharedShard | None = None) -> lis
         groups.setdefault(("/".join(parts[:-1]), stem, total), {})[idx] = entry
     out: list[Quant] = []
     for (_, stem, total), found in groups.items():
-        if shared is not None and total > 1 and sorted(found) == list(range(1, total)):
-            found = {**found, total: {"path": shared.hf_filename, "size": shared.size_bytes}}
         if sorted(found) != list(range(1, total + 1)):
             continue
         label = _parse_label(stem + ".gguf")
@@ -289,7 +261,7 @@ def fetch_quants(hf_repo: str) -> list[Quant]:
         quants = _mainline_quants(entries, folder)
     else:
         quants = [q for e in entries if (q := _quant_from_entry(e)) is not None]
-        quants += _split_quants(entries, SHARED_LAST_SHARD.get(hf_repo))
+        quants += _split_quants(entries)
     quants.sort(key=lambda q: q.size_gb)
     _write_cache(hf_repo, quants)
     return quants

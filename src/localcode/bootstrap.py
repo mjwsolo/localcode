@@ -379,15 +379,6 @@ def download_model(
     )
 
 
-def _sha256_file(path: Path) -> str:
-    import hashlib
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
-            h.update(chunk)
-    return h.hexdigest()
-
-
 def _download_split(
     choice,
     on_progress: Callable[[str], None] | None = None,
@@ -397,27 +388,16 @@ def _download_split(
     shard names). Shards already complete on disk are skipped; partial shards
     resume like single files. Progress is combined across shards. Returns the
     FIRST shard's path, which is what llama-server loads."""
-    from .hf_quants import SHARED_LAST_SHARD, local_name
-    from .split_gguf import shard_names
+    from .hf_quants import local_name
     shards = [(path, int(n)) for path, n in choice.shards]
     model_dir = choice.local_path.parent
     model_dir.mkdir(parents=True, exist_ok=True)
-    shared = SHARED_LAST_SHARD.get(choice.hf_repo)
-    # Each shard's name beside the first, which is what llama-server and every check look for.
-    expected = [model_dir / name for name in shard_names(local_name(shards[0][0]))]
-
-    def dest_for(repo_path: str) -> Path:
-        # A part the repo ships once for every quant is stored once, under its own name.
-        if shared is not None and repo_path == shared.hf_filename:
-            return model_dir / shared.filename
-        return model_dir / local_name(repo_path)
-
     total = sum(n for _, n in shards)
     pending = []
     done_bytes = 0
-    for (repo_path, n), named in zip(shards, expected):
-        dest = dest_for(repo_path)
-        if any(p.is_file() and n and p.stat().st_size == n for p in (dest, named)):
+    for repo_path, n in shards:
+        dest = model_dir / local_name(repo_path)
+        if dest.is_file() and n and dest.stat().st_size == n:
             done_bytes += n
         else:
             pending.append((repo_path, n, dest))
@@ -489,30 +469,8 @@ def _download_split(
             except OSError:
                 pass
             return False, f"Download of {dest.name} was incomplete; retry the selection."
-        if shared is not None and repo_path == shared.hf_filename:
-            if on_progress:
-                on_progress(f"Verifying {dest.name}...")
-            try:
-                matches = _sha256_file(dest) == shared.sha256
-            except OSError:
-                matches = False
-            if not matches:
-                try:
-                    dest.unlink()
-                except OSError:
-                    pass
-                return False, f"Download of {dest.name} did not match its checksum; retry the selection."
         done_bytes += n
-    for (repo_path, n), named in zip(shards, expected):
-        dest = dest_for(repo_path)
-        if dest != named and not (named.is_file() and named.stat().st_size == n):
-            try:
-                if named.exists() or named.is_symlink():
-                    named.unlink()
-                os.link(dest, named)    # same file, no extra disk
-            except OSError as e:
-                return False, f"Could not place {named.name}: {e}"
-    first = expected[0]
+    first = model_dir / local_name(shards[0][0])
     ok, reason = _verify_download_integrity(choice, first)
     if not ok:
         return False, reason

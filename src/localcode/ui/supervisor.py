@@ -1044,8 +1044,9 @@ class Supervisor:
             placed = self._row_plan(q, g)
             # The figure the user agrees to: weights, drafter and image support (all downloaded together).
             total_gb = footprint_gb(q.size_gb, g)
-            # What loads: the same less any table the server reads from disk on demand.
-            footprint = footprint_gb(self._row_resident_gb(q), g)
+            # What loads: the same less any table the server reads from disk on demand, and less the
+            # drafter when this Mac leaves it out (experts split, or the model fits only without it).
+            footprint = self._row_loaded_gb(q, g, placed)
             # Speed estimates assume the whole model on the GPU; a split row has none.
             spd = estimate_decode_tok_s(q.size_gb, g.display_name, self.bandwidth) if placed.where == "gpu" else None
             out.append({
@@ -1082,6 +1083,15 @@ class Supervisor:
     def _row_resident_gb(self, q) -> float:
         return self._row_layout(q).resident / 1e9
 
+    def _row_loaded_gb(self, q, group=None, placed=None) -> float:
+        """Memory the row takes once loaded: resident weights, image projector, and the drafter only
+        when the plan loads it (it is left out of a split and of a GPU plan that fits only without it)."""
+        placed = placed if placed is not None else self._row_plan(q, group)
+        loaded = footprint_gb(self._row_resident_gb(q), group)
+        if placed.where != "gpu" or not placed.drafter:
+            loaded -= float(getattr(getattr(group, "drafter", None), "size_gb", 0.0) or 0.0)
+        return loaded
+
     def _row_plan(self, q, group=None):
         """All on the GPU, partly on the CPU, or too big: the one verdict the badge, the star and
         the "max" marker share. The drafter and image projector come with the model."""
@@ -1108,7 +1118,7 @@ class Supervisor:
         fitting = [i for i, q in enumerate(rows) if self._fits_gpu(q, group)]
         if not fitting:
             return None   # nothing fits the GPU: never star a size that runs partly on the CPU
-        roomy = [i for i in fitting if comfortable(footprint_gb(self._row_resident_gb(rows[i]), group), self.ram_gb, rows[i].filename)]
+        roomy = [i for i in fitting if comfortable(self._row_loaded_gb(rows[i], group), self.ram_gb, rows[i].filename)]
         pool = roomy or fitting
         speeds = {i: (estimate_decode_tok_s(rows[i].size_gb, name, self.bandwidth) or 0)
                   for i in pool}

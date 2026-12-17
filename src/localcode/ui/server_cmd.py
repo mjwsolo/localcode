@@ -23,6 +23,8 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     cmd = g.llama_server_command(gguf, port)
     if placement.where == "split":
         cmd = split_experts(cmd, placement.n_cpu_moe)
+    elif not getattr(placement, "drafter", True):
+        cmd = _without_drafter(cmd)  # the model fits on the GPU only without drafting (placement.plan)
     validate_kv_cache_settings(cmd)
     # Validate AFTER stored tuning and environment overrides have rewritten flags.
     ram_gb = g._system_ram_gb()
@@ -269,9 +271,8 @@ def launch_plan(gguf: str, ram_gb: float):
 _DRAFT_FLAGS = ("--model-draft", "--spec-type", "--spec-draft-n-max", "--lookup-cache-dynamic")
 
 
-def split_experts(cmd: list[str], n_cpu_moe: int) -> list[str]:
-    """Keep the experts of the first ``n_cpu_moe`` layers on the CPU, memory-mapped from the file
-    (``--no-repack``: a repacked copy is ordinary memory macOS can only swap), and leave drafting out."""
+def _without_drafter(cmd: list[str]) -> list[str]:
+    """``cmd`` with every drafting flag and its value removed."""
     out: list[str] = []
     skip = False
     for arg in cmd:
@@ -282,7 +283,13 @@ def split_experts(cmd: list[str], n_cpu_moe: int) -> list[str]:
             skip = True
             continue
         out.append(arg)
-    return out + ["--n-cpu-moe", str(n_cpu_moe), "--no-repack"]
+    return out
+
+
+def split_experts(cmd: list[str], n_cpu_moe: int) -> list[str]:
+    """Keep the experts of the first ``n_cpu_moe`` layers on the CPU, memory-mapped from the file
+    (``--no-repack``: a repacked copy is ordinary memory macOS can only swap), and leave drafting out."""
+    return _without_drafter(cmd) + ["--n-cpu-moe", str(n_cpu_moe), "--no-repack"]
 
 
 def validate_model_memory(gguf: str, ram_gb: float, placement=None) -> None:
@@ -300,7 +307,7 @@ def validate_model_memory(gguf: str, ram_gb: float, placement=None) -> None:
         paths.add(projector)
     split = placement is not None and placement.where == "split"
     drafter = _drafter_file(gguf)
-    if drafter and not split:
+    if drafter and not split and getattr(placement, "drafter", True):
         paths.add(drafter)
     from localcode.split_gguf import shard_paths
     weights = sum(q.stat().st_size for p in paths for q in shard_paths(p) if q.is_file())

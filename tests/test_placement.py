@@ -53,23 +53,23 @@ def test_small_per_layer_table_stays_resident(tmp_path):
 
 
 def test_estimate_counts_the_qwen4_last_shard_as_on_demand():
-    lay = estimate_layout("Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf", 35 * GB, (13 * GB, 22 * GB))
-    assert lay.lazy == 22 * GB and not lay.exact
-    assert sum(lay.experts) == pytest.approx(13 * GB * 0.78, rel=1e-3)
+    lay = estimate_layout("Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", 24474366240, (12954108000, 11520258240))
+    assert lay.lazy == 11520258240 and not lay.exact
+    assert sum(lay.experts) == pytest.approx(12954108000 * 0.78, rel=1e-3)
     # Dense or unmeasured families get no experts, so they never split.
     assert estimate_layout("gemma-4-12b-it-Q4_K_M.gguf", 7 * GB).experts == ()
 
 
-def _qwen4(resident_gb=13.4, lazy_gb=21.8, layers=41, expert_share=0.787):
+def _qwen4(resident_gb=12.95, lazy_gb=11.52, layers=41, expert_share=0.821):
     per = int(resident_gb * GB * expert_share / layers)
     return Layout(total=int((resident_gb + lazy_gb) * GB), lazy=int(lazy_gb * GB), experts=(per,) * layers, exact=True)
 
 
-NAME = "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf"
+NAME = "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf"
 
 
 def test_fits_the_gpu_when_it_can_and_never_counts_the_on_demand_table():
-    # 13.4 GB + 0.9 image + 2.0 drafter + 4.5 run time = 20.8 <= 21.33 - 0.5 on 32 GB.
+    # 12.95 GB + 0.9 image + 2.0 drafter + 4.5 run time = 20.35 <= 21.33 - 0.5 on 32 GB.
     p = plan(_qwen4(), 32, NAME, extras_gb=0.9, drafter_gb=2.0)
     assert p.where == "gpu" and p.n_cpu_moe == 0
 
@@ -115,3 +115,86 @@ def test_layout_cache_follows_the_file(tmp_path):
     write_gguf(f, [("blk.0.ffn_up_exps.weight", 300), ("blk.1.ffn_up_exps.weight", 300)])
     assert placement.layout_for_file(f).experts == (300, 300)
     assert placement.layout_for_file(tmp_path / "missing.gguf") is None
+
+
+# Unsloth's Qwen 4 UD quants (rev 3260a77d): first part, every one with the same 11.52 GB table as part 2.
+UD_FIRST_PARTS = {"UD-IQ1_S": 9752076384, "UD-IQ1_M": 10825818208, "UD-IQ2_XXS": 11876524128, "UD-IQ2_XS": 12954108000,
+                  "UD-IQ2_S": 14020075616, "UD-IQ2_M": 15092736096, "UD-IQ3_XXS": 17214963808, "UD-IQ3_S": 18288935008,
+                  "UD-Q4_K_XL": 24719106144}
+RANK = {"fits": 0, "tight": 1, "split": 2, "too_big": 3}
+
+
+def _ud_plans(ram):
+    out = []
+    for label, first in sorted(UD_FIRST_PARTS.items(), key=lambda kv: kv[1]):
+        name = f"Qwen4-35B-A3B-{label}-00001-of-00002.gguf"
+        lay = estimate_layout(name, first + 11520258240, (first, 11520258240))
+        out.append((label, plan(lay, ram, name, extras_gb=0.9, drafter_gb=2.01)))
+    return out
+
+
+@pytest.mark.parametrize("ram", [16, 18, 24, 32, 36, 48, 64])
+def test_qwen4_verdicts_never_get_better_as_the_quant_grows(ram):
+    """The table read from disk on demand and the drafter left out of a split never count against the
+    GPU, and a smaller quant is never rated worse than a larger one (it was: "tight" for one size,
+    "fits" for the next, because the drafter was kept at "tight" but dropped at "split")."""
+    ranks = [RANK["split" if p.where == "split" else p.fit] for _, p in _ud_plans(ram)]
+    assert ranks == sorted(ranks), ranks
+    for label, p in _ud_plans(ram):
+        # Never a "split" that moves nothing: such a quant runs whole on the GPU without the drafter.
+        assert p.where != "split" or p.n_cpu_moe > 0, label
+
+
+def test_16_gb_runs_every_small_ud_quant_split_never_too_big():
+    plans = dict(_ud_plans(16))
+    for label in ("UD-IQ1_S", "UD-IQ1_M", "UD-IQ2_XXS", "UD-IQ2_XS", "UD-IQ2_S", "UD-IQ2_M"):
+        assert plans[label].where == "split", label
+    assert plans["UD-Q4_K_XL"].where == "too_big"
+
+
+def test_drops_the_drafter_before_splitting_experts():
+    # 24 GB (16 GB GPU budget): IQ2_XS with its drafter needs 12.95 + 0.9 + 2.0 + 4.5 = 20.4 GB, too big;
+    # without it 12.95 + 0.9 + 2.0 = 15.85 <= 16, so everything stays on the GPU and only drafting goes.
+    p = plan(_qwen4(), 24, NAME, extras_gb=0.9, drafter_gb=2.0)
+    assert p.where == "gpu" and p.n_cpu_moe == 0 and p.drafter is False
+    # With room for the drafter it stays.
+    assert plan(_qwen4(), 32, NAME, extras_gb=0.9, drafter_gb=2.0).drafter is True
+
+
+def test_gpu_command_without_the_drafter(monkeypatch):
+    from localcode.ui import server_cmd
+    cmd = ["llama-server", "--model", "m.gguf", "--model-draft", "d.gguf", "--spec-type", "draft-mtp",
+           "--spec-draft-n-max", "4", "--ctx-size", "65536"]
+    assert server_cmd._without_drafter(cmd) == ["llama-server", "--model", "m.gguf", "--ctx-size", "65536"]
+
+
+def test_picker_rows_follow_the_plan(tmp_path, monkeypatch):
+    """/models rows for Unsloth's Qwen 4 on 16 and 24 GB Macs: badges in size order, and the memory
+    figures count the drafter only where it loads."""
+    from localcode import hf_quants
+    from localcode.ui import supervisor
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    g = supervisor.MODEL_GROUPS[[x.key for x in supervisor.MODEL_GROUPS].index("qwen-4-35b-a3b")]
+    rows = []
+    for label, first in UD_FIRST_PARTS.items():
+        shards = ((f"{label}/Qwen4-35B-A3B-{label}-00001-of-00002.gguf", first),
+                  (f"{label}/Qwen4-35B-A3B-{label}-00002-of-00002.gguf", 11520258240))
+        rows.append(hf_quants.Quant(shards[0][0].rsplit("/", 1)[-1], (first + 11520258240) / 1e9, label, False, shards))
+    sup = supervisor.Supervisor.__new__(supervisor.Supervisor)
+    sup.models_dir = tmp_path; sup.current = None; sup.bandwidth = 120
+    sup.state = {"state": "idle", "pct": None}; sup.active = {}
+    sup._quant_rows = lambda group, refresh=False: rows
+    for ram in (16, 24):
+        sup.ram_gb = ram
+        out = {r["label"]: r for r in sup.quants(g.key)["quants"]}
+        order = [out[k]["fit"] for k in sorted(UD_FIRST_PARTS, key=UD_FIRST_PARTS.get)]
+        assert [RANK[f] for f in order] == sorted(RANK[f] for f in order), (ram, order)
+        if ram == 16:
+            assert out["UD-IQ2_XS"]["fit"] == "split" and not out["UD-IQ2_XS"]["recommended"]
+        else:
+            assert out["UD-IQ2_XS"]["fit"] in ("fits", "tight")
+        # Without the drafter loaded the free memory figure does not subtract it.
+        placed = sup._row_plan(next(q for q in rows if q.label == "UD-IQ2_XS"), g)
+        assert not placed.drafter or placed.where != "gpu"
+        loaded = sup._row_loaded_gb(next(q for q in rows if q.label == "UD-IQ2_XS"), g)
+        assert loaded == pytest.approx(12.954108 + g.mmproj_size_gb, abs=0.01)

@@ -90,7 +90,7 @@ _EXPECTED_VISION = {
     "flint-1.1-q8": False,
     "qwen4": True,
     "qwen4-q2": True,
-    "qwen4-ista-q2": True,
+    "qwen4-iq2xs": True,
     "deepseek-v4-flash": True,
     "inkling-2-mini": True,
     "inkling-2-mini-q8": True,
@@ -335,7 +335,7 @@ def test_drafters_are_pinned_and_attached_to_every_quant_of_their_model():
         "qwen": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf", "qwen-q8": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf",
         "muse-glimmer": "dflash2-Muse-Glimmer-30B-Q4_K_M.gguf",
         "qwen4": "mtp-Qwen4-35B-A3B-Q8_0.gguf", "qwen4-q2": "mtp-Qwen4-35B-A3B-Q8_0.gguf",
-        "qwen4-ista-q2": "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+        "qwen4-iq2xs": "mtp-Qwen4-35B-A3B-Q8_0.gguf",
     }
     # Qwen 3.8 carries its head in the GGUF; the others have no vendor drafter.
     assert all(c.drafter is None for c in CHOICES if c.key in {"qwen38", "qwen38-q8", "kolibri", "openjev", "north-mini-code", "diffusiongemma"})
@@ -408,18 +408,29 @@ def test_qwen4_is_sharded_and_not_yet_a_default() -> None:
         assert not recommend(ram).key.startswith("qwen4")
 
 
-def test_qwen4_ista_is_its_own_group_and_never_a_default() -> None:
-    from localcode.hf_quants import SHARED_LAST_SHARD
-    from localcode.models_catalog import by_filename, group_for_filename, recommend
-    name = "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf"
-    assert group_for_filename(name).key == "qwen-4-35b-a3b-ista"
-    assert group_for_filename("Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf").key == "qwen-4-35b-a3b"
-    choice = by_filename(name)
-    assert choice.key == "qwen4-ista-q2" and choice.architecture == "qwen4exp"
-    shared = SHARED_LAST_SHARD[choice.hf_repo]
-    assert choice.shards[-1] == (shared.hf_filename, shared.size_bytes)
-    assert sum(b for _, b in choice.shards) == choice.size_bytes
-    # The Unsloth projector already on a Mac is used before ISTA's own is fetched.
-    assert "mmproj-Qwen4-35B-A3B-F16.gguf" in choice.mmproj_previous
+def test_qwen4_is_unsloth_only() -> None:
+    """Owner decision 2026-12-17: Unsloth's quants only. ISTA-DASLab's GSQ-RCO quants (0.6.0) are gone."""
+    from localcode.models_catalog import CHOICES, MODEL_GROUPS, by_filename, by_key, group_for_filename, recommend
+    qwen4 = [c for c in CHOICES if c.architecture == "qwen4exp"] + [g for g in MODEL_GROUPS if g.architecture == "qwen4exp"]
+    assert qwen4 and {c.hf_repo for c in qwen4} == {"unsloth/Qwen4-35B-A3B-GGUF"}
+    assert by_key("qwen4-ista-q2") is None
+    c = by_key("qwen4-iq2xs")
+    assert c.filename == "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf"
+    assert c.revision == "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
+    assert c.sha256 == "790e2aa968be66f52fd0a0c0d34d41f7f4c1695e63bdb6e72212027076a2b155"
+    assert c.shards == (("UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", 12954108000),
+                        ("UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf", 11520258240))
+    assert sum(b for _, b in c.shards) == c.size_bytes and abs(c.size_bytes / 1e9 - c.size_gb) < 0.05
+    # Every UD quant's part 2 is the same per-layer table.
+    assert {ch.shards[-1][1] for ch in CHOICES if ch.architecture == "qwen4exp"} == {11520258240}
+    assert by_filename(c.filename) is c
     for ram in (16, 24, 32, 48, 64, 96, 128):
-        assert recommend(ram).key != "qwen4-ista-q2"
+        assert not recommend(ram).key.startswith("qwen4")
+    # A Mac that downloaded 0.6.0's ISTA quant keeps a working model: its files fall under the Unsloth
+    # group (same name prefix), with the drafter and the BF16 projector that release fetched with it.
+    old = "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf"
+    assert group_for_filename(old).key == "qwen-4-35b-a3b"
+    minted = by_filename(old)
+    assert minted.architecture == "qwen4exp" and minted.drafter is not None
+    assert "mmproj-Qwen4-35B-A3B-BF16.gguf" in minted.mmproj_previous
+    assert all("mmproj-Qwen4-35B-A3B-BF16.gguf" in ch.mmproj_previous for ch in CHOICES if ch.architecture == "qwen4exp")

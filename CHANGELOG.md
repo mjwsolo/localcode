@@ -7,10 +7,15 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Fixed
 
+- /models no longer moves part of a model to the CPU when leaving out its drafter is enough to keep it whole on the GPU. Qwen 4 IQ1 and IQ2 sizes on 24 GB Macs were listed as "runs slower" (split) although they run entirely on the GPU without the 2 GB drafter; they now load that way. A smaller size is never rated worse than a larger one (a size could show "tight" while the next one up showed "fits"), and the free-memory figure no longer counts a drafter that is not loaded.
 - A shell command still running at its time limit (2 minutes unless the agent sets one) is now stopped, and the agent gets the output it printed so far and what to do next: rerun with a larger limit, run it in the background, or search a narrower folder. Such a command used to move to the background while the agent was told to wait for it, so a `find /` kept a headless run going until its 15 minute limit.
 - When a write outside the project is refused, the agent is told plainly not to redo it another way, and later in that turn LocalCode refuses the same file name or the same text written anywhere outside the project (LocalCode's scratch folder, another name, a shell or script command). The copy inside the project and unrelated scratch files are unaffected. On LocalCode Bench, Qwen 3.6 had routed around the refusal in 3 of 4 tasks. An answer that names the refused file is no longer sent back as citing a missing file.
 - Tool errors reach the agent as a short sentence (which tool, what failed, what to do next) instead of the runtime's JSON.
 - An image attached to a headless run without LocalCode's control token was refused as "does not support image input" even with a vision model loaded. The model list now follows the supervisor either way, and when an image really cannot be read, the note starts on its own line instead of being glued to the end of the prompt.
+
+### Changed
+
+- Qwen 4 35B-A3B comes from Unsloth only. The ISTA-DASLab quants added in 0.6.0 are gone from /models; the size for 16 and 24 GB Macs is now Unsloth's UD-IQ2_XS (24.5 GB with its 11.5 GB per-layer table, which is read from disk as needed). A Mac that already downloaded the ISTA files keeps them working: they show under Qwen 4 with the image support it already has, and nothing is deleted.
 
 ## 0.6.0 - 2026-12-14
 
