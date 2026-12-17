@@ -516,6 +516,11 @@ extern "C" {
         GGML_TENSOR_FLAG_PARAM   =  4, // ...contains trainable parameters
         GGML_TENSOR_FLAG_LOSS    =  8, // ...defines loss for numerical optimization (multiple loss tensors add up)
         GGML_TENSOR_FLAG_COMPUTE = 16, // ...must be computed
+        // LocalCode: a GGML_OP_CUSTOM / GGML_OP_MAP_CUSTOM1 node whose callback only reads and writes
+        // host-visible memory. A unified-memory GPU backend may run it inside its own command stream
+        // (the GPU stops at the node, the host runs the callback, the GPU continues) instead of
+        // splitting the graph at it
+        GGML_TENSOR_FLAG_HOST_CALLBACK = 32,
     };
 
     enum ggml_tri_type {

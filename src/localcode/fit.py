@@ -51,6 +51,11 @@ RUNTIME_OVERHEAD: tuple[tuple[str, float, float], ...] = (
     # cache, the rest a 512-token window. Peaks measured 2026-12-02 with a 55K
     # prompt: 1.9 GB in a 96K window, 2.4 GB in a 128K window, Q4 and Q8 alike.
     ("flint", 2.5, 0.0),
+    # NemoChonk Nano (Mistral 5): 8 of 44 blocks keep a cache (one 256-wide KV head) plus a 128-wide
+    # indexer key; the 32 recurrent blocks hold 57 MB of state per slot. Measured 2026-12-17 at a
+    # 32K window, 16-bit cache, 4 slots: 256 MB KV, 64 MB indexer keys, 217 MB state, 321 MB compute
+    # (0.86 GB). 2.0 leaves room for a 64K window and 4 context checkpoints of the state.
+    ("NemoChonk-Nano", 2.0, 0.0),
 )
 RUNTIME_OVERHEAD_DEFAULT = (3.0, 0.3)
 

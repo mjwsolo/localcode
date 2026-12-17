@@ -717,6 +717,57 @@ RMSNorm over the whole `hc*n_embd` residual and splits afterwards. The target's
 output is unchanged (MTP drafts are always verified); only draft acceptance
 changes. **Delete it** at the next upstream bump: it is in upstream master.
 
+### `0020-moe-stream.patch` - stream MoE experts from the SSD into a GPU cache
+
+A port of upstream PR #25294 (open, unreviewed; its base is 3,091 commits older
+than the pin), for models whose experts do not fit in memory. `--moe-stream-cache
+<NG|Ns>` keeps a fixed number of expert slots per layer on the GPU; a CPU op after
+the router's top-k maps expert ids to slots and an I/O pool loads misses from the
+GGUF. A micro-batch that touches more experts than the cache holds runs in waves.
+`--moe-stream-direct` reads past the page cache (`F_NOCACHE` and `F_RDAHEAD 0` on
+macOS, `O_DIRECT` on Linux). New files `src/llama-moe-stream.{h,cpp}`; hooks in the
+loader, `build_moe_ffn`, the context and `common/arg.cpp`.
+
+Changes from the PR:
+- `TENSOR_STREAMED` is `1<<7`: the PR's `1<<4` is the pin's `TENSOR_ALLOW_RESHAPE`.
+- mmap stays on (the PR forces it off): DeepSeek V4.1's lazily read Engram table
+  needs it, and streamed expert tensors are never mapped in. Lazy tensors and
+  expert weights with `.scale`/`.input_scale` companions are not streamed (those
+  scales would be indexed by slot).
+- Streaming plugs into the pin's `build_experts(ids, mm_ids, cached)`: slots go in
+  as `mm_ids`, biases and router weights keep the real expert ids. Streamed layers
+  skip the pin's own `moe_cache`.
+- The automatic slot count is at least 3 x `n_expert_used` (the PR's 2x aborts in
+  the wave sizing for 6+ experts per token, e.g. DeepSeek).
+- `graph_max_nodes()` sizes the waves from `n_ubatch`; hit/miss/stall stats print
+  when the model is freed.
+- Prefill speed-ups on top of the PR: each wave computes only the experts it
+  holds (others are skipped, not masked; the adds are exact, so output is
+  bit-identical), cached experts run before missing ones so reads overlap compute,
+  and free slots are prefetched with the most used experts of the next 4 layers on
+  a lower-priority queue.
+- `ggml-metal-ops.cpp`: the sparse attention path is skipped for batches of more
+  than 32 queries and fewer than 20 x 640 keys, where the dense kernel (which skips
+  fully masked blocks) is faster. Decode never takes this branch. DeepSeek greedy
+  text drifts after ~20 tokens against the sparse path (summation order only).
+
+Verified 2026-12-15 (dev/evals/runs/deepseek41/moe-stream): Qwen 4 35B-A3B streamed
+vs not, greedy, 4 prompts x 64 tokens: every token and top-3 logprob equal, tool call
+equal, at -ub 512 and 2048 incl. a multi-wave prompt. DeepSeek V4.1 1-bit on 128 GB,
+75 GiB cache + direct: prompt 111.5 tok/s, replies 11.3 (stock `--n-cpu-moe 22`: 30 /
+6.6). With the prefill speed-ups, 5,940-token cold prompts read at 184-196 tok/s
+under load (old build 90-118 in the same sessions), 201-232 on a quieter machine;
+replies unchanged. Gate passed (auth, template, chat, vision, tool-loop, agent). **Single context only** (the cache is shared per model). Drop or rebase when
+upstream merges an expert-streaming design.
+
+### `0021-stream-cache-guards.patch` - stream cache argument and slot guards
+
+Copied from the release tree with 0020. `--moe-stream-cache` rejects 0 and sizes past 32 bits,
+one slot per layer is refused (the waves need two), and a budget below 3 x `n_expert_used` slots
+per layer fails with the minimum size in GiB. A failed preload or lookahead read leaves its slot
+empty for a later demand load instead of aborting. The lookahead prefetch runs only for ubatches
+that touch at least 90% of a layer's experts. Hit/miss statistics count in-flight hits.
+
 ### `0024-server-keep-first-checkpoint.patch` - the checkpoint after the instructions survives
 
 On hybrid and sliding-window models a rewrite can require a checkpoint before
@@ -783,6 +834,105 @@ verify-sized batch, llama-bench, alternating stock and patched:
 
 Single-token decode and prompt batches above 80 rows run the stock kernels.
 Drop this patch when upstream routes small batches to the tensor units.
+
+### `0042-moe-expert-pool.patch` - permanent + dynamic expert pool, GPU-only, on top of 0020
+
+The permanent-plus-dynamic expert bank comes from Betelgeuse
+(github.com/Betelgeuse-AI/Betelgeuse, MIT, CUDA). This is a Metal port of the idea, not of its code.
+
+`--moe-stream-hot FILE` reads a routing profile (`localcode-expert-profile 1`: per layer, how often
+each expert was routed while decoding). With `--moe-stream-cache <size>M`, the size is split into a
+dynamic part of 4 x `n_expert_used` slots per layer and a permanent part: the experts with the most
+routings per byte, ranked over all layers, until the size is used. The permanent experts are read
+once at load and never evicted; the dynamic slots keep 0020's hotness + LRU eviction. Single-pass
+ubatches only need the dynamic slots for experts outside the permanent set; multi-pass waves count
+only those too, so a prompt ubatch runs in fewer waves. Layers of the MTP block are left out when
+MTP is not loaded.
+
+Metal: a custom op flagged `GGML_TENSOR_FLAG_HOST_CALLBACK` runs inside the GPU's command stream on
+unified memory. The command buffer signals an MTLSharedEvent at the node, the host runs the
+callback on a listener thread, and the next command buffer waits for the host's signal. Before, the
+stream remap ops split the graph at every MoE layer (CPU backend round trip, about 0.5 ms per layer
+per token). The nodes are copied when encoded: llama builds the next ubatch's graph in the same
+tensor structs while the GPU is still running. Only for shared (unified memory) buffers; other
+backends and graphs without flagged nodes are unchanged.
+
+Qwen4 35B-A3B GSQ-RCO-IQ2_S, laptop with the experts capped at what a 16 GB Mac gives them
+(5712 MiB: 4931 permanent + 1280 dynamic experts), 9 held-out coding prompts x 400 tokens, greedy:
+
+| setup | decode tok/s | prompt tok/s | identical to all-GPU |
+|---|---|---|---|
+| all experts on the GPU (reference) | 55.1 | 907 | - |
+| shipping 16 GB split (`--n-cpu-moe 18 --no-repack`) | 26.6 | 574 | 0/9 (CPU math) |
+| 0020 stream cache, same size (145 slots per layer) | 25.9 | 831 | 9/9 |
+| this pool, before host callbacks | 27.5 | 523 | 9/9 |
+| this pool | 43.0 | 605 | 9/9 |
+| this pool, `-ub 2048` | 42.8 | 685 | 9/9 |
+
+Identical means every token and its top-2 log-probabilities, 3557 tokens. Agent turns with a file
+read (edit_in_place, honest_completion): pool 27.8 tok/s decode vs split 7.4, 9/9 identical.
+The pool reads 2x fewer experts from the SSD than the uniform cache (decode routing in the profile
+is skewed: the top 64 of 256 experts per layer take 78% of routings, the top 128 94%).
+
+On a real 16 GB Mac (12 GiB GPU working set, no image projector), same prompts, 64K window:
+the shipping split (`--n-cpu-moe 14 --no-repack`) decodes 13.0 tok/s and reads prompts at 61 tok/s;
+the pool (7181 MiB, the size placement picks there) 21.5 and 199, agent turns 19.8 and 241. Token
+choices match the split's at the same places where both differ from the laptop (GPU arithmetic
+differs between chips); all-GPU does not fit there, so exact identity was checked on the laptop.
+`-ub 2048` read prompts 17% faster but pushed swap up with 8K-token prompts, so it stays 512.
+
+### `0047-mistral5.patch` - NemoChonk Nano (Mistral 5) loads and runs
+
+`src/models/mistral5.cpp` (new), `src/models/models.h`, `src/llama-arch.*`,
+`src/llama-model.*`, `src/llama-hparams.*`, `src/llama-graph.*`,
+`src/llama-vocab.cpp`. Mistral's NemoChonk Nano preview (Mistral 5, 95B, about
+7B active) has no llama.cpp support anywhere yet (upstream draft PR 35025 is
+empty). The only GGUF llama.cpp could read is a community quant in the layout of
+antirez/ds4 PR 1421 (`general.architecture = mistral5`), so this patch reads that
+layout as published, no reconversion:
+
+- 44 blocks from `mistral5.hybrid_layer_pattern`: 32 Gated DeltaProduct mixers
+  (recurrent), 8 NoPE MQA attention layers (1 KV head of 256) with a DSA top-k
+  indexer (4 heads of 128, top 2048, using `ggml_lightning_indexer` and
+  `build_top_k_mask` as in kimi-k31), 28 latent shortcut MoE FFNs (512 MXFP4
+  experts in a 768-wide latent, 10 used, sigmoid routing with a score-space
+  bias, scale 3.16, plus a shared expert) and 4 dense FFN blocks. Activations
+  are a tanh-clamped squared ReLU (`LLM_FFN_RELU_SQR_TANH`).
+- A 3-stream wide residual: every sublayer reads a sigmoid-weighted sum of the
+  streams and writes back with a per-stream retain gate.
+- GDP with 3 Householder steps per token runs on the existing
+  `ggml_gated_delta_net` as 3 sub-steps per token (decay on the first, query read
+  on the last); value heads (64) are zero-padded to the key size (128) so the op
+  keeps its square state. Hybrid memory with an indexer key cache
+  (`llama_memory_hybrid_idx`), no partial rollback.
+- Tokenizer: the ds4 GGUF stores the Tekken vocab in rank order with no merges
+  and `tokenizer.ggml.tekken_special_count`. BPE merge ranks are then read from
+  token ids (tiktoken semantics, ids under the special count excluded) and the
+  pre-tokenizer is `TEKKEN_NUM3`.
+- The MTP head (`mtp.*`, 30 tensors) is renamed to a trailing block at load
+  (`blk.44.*`, `nextn.*` for enorm/hnorm/eh_proj/shared_head_norm) and runs as
+  `graph_mtp` (ds4's `mistral5_ref_mtp_predict`): `eh_proj([enorm(e); hnorm(h)])`
+  with h the normed trunk output, NoPE MQA with its own indexer, the shortcut
+  latent MoE, `shared_head_norm`, the shared output. The MTP draft context keeps
+  only that block's KV and indexer cache; rejected drafts roll the recurrent
+  state back through the server's checkpoints. It drafts best one token per
+  step: 56.6 -> 66.1 tok/s on fresh code (93% accepted) and 52.1 -> 62.0 on a
+  file rewrite (99.9%), greedy output byte-identical. No chat template in
+  the GGUF; LocalCode passes `ui/templates/mistral5.jinja`, which the Ministral 3
+  parser handles ([THINK], [TOOL_CALLS]name[ARGS]json).
+
+Checked against an independent numpy forward of the same architecture on
+synthetic 7-block GGUFs (all four block kinds, DSA top-k forced at 4): F32 logits
+match to cos 1.000000 (max abs 7e-4) batched, token by token and split; MXFP4
+experts with all experts routed match to cos 0.99989 (CPU) and 1.000000 (Metal). The
+per-sequence kv-rows mask is turned off for mistral5 (`src/llama-context.cpp`): the
+indexer scores the whole cache against the dense mask. Live on the community
+MXFP4-Q8_0 GGUF: every layer and expert on Metal (only the 816 MiB embedding
+table is CPU-mapped, as on every model), 56 tok/s decode and 635 tok/s pp512,
+tool calls and an 11K-token needle answered correctly, and Qwen 3.8
+and Gemma 4 12B give byte-identical greedy output to the unpatched server. The tokenizer matches a
+pure-Python rank BPE on the real 262144-entry vocab on 8/8 test texts. **Delete
+it** when upstream supports Mistral 5, and convert the catalog to that GGUF.
 
 ## Retired at the 2026-10-27 bump
 

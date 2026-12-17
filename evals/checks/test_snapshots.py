@@ -141,9 +141,41 @@ def test_compaction_keeps_user_facts_and_the_date(runs, name):
     bodies = [r["body"] for r in res["requests"]]
     summary = [b for b in bodies if any("Summary guidance from LocalCode" in _user_text(m) for m in b["messages"])]
     assert summary and "Copy word for word" in json.dumps(summary[0])
-    after = [b for b in bodies if _user_text(b["messages"][1]).startswith("<conversation-checkpoint>")]
+    after = [b for b in bodies if "<conversation-checkpoint>" in _user_text(b["messages"][1])]
     assert after, "no request after the compaction"
     assert all("Today's date: " in _user_text(b["messages"][1]) for b in after)
+
+
+@pytest.mark.parametrize("name", ["compaction_facts"])
+def test_user_facts_survive_lossy_summaries(runs, name):
+    """Bench finding (survives_compaction): after a compaction the model no longer knew a port and a code word the
+    user had asked it to remember. Two causes, both fixed: at windows under about 106K tokens the runtime sent the
+    summarizer the history before the kept tail and cut LocalCode's guidance off with that tail; and a summary that
+    leaves the facts out loses them for good. Here the scripted summaries drop every fact, as a weak model's can."""
+    res = _run(runs, name)
+    reqs = res["requests"]
+    summaries = [r for r in reqs if r["kind"] == "compaction"]
+    assert len(summaries) == 2, [r["kind"] for r in reqs]
+    for r in summaries:
+        text = json.dumps(r["body"]["messages"])
+        assert "Summary guidance from LocalCode" in text and "Copy word for word" in text
+        assert "That never applies to what the user stated or asked you to remember" in text
+    after = [r for r in reqs if r["kind"] != "compaction" and "<conversation-checkpoint>" in _user_text(r["body"]["messages"][1])]
+    assert len(after) >= 2, "no request after the compactions"
+    first_said = "Keep in mind for this session: the staging host is stage-4.internal, and never edit calc.py. Read README.md."
+    for r in after:
+        checkpoint = _user_text(r["body"]["messages"][1])
+        assert "<earlier-user-messages>\nWhat the user wrote earlier in this session, word for word" in checkpoint
+        assert first_said in checkpoint and "Read SETUP.md and remember what it says." in checkpoint
+    # The last turn's request is answered from the user's own words, not from the summary.
+    last = res["turns"][-1]["requests"]
+    final = next(r for r in reqs if r["n"] == last[-1])
+    assert "stage-4.internal" not in json.dumps(final["body"]["messages"][1]).split("<summary>")[1].split("</summary>")[0]
+    assert "stage-4.internal" in _user_text(final["body"]["messages"][1])
+    # The second checkpoint's record adds the message that came after the first one.
+    assert "What does test_calc.py check?" in _user_text(final["body"]["messages"][1])
+    # Each finished turn's closing reply rides with the message it answered.
+    assert "[Assistant]: Noted. README.md describes a tiny calculator project." in _user_text(final["body"]["messages"][1])
 
 
 # ── The renderer itself (no UI) ──────────────────────────────────────
