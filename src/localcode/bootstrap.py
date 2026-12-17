@@ -177,7 +177,11 @@ def _is_complete_download(p: Path, catalog_entry) -> bool:
         return size > 1024 * 1024
     exact = getattr(catalog_entry, "size_bytes", None)
     if exact:
-        return size == int(exact) and (not sha or _matches_pinned_sha(p, sha))
+        if size != int(exact):
+            from .models_catalog import PREVIOUS_INSTALLS
+            previous = PREVIOUS_INSTALLS.get((sha, size))
+            return bool(previous and _matches_pinned_sha(p, previous))
+        return not sha or _matches_pinned_sha(p, sha)
     # Catalog `size_gb` is DECIMAL GB (HF's convention, e.g. 11.2 GB =
     # 11.2e9 bytes), so compare in 1000**3 — NOT 1024**3. Using binary
     # GiB here over-estimated the expected bytes by ~7% and wrongly

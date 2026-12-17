@@ -284,3 +284,19 @@ def test_server_command_leaves_the_drafter_out_when_the_plan_drops_it():
     from localcode.ui.server_cmd import _without_drafter
     cmd = ["llama-server", "-m", "x.gguf", "--model-draft", "d.gguf", "--spec-type", "dflash", "--ctx-size", "8192"]
     assert _without_drafter(cmd) == ["llama-server", "-m", "x.gguf", "--ctx-size", "8192"]
+
+
+def test_qwen38_q4_revision_and_previous_install(tmp_path, monkeypatch):
+    choice = by_key("qwen38")
+    assert choice.revision == "4af51b3542f775b0a8e4b310bfb3f17e01c306c9"
+    assert choice.size_bytes == 17659407264
+    assert choice.sha256 == "2a5f3565f39cf885103da591182c1266da64745737b42b452fd3e675369f1211"
+    old = "3f227079003add2511437e5b1e94812e363385225bf6a9b47b0054a72bc8b01e"
+    assert models_catalog.PREVIOUS_INSTALLS[(choice.sha256, 17559178144)] == old
+    path = tmp_path / choice.filename
+    path.write_bytes(b"previous")
+    monkeypatch.setitem(models_catalog.PREVIOUS_INSTALLS, (choice.sha256, 8), hashlib.sha256(b"previous").hexdigest())
+    assert bootstrap._is_complete_download(path, choice)
+    assert not bootstrap._is_complete_download(path, by_key("qwen38-q8"))
+    path.write_bytes(b"tampered")
+    assert not bootstrap._is_complete_download(path, choice)

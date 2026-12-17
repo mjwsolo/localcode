@@ -381,6 +381,14 @@ QWEN4_ISTA_NOTES = (
     "Image input. Apache 2.0."
 )
 
+# Older verified installations can stay in place. Fresh transfers must always
+# match the active revision. Index by current digest so sidecars cannot inherit it.
+QWEN38_Q4_SHA256 = "2a5f3565f39cf885103da591182c1266da64745737b42b452fd3e675369f1211"
+PREVIOUS_INSTALLS = {
+    (QWEN38_Q4_SHA256, 17559178144): "3f227079003add2511437e5b1e94812e363385225bf6a9b47b0054a72bc8b01e",
+}
+
+
 CHOICES: list[ModelChoice] = [
     ModelChoice(
         key="gemma",
@@ -698,17 +706,18 @@ CHOICES: list[ModelChoice] = [
     ),
     ModelChoice(
         key="qwen38",
-        sha256="3f227079003add2511437e5b1e94812e363385225bf6a9b47b0054a72bc8b01e",
-        size_bytes=17559178144,
+        revision="4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+        sha256=QWEN38_Q4_SHA256,
+        size_bytes=17659407264,
         name="Qwen 3.8 27B (Q4)",
         hf_repo="unsloth/Qwen3.8-27B-GGUF",
         filename="Qwen3.8-27B-UD-Q4_K_XL.gguf",
-        size_gb=17.56,
+        size_gb=17.66,
         active_params="27B dense (hybrid attention + Mamba-2 SSM, 1 MTP layer)",
         architecture="qwen35",
         license="Apache 2.0",
         humaneval_pass_at_1=None,
-        notes="Dense 27B — every parameter active each token (no MoE routing), so it's heavier per token than the 35B-A3B MoE but denser in capability. Hybrid attention + Mamba-2 SSM with a multi-token-prediction (MTP) layer; the TurboQuant fork loads the transformer stack and skips the MTP block at inference. UD-Q4_K_XL keeps attention/embedding above 4-bit. Needs ~32 GB unified memory to fit with context; comfortable on 48-64 GB Apple Silicon. Pair with the F16 mmproj for image input.",
+        notes="Dense 27B — every parameter active each token (no MoE routing), so it's heavier per token than the 35B-A3B MoE but denser in capability. Hybrid attention + Mamba-2 SSM with a multi-token-prediction (MTP) layer; LocalCode uses its built-in MTP head when memory allows. UD-Q4_K_XL keeps attention/embedding above 4-bit. Needs ~32 GB unified memory to fit with context; comfortable on 48-64 GB Apple Silicon. Pair with the F16 mmproj for image input.",
         mmproj_filename="mmproj-Qwen3.8-27B-F16.gguf",
         mmproj_size_gb=0.9,
         mmproj_hf_filename="mmproj-F16.gguf",
@@ -1382,9 +1391,8 @@ MODEL_GROUPS: list[ModelGroup] = [
         license="Apache 2.0",
         notes=(
             "Alibaba's dense 27B — all params active per token (no MoE routing). "
-            "Hybrid attention + Mamba-2 SSM with a multi-token-prediction layer; "
-            "the TurboQuant fork serves the transformer stack and skips the MTP "
-            "block. Native multimodal: pair any quant with the F16 mmproj for "
+            "Hybrid attention + Mamba-2 SSM. LocalCode uses the built-in MTP head "
+            "when available and memory permits. Native multimodal: pair any quant with the F16 mmproj for "
             "image input. Tool calling via Qwen/Hermes format."
         ),
         mmproj_filename="mmproj-Qwen3.8-27B-F16.gguf",
