@@ -272,6 +272,9 @@ class H(http.server.BaseHTTPRequestHandler):
         ln = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(ln) if ln else b"{}"
         LOG.append(self.path)
+        if os.environ.get("E2E_DUMP") and self.path.endswith("/chat/completions"):
+            with open(os.environ["E2E_DUMP"], "ab") as f:   # the exact requests the UI sends, for size checks
+                f.write(raw + b"\n")
         if self.path == "/support/report":
             # A path that does not exist, so revealing it in Finder does nothing during tests.
             return self._json({"ok": True, "path": "/nonexistent/localcode-support-e2e.txt",

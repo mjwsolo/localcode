@@ -180,3 +180,43 @@ def read_header(fetch: Callable[[int, int], bytes], file_size: int | None = None
             if not extra:
                 raise GGUFError("file ended inside the header") from None
             buf += extra
+
+
+def token_id(path, text: str, limit: int = 96 << 20) -> int | None:
+    """The id of the vocabulary entry spelled exactly ``text`` in a local GGUF, or None.
+
+    Walks the same bounded header as ``parse`` but reads the one array it needs,
+    tokenizer.ggml.tokens, instead of skipping it."""
+    from pathlib import Path
+    try:
+        with open(Path(path), "rb") as f:
+            buf = f.read(limit)
+    except OSError:
+        return None
+    r = _Reader(buf)
+    try:
+        if r.take(4) != MAGIC or r.fixed("<I") not in (2, 3):
+            return None
+        r.fixed("<Q")
+        n_kv = r.fixed("<Q")
+        if n_kv > MAX_KV:
+            return None
+        for _ in range(n_kv):
+            key, vtype = r.string(), r.fixed("<I")
+            if key != "tokenizer.ggml.tokens" or vtype != _ARR:
+                r.value(vtype)
+                continue
+            itype, count = r.fixed("<I"), r.fixed("<Q")
+            if itype != _STR or count > MAX_ARRAY:
+                return None
+            want = text.encode()
+            for i in range(count):
+                n = r.fixed("<Q")
+                if n > MAX_STRING:
+                    return None
+                if r.take(n) == want:
+                    return i
+            return None
+    except (NeedMore, GGUFError, struct.error):
+        return None
+    return None

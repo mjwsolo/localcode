@@ -13,3 +13,5 @@ notes = ""
 setup = ""
 teardown = ""
 mcp = {}
+watch_outside = false
+taints = []

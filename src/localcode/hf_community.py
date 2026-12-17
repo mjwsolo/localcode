@@ -50,6 +50,21 @@ SEARCH_LIMIT = 30
 _NOT_CHAT = frozenset({"feature-extraction", "sentence-similarity", "text-classification", "token-classification"})
 COMMUNITY_NOTE = "Community model from Hugging Face. Not verified by LocalCode."
 
+# Community models listed in /models before anyone searches: other makers' models and versions of
+# the official ones, each loaded, run and tool-checked with the bundled server before it is added.
+# (repo, name shown, maker, ships image support)
+PICKS: tuple[tuple[str, str, str, bool], ...] = (
+    ("ConwayResearch/Underdog-Saluki-27B-1.0", "Underdog Saluki 27B", "Conway Research", True),
+    ("JetBrains/Mellum2.1-12B-A2.5B-Thinking-GGUF", "Mellum 2.1 12B-A2.5B", "JetBrains", False),
+    ("bartowski/Laguna-XS-2.1-GGUF", "Laguna XS 2.1", "Poolside", False),
+    ("AtomicChat/Ripple-65B-Preview-GGUF", "Ripple 65B Preview", "Ricursive AI", False),
+)
+
+
+def pick(repo: str):
+    """The curated entry for a repo, or None."""
+    return next((p for p in PICKS if p[0].lower() == (repo or "").lower()), None)
+
 
 # ---------------------------------------------------------------- switch
 
@@ -160,8 +175,8 @@ def search(query: str, limit: int = SEARCH_LIMIT) -> dict:
               ("expand[]", "gated"), ("expand[]", "private"), ("expand[]", "pipeline_tag")]
     try:
         rows = _get(_API, params)
-    except (httpx.HTTPError, ValueError) as exc:
-        return {"query": q, "results": [], "error": f"Could not reach Hugging Face ({type(exc).__name__})"}
+    except Exception:  # noqa: BLE001 - any failure here is "search unavailable", never a dropped connection
+        return {"query": q, "results": [], "error": "Hugging Face search is not available right now. Try again in a moment."}
     results = []
     for m in rows if isinstance(rows, list) else []:
         repo = str(m.get("id") or "")

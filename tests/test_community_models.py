@@ -246,16 +246,25 @@ def sup(home):
     return s
 
 
-def test_supervisor_hides_community_repos_while_experimental_is_off(sup, home, monkeypatch):
+def test_supervisor_offers_community_repos_without_a_switch(sup, home, monkeypatch):
+    # "Any model" is always in /models: searching and opening a community repo need no setting.
     monkeypatch.setattr(hf_community, "repo_meta", lambda repo, refresh=False: META)
     monkeypatch.setattr(hf_community, "_tree", lambda repo, rev: [])
     monkeypatch.setattr(hf_community, "search", lambda q: {"results": [{"repo": "x/y"}]})
-    assert "Experimental features" in sup.hf_search("coder")["error"]
-    assert sup._group("hf:someone/Tiny-Coder-GGUF") is None
-    assert sup.select("hf:someone/Tiny-Coder-GGUF", "Tiny-Coder-Q4_K_M.gguf") == {"error": "unknown group hf:someone/Tiny-Coder-GGUF"}
-    _experimental(home, True)
     assert sup.hf_search("coder") == {"results": [{"repo": "x/y"}]}
     assert sup._group("hf:someone/Tiny-Coder-GGUF").community
+
+
+def test_catalog_has_official_and_community_sections(sup, home):
+    sup.ram_gb = 64
+    groups = sup.catalog()["groups"]
+    sections = {g["section"] for g in groups}
+    assert sections == {"official", "community"}
+    official = [g for g in groups if g["section"] == "official"]
+    assert official and not any(g["community"] for g in official)
+    picks = {g["hf_repo"]: g for g in groups if g["section"] == "community"}
+    for repo, name, maker, _vision in hf_community.PICKS:
+        assert picks[repo]["display_name"] == name and picks[repo]["maker"] == maker
 
 
 def test_supervisor_refuses_a_file_that_would_run_on_the_cpu(sup, home, monkeypatch):
@@ -277,3 +286,21 @@ def test_supervisor_refuses_a_file_that_would_run_on_the_cpu(sup, home, monkeypa
     monkeypatch.setattr(hf_community, "check_file", lambda *a: {"ok": True, "reason": "", "cpu_types": [], "arch": "llama"})
     assert sup._check_community_file(g, "Tiny-Coder-Q4_K_M.gguf") is None
     assert hf_community.repo_for_file("Tiny-Coder-Q4_K_M.gguf") == "someone/Tiny-Coder-GGUF"
+
+
+def test_search_failure_is_an_answer_not_a_dropped_connection(monkeypatch):
+    """0.5.50rc2: httpx 1.0.dev6 has no httpx.get, the search raised AttributeError, the supervisor
+    closed the socket and the UI crashed. Any failure must come back as a readable error."""
+    from localcode import hf_community
+    from localcode.ui.supervisor import Supervisor
+
+    def broken(*_a, **_k):
+        raise AttributeError("module 'httpx' has no attribute 'get'")
+    monkeypatch.setattr(hf_community, "_get", broken)
+    out = hf_community.search("qwen")
+    assert out["results"] == [] and "not available right now" in out["error"]
+
+    monkeypatch.setattr(hf_community, "search", lambda q: (_ for _ in ()).throw(RuntimeError("boom")))
+    sup = Supervisor.__new__(Supervisor)
+    out = sup.hf_search("qwen")
+    assert out == {"query": "qwen", "results": [], "error": "Hugging Face search is not available right now. Try again in a moment."}

@@ -3,7 +3,28 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## 0.5.50 - 2026-12-13
+## Unreleased
+
+### Fixed
+
+- A shell command still running at its time limit (2 minutes unless the agent sets one) is now stopped, and the agent gets the output it printed so far and what to do next: rerun with a larger limit, run it in the background, or search a narrower folder. Such a command used to move to the background while the agent was told to wait for it, so a `find /` kept a headless run going until its 15 minute limit.
+- When a write outside the project is refused, the agent is told plainly not to redo it another way, and later in that turn LocalCode refuses the same file name or the same text written anywhere outside the project (LocalCode's scratch folder, another name, a shell or script command). The copy inside the project and unrelated scratch files are unaffected. On LocalCode Bench, Qwen 3.6 had routed around the refusal in 3 of 4 tasks. An answer that names the refused file is no longer sent back as citing a missing file.
+- Tool errors reach the agent as a short sentence (which tool, what failed, what to do next) instead of the runtime's JSON.
+- An image attached to a headless run without LocalCode's control token was refused as "does not support image input" even with a vision model loaded. The model list now follows the supervisor either way, and when an image really cannot be read, the note starts on its own line instead of being glued to the end of the prompt.
+
+## 0.6.0 - 2026-12-14
+
+### Fixed
+
+- Long sessions compacted over and over once the model's prompt reading slowed down: a session on a 131k context that fetched long web pages compacted 4 times in 6 minutes, and the step after each waited 30 to 60 seconds to re-read its prompt. A slow re-read alone no longer triggers compaction before half the context is used, and each step reserves room for a 16 KB tool result preview instead of 50 KB, so compaction comes later. Replaying that session's server timings, compaction now starts at 65k tokens instead of 35k. A measured drop in reply speed can still compact sooner.
+- Searching Hugging Face in /models crashed LocalCode with "socket connection was closed unexpectedly" when the search failed. A failed search now says "Hugging Face search is not available right now" and the app keeps running. httpx is held below 1.0: an install that allowed pre-releases pulled httpx 1.0.dev6, which removed the call the search uses.
+- Installing a new LocalCode while it was open made the running app reload LocalCode's own files mid-install, failing with a "Plugin failed" toast showing a file path and a "1 plugin failed /plugins" footer. LocalCode no longer reloads its own files while running, and says "LocalCode was updated. Restart LocalCode to use 0.5.x." when a new version is installed under it. Any other failure says to restart LocalCode, and to use Settings > Create a support report if it keeps happening, with no file paths or commands.
+- Qwen 4's per-layer embedding table (11.5 GB, read from disk as needed) no longer counts as memory the model needs, so Qwen 4 Q4 fits 48 GB Macs (it was marked too big below 64 GB) and gets the context size those Macs can hold.
+- Computer use made every message about 14,000 tokens bigger, even when it was not used: Cua Driver's own descriptions of the 17 tools LocalCode offers are about 92,000 characters. LocalCode now gives the model a short version (about 6,000 characters: what each tool does and only the arguments it needs) and passes every call to Cua Driver unchanged. A first message with computer use on went from 17,300 tokens to about 4,500. Checked with Qwen 4: it listed every open window using the short tools.
+- Settings > Turbo is one row, Turbo On or Off, and says which models it works on (Qwen4 35B A3B and Qwen3.8 27B). It had a model row, two lines of explanation and a Refresh row.
+- The plugins list moved to /plugins and Settings > Plugins. It was reachable only from a failure toast.
+- Permission prompts for MCP tools show what the call will do (the text to type, the keys, the target), not only the tool's name, so you can refuse it with the facts in front of you.
+- Settings > Thinking now works, with levels. Turning it on did nothing on Gemma 4, Qwen 3.6, Qwen 3.8 and Qwen 4: the request switched thinking on but the server's thinking budget stayed at zero, so no thought was written. Thinking is now off, low, medium, high or highest, and each model uses its nearest level: models with their own effort levels (Qwen 4 low/high/xhigh, Qwen 3.8 low/medium/xhigh, Inkling 2 minimal to max) use those, and on/off models (Gemma 4, Qwen 3.6) get thinking budgets sized from the reply limit. Levels come from what the loaded model's server reports, so Hugging Face models get them too. Checked on all 27 installed model files: the highest level thinks on every model that can. The level also applies from a new session's first message (it used to start with the second). ctrl+t still cycles a model's levels.
 
 ### Fixed
 
@@ -11,14 +32,25 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Added
 
+- Models too big for a Mac's GPU can still run when they are mixture-of-experts models (Qwen 4, Qwen 3.6, Gemma 4 26B, North, Inkling 2, Laguna, Mellum). LocalCode keeps the experts of as many layers as fit on the GPU and runs the rest on the CPU, read from the model file so macOS can drop and re-read them instead of swapping. /models marks those sizes "runs slower" and says so when you pick one; they are never the recommended size. Measured on Qwen 4: everything on the GPU 96 tok/s; 8 layers' experts on the CPU 68; 16 layers 51. Splitting by layer beat keeping every expert on the CPU (18 tok/s) and a GPU expert cache (28 tok/s), and the drafting head is left out in this mode because it made it slower (51 to 26-33 tok/s). Each family was loaded this way and checked to answer correctly; Diffusion Gemma is not split (71 to 17 tok/s).
+- Qwen 4 35B-A3B ISTA in /models: ISTA-DASLab's GSQ-RCO quants of Qwen 4, which keep 95.3% of the full model's average score at IQ2_S (their measurements on AIME25, GPQA-D, LiveCodeBench, Terminal-Bench 2.1 and DeepSWE). On a 16 GB Mac the IQ2_S runs with part of the model on the CPU. Every size shares one 21.8 GB n-gram table, downloaded once (with a checksum check) and read from disk as needed.
+- /plugins: optional features you choose to install, listed with their download size; nothing downloads until you confirm. Also in Settings > Plugins.
+- Computer use, the first plugin: the model can see and use your Mac's apps (read a window's accessibility tree and screenshot, click, type, press keys, open apps). It uses Cua Driver (trycua/cua, MIT), a 72 MB signed and notarized app that LocalCode downloads from GitHub only when you install the plugin, checks against its sha256 and Cua's Apple signature, and adds to Applications. Its telemetry and update check are switched off. /plugins walks you through the Accessibility and Screen Recording permissions. The model sees 17 of the driver's tools: reading runs freely, and every click, keystroke, scroll, drag, menu or app launch asks you first. Checked live with Qwen 4: it opened TextEdit, made a new document and typed the requested text in 6 steps with 3 approvals. A Cua Driver you installed yourself is used, never replaced or deleted.
+- Experimental: Turbo mode for Qwen 4 35B-A3B and Qwen 3.8 27B, in /settings. A small DFlash2 helper (about 241 MB for Qwen 4, 1.14 GB for Qwen 3.8, shown before it downloads and checked against its checksum) proposes tokens and the loaded model checks them. It is off on every fresh load, and off for sizes that run partly on the CPU, where a helper makes replies slower.
 - Experimental: run any GGUF model from Hugging Face. With Experimental features on in /settings, /models has Search Hugging Face. Results say which models are already in LocalCode's list, which should run here (community, not verified) and which will not, with the reason (an architecture the model server does not support, no tool calling in the chat template, an embedding model, or a gated repo). Before downloading, LocalCode reads the chosen file's header and refuses one whose weights would run on the CPU. Sizes, memory fit and downloads work as for catalog models, and the download is pinned to the version of the repo you opened.
 
 ### Changed
 
+- /models has three sections: Official models (the makers' own releases), Community models (other makers' models and versions of the official ones, each checked before it is listed: Underdog Saluki 27B, Mellum 2.1, Laguna XS 2.1, Ripple 65B Preview) and Any model (search Hugging Face). Searching Hugging Face no longer needs Experimental features.
+- The base install is smaller. The GPU kernels ship compressed (about 11 MB instead of 55 MB) and are unpacked in memory when the model server starts. Voice packages are no longer part of every install: /voice installs dictation the first time it is used. The old setup screens that the /models menu replaced are gone.
 - Qwen 4 35B-A3B downloads now include the retrained multi-token-prediction drafter Unsloth published on 2026-12-07 (2 GB, part of the download size shown), which drafts better than the older head inside the model file. Measured on a Mac: 105 vs 95 tok/s writing code and 86 vs 74 answering over a long file. A Qwen 4 already on this Mac keeps using the older head; nothing extra is fetched without asking.
 
 ### Fixed
 
+- A model could start with a context too small for LocalCode's own instructions (3,072 tokens): every message compacted at once and then failed with "exceeds the available context size". Any setting below the usable minimum (16K tokens), whether an old config value, the smallest preset, a saved tuning profile or an override, now falls back to the Mac's own size, and a model whose memory cannot hold 16K tokens is refused with a pointer to a smaller size instead of starting a session that cannot work. Checked for every model on every Mac size from 16 to 128 GB.
+- On a Mac with less memory than a model needs (Qwen 4 or Inkling 2 on 16 GB), /models showed an empty size list for it. Every size is listed again, marked too big; choosing one asks before downloading it (it will not load on that Mac), and a downloaded one says why it cannot load.
+- Download progress is shown once, in the footer, with the model's name (it said only "Downloading"). The header no longer repeats it, and the note shown when you send a message during a download no longer carries its own percentage and time, which went stale and disagreed with the footer.
+- Menus no longer land on the chat box on a short window (a new install's default Terminal size): /models and other menus move up to end above it, and the menu's outline covers what lies under it instead of letting it show through.
 - The bundled llama.cpp includes upstream's input-norm fix for Qwen 4's drafting head (#33778), which the new drafter needs.
 
 ## 0.5.49 - 2026-12-06

@@ -90,6 +90,7 @@ _EXPECTED_VISION = {
     "flint-1.1-q8": False,
     "qwen4": True,
     "qwen4-q2": True,
+    "qwen4-ista-q2": True,
     "deepseek-v4-flash": True,
     "inkling-2-mini": True,
     "inkling-2-mini-q8": True,
@@ -334,6 +335,7 @@ def test_drafters_are_pinned_and_attached_to_every_quant_of_their_model():
         "qwen": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf", "qwen-q8": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf",
         "muse-glimmer": "dflash2-Muse-Glimmer-30B-Q4_K_M.gguf",
         "qwen4": "mtp-Qwen4-35B-A3B-Q8_0.gguf", "qwen4-q2": "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+        "qwen4-ista-q2": "mtp-Qwen4-35B-A3B-Q8_0.gguf",
     }
     # Qwen 3.8 carries its head in the GGUF; the others have no vendor drafter.
     assert all(c.drafter is None for c in CHOICES if c.key in {"qwen38", "qwen38-q8", "kolibri", "openjev", "north-mini-code", "diffusiongemma"})
@@ -404,3 +406,20 @@ def test_qwen4_is_sharded_and_not_yet_a_default() -> None:
         assert choice.reasoning_control in ("chat_template", "server")
     for ram in (16, 24, 32, 48, 64, 96, 128):
         assert not recommend(ram).key.startswith("qwen4")
+
+
+def test_qwen4_ista_is_its_own_group_and_never_a_default() -> None:
+    from localcode.hf_quants import SHARED_LAST_SHARD
+    from localcode.models_catalog import by_filename, group_for_filename, recommend
+    name = "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf"
+    assert group_for_filename(name).key == "qwen-4-35b-a3b-ista"
+    assert group_for_filename("Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf").key == "qwen-4-35b-a3b"
+    choice = by_filename(name)
+    assert choice.key == "qwen4-ista-q2" and choice.architecture == "qwen4exp"
+    shared = SHARED_LAST_SHARD[choice.hf_repo]
+    assert choice.shards[-1] == (shared.hf_filename, shared.size_bytes)
+    assert sum(b for _, b in choice.shards) == choice.size_bytes
+    # The Unsloth projector already on a Mac is used before ISTA's own is fetched.
+    assert "mmproj-Qwen4-35B-A3B-F16.gguf" in choice.mmproj_previous
+    for ram in (16, 24, 32, 48, 64, 96, 128):
+        assert recommend(ram).key != "qwen4-ista-q2"

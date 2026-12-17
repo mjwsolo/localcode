@@ -15,10 +15,9 @@ one per request into server.log, which the supervisor owns):
 
 Each request gives one sample: how long the prompt was, how fast prefill ran
 at that depth, how fast decode ran at that depth. The budget is the largest
-prompt length at which a full re-read still finishes within REREAD_MAX_S and
-decode keeps at least DECODE_FLOOR of its short-prompt speed. Both constants
-are latencies a person feels, never token counts: every token number here is
-relative to the context the server actually loaded.
+prompt length that meets the reread and decode targets. A slow projected
+cache miss alone cannot force compaction before half the window is used.
+The output reserve and a measured decode slowdown can still lower that limit.
 """
 from __future__ import annotations
 
@@ -26,6 +25,7 @@ import re
 from statistics import median
 from typing import NamedTuple
 
+TOOL_PREVIEW_BYTES = 16 * 1024
 REREAD_MAX_S = 60.0    # a cache miss (compaction, restart, model switch) may cost this long
 DECODE_FLOOR = 0.5     # keep at least half of the short-prompt decode speed
 PP_MIN_CHUNK = 256     # prefill chunks smaller than this measure overhead, not speed
@@ -129,12 +129,15 @@ def budget(n_ctx: int, reserve: int, samples: list[Sample], prior_pp_tps: float 
         floor = cap
     info: dict = {"n_ctx": n_ctx, "floor": floor, "cap": cap, "prefix": prefix, "samples": 0, "basis": "cap"}
 
+    # Compaction itself invalidates the cached prefix. A slow cold prefill
+    # should not repeatedly interrupt a long task with a healthy warm cache.
+    reread_floor = min(cap, max(floor, n_ctx // 2))
     measured = [s for s in samples if s.pp_tps is not None and s.pp_n >= PP_MIN_CHUNK]
     if not measured:
         if prior_pp_tps and prior_pp_tps > 0:
             c = int(PRIOR_DEPTH_FACTOR * prior_pp_tps * reread_max_s)
             info.update(basis="prior", pp_prior=round(prior_pp_tps, 1))
-            return _snap(min(cap, max(floor, c)), step, floor, cap), info
+            return _snap(c, step, reread_floor, cap), info
         return cap, info
 
     info["samples"] = len(samples)
@@ -152,7 +155,8 @@ def budget(n_ctx: int, reserve: int, samples: list[Sample], prior_pp_tps: float 
             break
         pp = _near(samples, c, step, "pp_tps", "pp_n", PP_MIN_CHUNK)
         reread = (c / pp) if pp else 0.0
-        if reread > reread_max_s:
+        if c > reread_floor and reread > reread_max_s:
+            best = max(best, reread_floor)
             info.update(limit="reread", at=c, reread_s=round(reread, 1), pp_tps=round(pp or 0, 1))
             break
         if tg_short:

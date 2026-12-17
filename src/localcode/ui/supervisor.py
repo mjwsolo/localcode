@@ -3,7 +3,7 @@
 Owns the bundled llama-server and exposes a tiny localhost control API that
 the in-TUI `/model` picker talks to. The picker itself is NOT reimplemented
 here: the catalog comes from localcode's own modules (MODEL_GROUPS, recommend,
-hf_quants.fetch_quants, fit_badge, estimate_decode_tok_s) and downloads flow
+hf_quants.fetch_quants, localcode.placement, estimate_decode_tok_s) and downloads flow
 through bootstrap.download_model — the same code the Textual picker uses.
 
     GET  /catalog            level 1: every catalog model, ★ from recommend()
@@ -47,7 +47,7 @@ from localcode import bootstrap
 from localcode.model_files import model_files, find_model
 from localcode.split_gguf import display_alias, is_shard, link_split, resolve_model_path, split_complete, total_bytes
 from localcode.fit import comfortable, free_gb
-from localcode.hf_quants import fetch_quants, fit_badge
+from localcode.hf_quants import fetch_quants
 from localcode.models_catalog import (
     MODEL_GROUPS,
     _system_ram_gb,
@@ -96,6 +96,10 @@ class Supervisor:
     def __init__(self, server_bin: str, port: int, models_dir: Path, ctx: int) -> None:
         self.server_bin, self.port, self.models_dir, self.ctx = server_bin, port, models_dir, ctx
         self.proc: subprocess.Popen | None = None
+        from localcode.ui.turbo import Turbo
+        self.turbo = Turbo(self)
+        from localcode.addons import Manager
+        self.plugins = Manager()
         self.current: str | None = None           # alias of the loaded model
         self.lock = threading.Lock()
         self._process_lock = threading.RLock()
@@ -465,14 +469,14 @@ class Supervisor:
         sizes = {local_name(p): n for p, n in (getattr(quant, "shards", None) or ())}
         return split_complete(target, sizes)
 
-    def start(self, alias: str, wait_s: int = 240) -> bool:
+    def start(self, alias: str, wait_s: int = 240, *, prepared: list[str] | None = None) -> bool:
         if self._closing.is_set():
             return False
         gguf = self._model_path(alias)
         # localcode's own per-machine server command (RAM-tier context, KV
         # compression, flash-attn, checkpoints) — nothing hardcoded here.
         from localcode.ui.server_cmd import server_command
-        cmd = server_command(str(gguf), self.port, alias)
+        cmd = prepared or server_command(str(gguf), self.port, alias)
         with self._process_lock:
             if self._closing.is_set():
                 return False
@@ -500,8 +504,11 @@ class Supervisor:
                 return False
             if self.healthy():
                 self.load_s = round(time.monotonic() - t_launch, 1)
+                # Read the model's context and thinking levels before publishing it as loaded:
+                # the UI builds the model's entry when the alias first appears in /status and
+                # does not rebuild it for a later change to the levels alone.
+                self._probe_props(alias)
                 self.current = alias
-                self._probe_props()
                 self._start_warmup(alias)
                 return True
             time.sleep(0.25)
@@ -597,6 +604,8 @@ class Supervisor:
     def shutdown(self) -> None:
         """Permanently forbid new model workers before stopping the current one."""
         self._closing.set()
+        if hasattr(self, "turbo"):
+            self.turbo.cancel.set()
         self.cancel.set()
         if getattr(self, "download_cancel", None) is not None:
             self.download_cancel.set()
@@ -618,8 +627,12 @@ class Supervisor:
             if owner_pipe is not None:
                 owner_pipe.close()
             self.proc = None
+            if hasattr(self, "turbo"):
+                self.turbo.enabled = False
+                if not self.turbo.operation[0]:
+                    self.turbo.operation = ("", "")
 
-    def _probe_props(self) -> None:
+    def _probe_props(self, alias: str | None = None) -> None:
         """The context the server really gives each request. With --parallel N the
         flag's --ctx-size is split N ways; /props reports the per-slot figure."""
         try:
@@ -629,7 +642,8 @@ class Supervisor:
             n_ctx = int((props.get("default_generation_settings") or {}).get("n_ctx") or 0)
             slots = int(props.get("total_slots") or 0)
         except Exception:  # noqa: BLE001
-            n_ctx, slots = 0, 0
+            props, n_ctx, slots = {}, 0, 0
+        self.thinking = self._thinking_from_props(props, alias or getattr(self, "current", None))
         if slots > 0:
             self.slots = slots
         if n_ctx > 0:
@@ -637,6 +651,28 @@ class Supervisor:
         elif self.slots > 1:
             self.ctx = max(1, self.ctx_total // self.slots)
         log(f"supervisor: context per slot {self.ctx} (total {self.ctx_total}, slots {self.slots})")
+
+    def _thinking_from_props(self, props: dict, alias: str | None) -> dict:
+        """The loaded model's thinking levels (ui/thinking_levels.py), for the UI's Settings > Thinking and /effort."""
+        from localcode.ui.server_cmd import catalog_choice
+        from localcode.ui.thinking_levels import thinking_levels
+        control = ""
+        try:
+            path = str(self._model_path(alias)) if alias else ""
+            choice = catalog_choice(path) if path else None
+            if choice is not None:
+                control = choice.reasoning_control or "server"
+            from localcode.reasoning_capabilities import ReasoningControl, reasoning_capabilities
+            if path and reasoning_capabilities(Path(path).name).control is ReasoningControl.NONE:
+                control = "none"
+        except Exception:  # noqa: BLE001
+            pass
+        return thinking_levels(props.get("chat_template_caps"), control, str(props.get("chat_template") or ""))
+
+    def thinking_info(self) -> dict:
+        if not self.current:
+            return {}
+        return {"thinking": getattr(self, "thinking", None) or {"control": "none", "levels": [], "off": True}}
 
     def context_info(self) -> dict:
         """ctx (per slot), the speed-derived budget, and the measurements behind it.
@@ -655,7 +691,7 @@ class Supervisor:
                 except OSError:
                     pass
             samples = table.samples if table is not None else []
-            reserve = cb.step_reserve(self.ctx, cb.output_limit(self.ctx), 50 * 1024)
+            reserve = cb.step_reserve(self.ctx, cb.output_limit(self.ctx), cb.TOOL_PREVIEW_BYTES)
             # LOCALCODE_CONTEXT_BUDGET=off publishes no budget (the runtime then
             # compacts at ctx - output as before); LOCALCODE_REREAD_MAX_S tunes
             # the one latency constant. Both are escape hatches, not settings.
@@ -845,16 +881,19 @@ class Supervisor:
         groups = []
         from localcode import hf_community
         from localcode.models_catalog import HIDDEN_GROUP_KEYS
-        experimental = hf_community.enabled()
-        # Community models already downloaded: listed while Experimental features is on,
-        # and always while one is loaded (the picker never hides what is running).
-        shown = [g for g in community.values() if experimental or g.hf_repo == cur]
-        for g in [*MODEL_GROUPS, *sorted(shown, key=lambda g: g.display_name.lower())]:
+        # Three sections: official models (the makers' own, the catalog), community models (curated
+        # picks plus any community model already downloaded) and any model (Hugging Face search).
+        shown = sorted(community.values(), key=lambda g: g.display_name.lower())
+        for g in [*MODEL_GROUPS, *shown]:
             if g.key in HIDDEN_GROUP_KEYS and g.hf_repo != cur:
                 continue
+            is_community = bool(getattr(g, "community", False))
+            chosen = hf_community.pick(g.hf_repo) if is_community else None
             groups.append({
-                "community": bool(getattr(g, "community", False)),
-                "key": g.key, "display_name": g.display_name, "maker": g.maker,
+                "community": is_community,
+                "section": "community" if is_community or getattr(g, "section", "official") == "community" else "official",
+                "key": g.key, "display_name": chosen[1] if chosen else g.display_name,
+                "maker": chosen[2] if chosen else g.maker,
                 "license": g.license, "hf_repo": g.hf_repo,
                 "recommended": g.hf_repo == rec, "current": g.hf_repo == cur,
                 "loaded": loaded and g.hf_repo == cur,
@@ -866,8 +905,22 @@ class Supervisor:
                 "downloading": self.downloading() and self.download.get("group") == g.key,
                 "pct": self.download.get("pct") if self.downloading() and self.download.get("group") == g.key else None,
             })
+        # Curated community picks not downloaded yet: listed from the pick alone (no network); their
+        # sizes are fetched when the user opens one.
+        listed = {g["hf_repo"].lower() for g in groups}
+        for repo, name, maker, vision in hf_community.PICKS:
+            if repo.lower() in listed:
+                continue
+            key = hf_community.KEY_PREFIX + repo
+            groups.append({
+                "community": True, "section": "community", "key": key, "display_name": name, "maker": maker,
+                "license": "", "hf_repo": repo, "recommended": False, "current": False, "loaded": False,
+                "installed_count": 0, "vision": "included" if vision else "none", "vision_size_gb": 0.0,
+                "downloading": self.downloading() and self.download.get("group") == key,
+                "pct": self.download.get("pct") if self.downloading() and self.download.get("group") == key else None,
+            })
         return {"ram_gb": self.ram_gb, "current": self.current, "groups": groups,
-                "models_dir": str(self.models_dir), "experimental": experimental}
+                "models_dir": str(self.models_dir), "experimental": True}
 
     def _group_vision(self, g, weight_dirs: set[Path]) -> dict:
         """Picker column: can this model read images, and is its vision file
@@ -935,7 +988,7 @@ class Supervisor:
         current = self._current_group()
         if current is not None and current.key == key:
             return current
-        return hf_community.group(key) if hf_community.enabled() else None
+        return hf_community.group(key)
 
     def _current_group(self):
         if not self.current:
@@ -944,10 +997,12 @@ class Supervisor:
         return group_for_filename(self.current + ".gguf")
 
     def hf_search(self, query: str) -> dict:
-        from localcode import hf_community
-        if not hf_community.enabled():
-            return {"error": "Searching Hugging Face is an experimental feature. Switch on Experimental features in /settings."}
-        return hf_community.search(query)
+        # Always an answer: an exception here closed the socket and the UI crashed (0.5.50rc2).
+        try:
+            from localcode import hf_community
+            return hf_community.search(query)
+        except Exception:  # noqa: BLE001
+            return {"query": query, "results": [], "error": "Hugging Face search is not available right now. Try again in a moment."}
 
     def quants(self, key: str) -> dict:
         g = self._group(key)
@@ -986,13 +1041,16 @@ class Supervisor:
         draft_gb = float(getattr(getattr(g, "drafter", None), "size_gb", 0.0) or 0.0)
         # The fit badge counts weights + drafter + vision projector (footprint_gb).
         for i, q in enumerate(rows):
-            spd = estimate_decode_tok_s(q.size_gb, g.display_name, self.bandwidth)
+            placed = self._row_plan(q, g)
             # The figure the user agrees to: weights, drafter and image support (all downloaded together).
             total_gb = footprint_gb(q.size_gb, g)
-            footprint = footprint_gb(q.size_gb, g)
+            # What loads: the same less any table the server reads from disk on demand.
+            footprint = footprint_gb(self._row_resident_gb(q), g)
+            # Speed estimates assume the whole model on the GPU; a split row has none.
+            spd = estimate_decode_tok_s(q.size_gb, g.display_name, self.bandwidth) if placed.where == "gpu" else None
             out.append({
                 "filename": q.filename, "alias": _alias(q.filename), "label": q.label,
-                "size_gb": round(total_gb, 1), "fit": fit_badge(footprint, self.ram_gb, q.filename),
+                "size_gb": round(total_gb, 1), "fit": "split" if placed.where == "split" else placed.fit,
                 "tok_s": spd, "recommended": i == rec_idx,
                 "comfortable": comfortable(footprint, self.ram_gb, q.filename),
                 "free_gb": round(max(free_gb(footprint, self.ram_gb, q.filename), 0.0), 1),
@@ -1010,9 +1068,35 @@ class Supervisor:
                 "drafter_size_gb": round(draft_gb, 2),
                 "vision_size_gb": round(float(getattr(g, "mmproj_size_gb", 0.0) or 0.0), 2) if getattr(g, "mmproj_filename", None) else 0.0}
 
+    def _row_layout(self, q):
+        """Where a quant row's bytes can live (localcode.placement): exact once downloaded."""
+        from localcode.hf_quants import local_name
+        from localcode.placement import layout
+        name = local_name(q.filename)
+        try:
+            path = self._installed_models().get(name)
+        except Exception:  # noqa: BLE001 - no models folder yet: estimate from the listing
+            path = None
+        return layout(name, int(round(q.size_gb * 1e9)), tuple(int(b) for _, b in (getattr(q, "shards", ()) or ())), path)
+
+    def _row_resident_gb(self, q) -> float:
+        return self._row_layout(q).resident / 1e9
+
+    def _row_plan(self, q, group=None):
+        """All on the GPU, partly on the CPU, or too big: the one verdict the badge, the star and
+        the "max" marker share. The drafter and image projector come with the model."""
+        from localcode.hf_quants import local_name
+        from localcode.placement import plan
+        draft = float(getattr(getattr(group, "drafter", None), "size_gb", 0.0) or 0.0)
+        vision = float(getattr(group, "mmproj_size_gb", 0.0) or 0.0) if getattr(group, "mmproj_filename", None) else 0.0
+        return plan(self._row_layout(q), self.ram_gb, local_name(q.filename), extras_gb=vision, drafter_gb=draft)
+
+    def _fits_gpu(self, q, group=None) -> bool:
+        placed = self._row_plan(q, group)
+        return placed.where == "gpu" and placed.fit == "fits"
+
     def _largest_fit_idx(self, rows, group=None) -> int | None:
-        fitting = [i for i, q in enumerate(rows)
-                   if fit_badge(footprint_gb(q.size_gb, group), self.ram_gb, q.filename) == "fits"]
+        fitting = [i for i, q in enumerate(rows) if self._fits_gpu(q, group)]
         return max(fitting, key=lambda i: rows[i].size_gb) if fitting else None
 
     def _recommended_quant_idx(self, rows, name: str, group=None) -> int | None:
@@ -1021,11 +1105,10 @@ class Supervisor:
         that fits; that row is shown as tight on memory."""
         if not rows:
             return None
-        fitting = [i for i, q in enumerate(rows)
-                   if fit_badge(footprint_gb(q.size_gb, group), self.ram_gb, q.filename) == "fits"]
+        fitting = [i for i, q in enumerate(rows) if self._fits_gpu(q, group)]
         if not fitting:
-            return None   # nothing fits: do not star a quant the row itself calls too big
-        roomy = [i for i in fitting if comfortable(footprint_gb(rows[i].size_gb, group), self.ram_gb, rows[i].filename)]
+            return None   # nothing fits the GPU: never star a size that runs partly on the CPU
+        roomy = [i for i in fitting if comfortable(footprint_gb(self._row_resident_gb(rows[i]), group), self.ram_gb, rows[i].filename)]
         pool = roomy or fitting
         speeds = {i: (estimate_decode_tok_s(rows[i].size_gb, name, self.bandwidth) or 0)
                   for i in pool}
@@ -1330,7 +1413,7 @@ class Supervisor:
         if not py.exists():
             return None
         try:
-            subprocess.run([str(py), "-c", "import pywhispercpp"], check=True, capture_output=True, timeout=60)
+            subprocess.run([str(py), "-c", "from pywhispercpp.model import Model; import numpy"], check=True, capture_output=True, timeout=60)
             return py
         except Exception:  # noqa: BLE001
             return None
@@ -1370,7 +1453,8 @@ class Supervisor:
                 venv = self._voice_venv()
                 try:
                     subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True, timeout=300)
-                    subprocess.run([str(venv / "bin" / "pip"), "install", "-q", "pywhispercpp", "sounddevice"], check=True, capture_output=True, timeout=900)
+                    subprocess.run([str(venv / "bin" / "pip"), "install", "-q",
+                                    "pywhispercpp>=1.2.0", "sounddevice>=0.4.6", "numpy>=1.26.0"], check=True, capture_output=True, timeout=900)
                 except Exception as e:  # noqa: BLE001
                     self.voice_detail = f"whisper install failed: {e}"
                     return False, self.voice_detail
@@ -1668,7 +1752,11 @@ def make_handler(sup: Supervisor):
                                        supports_systemone=supported(sup.current),
                                        import_hint=sup.import_hint() if "hint=1" in u.query else None,
                                        bench_running=sup.bench_status().get("state") == "running",
-                                       **sup.context_info(), **sup.vision_info()))
+                                       **sup.context_info(), **sup.vision_info(), **sup.thinking_info()))
+            if u.path == "/turbo":
+                return self._json(sup.turbo.status())
+            if u.path == "/plugins":
+                return self._json(sup.plugins.listing())
             if u.path == "/server":
                 from localcode.ui.ports import preferred_port
                 from localcode.ui.diagnostics import machine_observations, timing_summary
@@ -1715,6 +1803,23 @@ def make_handler(sup: Supervisor):
                 body = json.loads(self.rfile.read(n) or b"{}")
             except json.JSONDecodeError:
                 return self._json({"error": "bad json"}, 400)
+            if u.path == "/turbo":
+                result = sup.turbo.change(body)
+                return self._json(result, 409 if "error" in result else 200)
+            if u.path in ("/plugins/install", "/plugins/remove"):
+                result = sup.plugins.start(body, u.path.rsplit("/", 1)[1])
+                return self._json(result, 409 if "error" in result else 200)
+            if u.path == "/plugins/permissions":
+                from localcode.addons import open_permission_guide
+                return self._json({"ok": True} if open_permission_guide() else {"error": "Install Computer use first."})
+            if u.path == "/plugins/cancel":
+                sup.plugins.cancel.set()
+                return self._json({"ok": True})
+            if u.path == "/turbo/cancel":
+                if sup.turbo.operation[0] == "download" and isinstance(body, dict) and body.get("model") == sup.current:
+                    sup.turbo.cancel.set()
+                    return self._json({"ok": True})
+                return self._json({"error": "No matching Turbo download."}, 409)
             if u.path in ("/server/start", "/server/stop"):
                 if not isinstance(body, dict):
                     return self._json({"error": "Expected a JSON object"}, 400)

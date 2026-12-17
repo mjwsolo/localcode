@@ -1034,14 +1034,23 @@ class LocalCodeRuntimeGateway:
         return int(per_row * rows * (1 + SWA_CHECKPOINT_COPIES))
 
     def _model_file_bytes(self, model_path: str | None = None) -> int:
+        """Bytes of the model that load into memory: every shard, less tables the server reads from
+        disk on demand (Qwen 4's per-layer embedding table, localcode.placement)."""
         from pathlib import Path as _Path
+        try:
+            from .placement import layout_for_file
+            layout = layout_for_file(_Path(str(model_path or self.config.model or "")))
+            if layout is not None:
+                return layout.resident
+        except Exception:  # noqa: BLE001, S110 - fall back to the file sizes
+            pass
         try:
             from .split_gguf import total_bytes
             return total_bytes(_Path(str(model_path or self.config.model or ""))) or _Path(str(model_path or self.config.model or "")).stat().st_size
         except Exception:
             return 0
 
-    def _kv_aware_ctx_ceiling(self, model_path: str | None, ram_gb: int) -> int:
+    def _kv_aware_ctx_ceiling(self, model_path: str | None, ram_gb: int, offloaded_bytes: int = 0) -> int:
         """Largest context whose KV cache fits in RAM beside the weights, with
         headroom for the OS, the app, and compute activations. Returns a large
         sentinel (no clamp) when KV size isn't confidently computable, so the
@@ -1054,7 +1063,8 @@ class LocalCodeRuntimeGateway:
         if not bpt or bpt <= 0:
             return CTX_NO_CLAMP_SENTINEL
         total = ram_gb * (1024 ** 3)
-        weights = self._model_file_bytes(model_path)
+        # Experts left on the CPU (localcode.placement) page in from the file, so they do not count.
+        weights = self._model_file_bytes(model_path) - offloaded_bytes
         # Reserve the larger of 3 GB or 15% of RAM for OS + app + activations.
         reserve = max(KV_FIT_RESERVE_GB * 1024 ** 3, int(total * KV_FIT_RESERVE_FRACTION))
         kv_budget = total - weights - reserve - self._kv_fixed_bytes(model_path)
