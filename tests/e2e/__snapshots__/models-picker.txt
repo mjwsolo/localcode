@@ -11,12 +11,12 @@
                 │    Select a model                                                              ✕     │
                 │    Search models…                                                                    │
                 │                                                                                      │
-                │    Official models                                                                   │
+                │    Supported                                                                         │
                 │  ❯ Alpha 4 12B ★             Text & Images     on this Mac                           │
                 │    Beta 3 8B                 Text & Images +1.2 GB                                   │
                 │    Gamma 2 30B               Text                                                    │
                 │                                                                                      │
-                │    Any model                                                                         │
+                │    Hugging Face search                                                               │
                 │    Search Hugging Face… Any GGUF model. Not checked by LocalCode.                    │
                 │                                                                                      │
                 │    Settings                                                                          │
