@@ -82,6 +82,7 @@ where = ["src"]
     "ui/templates/*.jinja",
     "skills/*.md",
     "catalog/*.json",
+    "expert_profiles/*.txt",
 ]
 
 [tool.pytest.ini_options]

@@ -3490,6 +3490,16 @@ static int ggml_metal_op_flash_attn_ext_n_kv_max_sparse(const ggml_tensor * op) 
         return 0;
     }
 
+    // large batches (prefill): the sparse path runs the vec kernel per (query, head), so its cost per
+    //   query is flat in n_kv while the dense kernels (tiled, tensor API, fully-masked blocks skipped)
+    //   grow with n_kv. measured on DeepSeek-V4.1 (dk = dv = 512, 64 heads, n_kv_max = 640):
+    //   sparse ~55-60 us/query at any n_kv, dense ~3.6 us/query at n_kv 4096 and ~30 us/query at 8448,
+    //   crossing near n_kv ~ 13-14K ~ 20*n_kv_max. below that the mask-skipping dense kernels are
+    //   faster (same keys, same mask: only the summation order differs)
+    if (op->src[0]->ne[1] > 32 && op->src[1]->ne[1] < 20*(int64_t) n_kv_max) {
+        return 0;
+    }
+
     // vec kernel instantiations exist for these (type, dk, dv) combinations only
     const int64_t dk = op->src[1]->ne[0];
     const int64_t dv = op->src[2]->ne[0];
