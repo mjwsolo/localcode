@@ -340,22 +340,14 @@ QWEN4_NOTES = (
     "F16 mmproj. Every quant includes an 11.5 GB per-layer embedding table, "
     "so even the smallest is a 21 GB download. Apache 2.0."
 )
-
-# ISTA-DASLab's GSQ-RCO quants of the same Qwen4 (2026-12-11): a quantizer that keeps more quality at
-# 2-3 bits. Their measured average over AIME25, GPQA-D, LiveCodeBench v6, Terminal-Bench 2.1 and
-# DeepSWE 1.1: IQ2_S 72.31 vs 75.91 for BF16 (95.3%), IQ3_XXS 76.08. Each quant is one file plus
-# the repo's shared n-gram table (hf_quants.SHARED_LAST_SHARD), stored once for every size.
-QWEN4_ISTA_REPO = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
-QWEN4_ISTA_REVISION = "5ad37d0645bfce69cab202c1077fad1243e25bed"
-QWEN4_ISTA_NGRAM = "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf"
-QWEN4_ISTA_NOTES = (
-    "Alibaba's Qwen4 35B-A3B quantized by ISTA-DASLab with GSQ-RCO, which keeps more "
-    "quality at 2-3 bits: their IQ2_S scores 95.3% of the full model's average on "
-    "AIME25, GPQA-D, LiveCodeBench, Terminal-Bench 2.1 and DeepSWE. Every size shares "
-    "one 21.8 GB n-gram table, downloaded once and read from disk as needed. On Macs "
-    "where a size is too big for the GPU alone, part of it runs on the CPU, more slowly. "
-    "Image input. Apache 2.0."
-)
+# Unsloth re-uploaded the first part of every quant on 2026-12-07 ("Official Qwen4 MTP update": the
+# built-in MTP layer, same sizes, new sha256) and added DFlash files on 2026-12-09. The Q4 and IQ2_M
+# entries stay on the revision they were measured at (still served, same bytes as before); UD-IQ2_XS
+# is pinned at the current one.
+QWEN4_MTP_REVISION = "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
+# The BF16 projector an earlier release downloaded with Qwen 4 (0.6.0's ISTA-DASLab quants): the same
+# vision encoder, so a Mac that has it keeps image input without downloading the F16 one.
+QWEN4_MMPROJ_PREVIOUS = ("mmproj-Qwen4-35B-A3B-BF16.gguf",)
 
 # NemoChonk Nano (Mistral 5 Nano, Mistral, 2026-12-16 preview): 95B MoE with about 7B active per token.
 # 44 blocks of Gated DeltaProduct mixers (recurrent) and 8 NoPE attention layers with a sparse top-k
@@ -636,6 +628,7 @@ CHOICES: list[ModelChoice] = [
         mmproj_filename="mmproj-Qwen4-35B-A3B-F16.gguf",
         mmproj_size_gb=0.9,
         mmproj_hf_filename="mmproj-F16.gguf",
+        mmproj_previous=QWEN4_MMPROJ_PREVIOUS,
         shards=(
             ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 24719106144),
             ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", 11520258240),
@@ -660,6 +653,7 @@ CHOICES: list[ModelChoice] = [
         mmproj_filename="mmproj-Qwen4-35B-A3B-F16.gguf",
         mmproj_size_gb=0.9,
         mmproj_hf_filename="mmproj-F16.gguf",
+        mmproj_previous=QWEN4_MMPROJ_PREVIOUS,
         shards=(
             ("UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf", 15092736096),
             ("UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00002-of-00002.gguf", 11520258240),
@@ -667,29 +661,33 @@ CHOICES: list[ModelChoice] = [
         drafter=DRAFTER_QWEN4,
     ),
     ModelChoice(
-        key="qwen4-ista-q2",
-        revision=QWEN4_ISTA_REVISION,
-        # sha256 is the quant file (the header llama-server reads); the shared table is checked on download.
-        sha256="d7d93422aa6c6dc9b98aec2e641f4d623c01345e51a7252056694c794e09af11",
-        size_bytes=35146879456,
-        name="Qwen 4 35B-A3B ISTA (IQ2_S)",
-        hf_repo=QWEN4_ISTA_REPO,
-        filename="Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
-        size_gb=35.1,
+        key="qwen4-iq2xs",
+        revision=QWEN4_MTP_REVISION,
+        sha256="790e2aa968be66f52fd0a0c0d34d41f7f4c1695e63bdb6e72212027076a2b155",
+        size_bytes=24474366240,
+        name="Qwen 4 35B-A3B (IQ2_XS)",
+        hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
+        filename="Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
+        size_gb=24.5,
         active_params="3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
         architecture="qwen4exp",
         license="Apache 2.0",
         humaneval_pass_at_1=None,
-        notes=QWEN4_ISTA_NOTES + " IQ2_S: the smallest, for 16 and 24 GB Macs.",
-        mmproj_filename="mmproj-Qwen4-35B-A3B-BF16.gguf",
+        notes=QWEN4_NOTES + " UD-IQ2_XS: the size for 16 and 24 GB Macs.",
+        mmproj_filename="mmproj-Qwen4-35B-A3B-F16.gguf",
         mmproj_size_gb=0.9,
-        mmproj_hf_filename="mmproj-Qwen4-35B-A3B-BF16.gguf",
-        mmproj_previous=("mmproj-Qwen4-35B-A3B-F16.gguf",),
+        mmproj_hf_filename="mmproj-F16.gguf",
+        mmproj_previous=QWEN4_MMPROJ_PREVIOUS,
         shards=(
-            ("Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf", 13386391840),
-            (QWEN4_ISTA_NGRAM, 21760487616),
+            ("UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", 12954108000),
+            ("UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf", 11520258240),
         ),
-        drafter=DRAFTER_QWEN4,
+        # No separate drafter: this revision carries Unsloth's retrained MTP head inside the quant, and
+        # the 2 GB file added nothing over it (measured 2026-12-17 on the bundled server, 3 prompts,
+        # greedy, 4 draft tokens: 223/298 drafts accepted with the built-in head vs 226/286 with the
+        # file; all on the GPU 110/119/75 vs 137/108/70 tok/s for code/edit/prose, 64/57/63 without
+        # drafting). On 16 and 24 GB Macs that is 2 GB less to download and to fit.
+        drafter=None,
     ),
     ModelChoice(
         key="qwen38",
@@ -989,7 +987,7 @@ _NO_AUTO_RECOMMEND_ARCHS = {"diffusion_gemma", "kolibri1"}
 _NO_AUTO_RECOMMEND_KEYS = {"openjev", "flint", "flint-q8", "flint-1.1", "flint-1.1-q8",
                            "deepseek-v4-flash",
                            "inkling-2-mini", "inkling-2-mini-q8",
-                           "qwen4", "qwen4-q2", "qwen4-ista-q2",
+                           "qwen4", "qwen4-q2", "qwen4-iq2xs",
                            "nemochonk-nano"}
 
 
@@ -1026,6 +1024,14 @@ def footprint_gb(weights_gb: float, spec) -> float:
     draft = float(getattr(getattr(spec, "drafter", None), "size_gb", 0.0) or 0.0)
     vision = float(getattr(spec, "mmproj_size_gb", 0.0) or 0.0) if getattr(spec, "mmproj_filename", None) else 0.0
     return weights_gb + draft + vision
+
+
+def drafter_for(group, filename: str) -> "Drafter | None":
+    """The vendor drafter that comes with this quant of ``group``: the curated entry's own when the
+    catalog lists this exact file (None there means the quant drafts with the head inside it),
+    otherwise the group's."""
+    canonical = next((c for c in CHOICES if c.filename == filename and c.hf_repo == getattr(group, "hf_repo", None)), None)
+    return canonical.drafter if canonical is not None else getattr(group, "drafter", None)
 
 
 def recommend(ram_gb: int | None = None) -> ModelChoice:
@@ -1271,24 +1277,6 @@ MODEL_GROUPS: list[ModelGroup] = [
         ),
         # Text-only: no vision sidecar.
     ),
-    # Before the Unsloth group: both repos' files start "Qwen4-35B-A3B", and the first match wins.
-    ModelGroup(
-        key="qwen-4-35b-a3b-ista",
-        display_name="Qwen 4 35B-A3B ISTA",
-        maker="Alibaba · ISTA-DASLab",
-        hf_repo=QWEN4_ISTA_REPO,
-        family="qwen",
-        architecture="qwen4exp",
-        license="Apache 2.0",
-        notes=QWEN4_ISTA_NOTES,
-        mmproj_filename="mmproj-Qwen4-35B-A3B-BF16.gguf",
-        mmproj_size_gb=0.9,
-        mmproj_hf_filename="mmproj-Qwen4-35B-A3B-BF16.gguf",
-        mmproj_previous=("mmproj-Qwen4-35B-A3B-F16.gguf",),
-        drafter=DRAFTER_QWEN4,
-        revision=QWEN4_ISTA_REVISION,
-        section="community",
-    ),
     ModelGroup(
         key="qwen-4-35b-a3b",
         display_name="Qwen 4 35B-A3B",
@@ -1301,6 +1289,7 @@ MODEL_GROUPS: list[ModelGroup] = [
         mmproj_filename="mmproj-Qwen4-35B-A3B-F16.gguf",
         mmproj_size_gb=0.9,
         mmproj_hf_filename="mmproj-F16.gguf",
+        mmproj_previous=QWEN4_MMPROJ_PREVIOUS,
         drafter=DRAFTER_QWEN4,
     ),
     ModelGroup(
@@ -1544,7 +1533,7 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
         mmproj_hf_filename=group.mmproj_hf_filename,
         mmproj_previous=group.mmproj_previous,
         supports_systemone=group.supports_systemone,
-        drafter=group.drafter,
+        drafter=drafter_for(group, filename),
         reasoning_control=canonical.reasoning_control if canonical else "chat_template",
         reasoning_budget_tokens=canonical.reasoning_budget_tokens if canonical else 8192,
         preserves_reasoning=canonical.preserves_reasoning if canonical else True,

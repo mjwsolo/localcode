@@ -34,7 +34,7 @@ _EXPERT = re.compile(r"^blk\.(\d+)\.ffn_(?:gate|up|down|gate_up)_exps\.")
 # Diffusion Gemma (71 -> 17 tok/s: it decodes a whole canvas, so every token runs CPU experts) and
 # community models nobody has measured.
 EXPERT_SHARE: tuple[tuple[str, float], ...] = (
-    ("Qwen4-35B-A3B", 0.78),        # ISTA IQ2_S 0.787, Unsloth Q4_K_XL 0.888
+    ("Qwen4-35B-A3B", 0.78),        # Unsloth UD-IQ2_XS 0.821, Q4_K_XL 0.888 (ISTA IQ2_S 0.787)
     ("Qwen3.6-35B-A3B", 0.84),      # IQ2_M 0.848, Q4_K_XL 0.880, Q8_K_XL 0.930
     ("gemma-4-26B-A4B", 0.81),      # IQ3_S 0.817, Q8_K_XL 0.904
     ("North-Mini-Code", 0.88),      # Q4_K_M 0.915
@@ -153,11 +153,15 @@ class Plan:
 
     ``where``: "gpu" (everything on the GPU, ``fit`` says how snugly), "split" (the experts of
     the first ``n_cpu_moe`` layers stay on the CPU and the drafter is left out), or "too_big".
+    A "gpu" plan with ``drafter`` False fits only without the vendor drafter, which then must not
+    load (nor a drafting head inside the model: the memory figure for this case was measured without
+    drafting). The whole model on the GPU without drafting beats part of it on the CPU.
     """
     where: str
     fit: str = "too_big"
     n_cpu_moe: int = 0
     cpu_bytes: int = 0
+    drafter: bool = True
     pool_mib: int = 0                # > 0: every expert streams into a permanent + dynamic GPU pool this size
 
 
@@ -247,6 +251,16 @@ def split_overhead_gb(filename: str, files_gb: float) -> float:
     return runtime_overhead_gb(filename, files_gb)
 
 
+def _verdict(need_gb: float, ram_gb: float) -> str:
+    from .fit import FIT_MARGIN_GB, gpu_budget_gb
+    budget = gpu_budget_gb(ram_gb)
+    if need_gb <= budget - FIT_MARGIN_GB:
+        return "fits"
+    if need_gb <= budget:
+        return "tight"
+    return "too_big"
+
+
 def plan(lay: Layout, ram_gb: float, filename: str, extras_gb: float = 0.0, drafter_gb: float = 0.0) -> Plan:
     """Where ``lay`` loads on a Mac with ``ram_gb``. ``extras_gb``: image projector; ``drafter_gb``:
     the vendor drafter, loaded only when everything is on the GPU.
@@ -256,12 +270,23 @@ def plan(lay: Layout, ram_gb: float, filename: str, extras_gb: float = 0.0, draf
     as many layers as fit stay on the GPU. The MTP drafter cut the split setup from 51 to 26-33
     tok/s (each drafted token makes the CPU run more experts), so it is left out there and its
     memory goes to expert layers instead.
+
+    Verdicts, best first: everything with the drafter fits; everything without the drafter fits;
+    the same two "tight"; then experts split. Checking "fits" without the drafter before "tight"
+    with it keeps the verdict monotonic in size: a smaller quant is never rated worse than a
+    larger one. Without the drafter the run-time memory is the split figure (measured without
+    one), so a quant that fits without it is never reported as a split with no layer moved.
     """
     from .fit import FIT_MARGIN_GB, fit, gpu_budget_gb
     resident = lay.resident / 1e9
     full = fit(resident + extras_gb + drafter_gb, ram_gb, filename)
-    if full != "too_big":
-        return Plan("gpu", fit=full)
+    need = resident + extras_gb + split_overhead_gb(filename, resident + extras_gb)
+    bare = _verdict(need, ram_gb)
+    for verdict in ("fits", "tight"):
+        if full == verdict:
+            return Plan("gpu", fit=verdict)
+        if bare == verdict:
+            return Plan("gpu", fit=verdict, drafter=False)
     if (not lay.moe or _family(filename, EXPERT_SHARE) is None
             or resident + extras_gb > SPLIT_MAX_RAM_FACTOR * ram_gb):
         return Plan("too_big")
@@ -271,7 +296,6 @@ def plan(lay: Layout, ram_gb: float, filename: str, extras_gb: float = 0.0, draf
     if filename.startswith(POOL_ONLY):
         return Plan("too_big")
     room = gpu_budget_gb(ram_gb) - FIT_MARGIN_GB
-    need = resident + extras_gb + split_overhead_gb(filename, resident + extras_gb)
     moved = 0
     for n, layer_bytes in enumerate(lay.experts):
         if need - moved / 1e9 <= room:

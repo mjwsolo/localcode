@@ -1043,9 +1043,10 @@ class Supervisor:
         for i, q in enumerate(rows):
             placed = self._row_plan(q, g)
             # The figure the user agrees to: weights, drafter and image support (all downloaded together).
-            total_gb = footprint_gb(q.size_gb, g)
-            # What loads: the same less any table the server reads from disk on demand.
-            footprint = footprint_gb(self._row_resident_gb(q), g)
+            total_gb = footprint_gb(q.size_gb, g) - draft_gb + self._row_drafter_gb(q, g)
+            # What loads: the same less any table the server reads from disk on demand, and less the
+            # drafter when this Mac leaves it out (experts split, or the model fits only without it).
+            footprint = self._row_loaded_gb(q, g, placed)
             # Speed estimates assume the whole model on the GPU; a split row has none.
             spd = estimate_decode_tok_s(q.size_gb, g.display_name, self.bandwidth) if placed.where == "gpu" else None
             out.append({
@@ -1082,12 +1083,31 @@ class Supervisor:
     def _row_resident_gb(self, q) -> float:
         return self._row_layout(q).resident / 1e9
 
+    def _row_loaded_gb(self, q, group=None, placed=None) -> float:
+        """Memory the row takes once loaded: resident weights, image projector, and the drafter only
+        when the plan loads it (it is left out of a split and of a GPU plan that fits only without it)."""
+        placed = placed if placed is not None else self._row_plan(q, group)
+        loaded = footprint_gb(self._row_resident_gb(q), group) - self._group_drafter_gb(group)  # weights + projector
+        if placed.where == "gpu" and placed.drafter:
+            loaded += self._row_drafter_gb(q, group)
+        return loaded
+
+    @staticmethod
+    def _group_drafter_gb(group) -> float:
+        return float(getattr(getattr(group, "drafter", None), "size_gb", 0.0) or 0.0)
+
+    @staticmethod
+    def _row_drafter_gb(q, group) -> float:
+        """Size of the drafter file this quant comes with (0 when it drafts with its own head)."""
+        from localcode.models_catalog import drafter_for
+        return float(getattr(drafter_for(group, q.filename), "size_gb", 0.0) or 0.0)
+
     def _row_plan(self, q, group=None):
         """All on the GPU, partly on the CPU, or too big: the one verdict the badge, the star and
         the "max" marker share. The drafter and image projector come with the model."""
         from localcode.hf_quants import local_name
         from localcode.placement import plan
-        draft = float(getattr(getattr(group, "drafter", None), "size_gb", 0.0) or 0.0)
+        draft = self._row_drafter_gb(q, group)
         vision = float(getattr(group, "mmproj_size_gb", 0.0) or 0.0) if getattr(group, "mmproj_filename", None) else 0.0
         return plan(self._row_layout(q), self.ram_gb, local_name(q.filename), extras_gb=vision, drafter_gb=draft)
 
@@ -1108,7 +1128,7 @@ class Supervisor:
         fitting = [i for i, q in enumerate(rows) if self._fits_gpu(q, group)]
         if not fitting:
             return None   # nothing fits the GPU: never star a size that runs partly on the CPU
-        roomy = [i for i in fitting if comfortable(footprint_gb(self._row_resident_gb(rows[i]), group), self.ram_gb, rows[i].filename)]
+        roomy = [i for i in fitting if comfortable(self._row_loaded_gb(rows[i], group), self.ram_gb, rows[i].filename)]
         pool = roomy or fitting
         speeds = {i: (estimate_decode_tok_s(rows[i].size_gb, name, self.bandwidth) or 0)
                   for i in pool}
@@ -1248,7 +1268,7 @@ class Supervisor:
         try:
             quant = self._quant_for(g, filename)
             if quant is not None:
-                self.download = {**self.download, "size_gb": round(footprint_gb(float(quant.size_gb), g), 1)}
+                self.download = {**self.download, "size_gb": round(footprint_gb(float(quant.size_gb), g) - self._group_drafter_gb(g) + self._row_drafter_gb(quant, g), 1)}
             choice = choice_for_quant(g, filename, quant.size_gb if quant else 0.0, getattr(quant, "shards", ()))
             ok, res = bootstrap.download_model(choice, on_progress=progress(""), cancel_event=self.download_cancel)
             if self.download_cancel.is_set():
@@ -1264,7 +1284,8 @@ class Supervisor:
                     os.symlink(got, self.models_dir / filename)
             # The drafter that ships with this model (its size was part of the figure the
             # user picked). Missing it is not fatal: the model runs without speculation.
-            drafter = getattr(g, "drafter", None)
+            from localcode.models_catalog import drafter_for
+            drafter = drafter_for(g, filename)
             if drafter is not None and not drafter.local_path.is_file():
                 ok, res = bootstrap.download_drafter(choice_for_quant(g, filename, 0.0), on_progress=progress("drafter: "),
                                                      cancel_event=self.download_cancel)
@@ -1326,7 +1347,8 @@ class Supervisor:
             # The drafter that ships with this model (its size was part of the
             # figure the user picked). Missing it is not fatal: the model runs
             # without speculation and the next select retries.
-            drafter = getattr(g, "drafter", None)
+            from localcode.models_catalog import drafter_for
+            drafter = drafter_for(g, filename)
             if drafter is not None and not drafter.local_path.is_file() and (
                 download_requested or os.environ.get("LOCALCODE_DOWNLOAD_DRAFTER") == "1"
             ):
