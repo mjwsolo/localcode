@@ -23,7 +23,7 @@
 import LocalcodePlugin from "./localcode";
 import { applyPruned, leanBoundary, leanMessages, pruneCandidates, pruneLimits, readableToolErrors, turnRefusals } from "./context";
 import { LocalcodeRpc } from "./rpc";
-import { forgetUserRecord, recordUserText, sessionDate, startsFromCheckpoint, sweepUserRecords, userRecordLimit, withUserRecord } from "./session-state";
+import { forgetUserRecord, recordReplies, recordUserText, sessionDate, startsFromCheckpoint, sweepUserRecords, userRecordLimit, withUserRecord } from "./session-state";
 
 /** Tool names the engine was written against (opencode v1) for the v2 tools that replaced them. */
 const ENGINE_TOOL: Record<string, string> = { shell: "bash", patch: "apply_patch" };
@@ -298,6 +298,8 @@ export default {
       adapter.setAgent(event.agent);
       event.system = await transformSystem(hooks, event.agent, event.system ?? []);
       let messages = withTurnContext(event.messages ?? []);
+      // The history about to be summarized: keep each finished turn's closing reply for the record.
+      if (kind === "compaction" && event.sessionID) await recordReplies(ctx.storage, event.sessionID, messages);
       if (event.sessionID) {
         if (startsFromCheckpoint(messages)) {
           messages = await withUserRecord(messages, ctx.storage, event.sessionID, userRecordLimit(await inputBudget(event.model)));

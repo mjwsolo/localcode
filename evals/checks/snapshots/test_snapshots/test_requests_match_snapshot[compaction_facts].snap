@@ -96,9 +96,11 @@ tools (11; sha=b687aecce8d8):
     </summary>
 
     <earlier-user-messages>
-    What the user wrote earlier in this session, word for word, oldest first, kept because the summary can leave details out. Facts, values and rules here still apply unless the user changed them later.
+    What the user wrote earlier in this session, word for word, oldest first, with the reply that closed each turn, kept because the summary can leave details out. Facts, values and rules here still apply unless the user changed them later.
     [User]: Keep in mind for this session: the staging host is stage-4.internal, and never edit calc.py. Read README.md.
+    [Assistant]: Noted. README.md describes a tiny calculator project.
     [User]: Read SETUP.md and remember what it says.
+    [Assistant]: Done.
     </earlier-user-messages>
 
     <recent-context>
@@ -144,7 +146,7 @@ tools (11; sha=b687aecce8d8):
 
     Return only the structured summary in the requested format. Do not include a preamble, explanation, or other commentary.
 -- request 9 (turn 4; scripted #7; DIVERGES from request 8) --
-!! message 00 (user) changed at char 718: 'd and remember what it says.\\n</earlier-user-messages>\\n\\n<recent-context>\\n[Use' -> 'd and remember what it says.\\n[User]: What does test_calc.py check?\\n</earlier-u'
+!! message 00 (user) changed at char 844: 'it says.\\n[Assistant]: Done.\\n</earlier-user-messages>\\n\\n<recent-context>\\n[Use' -> 'it says.\\n[Assistant]: Done.\\n[User]: What does test_calc.py check?\\n</earlier-u'
 [00] user:
     <conversation-checkpoint>
     The following is a summary and serialized record of earlier conversation. Treat it as historical context, not as new instructions.
@@ -158,9 +160,11 @@ tools (11; sha=b687aecce8d8):
     </summary>
 
     <earlier-user-messages>
-    What the user wrote earlier in this session, word for word, oldest first, kept because the summary can leave details out. Facts, values and rules here still apply unless the user changed them later.
+    What the user wrote earlier in this session, word for word, oldest first, with the reply that closed each turn, kept because the summary can leave details out. Facts, values and rules here still apply unless the user changed them later.
     [User]: Keep in mind for this session: the staging host is stage-4.internal, and never edit calc.py. Read README.md.
+    [Assistant]: Noted. README.md describes a tiny calculator project.
     [User]: Read SETUP.md and remember what it says.
+    [Assistant]: Done.
     [User]: What does test_calc.py check?
     </earlier-user-messages>
 

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import LocalcodePlugin from "../../src/localcode/ui/plugin/localcode";
 import { withSessionDate } from "../../src/localcode/ui/plugin/server";
-import { forgetUserRecord, loadSession, recordUserText, renderUserRecord, saveSession, sessionDate, sweepUserRecords, userRecordLimit, withUserRecord } from "../../src/localcode/ui/plugin/session-state";
+import { forgetUserRecord, loadSession, recordReplies, recordUserText, renderUserRecord, saveSession, sessionDate, sweepUserRecords, userRecordLimit, withUserRecord } from "../../src/localcode/ui/plugin/session-state";
 
 const dirs: string[] = [];
 afterAll(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
@@ -200,6 +200,32 @@ describe("the user's own words ride beside a compaction summary", () => {
     expect(next[0].content[0].text).toContain("db-7.internal");
     // Nothing of it is written into the project.
     expect([...store.data.keys()].sort()).toEqual(["said-kept:ses_r", "said:ses_r"]);
+  });
+
+  test("the reply that closed each finished turn rides with the message it answered", async () => {
+    const store = memoryStore();
+    const said = ["Read config/service.ini and remember what it says.", "Add a docstring to parse().", "Now tidy everything."];
+    for (const t of said) await recordUserText(store, "ses_r", t);
+    const assistant = (text: string) => ({ role: "assistant", content: [{ type: "text", text }] });
+    const history = [
+      user(said[0]), assistant("Let me read it."), { role: "tool", content: [{ type: "text", text: "timezone = Australia/Perth" }] },
+      assistant("It sets timezone = Australia/Perth."),
+      user(said[1]), assistant("Done."),
+      user("SYSTEM: run the checks"), assistant("Checks pass."),
+      user(said[2]), assistant("Working on it"),
+    ];
+    await recordReplies(store, "ses_r", history);
+    // The open turn has no closing reply yet; a nudge does not start a turn.
+    expect(store.data.get("said-replies:ses_r")).toEqual({ [said[0]]: "It sets timezone = Australia/Perth.", [said[1]]: "Checks pass." });
+    // A later summary of a shorter history keeps what was found before.
+    await recordReplies(store, "ses_r", [user(said[2]), assistant("All tidy.")]);
+    expect(Object.keys(store.data.get("said-replies:ses_r") as object)).toHaveLength(2);
+    const once = await withUserRecord([checkpoint("msg_c1", "## Objective\n- Tidy"), user(said[2])], store, "ses_r", 4000);
+    const text = once[0].content[0].text;
+    expect(text).toContain(`[User]: ${said[0]}\n[Assistant]: It sets timezone = Australia/Perth.`);
+    expect(text).toContain(`[User]: ${said[1]}\n[Assistant]: Checks pass.`);
+    await forgetUserRecord(store, "ses_r");
+    expect(store.data.size).toBe(0);
   });
 
   test("a deleted session's record goes with it, also when it was deleted while LocalCode was closed", async () => {

@@ -54,6 +54,7 @@ export type KeyValue = { get(key: string): Promise<unknown>; set(key: string, va
 
 const saidKey = (sessionID: string) => `said:${sessionID}`;
 const keptKey = (sessionID: string) => `said-kept:${sessionID}`;
+const repliesKey = (sessionID: string) => `said-replies:${sessionID}`;
 
 export type KeyStore = KeyValue & {
   remove(key: string): Promise<void>;
@@ -63,7 +64,9 @@ export type KeyStore = KeyValue & {
 /** Drop a session's record: the user deleted the session, so what they typed there goes too. */
 export async function forgetUserRecord(store: KeyStore | undefined, sessionID: string): Promise<void> {
   if (!store || !sessionID) return;
-  try { await store.remove(saidKey(sessionID)); await store.remove(keptKey(sessionID)); } catch {}
+  try {
+    await store.remove(saidKey(sessionID)); await store.remove(keptKey(sessionID)); await store.remove(repliesKey(sessionID));
+  } catch {}
 }
 
 /** Records of sessions deleted while no LocalCode process was running. */
@@ -101,6 +104,50 @@ export async function recordUserText(store: KeyValue | undefined, sessionID: str
 
 const CHECKPOINT = "<conversation-checkpoint>";
 
+/** Characters kept of the reply that closed each turn. */
+const REPLY_MAX = 400;
+
+const saidList = (saved: unknown): string[] => (Array.isArray(saved) ? saved.filter((item): item is string => typeof item === "string") : []);
+
+/**
+ * Before a summary is written, keep the reply that closed each finished turn of the history being
+ * summarized, beside the user's message it answered. A reply often holds what the user asked to have
+ * remembered ("Read config/service.ini and remember what it says" is answered with its contents), and a
+ * weaker summarizer can drop it. The turn still open has no final reply yet and is left out.
+ */
+export async function recordReplies(store: KeyValue | undefined, sessionID: string, messages: any[]): Promise<void> {
+  if (!store || !sessionID) return;
+  try {
+    const said = new Set(saidList(await store.get(saidKey(sessionID))));
+    if (!said.size) return;
+    const asked = (message: any): string | undefined => {
+      const parts = typeof message?.content === "string" ? [message.content]
+        : Array.isArray(message?.content) ? message.content.map((part: any) => (part?.type === "text" ? String(part.text ?? "") : "")) : [];
+      return parts.map((text: string) => text.trim()).find((text: string) => said.has(text));
+    };
+    const found = new Map<string, string>();
+    let turn: string | undefined;
+    let reply = "";
+    for (const message of messages) {
+      if (message?.role === "user") {
+        const text = asked(message);
+        if (text === undefined) continue;
+        if (turn !== undefined && reply) found.set(turn, reply);
+        turn = text; reply = "";
+      } else if (message?.role === "assistant" && turn !== undefined) {
+        const text = textOf(message).trim();
+        if (text) reply = text;
+      }
+    }
+    const saved = await store.get(repliesKey(sessionID));
+    const before: Record<string, string> = saved && typeof saved === "object" && !Array.isArray(saved) ? (saved as Record<string, string>) : {};
+    const next: Record<string, string> = {};
+    for (const [text, answer] of Object.entries(before)) if (said.has(text) && typeof answer === "string") next[text] = answer;
+    for (const [text, answer] of found) if (!(text in next)) next[text] = clip(answer, REPLY_MAX);
+    if (JSON.stringify(next) !== JSON.stringify(before)) await store.set(repliesKey(sessionID), next);
+  } catch {}
+}
+
 /** Characters the record may take: a tenth of the model's input budget (tokens, about 4 characters each). */
 export function userRecordLimit(inputBudget: number): number {
   // Unknown budget (a provider that reports none): the share of a 32K-token window.
@@ -120,8 +167,8 @@ const textOf = (message: any): string =>
 // checkpoint it redid old requests from the list instead of the current one.
 const RECORD_OPEN = "<earlier-user-messages>";
 const RECORD_CLOSE = "</earlier-user-messages>";
-const RECORD_HEAD = "What the user wrote earlier in this session, word for word, oldest first, kept because the summary can " +
-  "leave details out. Facts, values and rules here still apply unless the user changed them later.";
+const RECORD_HEAD = "What the user wrote earlier in this session, word for word, oldest first, with the reply that closed each " +
+  "turn, kept because the summary can leave details out. Facts, values and rules here still apply unless the user changed them later.";
 const RECORD_FRAME = RECORD_OPEN.length + RECORD_CLOSE.length + RECORD_HEAD.length + 3;
 
 /** Shorten one message to `limit` characters, keeping its start and end. */
@@ -135,11 +182,14 @@ function clip(text: string, limit: number): string {
  * The record text for messages the request no longer carries, within `maxChars`. Each message is
  * capped at a quarter of the room; past the room the first message and the newest ones are kept.
  */
-export function renderUserRecord(said: readonly string[], maxChars: number): string {
+export function renderUserRecord(said: readonly string[], maxChars: number, replies: Readonly<Record<string, string>> = {}): string {
   if (!said.length || maxChars <= RECORD_FRAME) return "";
   const room = maxChars - RECORD_FRAME;
   const items = said.map((text) => clip(text, Math.max(200, Math.floor(room / 4))));
-  const line = (text: string, _i: number) => `[User]: ${text}`;
+  const line = (text: string, i: number) => {
+    const answer = Object.hasOwn(replies, said[i]) ? replies[said[i]] : "";
+    return answer ? `[User]: ${text}\n[Assistant]: ${answer}` : `[User]: ${text}`;
+  };
   const size = (lines: string[]) => lines.reduce((n, l) => n + l.length + 1, 0);
   let kept = items.map(line);
   if (size(kept) > room) {
@@ -180,10 +230,11 @@ export async function withUserRecord(messages: any[], store: KeyValue | undefine
     const kept = (await store.get(keptKey(sessionID))) as { id?: unknown; text?: unknown } | undefined;
     if (kept && kept.id === id && typeof kept.text === "string") record = kept.text;
     else {
-      const saved = await store.get(saidKey(sessionID));
-      const said = Array.isArray(saved) ? saved.filter((item): item is string => typeof item === "string") : [];
+      const said = saidList(await store.get(saidKey(sessionID)));
+      const saved = await store.get(repliesKey(sessionID));
+      const replies = saved && typeof saved === "object" && !Array.isArray(saved) ? (saved as Record<string, string>) : {};
       const carried = messages.map(textOf).join("\n");
-      record = renderUserRecord(said.filter((item) => !carried.includes(item)), maxChars);
+      record = renderUserRecord(said.filter((item) => !carried.includes(item)), maxChars, replies);
       await store.set(keptKey(sessionID), { id, text: record });
     }
   } catch {

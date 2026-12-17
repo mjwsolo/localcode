@@ -89,7 +89,7 @@ settings: {"max_completion_tokens": 4096, "model": "canned-model", "stream": tru
     1. Answer the next question.
     </summary>
     <earlier-user-messages>
-    What the user wrote earlier in this session, word for word, oldest first, kept because the summary can leave details out. Facts, values and rules here still apply unless the user changed them later.
+    What the user wrote earlier in this session, word for word, oldest first, with the reply that closed each turn, kept because the summary can leave details out. Facts, values and rules here still apply unless the user changed them later.
     [User]: Read README.md and calc.py. Constraint: do not edit calc.py.
     </earlier-user-messages>
 

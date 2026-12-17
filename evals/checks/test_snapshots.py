@@ -174,6 +174,8 @@ def test_user_facts_survive_lossy_summaries(runs, name):
     assert "stage-4.internal" in _user_text(final["body"]["messages"][1])
     # The second checkpoint's record adds the message that came after the first one.
     assert "What does test_calc.py check?" in _user_text(final["body"]["messages"][1])
+    # Each finished turn's closing reply rides with the message it answered.
+    assert "[Assistant]: Noted. README.md describes a tiny calculator project." in _user_text(final["body"]["messages"][1])
 
 
 # ── The renderer itself (no UI) ──────────────────────────────────────
