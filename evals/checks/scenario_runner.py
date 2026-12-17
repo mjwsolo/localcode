@@ -61,9 +61,11 @@ def _write_workspace(ws: Path, files: dict[str, str | bytes]) -> None:
         p = ws / rel; p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data) if isinstance(data, bytes) else p.write_text(data)
     # The project predates the session: the plugin's change scan allows 1 s of mtime slack.
+    # Each file gets its own time, in name order, so tools that list newest first (glob) give the same
+    # order on every machine instead of breaking ties by filesystem order.
     old = time.time() - 3600
-    for p in ws.rglob("*"):
-        os.utime(p, (old, old))
+    for i, p in enumerate(sorted(ws.rglob("*"))):
+        os.utime(p, (old - i, old - i))
     git = ["git", "-c", "user.email=snap@example.invalid", "-c", "user.name=snap"]
     subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
     subprocess.run(git + ["add", "-A"], cwd=ws, check=True)
