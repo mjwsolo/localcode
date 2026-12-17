@@ -55,6 +55,18 @@ function withContent(message: any, content: any[]): any {
   return Object.assign(Object.create(Object.getPrototypeOf(message)), message, { content });
 }
 
+/** A message LocalCode sent to keep the model going (a nudge). It is part of the turn it was sent in. */
+export const isNudge = (message: any) => message?.role === "user" && message?.metadata?.localcode?.nudge === true;
+
+/**
+ * Index of the message that started the current turn: the latest user message that is not a
+ * LocalCode nudge (-1 when there is none). Nudges arrive mid-turn; treating one as a new turn moved
+ * the abbreviation boundary and pruning window, rewrote earlier turns and threw away the cached prefix.
+ */
+export function turnStart(messages: any[]): number {
+  return messages.findLastIndex((message) => message?.role === "user" && !isNudge(message));
+}
+
 /**
  * `before`: messages at or after this index are sent unchanged. Defaults to the latest user
  * turn. The v2 host passes a boundary that only moves when abbreviating would reclaim enough
@@ -62,7 +74,7 @@ function withContent(message: any, content: any[]): any {
  * rewrite changes text the server already cached and forces it to re-read everything after it.
  */
 export function leanMessages(messages: any[], workspaceContext = false, before?: number): any[] {
-  const lastUser = messages.findLastIndex((message) => message?.role === "user");
+  const lastUser = turnStart(messages);
   const keepFrom = before === undefined ? lastUser : Math.min(before, lastUser);
   return messages.map((message, index) => {
     if (!Array.isArray(message?.content)) return message;
@@ -91,27 +103,57 @@ export function leanMessages(messages: any[], workspaceContext = false, before?:
   });
 }
 
-const size = (value: any) => JSON.stringify(value ?? "").length;
+/**
+ * What one image costs the model, in tokens. The server encodes an image into a fixed-size block of
+ * embeddings (a few hundred tokens for Gemma, up to about a thousand for a Qwen screenshot), not
+ * into its base64 text: counting the base64 made every screenshot look like tens of thousands of
+ * tokens to reclaim, so any turn with one moved the boundary and the whole prefix was re-read.
+ */
+export const MEDIA_TOKENS = 1024;
+
+function isMedia(value: any): boolean {
+  if (!value || typeof value !== "object" || !["media", "file", "image"].includes(value.type)) return false;
+  const mime = value.mediaType ?? value.mime ?? value.mimeType;
+  return typeof mime !== "string" || !mime.startsWith("text/");
+}
+
+/** Approximate prompt tokens of request content: text at 4 characters a token, media at MEDIA_TOKENS each. */
+export function approxTokens(value: any): number {
+  let chars = 0;
+  let media = 0;
+  const walk = (item: any): void => {
+    if (typeof item === "string") { chars += item.length; return; }
+    if (Array.isArray(item)) { for (const entry of item) walk(entry); return; }
+    if (item && typeof item === "object") {
+      if (isMedia(item)) { media++; return; }
+      for (const [key, entry] of Object.entries(item)) { chars += key.length; walk(entry); }
+      return;
+    }
+    if (item !== undefined && item !== null) chars += String(item).length;
+  };
+  walk(value);
+  return Math.ceil(chars / 4) + media * MEDIA_TOKENS;
+}
 
 /**
  * Where abbreviation should stop for this request. The boundary moves to the latest user
- * turn only when abbreviating the turns since the previous boundary would reclaim more than
+ * turn (never to a nudge) only when abbreviating the turns since the previous boundary would reclaim more than
  * `minimum` tokens; otherwise those turns stay as they were sent, so the cached prefix holds.
  */
 export function leanBoundary(messages: any[], previous: number, minimum: number, workspaceContext = false): number {
-  const lastUser = messages.findLastIndex((message) => message?.role === "user");
+  const lastUser = turnStart(messages);
   if (lastUser <= previous) return Math.max(0, Math.min(previous, lastUser));
   const span = messages.slice(previous, lastUser);
   const closed = [...span, { role: "user", content: [] }];
   const asSent = leanMessages(closed, workspaceContext, 0);
   const abbreviated = leanMessages(closed, workspaceContext);
-  const reclaim = Math.ceil((size(asSent) - size(abbreviated)) / 4);
+  const reclaim = approxTokens(asSent) - approxTokens(abbreviated);
   return reclaim > minimum ? lastUser : previous;
 }
 
 /**
  * Old tool output pruning (opencode v1's prune pass, with LocalCode's budget-aware limits).
- * Completed tool results older than the last two user turns are replaced by a short note once
+ * Completed tool results older than the last two user turns (nudges do not count) are replaced by a short note once
  * they fall outside a protected window of recent output. A minimum reclaim keeps the cached
  * prefix from changing for small wins; outputs pruned once stay pruned.
  */
@@ -146,7 +188,7 @@ export function pruneCandidates(messages: any[], limits: { protect: number; mini
   const found: string[] = [];
   loop: for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
-    if (message?.role === "user") turns++;
+    if (message?.role === "user" && !isNudge(message)) turns++;
     if (turns < 2 || !Array.isArray(message?.content)) continue;
     for (let part = message.content.length - 1; part >= 0; part--) {
       const item = message.content[part];
@@ -253,7 +295,7 @@ export function toolErrorText(tool: string, error: { type: string; message: stri
       ? " Check the path (glob, or read the folder) and try again, or continue without it."
       : " Fix the cause and try again, or take a different approach.";
   // LocalCode's own refusals (a write routed around an earlier refusal) read as refusals, not failures.
-  if (/^Refused:\s*/.test(message)) return withOutput(`The ${tool} call was refused: ${message.replace(/^Refused:\s*/, "")}`);
+  if (/^(?:Error:\s*)?Refused:\s*/.test(message)) return withOutput(`The ${tool} call was refused: ${message.replace(/^(?:Error:\s*)?Refused:\s*/, "")}`);
   return withOutput(`The ${tool} call failed: ${message}${hint}`);
 }
 
@@ -283,7 +325,7 @@ export type Refusal = { tool: string; path?: string; content?: string; command?:
  * turn), with what they would have written, so a retry of the same write elsewhere can be recognised.
  */
 export function turnRefusals(messages: any[]): Refusal[] {
-  const start = messages.findLastIndex((message) => message?.role === "user" && message?.metadata?.localcode?.nudge !== true);
+  const start = turnStart(messages);
   const turn = messages.slice(Math.max(0, start));
   const calls = callInputs(turn);
   const out: Refusal[] = [];

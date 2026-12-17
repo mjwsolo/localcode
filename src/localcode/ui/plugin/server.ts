@@ -21,7 +21,7 @@
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name and schema
  */
 import LocalcodePlugin from "./localcode";
-import { applyPruned, leanBoundary, leanMessages, pruneCandidates, pruneLimits, readableToolErrors, turnRefusals } from "./context";
+import { applyPruned, isNudge, leanBoundary, leanMessages, pruneCandidates, pruneLimits, readableToolErrors, turnRefusals } from "./context";
 import { LocalcodeRpc } from "./rpc";
 import { forgetUserRecord, recordReplies, recordUserText, sessionDate, startsFromCheckpoint, sweepUserRecords, userRecordLimit, withUserRecord } from "./session-state";
 
@@ -149,6 +149,25 @@ export async function transformSystem(hooks: any, agent: string | undefined, sys
 
 type Ctx = any;
 
+/** LocalCode's own model server (llama-server), the provider whose prompt cache these rules protect. */
+export const LOCAL_PROVIDER = "localcode";
+
+/**
+ * An OpenAI-style chat request body with tool_choice "none", tools left as they are; undefined when
+ * there is nothing to change. llama-server still renders the tools into the prompt (the cached prefix
+ * is unchanged) and only stops parsing tool calls out of the answer.
+ */
+export function textOnlyRequest(body: string): string | undefined {
+  try {
+    const json = JSON.parse(body);
+    if (!json || typeof json !== "object" || Array.isArray(json) || !Array.isArray(json.tools) || !json.tools.length) return undefined;
+    if (json.tool_choice === "none") return undefined;
+    return JSON.stringify({ ...json, tool_choice: "none" });
+  } catch {
+    return undefined;
+  }
+}
+
 export function createAdapter(ctx: Ctx) {
   const directory: string = ctx.location?.directory ?? process.cwd();
   let currentAgent: string | undefined;
@@ -249,6 +268,9 @@ export default {
     // Old tool output pruning: decided when a new user turn starts (where opencode v1 pruned,
     // at the end of the previous turn), so the prefix stays fixed within a turn.
     const pruning = new Map<string, { pruned: Set<string>; users: number }>();
+    // User turns so far. A nudge is part of the turn it was sent in, so it never re-decides pruning
+    // or abbreviation: either would rewrite earlier turns and make the server re-read them.
+    const turns = (messages: any[]) => messages.filter((message) => message?.role === "user" && !isNudge(message)).length;
     const inputBudget = async (model: { providerID?: string; id?: string } | undefined) => {
       if (model?.providerID !== "localcode") return 0;
       try {
@@ -265,7 +287,7 @@ export default {
       if (!sessionID) return;
       const state = pruning.get(sessionID) ?? { pruned: new Set<string>(), users: -1 };
       pruning.set(sessionID, state);
-      const users = messages.filter((message) => message?.role === "user").length;
+      const users = turns(messages);
       if (kind !== "context" || users === state.users) return state;
       state.users = users;
       for (const id of pruneCandidates(messages, pruneLimits(await inputBudget(event.model)), state.pruned)) state.pruned.add(id);
@@ -286,7 +308,7 @@ export default {
       // History was replaced (compaction, revert): start over.
       if (!state || state.head !== head || state.before > messages.length) state = { before: 0, users: -1, head };
       leaning.set(sessionID, state);
-      const users = messages.filter((message) => message?.role === "user").length;
+      const users = turns(messages);
       if (users !== state.users) {
         state.users = users;
         state.before = leanBoundary(messages, state.before, pruneLimits(await inputBudget(event.model)).minimum);
@@ -327,8 +349,11 @@ export default {
       }
       const stopped = kind === "context" ? (hooks as any)["localcode.stopReason"]?.(event.sessionID) : "";
       if (stopped) {
-        // Stopped: this request has no tools, so the model can only answer in text.
-        for (const name of Object.keys(event.tools ?? {})) delete event.tools[name];
+        // Stopped: the model must answer in text. On LocalCode's own server the tool list stays exactly
+        // as before (the tools are rendered at the start of the prompt, so removing them made the server
+        // re-read the whole conversation) and the request is sent with tool_choice "none" (see
+        // textOnlyRequest). Other providers get the request without tools.
+        if (event.model?.providerID !== LOCAL_PROVIDER) for (const name of Object.keys(event.tools ?? {})) delete event.tools[name];
         messages = [...messages, { role: "user", content: [{ type: "text", text: stopped }] }];
       }
       event.messages = messages;
@@ -339,6 +364,16 @@ export default {
       }
     };
     await ctx.session.hook("context", (event: any) => shape(event, "context"));
+    // After a stop, the request keeps its tools but may not call them. Read only while stopped, so the
+    // body (screenshots included) is not copied on ordinary requests.
+    await ctx.session.hook("http.request", async (event: any) => {
+      if (event.kind !== "primary" || !(hooks as any)["localcode.stopReason"]?.(event.sessionID)) return;
+      const next = textOnlyRequest(await event.request.clone().text());
+      if (next === undefined) return;
+      const headers = new Headers(event.request.headers);
+      headers.delete("content-length");
+      event.request = new Request(event.request.url, { method: event.request.method, headers, body: next });
+    }, { providerID: LOCAL_PROVIDER });
     await ctx.session.hook("compaction", (event: any) => shape(event, "compaction"));
     await ctx.session.hook("generate", (event: any) => shape(event, "generate"));
 
