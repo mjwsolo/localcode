@@ -110,7 +110,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: python -m pip install -e . pytest pytest-timeout
+      - run: python -m pip install -e . pytest pytest-timeout syrupy
       - name: Task graders prove both ways (null run fails, oracle passes)
         run: python evals/verify_oracles.py
       - name: Checks (system prompt constant, tool schemas, budgets, no runtime errors)
@@ -228,7 +228,7 @@ jobs:
       - name: Install the candidate wheel into a clean environment
         run: |
           python -m venv "$RUNNER_TEMP/field"
-          "$RUNNER_TEMP/field/bin/python" -m pip install -q dist/*.whl pytest pytest-timeout
+          "$RUNNER_TEMP/field/bin/python" -m pip install -q dist/*.whl pytest pytest-timeout syrupy
       - name: Checks against the installed package, not the checkout
         env:
           LOCALCODE_CHECK_INSTALLED: "1"

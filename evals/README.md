@@ -159,6 +159,8 @@ already installed for Playwright.
 - `checks/`: pytest, no model. Canned servers drive the real UI and assert the plumbing:
   identical system prompt across a session, tool schemas, budgets, no runtime errors.
   `python -m pytest evals/checks -q`. Runs on every PR.
+- `checks/test_snapshots.py`: request snapshots, the harness track of LocalCode Bench. See
+  below. Part of the same pytest run, so it also runs on every PR.
 - `verify_oracles.py`: proves every grader, here and in LocalCode Bench's generated tasks: oracle 5 of 5, no-op and idle agent fail, at least 3 mutants fail, task files unchanged. Runs on every PR.
 - `task_mutants.py`: the wrong and partial answers for the tasks here.
 - `gate.py`: reads two Inspect logs. Requires identical, nonempty task, model and epoch
@@ -178,3 +180,47 @@ the supervisor's process tree and swap growth is system-wide, so background apps
 both. Time to first token is not measured; prefill time is not relabelled as it.
 A changed setting is only proven by the `runtime` block in the sample metadata, which
 records the context, slots and overrides the server actually ran with.
+
+## Request snapshots (the harness track)
+
+Every byte LocalCode sends the model is reviewed as a snapshot diff: the system prompt,
+tool schemas, workspace and todo context, nudges, tool results, compaction requests and
+what follows them. A change early in that prefix makes the server re-read the whole prompt
+for every user on every turn, so it should never land unnoticed. The design follows
+Codex's scenario tests (`codex-rs/core/tests/suite` with `tests/common/context_snapshot.rs`).
+
+```
+python -m pytest evals/checks/test_snapshots.py -q                     # check (about 30 s, no model)
+python -m pytest evals/checks/test_snapshots.py -q --snapshot-update   # accept the new requests
+python -m pytest evals/checks/test_snapshots.py -q -k compaction       # one scenario
+python evals/checks/scenario_runner.py todo_flow --keep                # print one rendering, keep its files
+```
+
+| Piece | Role |
+| --- | --- |
+| `scenarios.py` | Synthetic scenarios: each turn is a prompt plus the model's scripted replies (text, reasoning, tool calls, token usage, a stalled stream). |
+| `scenario_server.py` | Answers the UI from the script in order, like Codex's mock SSE server. Compaction requests get the scenario's summary. A request past the script gets "Unscripted reply." and is marked, so a new request shows up as a diff. |
+| `scenario_runner.py` | Runs the real `localcode-ui run` per turn, with the config and environment the launcher gives a user (`write_config`, `runtime_env`), in a throwaway HOME, TMPDIR and workspace. |
+| `snapshot.py` | Renders each request as text (roles, content, tool calls, tools listed with a fingerprint each) and normalises dates, paths, ports, ids and durations. |
+| `snapshots/test_snapshots/` | One file per scenario, stored and diffed by [syrupy](https://github.com/syrupy-project/syrupy). `test_prefix_matches_snapshot.snap` holds the full system prompt and tool schemas. |
+
+How to read a snapshot: each request says whether it `extends` the previous one (only its
+new messages are shown) or `DIVERGES` from it, with the first changed message and
+character. Everything after a divergence is re-read instead of coming from the cache.
+
+Assertions besides the snapshot itself:
+
+- the system prompt and tools are byte-identical across every request of a session, and
+  across sessions in the same workspace;
+- each scenario's normalised system prompt and tools equal `first_turn`'s, so no feature
+  reaches into the cached prefix;
+- within a session each request extends the previous one, except right after a
+  compaction summary.
+
+A scenario whose prefix is unstable today carries `known_issue`: its snapshot records the
+current behaviour and the failing assertion is an expected failure, which turns into a
+failure once the behaviour is fixed, so the mark has to be removed with the fix.
+
+Scenarios: `first_turn`, `multi_turn` (plus a second session), `todo_flow`,
+`tool_error_recovery`, `outside_write_refused`, `compaction` (16K context),
+`lean_history`, `image_attachment`, `interrupt_resume`, `long_output_truncated`.

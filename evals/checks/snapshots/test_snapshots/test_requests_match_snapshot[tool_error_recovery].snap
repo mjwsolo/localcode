@@ -1,0 +1,44 @@
+Scenario: tool_error_recovery
+A read of a missing file fails; the model searches and recovers.
+
+## Turns
+1. 'What does helpers.py contain?' (exit 0; new session) -> requests 1, 2, 3, 4
+
+## Prefix (request 1)
+system prompt: 2820 chars, sha=d7f127d5d7ef
+settings: {"max_completion_tokens": 8192, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+tools (11; sha=65ee97dfc81d):
+  - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
+  - glob: Find files by name pattern, for example "**/*.js" or "src/**/*.ts".; args=[hidden, limit, path, pattern]; sha=7d6bc3f2902f
+  - grep: Search file contents with a regular expression (or exact text with literal). Returns fi...; args=[caseSensitive, include, limit, literal, path, pattern]; sha=68e70cf976f7
+  - question: Ask the user a question with options when instructions are ambiguous or a decision is t...; args=[questions]; sha=c520f318b875
+  - read: Read a file or list a directory. - Text lines come back as "N: content"; the prefix is ...; args=[limit, offset, path]; sha=13dc1ccaee94
+  - shell: Run a shell command and return its output. Commands run on macOS using zsh. Quote paths...; args=[background, command, timeout, workdir]; sha=a84c75733a4f
+  - skill: Load one of the available skills by id. Its instructions and resources are added to the...; args=[id]; sha=aa3d7d8535dc
+  - todowrite: Create and update the task list for this session. Use it for work with 3 or more distin...; args=[todos]; sha=92c396196fd5
+  - webfetch: Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html....; args=[format, timeout, url]; sha=5b4a16884575
+  - websearch: Search the web using the user's selected search integration. Use this for current infor...; args=[query]; sha=33496ae02815
+  - write: Write a whole file, overwriting any existing file at that path; missing parent director...; args=[content, path]; sha=8550b07038ce
+
+## Requests
+-- request 1 (turn 1; scripted #1) --
+[00] user:
+    What does helpers.py contain?
+-- request 2 (turn 1; scripted #2; extends request 1 (+2)) --
+[01] assistant:
+    -> read {"path": "<WORKSPACE>/helpers.py"} (call_001)
+[02] tool (call_001):
+    {"error":{"type":"tool.execution","message":"File not found: <WORKSPACE>/helpers.py"},"content":[]}
+-- request 3 (turn 1; scripted #3; extends request 2 (+2)) --
+[03] assistant:
+    -> glob {"pattern": "*.py"} (call_002)
+[04] tool (call_002):
+    <WORKSPACE>/calc.py
+    <WORKSPACE>/test_calc.py
+-- request 4 (turn 1; scripted #4; extends request 3 (+2)) --
+[05] assistant:
+    -> read {"path": "<WORKSPACE>/calc.py"} (call_003)
+[06] tool (call_003):
+    Read file <WORKSPACE>/calc.py, lines 1-2
+    1: def add(a, b):
+    2:     return a + b

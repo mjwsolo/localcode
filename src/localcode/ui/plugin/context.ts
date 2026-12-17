@@ -55,8 +55,15 @@ function withContent(message: any, content: any[]): any {
   return Object.assign(Object.create(Object.getPrototypeOf(message)), message, { content });
 }
 
-export function leanMessages(messages: any[], workspaceContext = false): any[] {
+/**
+ * `before`: messages at or after this index are sent unchanged. Defaults to the latest user
+ * turn. The v2 host passes a boundary that only moves when abbreviating would reclaim enough
+ * (see leanBoundary), so earlier turns are not rewritten on every new user message: each
+ * rewrite changes text the server already cached and forces it to re-read everything after it.
+ */
+export function leanMessages(messages: any[], workspaceContext = false, before?: number): any[] {
   const lastUser = messages.findLastIndex((message) => message?.role === "user");
+  const keepFrom = before === undefined ? lastUser : Math.min(before, lastUser);
   return messages.map((message, index) => {
     if (!Array.isArray(message?.content)) return message;
     if (message.role === "user") {
@@ -67,7 +74,7 @@ export function leanMessages(messages: any[], workspaceContext = false): any[] {
       return content.length === message.content.length ? message : withContent(message, content);
     }
     // Keep all current-turn data, including tools needed to finish the task.
-    if (index >= lastUser) return message;
+    if (index >= keepFrom) return message;
     if (message.role === "assistant") {
       return withContent(message, message.content.flatMap((part: any) => {
         if (part?.type === "reasoning") return [];
@@ -82,6 +89,24 @@ export function leanMessages(messages: any[], workspaceContext = false): any[] {
     }
     return message;
   });
+}
+
+const size = (value: any) => JSON.stringify(value ?? "").length;
+
+/**
+ * Where abbreviation should stop for this request. The boundary moves to the latest user
+ * turn only when abbreviating the turns since the previous boundary would reclaim more than
+ * `minimum` tokens; otherwise those turns stay as they were sent, so the cached prefix holds.
+ */
+export function leanBoundary(messages: any[], previous: number, minimum: number, workspaceContext = false): number {
+  const lastUser = messages.findLastIndex((message) => message?.role === "user");
+  if (lastUser <= previous) return Math.max(0, Math.min(previous, lastUser));
+  const span = messages.slice(previous, lastUser);
+  const closed = [...span, { role: "user", content: [] }];
+  const asSent = leanMessages(closed, workspaceContext, 0);
+  const abbreviated = leanMessages(closed, workspaceContext);
+  const reclaim = Math.ceil((size(asSent) - size(abbreviated)) / 4);
+  return reclaim > minimum ? lastUser : previous;
 }
 
 /**
