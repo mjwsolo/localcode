@@ -86,8 +86,14 @@ def run(cmd: list[str], timeout: int = 180, env: dict | None = None) -> tuple[bo
     except subprocess.TimeoutExpired:
         return False, f"timed out: {' '.join(cmd)}"
     except FileNotFoundError as exc:
-        return False, f"missing tool: {exc}"
+        # The Mac running the grader lacks a tool (node, a test runner): nothing was judged, so this is not a fail.
+        grader_error(f"missing tool: {exc}")
     return r.returncode == 0, (r.stdout + r.stderr)[-2000:]
+
+
+def grader_error(why: str) -> None:
+    """The grader cannot run here. Recorded as a grader error (the sample errors), never as the model failing."""
+    reward(False, f"GRADER ERROR: {why}", grader_error=why)
 
 
 def run_visible() -> tuple[bool, str]:
@@ -114,6 +120,9 @@ def run_suite(lang: str, files: list[str]) -> tuple[bool, str]:
         return True, "no tests"
     if lang == "js":
         return run(["node", "--test", *[f for f in files if f.endswith((".mjs", ".js"))]])
+    import importlib.util
+    if importlib.util.find_spec("pytest") is None:
+        grader_error(f"pytest is not installed for {sys.executable}")
     return run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--import-mode=importlib", "-x", *files])
 
 

@@ -71,3 +71,20 @@ def test_controls_catch_an_oracle_that_edits_the_tests(tmp_path):
         f.write("printf '\\n# touched\\n' >> tests/test_money.py\n")
     [r] = controls.run_controls([d], oracle_runs=1)
     assert any("changed visible test files" in p for p in r.problems)
+
+
+def test_a_missing_grader_tool_is_a_grader_error_not_a_fail(tmp_path):
+    """A Mac without node or pytest must not score every trial as the model failing."""
+    import os
+    from pathlib import Path
+    import subprocess
+    import sys
+    grading = Path(fam.__file__).resolve().parent / "_grading.py"
+    task, ws = tmp_path / "task", tmp_path / "ws"
+    (task / "tests").mkdir(parents=True); ws.mkdir()
+    (task / "tests" / "spec.json").write_text(json.dumps({"lang": "js"}))
+    code = "import sys; sys.path.insert(0, sys.argv[1]); import _grading as g; g.run(['no-such-grader-tool-xyz']); g.reward(True, 'judged')"
+    env = {**os.environ, "WORKSPACE": str(ws), "TASK_DIR": str(task)}
+    subprocess.run([sys.executable, "-c", code, str(grading.parent)], env=env, check=True)
+    reward = json.loads((ws / ".eval" / "reward.json").read_text())
+    assert reward["pass"] is False and "missing tool" in reward["grader_error"]

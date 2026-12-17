@@ -69,6 +69,9 @@ def hidden_tests() -> Scorer:
             reward = json.loads(await sandbox().read_file(".eval/reward.json"))
         except Exception:  # noqa: BLE001
             reward = {"pass": False, "notes": f"grader wrote no reward (rc={run.returncode}): {run.stderr[-300:]}"}
+        if reward.get("grader_error"):
+            # Nothing was judged (a tool the grader needs is missing on this Mac): an error, not a failed trial.
+            raise RuntimeError(f"grader could not run: {reward['grader_error']}")
         notes = str(reward.get("notes", ""))
         if m.get("timed_out"): notes = f"timed out after {m.get('wall_s')}s; {notes}"
         if m.get("runtime_failed"): notes = f"UI exited non-zero; {notes}"
