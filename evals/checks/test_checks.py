@@ -29,9 +29,9 @@ SYSTEM_CHARS = 12_000                     # today: 8,882 (planning rules include
 TOOL_SCHEMA_BYTES = 9_000                 # today: 7,142 for 10 tools (lean definitions, 0.5.10)
 
 
-def _run(slots: int, plugin: str | None = None, force_compaction: bool = False) -> dict:
+def _run(slots: int, plugin: str | None = None, force_compaction: bool = False, context: str = "minimal") -> dict:
     out = Path(tempfile.mkdtemp(prefix=f"lc-checks-{slots}-"))
-    cmd = [sys.executable, str(DRIVER), str(REPO), str(out), "--slots", str(slots)] + (["--plugin", plugin] if plugin else [])
+    cmd = [sys.executable, str(DRIVER), str(REPO), str(out), "--slots", str(slots), "--context", context] + (["--plugin", plugin] if plugin else [])
     if os.environ.get("LOCALCODE_CHECK_INSTALLED") == "1": cmd.append("--installed")
     if force_compaction: cmd.append("--force-compaction")
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
@@ -137,12 +137,46 @@ def test_compaction_request_reuses_the_conversation_prefix():
     assert all(t["rc"] == 0 for t in run["summary"]["turns"])
 
 
+# ── Both context modes a user can launch with ────────────────────────
+
+def _user_texts(run) -> list[str]:
+    return [json.dumps(m["content"]) for r in _agent_requests(run) for m in r["body"]["messages"] if m["role"] == "user"]
+
+
+def test_runs_in_the_users_default_context_mode(four):
+    assert four["summary"]["context"] == "minimal"
+    assert not any("WORKSPACE SNAPSHOT AT SESSION START" in t for t in _user_texts(four))
+
+
+@pytest.fixture(scope="module")
+def full():
+    return _run(4, context="full")
+
+
+def test_full_context_mode_sends_the_snapshot_and_keeps_the_prefix(full):
+    assert full["summary"]["context"] == "full"
+    assert [t["rc"] for t in full["summary"]["turns"]] == [0, 0]
+    assert any("WORKSPACE SNAPSHOT AT SESSION START" in t for t in _user_texts(full))
+    agent = _agent_requests(full)
+    assert len({r["sys_sha"] for r in agent}) == 1, [r["sys_sha"] for r in agent]
+    assert len({r["tools_sha"] for r in agent}) == 1
+
+
 # ── Fidelity: the model is told the truth about itself ───────────────
 
 def test_model_name_in_system_prompt(four):
     agent = _agent_requests(four)
     assert "- Name: canned-model" in agent[0]["system"]
     assert "__pending__" not in agent[0]["system"]
+
+
+def test_date_reaches_the_model_outside_the_cached_prefix(four):
+    """Today's date changed the system prompt every day; it rides on the session's first user message."""
+    agent = _agent_requests(four)
+    assert all("Today's date" not in r["system"] for r in agent)
+    for r in agent:
+        first_user = next(m for m in r["body"]["messages"] if m["role"] == "user")
+        assert "Today's date: " in json.dumps(first_user["content"]), r["name"]
 
 
 def test_no_todo_list_in_system_prompt(four):

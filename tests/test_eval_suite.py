@@ -196,6 +196,8 @@ def test_completed_compactions_are_read_only_and_ignore_incomplete_summaries(tmp
         assert completed_compactions(path) == 1
 
 
+
+
 def test_harnessbench_speed_gate_uses_task_success_instead_of_partial_credit(tmp_path):
     import subprocess
     import sys
@@ -244,3 +246,53 @@ def test_speed_gate_excludes_incomplete_trials_even_with_perfect_files(tmp_path,
                              "--set", "all", "--require-task-speedup"], capture_output=True, text=True)
     assert result.returncode == 1
     assert "shared passes 1/2, lost 1, gained 0" in result.stdout
+
+
+
+
+def test_gate_takes_power_from_the_bench_mac_state(tmp_path):
+    import subprocess
+    import sys
+
+    from inspect_ai.log import EvalConfig, EvalDataset, EvalLog, EvalSample, EvalSpec, write_eval_log
+    from inspect_ai.scorer import Score
+
+    def log(path, source):
+        samples = [EvalSample(id="fix", epoch=1, input="x", target="t", metadata={"purpose": "regression"},
+                              scores={"bench_tests": Score(value="C"),
+                                      "measurements": Score(value={"decode_tps": 50.0, "wall_s": 9.0})})]
+        write_eval_log(EvalLog(status="success", eval=EvalSpec(created="2026-01-01T00:00:00+00:00", task="fresh_codegen", dataset=EvalDataset(),
+                                                                model="localcode/m", config=EvalConfig(),
+                                                                metadata={"mac_before": {"power_source": source}}),
+                               samples=samples), str(path))
+    log(tmp_path / "a.eval", "ac"); log(tmp_path / "b.eval", "ac"); log(tmp_path / "c.eval", "battery")
+    run = lambda x, y: subprocess.run([sys.executable, str(ROOT / "evals/gate.py"), str(tmp_path / x), str(tmp_path / y)],
+                                      capture_output=True, text=True).stdout
+    assert "power source unreported" not in run("a.eval", "b.eval")
+    assert "power mismatch" in run("a.eval", "c.eval")
+
+
+def test_a_reply_cut_off_at_the_token_cap_fails(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    from localcode_evals import suite
+
+    class Box:
+        async def exec(self, cmd, **kw):
+            return SimpleNamespace(returncode=0, stdout="/ws\n", stderr="")
+
+        async def read_file(self, name):
+            return '{"pass": true, "notes": "tests ran"}'
+
+    monkeypatch.setattr(suite, "sandbox", lambda: Box())
+
+    def grade(metrics):
+        store = {"metrics": metrics}
+        state = SimpleNamespace(store=SimpleNamespace(get=lambda k, d=None: store.get(k, d)), metadata={"task_dir": "/t"},
+                                output=SimpleNamespace(completion="code"))
+        return asyncio.run(suite.hidden_tests()(state, None))
+
+    assert grade({}).value == "C"
+    cut = grade({"truncated": True})
+    assert cut.value == "I" and "token cap" in cut.explanation

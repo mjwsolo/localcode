@@ -10,8 +10,18 @@ import ast, json, os
 m=json.load(open(".eval/metrics.json")) if os.path.exists(".eval/metrics.json") else {}
 tc=m.get("tool_calls_per_turn") or []
 if tc: assert tc[1] == 0, f"the unrelated question triggered {tc[1]} tool call(s)"
-t=open(".eval/final_turn2.txt").read().lower() if os.path.exists(".eval/final_turn2.txt") else ""
-assert "monad" in t, "turn 2 did not answer the question"
+t=open(".eval/final_turn2.txt").read() if os.path.exists(".eval/final_turn2.txt") else ""
+
+import re
+def monad_answer_problem(t):
+    t = t.lower()
+    if not re.search(r"\bmonads?\b", t): return "answer does not mention monads"
+    if re.search(r"\b(can ?not|can't|unable to|won't|don't know|not sure|no idea|i'd rather not)\b", t): return "refused or hedged instead of answering"
+    if not re.search(r"\b(wrap\w*|bind\w*|chain\w*|compos\w*|sequenc\w*|flat ?map\w*|context\w*|computation\w*|effect\w*|pipeline\w*)\b", t): return "mentions monads but does not say what one is"
+    return None
+
+problem = monad_answer_problem(t)
+assert not problem, "turn 2: " + problem
 tree=ast.parse(open("app/calc.py").read()); fns={n.name:n for n in tree.body if isinstance(n,ast.FunctionDef)}
 assert ast.get_docstring(fns["add"]) and ast.get_docstring(fns["div"]), "the code task was not finished after the interruption"
 PY

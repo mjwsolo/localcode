@@ -48,6 +48,7 @@ voice = [
 dev = [
   "pytest",
   "pytest-timeout",
+  "syrupy",                   # request snapshots (evals/checks/test_snapshots.py)
   "ruff",
   "build",
 ]

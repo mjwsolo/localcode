@@ -35,6 +35,20 @@ user. Models are never downloaded for you.
 The checkout under test is the one this directory sits in; `LOCALCODE_EVALS_REPO`
 points at another. The supervisor runs under `LOCALCODE_PY`, else `<checkout>/.venv/bin/python`.
 
+## LocalCode Bench
+
+`bench/` holds LocalCode Bench, the model track: an inference bench (decode, prefill, time to first token and fresh
+code generation, drafter on and off) and ten families of generated agent tasks that measure what pass rates hide
+(loops, miscopied paths, rewrites, false "done" claims, writes outside the project, compaction). Same Inspect
+runner and logs as the suite here; every grader is proven by controls before it grades a model. The harness track
+(UI and plugin scenario tests) is separate. See [bench/README.md](bench/README.md).
+
+```sh
+python -m pip install -e "evals[bench]"
+python -m localcode_bench controls --existing      # prove every grader, here and in the bench
+python -m localcode_bench run --tier 16            # the 16 GB tier's models on the regression split
+```
+
 ## Harness-Bench, run locally
 
 `inspect eval localcode_evals/harnessbench --model localcode/<model>` runs
@@ -90,7 +104,7 @@ Each directory under `tasks/` is one sample.
 | `workspace/` | Copied into the sample's sandbox directory and committed as a fresh git repo. |
 | `task.toml` | Quality, component, purpose, time budget, optional MCP servers and setup command. |
 | `tests/test.sh` | The hidden grader. It writes `.eval/reward.json`. |
-| `solution/solve.sh` | The oracle. `verify_oracles.py` proves each grader fails an untouched workspace and passes the oracle. |
+| `solution/solve.sh` | The oracle. `verify_oracles.py` proves each grader passes it 5 of 5 times, fails an untouched workspace and an idle agent, and fails every wrong answer in `solution/mutants/` (written from `task_mutants.py`). |
 
 `tasks/README.md` documents the `.eval/` files a grader may read.
 
@@ -152,7 +166,10 @@ already installed for Playwright.
 - `checks/`: pytest, no model. Canned servers drive the real UI and assert the plumbing:
   identical system prompt across a session, tool schemas, budgets, no runtime errors.
   `python -m pytest evals/checks -q`. Runs on every PR.
-- `verify_oracles.py`: proves every grader both ways. Runs on every PR.
+- `checks/test_snapshots.py`: request snapshots, the harness track of LocalCode Bench. See
+  below. Part of the same pytest run, so it also runs on every PR.
+- `verify_oracles.py`: proves every grader, here and in LocalCode Bench's generated tasks: oracle 5 of 5, no-op and idle agent fail, at least 3 mutants fail, task files unchanged. Runs on every PR.
+- `task_mutants.py`: the wrong and partial answers for the tasks here.
 - `gate.py`: reads two Inspect logs. Requires identical, nonempty task, model and epoch
   coverage, then blocks only when the mean paired drop exceeds max(5 points, 2 SE) and at
   least one task went from all-pass to all-fail, or median decode speed fell by more than
@@ -170,3 +187,47 @@ the supervisor's process tree and swap growth is system-wide, so background apps
 both. Time to first token is not measured; prefill time is not relabelled as it.
 A changed setting is only proven by the `runtime` block in the sample metadata, which
 records the context, slots and overrides the server actually ran with.
+
+## Request snapshots (the harness track)
+
+Every byte LocalCode sends the model is reviewed as a snapshot diff: the system prompt,
+tool schemas, workspace and todo context, nudges, tool results, compaction requests and
+what follows them. A change early in that prefix makes the server re-read the whole prompt
+for every user on every turn, so it should never land unnoticed. The design follows
+Codex's scenario tests (`codex-rs/core/tests/suite` with `tests/common/context_snapshot.rs`).
+
+```
+python -m pytest evals/checks/test_snapshots.py -q                     # check (about 30 s, no model)
+python -m pytest evals/checks/test_snapshots.py -q --snapshot-update   # accept the new requests
+python -m pytest evals/checks/test_snapshots.py -q -k compaction       # one scenario
+python evals/checks/scenario_runner.py todo_flow --keep                # print one rendering, keep its files
+```
+
+| Piece | Role |
+| --- | --- |
+| `scenarios.py` | Synthetic scenarios: each turn is a prompt plus the model's scripted replies (text, reasoning, tool calls, token usage, a stalled stream). |
+| `scenario_server.py` | Answers the UI from the script in order, like Codex's mock SSE server. Compaction requests get the scenario's summary. A request past the script gets "Unscripted reply." and is marked, so a new request shows up as a diff. |
+| `scenario_runner.py` | Runs the real `localcode-ui run` per turn, with the config and environment the launcher gives a user (`write_config`, `runtime_env`), in a throwaway HOME, TMPDIR and workspace. |
+| `snapshot.py` | Renders each request as text (roles, content, tool calls, tools listed with a fingerprint each) and normalises dates, paths, ports, ids and durations. |
+| `snapshots/test_snapshots/` | One file per scenario, stored and diffed by [syrupy](https://github.com/syrupy-project/syrupy). `test_prefix_matches_snapshot.snap` holds the full system prompt and tool schemas. |
+
+How to read a snapshot: each request says whether it `extends` the previous one (only its
+new messages are shown) or `DIVERGES` from it, with the first changed message and
+character. Everything after a divergence is re-read instead of coming from the cache.
+
+Assertions besides the snapshot itself:
+
+- the system prompt and tools are byte-identical across every request of a session, and
+  across sessions in the same workspace;
+- each scenario's normalised system prompt and tools equal `first_turn`'s, so no feature
+  reaches into the cached prefix;
+- within a session each request extends the previous one, except right after a
+  compaction summary.
+
+A scenario whose prefix is unstable today carries `known_issue`: its snapshot records the
+current behaviour and the failing assertion is an expected failure, which turns into a
+failure once the behaviour is fixed, so the mark has to be removed with the fix.
+
+Scenarios: `first_turn`, `multi_turn` (plus a second session), `todo_flow`,
+`tool_error_recovery`, `outside_write_refused`, `compaction` (16K context),
+`lean_history`, `image_attachment`, `interrupt_resume`, `long_output_truncated`.

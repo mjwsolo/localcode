@@ -40,7 +40,8 @@ def rows_of(path):
         if log.status != "success": raise ValueError(f"{f.name}: run status is {log.status}")
         for s in log.samples or []:
             scores = s.scores or {}
-            kinds = scores.keys() & {"hidden_tests", "harnessbench_outcome"}
+            # bench_tests is hidden_tests with LocalCode Bench's family metrics (localcode_evals/bench_tasks.py).
+            kinds = scores.keys() & {"hidden_tests", "bench_tests", "harnessbench_outcome"}
             if s.error or len(kinds) != 1:
                 raise ValueError(f"{f.name}: sample {s.id} epoch {s.epoch} needs exactly one supported grade")
             kind = kinds.pop()
@@ -52,17 +53,24 @@ def rows_of(path):
                 passed = bool(success)
             else:
                 if grade not in ("C", "I"):
-                    raise ValueError(f"invalid hidden_tests grade for {s.id}")
+                    raise ValueError(f"invalid {kind} grade for {s.id}")
                 passed = grade == "C"
             metrics = scores.get("measurements")
             nums = metrics.value if metrics and isinstance(metrics.value, dict) else {}
             status = (metrics.metadata or {}) if metrics else {}
             rows.append({**{k: (v if type(v) in (int, float) and math.isfinite(v) else None) for k, v in nums.items()},
-                         "input": s.input, "on_battery": status.get("on_battery"),
+                         "input": s.input, "on_battery": _on_battery(status, log),
                          "runtime_failed": status.get("runtime_failed"), "timed_out": status.get("timed_out"),
                          "task": str(s.id), "model": log.eval.model, "trial": s.epoch,
                          "purpose": (s.metadata or {}).get("purpose"), "scorer": kind, "pass": passed})
     return rows
+
+def _on_battery(status, log):
+    """The trial's own power reading, else the bench's Mac state recorded for the whole arm."""
+    if status.get("on_battery") is not None:
+        return status.get("on_battery")
+    source = ((log.eval.metadata or {}).get("mac_before") or {}).get("power_source")
+    return {"battery": True, "ac": False}.get(source)
 
 def load(path):
     by = defaultdict(list)
@@ -140,6 +148,17 @@ for model in sorted({key[1] for key in common}):
     gained = sum(c["pass"] and not b["pass"] for b, c in pairs)
     shared = [(b.get("wall_s"), c.get("wall_s")) for b, c in pairs if b["pass"] and c["pass"]]
     print(f"  {model}: shared passes {len(shared)}/{len(pairs)}, lost {lost}, gained {gained}")
+    # Account for retry costs separately. A shorter failed attempt never earns
+    # a speed win: the gate below still requires faster matched successes.
+    if all(type(t := r.get("wall_s")) in (int, float) and math.isfinite(t) and t > 0 for r in rows_b + rows_c):
+        failed_b, failed_c = (sum(r["wall_s"] for r in rows if not r["pass"]) for rows in (rows_b, rows_c))
+        print(f"  time spent on failed attempts {failed_b:.1f}s -> {failed_c:.1f}s")
+        if any(r["pass"] for r in rows_b) and any(r["pass"] for r in rows_c):
+            cost_b, cost_c = (sum(r["wall_s"] for r in rows) / sum(r["pass"] for r in rows)
+                              for rows in (rows_b, rows_c))
+            print(f"  total time per success including failures {cost_b:.1f}s -> {cost_c:.1f}s")
+    else:
+        print("  total time including failures unavailable")
     if shared and all(type(t) in (int, float) and math.isfinite(t) and t > 0 for pair in shared for t in pair):
         # Compare the recorded decimal seconds. Binary rounding can turn an
         # exact tie into a strict improvement on both sums and paired ratios.
@@ -176,5 +195,5 @@ if vB is not None and vC is not None: print(f"  median tool-call validity: basel
 # all-fail (every task losing half its trials is not noise).
 clear_drop = len(diffs) >= 5 and math.isfinite(se) and -mean > threshold and -mean >= 20.0
 blocked = ((-mean > threshold) and (bool(regressed) or clear_drop)) or speed_blocked
-print("\nRESULT:", "BLOCKED" if blocked else "OK", "(reproducible regressions confirmed)" if (regressed or clear_drop) and blocked else "")
+print("\nRESULT:", "BLOCKED" if blocked else "OK")
 sys.exit(1 if blocked else 0)

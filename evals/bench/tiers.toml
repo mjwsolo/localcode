@@ -1,0 +1,57 @@
+# LocalCode Bench hardware matrix: what to run on each RAM tier.
+#
+# model    : a catalog group key (the picker chooses the quant, as for a user) or an installed GGUF name
+#            without .gguf (a fixed quant). Passed as `--model localcode/<model>`.
+# quants   : extra fixed quants of the same model, for the tool-call-validity-per-quant comparison.
+# context  : "picker" uses the picker's own context for the tier; a number forces it.
+# compaction_context: the forced small context for the survives_compaction family, so compaction really fires.
+#
+# A tier smaller than the Mac running the bench is emulated (`-T ram_gb=<tier>`: the picker's choices for that
+# tier, not its memory pressure) and every report labels it so. Real hardware runs are labelled real.
+# Nothing is downloaded: a model or quant that is not installed is reported and skipped.
+
+[defaults]
+epochs = 5
+pairs = 2                 # A B B A
+margin = 0.05             # non-inferiority margin on success
+compaction_context = 16384   # the smallest context the launcher keeps (MIN_USABLE_CTX); below it the Mac's full window is used and compaction never fires
+
+[tier.16]
+models = [
+  { model = "gemma-4-12b", context = "picker", quants = ["gemma-4-12b-it-UD-Q4_K_XL"] },
+  { model = "qwen-3.8-27b", context = "picker" },
+]
+
+[tier.24]
+models = [
+  { model = "qwen-3.6-35b-a3b", context = "picker", quants = ["Qwen3.6-35B-A3B-UD-IQ2_M"] },
+  { model = "gemma-4-12b", context = "picker", quants = ["gemma-4-12b-it-UD-Q4_K_XL", "gemma-4-12b-it-BF16"] },
+]
+
+[tier.32]
+models = [
+  { model = "qwen-3.6-35b-a3b", context = "picker", quants = ["Qwen3.6-35B-A3B-UD-IQ2_M"] },
+  { model = "gemma-4-26b-a4b", context = "picker", quants = ["gemma-4-26B-A4B-it-UD-IQ3_S"] },
+  { model = "flint-1.1", context = "picker", quants = ["flint-v1.1-UD-Q4_K_XL"] },
+]
+
+[tier.48]
+models = [
+  { model = "gemma-4-26b-a4b", context = "picker", quants = ["gemma-4-26B-A4B-it-UD-IQ3_S", "gemma-4-26B-A4B-it-UD-Q8_K_XL"] },
+  { model = "qwen-3.8-27b", context = "picker", quants = ["Qwen3.8-27B-UD-Q4_K_XL"] },
+]
+
+[tier.64]
+models = [
+  { model = "qwen-3.6-35b-a3b", context = "picker", quants = ["Qwen3.6-35B-A3B-UD-IQ2_M", "Qwen3.6-35B-A3B-UD-Q8_K_XL"] },
+  { model = "qwen-3.8-27b", context = "picker", quants = ["Qwen3.8-27B-UD-Q4_K_XL", "Qwen3.8-27B-UD-Q8_K_XL"] },
+  { model = "flint-1.1", context = "picker", quants = ["flint-v1.1-UD-Q4_K_XL", "flint-v1.1-Q8_0"] },
+]
+
+[tier.128]
+models = [
+  { model = "qwen-3.6-35b-a3b", context = "picker", quants = ["Qwen3.6-35B-A3B-UD-Q8_K_XL"] },
+  { model = "gemma-4-26b-a4b", context = "picker", quants = ["gemma-4-26B-A4B-it-UD-Q8_K_XL"] },
+  { model = "qwen-3.8-27b", context = "picker", quants = ["Qwen3.8-27B-UD-Q8_K_XL"] },
+  { model = "deepseek-v4-flash", context = "picker" },
+]

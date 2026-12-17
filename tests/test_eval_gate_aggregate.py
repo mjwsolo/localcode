@@ -97,3 +97,15 @@ def test_task_speed_decimal_tie_is_not_a_win(tmp_path):
     assert result.returncode == 1
     assert "shared pass time 29.8s -> 29.8s" in result.stdout
     assert _task_speed(tmp_path, base, [candidate[0], ("m", 2, True, 13.3)]).returncode == 0
+
+
+def test_failed_attempts_count_toward_cost_but_never_prove_a_speedup(tmp_path):
+    base = [("m", 1, True, 30), ("m", 2, False, 100)]
+    result = _task_speed(tmp_path, base, [("m", 1, True, 31), ("m", 2, False, 2)])
+    assert result.returncode == 1
+    assert "time spent on failed attempts 100.0s -> 2.0s" in result.stdout
+    assert "total time per success including failures 130.0s -> 33.0s" in result.stdout
+    assert "reproducible regressions confirmed" not in result.stdout
+    result = _task_speed(tmp_path, base, [("m", 1, False, 1), ("m", 2, False, 1)])
+    assert result.returncode == 1
+    assert "total time per success" not in result.stdout

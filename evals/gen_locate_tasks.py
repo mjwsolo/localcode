@@ -9,6 +9,8 @@ agents worse in arXiv 2608.05886). Measures what a fast-search helper must impro
 """
 from pathlib import Path
 
+from task_mutants import LOCATE as LOCATE_MUTANTS, write as write_mutants
+
 import ast
 
 CORPUS = Path(__file__).resolve().parent / "tasks/_corpus/localcode-src"
@@ -120,4 +122,5 @@ for slug, question, gold in QUESTIONS:
     (d / "tests/gold.txt").write_text("\n".join(span(p, sym) for p, sym in gold) + "\n")
     (d / "tests/test.sh").write_text(TEST); (d / "tests/test.sh").chmod(0o755)
     (d / "solution/solve.sh").write_text(SOLVE); (d / "solution/solve.sh").chmod(0o755)
+    write_mutants(d, LOCATE_MUTANTS)   # wrong file, lines past EOF, gold buried in guesses, no line numbers
 print(f"wrote {len(QUESTIONS)} locate tasks")

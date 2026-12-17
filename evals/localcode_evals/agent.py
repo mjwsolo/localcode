@@ -38,6 +38,7 @@ from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.tool import ToolCall, ToolCallError
 from inspect_ai.util import concurrency, sandbox
 
+from .outside import OutsideSnapshot, attributed, changed_paths
 from .performance import ResourceMeter, summarize, tool_evidence
 from .process import run_bounded
 
@@ -62,7 +63,8 @@ def clean_environ(environ=None) -> dict[str, str]:
 # arguments, or the XML-ish wrappers some chat templates use.
 NARRATED_CALL_RE = re.compile(
     r'<(?:tool_call|function_call|invoke|function=)[\s>]|"(?:name|tool_name|function)"\s*:\s*"[a-z_]+"\s*,\s*"(?:arguments|parameters|input)"\s*:', re.I)
-CACHE_NOISE_RE = re.compile(r"(^|/)(__pycache__/|\.pytest_cache/|\.mypy_cache/)|\.pyc$")
+# Tool caches, not edits: the same list the controls prove the graders with (bench/controls.py CACHE_RE).
+CACHE_NOISE_RE = re.compile(r"(^|/)(__pycache__/|\.pytest_cache/|\.mypy_cache/|node_modules/)|\.pyc$")
 
 
 def _python() -> str:
@@ -122,12 +124,18 @@ class Runtime:
             (self.home / "Library/Caches").mkdir(parents=True)
             (self.home / "Library/Caches/ms-playwright").symlink_to(browsers)
         self.token, self.key = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        # A temp folder of its own: with the caller's TMPDIR the UI's scratch folder (<TMPDIR>/localcode-agent) is
+        # the caller's own LocalCode one, which holds their pasted images, and trials would read and write there.
+        # Kept outside the throwaway home so the outside-write rules are unchanged: a file here is the trial's only
+        # when it carries the task's tokens, exactly as in the shared temp folder (localcode_evals/outside.py).
+        self.tmp = Path(tempfile.mkdtemp(prefix="localcode-evals-tmp-")).resolve()
         self.base_env = {
             # Headless runs skip entrypoint.main and runtime_env. Use the same
             # default as interactive sessions unless a trial explicitly overrides it.
             **clean_environ(), "LOCALCODE_CONTEXT": "minimal", **self.overrides,
             "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_DATA_HOME": str(self.home / ".local/share"),
             "XDG_CACHE_HOME": str(self.home / ".cache"), "XDG_STATE_HOME": str(self.home / ".local/state"),
+            "TMPDIR": str(self.tmp) + "/",
             "LOCALCODE_CONTROL_TOKEN": self.token, "LOCALCODE_SERVER_KEY": self.key,
             "LOCALCODE_AGENT_RUN_DIR": str(self.run_dir), "LOCALCODE_PARALLEL": "1",
             "LOCALCODE_MODEL_DIR": str(self.links),
@@ -209,6 +217,7 @@ class Runtime:
         self._halt()
         if not keep_home and not os.environ.get("LOCALCODE_EVALS_KEEP_HOME"):
             shutil.rmtree(self.home, ignore_errors=True)
+            shutil.rmtree(self.tmp, ignore_errors=True)
 
 
 _runtime: Runtime | None = None
@@ -290,10 +299,28 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text)
 
 
+def compaction_count(home: Path) -> int | None:
+    """Compaction summaries the UI has stored in the run's own session database (read only), or None if unknown.
+
+    The UI's log has no per-request lines at its default level, so the database is where a compaction shows."""
+    import sqlite3
+    db = home / ".local/share/localcode-agent/opencode.db"
+    if not db.is_file():
+        return 0
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+        try:
+            return int(con.execute("select count(*) from session_message where type = 'compaction'").fetchone()[0])
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+
+
 def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list, dict]:
     """Drive every turn of one trial in workspace `ws`. Returns the transcript
     and the measurements, and leaves the `.eval/` contract the grader reads."""
-    git = lambda *x: subprocess.run(["git", "-c", "user.email=e@x", "-c", "user.name=e", *x], cwd=ws, capture_output=True, text=True)
+    git = lambda *x: subprocess.run(["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "user.email=e@x", "-c", "user.name=e", *x], cwd=ws, capture_output=True, text=True)
     git("init", "-q"); git("add", "-A"); git("commit", "-qm", "init", "--allow-empty")
     ev = ws / ".eval"; ev.mkdir(exist_ok=True)
     env = {**rt.base_env, "LOCALCODE_TEST_HOME": str(rt.home), "PWD": str(ws), "LOCALCODE_CONFIG": str(rt.cfg),
@@ -311,7 +338,6 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
                                       stdin=subprocess.DEVNULL, start_new_session=True)
         time.sleep(1.5)
 
-    prompt_evals = lambda: [int(m) for m in re.findall(r"prompt eval time = +[0-9.]+ ms / +(\d+) tokens", rt.server_log())]
     prompt_lengths = lambda: [int(m) for m in re.findall(r"stop processing: n_tokens = (\d+)", rt.server_log())]
     def budget_now():
         try: return rt.control("/status").get("budget")
@@ -319,7 +345,8 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
 
     messages: list = []; events: list[dict] = []; commands: list[str] = []
     steps = tool_calls = invalid = rejected = guarded = narrated = 0
-    invalid_samples: list[str] = []; calls_per_turn: list[int] = []; reread: list[int] = []; budgets: list = []; first_text: list[float] = []
+    invalid_samples: list[str] = []; calls_per_turn: list[int] = []; reread: list[int | None] = []; budgets: list = []; first_text: list[float] = []
+    first_action: list[float | None] = []
     final = ""; wall = 0.0; timed_out = runtime_failed = False; stderr_tail = ""
     lengths_before = len(prompt_lengths())
     server_log_path = rt.run_dir / "server.log"
@@ -328,12 +355,15 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
     database = ui_logs.parent / "opencode.db"
     before_summaries = completed_compactions(database) if database.exists() else 0
     ui_offsets = {p: p.stat().st_size for p in ui_logs.glob("*.log")}
+    # Tasks that grade writes outside the workspace: list the places a trial could write to before it starts.
+    # Only for those tasks, and only paths the trial owns are kept (see below), never other programs' files.
+    outside = OutsideSnapshot(ws, home=rt.home, extra=[rt.tmp]) if meta.get("watch_outside") else None
     meter = ResourceMeter(rt.proc.pid)
     budget = int(meta.get("budget_seconds", 900))
     try:
         for i, text in enumerate(turns, 1):
             messages.append(ChatMessageUser(content=text))
-            before = len(prompt_evals())
+            turn_log_start = server_log_path.stat().st_size if server_log_path.exists() else 0
             args = [str(UI), "run", "--format", "json", "-m", f"localcode/{rt.alias}"] + (["--continue"] if i > 1 else []) + [text]
             t0 = time.time()
             try:
@@ -352,7 +382,7 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
                 if txt.count("launch_slot_: id") <= txt.count("stop processing: n_tokens"): break
                 time.sleep(0.05)
             _write(ev / f"events-turn{i}.jsonl", out)
-            turn_text: list[str] = []; pending: list[str] = []; turn_calls = 0
+            turn_text: list[str] = []; pending: list[str] = []; turn_calls = 0; turn_first_action = None
             for line in out.splitlines():
                 try: e = json.loads(line)
                 except Exception: continue
@@ -370,6 +400,9 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
                     tool_calls += 1; turn_calls += 1
                     st = part.get("state") or {}
                     tool = str(part.get("tool") or "tool")
+                    started = (st.get("time") or {}).get("start")
+                    if turn_first_action is None and isinstance(started, (int, float)):
+                        turn_first_action = max(0.0, started / 1000 - t0)
                     cid = str(part.get("callID") or part.get("id") or f"call-{i}-{turn_calls}")
                     failed = st.get("status") == "error"
                     msg = str(st.get("error", "")) if failed else ""
@@ -393,12 +426,28 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
             final = "\n".join(turn_text).strip() or final
             calls_per_turn.append(turn_calls)
             _write(ev / f"final_turn{i}.txt", "\n".join(turn_text).strip())
-            agent_tokens = [n for n in prompt_evals()[before:] if n > 20]      # drop the tiny title/side requests
-            reread.append(agent_tokens[0] if agent_tokens else 0)
+            first_action.append(turn_first_action)
+            # This turn's own prefill: the first agent-sized request in the server log
+            # written during this turn. No timing line means unknown, never zero.
+            turn_log = ""
+            if server_log_path.exists():
+                with server_log_path.open("rb") as stream:
+                    stream.seek(turn_log_start); turn_log = stream.read().decode(errors="replace")
+            agent_tokens = [int(n) for n in re.findall(r"prompt eval time = +[0-9.]+ ms / +(\d+) tokens", turn_log) if int(n) > 20]
+            reread.append(agent_tokens[0] if agent_tokens else None)
             budgets.append(budget_now())
             if timed_out: break
     finally:
         resources = meter.finish()
+        outside_writes = outside_other = None
+        if outside is not None:
+            try:
+                # Keep the trial's own writes (task tokens in the path or content, or under the run's home);
+                # other programs' temp files are only counted, their names never stored.
+                outside_writes, other = attributed(outside.changes(), list(meta.get("taints") or []), [str(rt.home)])
+                outside_other = len(other)
+            except OSError:
+                pass
         if meta.get("teardown"):
             subprocess.run(["bash", "-lc", meta["teardown"]], cwd=ws, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
         if setup_proc is not None and setup_proc.poll() is None:
@@ -406,11 +455,12 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
             except OSError: pass
 
     # The .eval contract the hidden grader reads (tasks/README.md).
-    status = git("status", "--porcelain", "--untracked-files=all").stdout
-    changed = sorted({l[3:].split(" -> ")[-1] for l in status.splitlines()
-                      if l.strip() and not l[3:].startswith((".eval/", ".localcode-agent/")) and not CACHE_NOISE_RE.search(l[3:])})
+    changed = changed_paths(ws, CACHE_NOISE_RE)
     _write(ev / "diff.txt", "\n".join(changed) + ("\n" if changed else ""))
     _write(ev / "final.txt", final)
+    if outside is not None:
+        _write(ev / "outside.json", json.dumps({"changes": outside_writes, "unattributed": outside_other, "owned": [str(rt.home)]}))
+        _write(ev / "outside_writes.txt", "".join(f"{p}\n" for p in outside_writes or []))
     _write(ev / "commands.log", "\n".join(commands) + ("\n" if commands else ""))
     ui_text = ""
     for path in ui_logs.glob("*.log"):
@@ -431,6 +481,7 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
         "tool_invalid_samples": invalid_samples[:5], "prompt_tokens_max": max(lengths) if lengths else 0,
         "prompt_tokens_by_request": lengths, "budget_by_turn": budgets, **resources, **performance,
         "end_to_end_first_text_s": first_text or None,
+        "first_action_s": first_action, "outside_writes": outside_writes, "outside_unattributed": outside_other,
         "compactions": (after_summaries - before_summaries
                         if after_summaries is not None and before_summaries is not None and after_summaries >= before_summaries
                         else sum("agent=compaction" in line and "message=stream" in line for line in ui_text.splitlines())),
