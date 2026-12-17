@@ -175,7 +175,9 @@ ggml_tensor * llama_moe_stream::create_cache_tensor(
     const uint32_t n_expert  = meta->ne[2];
     const size_t   nb_expert = ggml_nbytes(meta) / n_expert;
     GGML_ASSERT(nb_expert * n_expert == ggml_nbytes(meta));
-    GGML_ASSERT(n_slots > 0 && n_slots < n_expert);
+    // a pool plan sizes each layer; otherwise every layer gets n_slots
+    const uint32_t n_slots_l = pool_slots.empty() ? n_slots : pool_slots[il];
+    GGML_ASSERT(n_slots_l > 0 && n_slots_l < n_expert);
 
     ggml_context * ctx = nullptr;
     for (auto & [cur_buft, cur_ctx] : ctxs) {
@@ -197,9 +199,9 @@ ggml_tensor * llama_moe_stream::create_cache_tensor(
         ctxs.emplace_back(buft, ctx);
     }
 
-    ggml_tensor * cache = ggml_new_tensor_3d(ctx, meta->type, meta->ne[0], meta->ne[1], n_slots);
+    ggml_tensor * cache = ggml_new_tensor_3d(ctx, meta->type, meta->ne[0], meta->ne[1], n_slots_l);
     ggml_format_name(cache, "%s.stream_cache", meta->name);
-    GGML_ASSERT(ggml_nbytes(cache) == nb_expert * n_slots);
+    GGML_ASSERT(ggml_nbytes(cache) == nb_expert * n_slots_l);
 
     auto & sl = layers[il];
     if (!sl) {
@@ -207,18 +209,21 @@ ggml_tensor * llama_moe_stream::create_cache_tensor(
         sl->mgr      = this;
         sl->il       = il;
         sl->n_expert = n_expert;
-        sl->n_slots  = n_slots;
-        sl->slot_expert  .resize(n_slots, -1);
-        sl->slot_state   .resize(n_slots, LLAMA_MOE_STREAM_SLOT_EMPTY);
-        sl->slot_origin.resize(n_slots, llama_moe_stream_layer::demand);
-        sl->slot_claimed .resize(n_slots, 0);
-        sl->slot_gen     .resize(n_slots, 0);
-        sl->slot_last_use.resize(n_slots, 0);
+        sl->n_slots  = n_slots_l;
+        sl->n_pinned = pool_pinned.empty() ? 0 : (uint32_t) pool_pinned[il].size();
+        GGML_ASSERT(sl->n_pinned < n_slots_l);
+        sl->slot_expert  .resize(n_slots_l, -1);
+        sl->slot_state   .resize(n_slots_l, LLAMA_MOE_STREAM_SLOT_EMPTY);
+        sl->slot_origin.resize(n_slots_l, llama_moe_stream_layer::demand);
+        sl->slot_claimed .resize(n_slots_l, 0);
+        sl->slot_gen     .resize(n_slots_l, 0);
+        sl->slot_last_use.resize(n_slots_l, 0);
+        sl->slot_pinned  .resize(n_slots_l, 0);
         sl->route_hotness.resize(n_expert, 0);
         sl->seen         .resize(n_expert, 0);
-        sl->keep         .resize(n_slots, 0);
+        sl->keep         .resize(n_slots_l, 0);
     }
-    GGML_ASSERT(sl->n_expert == n_expert);
+    GGML_ASSERT(sl->n_expert == n_expert && sl->n_slots == n_slots_l);
 
     sl->weights.push_back({ cache, file_idx, offs, nb_expert });
 
@@ -249,8 +254,20 @@ void llama_moe_stream::alloc_bufs(bool no_alloc) {
         ggml_backend_buffer_set_usage(buf, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
         bufs.emplace_back(buf);
 
-        LLAMA_LOG_INFO("%s: %12s expert cache size = %8.2f MiB (%u slots per layer)\n",
-                __func__, ggml_backend_buffer_name(buf), ggml_backend_buffer_get_size(buf) / 1024.0 / 1024.0, n_slots);
+        if (pool_slots.empty()) {
+            LLAMA_LOG_INFO("%s: %12s expert cache size = %8.2f MiB (%u slots per layer)\n",
+                    __func__, ggml_backend_buffer_name(buf), ggml_backend_buffer_get_size(buf) / 1024.0 / 1024.0, n_slots);
+        } else {
+            uint64_t n_pin = 0, n_dyn = 0;
+            for (const auto & sl : layers) {
+                if (sl) {
+                    n_pin += sl->n_pinned;
+                    n_dyn += sl->n_dynamic();
+                }
+            }
+            LLAMA_LOG_INFO("%s: %12s expert pool size = %8.2f MiB (%" PRIu64 " permanent + %" PRIu64 " dynamic slots)\n",
+                    __func__, ggml_backend_buffer_name(buf), ggml_backend_buffer_get_size(buf) / 1024.0 / 1024.0, n_pin, n_dyn);
+        }
     }
 }
 
@@ -423,7 +440,7 @@ int32_t llama_moe_stream::pick_victim_locked(llama_moe_stream_layer & sl, const 
     int32_t v = -1;
 
     for (uint32_t s = 0; s < sl.n_slots; s++) {
-        if ((keep && keep[s]) || sl.slot_state[s] == LLAMA_MOE_STREAM_SLOT_LOADING) {
+        if ((keep && keep[s]) || sl.slot_pinned[s] || sl.slot_state[s] == LLAMA_MOE_STREAM_SLOT_LOADING) {
             continue;
         }
         if (sl.slot_state[s] == LLAMA_MOE_STREAM_SLOT_EMPTY) {
@@ -459,6 +476,159 @@ void llama_moe_stream::reserve_slot_locked(llama_moe_stream_layer & sl, int32_t 
     sl.slot_gen[slot]++;
     sl.slot_last_use[slot] = ++sl.use_counter;
     sl.expert_slot[expert] = slot;
+}
+
+uint32_t llama_moe_stream::min_dynamic_slots() const {
+    uint32_t res = 0;
+    for (const auto & sl : layers) {
+        if (sl) {
+            res = res == 0 ? sl->n_dynamic() : std::min(res, sl->n_dynamic());
+        }
+    }
+    return res == 0 ? n_slots : res;
+}
+
+void llama_moe_stream::load_pinned() {
+    if (pool_pinned.empty()) {
+        return;
+    }
+    const int64_t t0 = ggml_time_us();
+
+    std::unique_lock<std::mutex> lk(mtx);
+    start_workers_locked();
+
+    size_t n_pin = 0, nb_pin = 0;
+    for (auto & sl : layers) {
+        if (!sl) {
+            continue;
+        }
+        const auto & pin = pool_pinned[sl->il];
+        GGML_ASSERT(pin.size() == sl->n_pinned);
+        for (uint32_t s = 0; s < sl->n_pinned; s++) {
+            reserve_slot_locked(*sl, pin[s], (int32_t) s);
+            sl->slot_pinned[s] = 1;
+            sl->seen[pin[s]]   = 1;
+            q_demand.push_back({ sl.get(), pin[s], (int32_t) s, sl->slot_gen[s] });
+            n_pin++;
+            for (const auto & wt : sl->weights) {
+                nb_pin += wt.nb_expert;
+            }
+        }
+    }
+    cv_work.notify_all();
+
+    cv_done.wait(lk, [&]{
+        if (load_failed) {
+            return true;
+        }
+        for (const auto & sl : layers) {
+            if (!sl) {
+                continue;
+            }
+            for (uint32_t s = 0; s < sl->n_pinned; s++) {
+                if (sl->slot_state[s] != LLAMA_MOE_STREAM_SLOT_RESIDENT) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    });
+    if (load_failed) {
+        throw std::runtime_error("MoE expert pool: reading the permanent experts failed (I/O error)");
+    }
+    stats.n_reads = 0; // count only the reads made while serving
+
+    LLAMA_LOG_INFO("%s: loaded %zu permanent experts (%.2f MiB) in %.2f s\n",
+            __func__, n_pin, nb_pin/1024.0/1024.0, (ggml_time_us() - t0)/1e6);
+}
+
+// Permanent + dynamic pool plan. Profile format (text):
+//   localcode-expert-profile 1
+//   <n_layer> <n_expert>
+//   <layer> <count of expert 0> ... <count of expert n_expert-1>     (one line per layer, any order)
+// Counts are how often the router picked each expert on calibration traffic (decode tokens). Every
+// streamed layer first gets MOE_STREAM_POOL_DYNAMIC x n_expert_used dynamic slots; the rest of the
+// budget goes to permanent experts in order of (share of their layer's routing) / (bytes per expert)
+// across all layers, so a layer whose routing is concentrated keeps more of its experts.
+static const uint32_t MOE_STREAM_POOL_DYNAMIC = 4;
+
+bool llama_moe_stream_plan_pool(const char * path, const std::vector<size_t> & layer_bytes, uint32_t n_expert,
+        uint32_t n_expert_used, uint64_t budget, std::vector<uint32_t> & slots, std::vector<std::vector<int32_t>> & pinned) {
+    const uint32_t n_layer = (uint32_t) layer_bytes.size();
+
+    FILE * f = fopen(path, "r");
+    if (f == nullptr) {
+        LLAMA_LOG_WARN("%s: cannot open expert profile %s -- uniform expert cache\n", __func__, path);
+        return false;
+    }
+    std::vector<std::vector<double>> counts(n_layer, std::vector<double>(n_expert, 0.0));
+    char magic[64] = {0};
+    int version = 0;
+    unsigned p_layer = 0, p_expert = 0;
+    bool ok = fscanf(f, "%63s %d %u %u", magic, &version, &p_layer, &p_expert) == 4 &&
+              strcmp(magic, "localcode-expert-profile") == 0 && version == 1 &&
+              p_layer == n_layer && p_expert == n_expert;
+    for (uint32_t i = 0; ok && i < n_layer; i++) {
+        unsigned il = 0;
+        ok = fscanf(f, "%u", &il) == 1 && il < n_layer;
+        for (uint32_t e = 0; ok && e < n_expert; e++) {
+            double c = 0;
+            ok = fscanf(f, "%lf", &c) == 1 && c >= 0;
+            if (ok) {
+                counts[il][e] = c;
+            }
+        }
+    }
+    fclose(f);
+    if (!ok) {
+        LLAMA_LOG_WARN("%s: expert profile %s does not match this model (%u layers, %u experts) -- uniform expert cache\n",
+                __func__, path, n_layer, n_expert);
+        return false;
+    }
+
+    const uint32_t n_dyn = std::min(MOE_STREAM_POOL_DYNAMIC*n_expert_used, n_expert - 1);
+    uint64_t base = 0;
+    for (uint32_t il = 0; il < n_layer; il++) {
+        base += (uint64_t) n_dyn*layer_bytes[il];
+    }
+    if (base > budget) {
+        LLAMA_LOG_WARN("%s: budget %.2f MiB is below the dynamic pools (%.2f MiB) -- uniform expert cache\n",
+                __func__, budget/1024.0/1024.0, base/1024.0/1024.0);
+        return false;
+    }
+    uint64_t left = budget - base;
+
+    struct cand { double value; uint32_t il; int32_t e; };
+    std::vector<cand> cands;
+    for (uint32_t il = 0; il < n_layer; il++) {
+        if (layer_bytes[il] == 0) {
+            continue;
+        }
+        double total = 0;
+        for (double c : counts[il]) {
+            total += c;
+        }
+        for (uint32_t e = 0; e < n_expert; e++) {
+            const double share = total > 0 ? counts[il][e]/total : 0.0;
+            cands.push_back({ share/(double) layer_bytes[il], il, (int32_t) e });
+        }
+    }
+    std::stable_sort(cands.begin(), cands.end(), [](const cand & a, const cand & b) { return a.value > b.value; });
+
+    slots.assign(n_layer, 0);
+    pinned.assign(n_layer, {});
+    for (const auto & c : cands) {
+        auto & pin = pinned[c.il];
+        if (pin.size() + n_dyn + 1 >= n_expert || layer_bytes[c.il] > left) {
+            continue;
+        }
+        pin.push_back(c.e);
+        left -= layer_bytes[c.il];
+    }
+    for (uint32_t il = 0; il < n_layer; il++) {
+        slots[il] = layer_bytes[il] == 0 ? 0 : (uint32_t) pinned[il].size() + n_dyn;
+    }
+    return true;
 }
 
 size_t llama_moe_stream::size_bufs() const {
@@ -530,10 +700,15 @@ void llama_moe_stream_remap(ggml_tensor * dst, const ggml_tensor * a, int ith, i
         }
     }
 
-    if (sl->uniq.size() > sl->n_slots) {
-        GGML_ABORT("MoE expert streaming: layer %d needs %zu distinct experts but the cache has only %u slots; "
+    // permanent experts are always resident; the others must fit the dynamic slots at once
+    size_t n_unpinned = 0;
+    for (const int32_t e : sl->uniq) {
+        n_unpinned += !sl->is_pinned(e);
+    }
+    if (n_unpinned > sl->n_dynamic()) {
+        GGML_ABORT("MoE expert streaming: layer %d needs %zu distinct experts but the cache has only %u dynamic slots; "
                    "increase --moe-stream-cache or reduce the ubatch size (-ub)",
-                sl->il, sl->uniq.size(), sl->n_slots);
+                sl->il, n_unpinned, sl->n_dynamic());
     }
 
     mgr->stats.n_single++;
@@ -662,6 +837,20 @@ void llama_moe_stream::plan_waves_locked(llama_moe_stream_layer & sl, const int3
 
     update_routes_locked(sl);
 
+    // permanent experts are resident for good: they all run in wave 0, outside the wave capacity
+    sl.expert_wave.assign(sl.n_expert, -1);
+    sl.plan_n_touched = (uint32_t) sl.uniq.size();
+    sl.plan_n_pinned  = 0;
+    if (sl.n_pinned > 0) {
+        for (const int32_t e : sl.uniq) {
+            if (sl.is_pinned(e)) {
+                sl.expert_wave[e] = 0;
+                sl.plan_n_pinned++;
+            }
+        }
+        sl.uniq.erase(std::remove_if(sl.uniq.begin(), sl.uniq.end(), [&](int32_t e) { return sl.is_pinned(e); }), sl.uniq.end());
+    }
+
     // order the waves resident-first: the experts already in the cache run in the first waves (no
     //   stall), the misses in the last ones, so their loads overlap the earlier waves' compute and
     //   evict experts this ubatch has already consumed. stable, so the order is deterministic
@@ -671,11 +860,10 @@ void llama_moe_stream::plan_waves_locked(llama_moe_stream_layer & sl, const int3
     });
 
     GGML_ASSERT(sl.plan_capacity > 0);
-    sl.expert_wave.assign(sl.n_expert, -1);
     for (size_t i = 0; i < sl.uniq.size(); i++) {
         sl.expert_wave[sl.uniq[i]] = (int32_t) (i/sl.plan_capacity);
     }
-    sl.plan_n_waves   = (uint32_t) ((sl.uniq.size() + sl.plan_capacity - 1)/sl.plan_capacity);
+    sl.plan_n_waves   = std::max<uint32_t>(1, (uint32_t) ((sl.uniq.size() + sl.plan_capacity - 1)/sl.plan_capacity));
     sl.plan_next_wave = 0;
 }
 
@@ -748,6 +936,9 @@ void llama_moe_stream::stage_wave_locked(std::unique_lock<std::mutex> & lk, llam
 
     // reserve and demand-load this wave's experts (per-expert, same path as the decode remap)
     bool waited = false;
+    if (w == 0) {
+        stats.n_hit += sl.plan_n_pinned; // permanent experts, resident since load
+    }
     if (count > 0) {
         stats.n_waves_run++;
         for (size_t i = first; i < first + count; i++) {
@@ -892,7 +1083,7 @@ void llama_moe_stream_wave_ids(ggml_tensor * dst, int ith, int nth, void * userd
     if (w == 0) {
         mgr->plan_waves_locked(*sl, ids, n);
         // Avoid speculative full-layer reads on sparse microbatches.
-        if (sl->uniq.size() * 10 >= sl->n_expert * 9) {
+        if (sl->plan_n_touched * 10 >= sl->n_expert * 9) {
             mgr->prefetch_ahead_locked(sl->il);
         }
     }

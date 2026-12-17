@@ -79,6 +79,12 @@ struct ggml_metal {
     ggml_abort_callback abort_callback;
     void *              abort_callback_data;
 
+    // host callbacks (GGML_TENSOR_FLAG_HOST_CALLBACK): the command buffer before one signals host_ev at an
+    // odd value, a listener runs the callback and signals the next value, which the next command buffer waits for
+    id<MTLSharedEvent>         host_ev;
+    MTLSharedEventListener   * host_listener;
+    uint64_t                   host_ev_value;
+
     // error state - set when a command buffer fails during synchronize
     // once set, graph_compute will return GGML_STATUS_FAILED until the backend is recreated
     bool has_error;
@@ -132,6 +138,10 @@ ggml_metal_t ggml_metal_init(ggml_metal_device_t dev) {
 
         res->ev_cpy  = ggml_metal_device_event_init(dev);
         res->ev_sync = ggml_metal_device_event_init(dev);
+
+        res->host_ev       = [device newSharedEvent];
+        res->host_listener = [[MTLSharedEventListener alloc] initWithDispatchQueue:dispatch_queue_create("ggml-metal-host-callback", DISPATCH_QUEUE_SERIAL)];
+        res->host_ev_value = 0;
 
         const struct ggml_metal_device_props * props_dev = ggml_metal_device_get_props(dev);
 
@@ -243,6 +253,9 @@ void ggml_metal_free(ggml_metal_t ctx) {
 
     ggml_metal_device_event_free(ctx->dev, ctx->ev_cpy);
     ggml_metal_device_event_free(ctx->dev, ctx->ev_sync);
+
+    [ctx->host_listener release];
+    [ctx->host_ev release];
 
     free(ctx);
 }
@@ -471,6 +484,108 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
     }
 }
 
+static bool ggml_metal_is_host_callback(const struct ggml_tensor * node) {
+    return (node->flags & GGML_TENSOR_FLAG_HOST_CALLBACK) && (node->op == GGML_OP_CUSTOM || node->op == GGML_OP_MAP_CUSTOM1);
+}
+
+// run a host-callback node on the host: its tensors live in shared buffers, so the host reads what the GPU
+// wrote before the signal and the GPU reads what the host writes after its wait
+static void ggml_metal_run_host_callback(struct ggml_tensor * node) {
+    GGML_ASSERT(node->buffer && ggml_backend_buffer_is_host(node->buffer));
+    for (int i = 0; i < GGML_MAX_SRC && node->src[i]; ++i) {
+        GGML_ASSERT(node->src[i]->buffer && ggml_backend_buffer_is_host(node->src[i]->buffer));
+    }
+    if (node->op == GGML_OP_MAP_CUSTOM1) {
+        struct ggml_map_custom1_op_params p;
+        memcpy(&p, node->op_params, sizeof(p));
+        p.fun(node, node->src[0], 0, 1, p.userdata);
+    } else {
+        struct ggml_custom_op_params p;
+        memcpy(&p, node->op_params, sizeof(p));
+        p.fun(node, 0, 1, p.userdata);
+    }
+}
+
+// graphs with host callbacks: commit a command buffer at each one, signal the host, and make the next
+// command buffer wait for the host's answer. there is no graph split and no CPU-backend round trip;
+// the host runs only while the GPU waits on that one node
+static enum ggml_status ggml_metal_graph_compute_host_callbacks(ggml_metal_t ctx, struct ggml_cgraph * gf, id<MTLCommandQueue> queue) {
+    const int n_nodes_chunk = 256;
+
+    uint64_t wait_value = 0;
+
+    for (int i0 = 0; i0 < gf->n_nodes; ) {
+        int i1 = i0;
+        while (i1 < MIN(i0 + n_nodes_chunk, gf->n_nodes) && !ggml_metal_is_host_callback(gf->nodes[i1])) {
+            i1 += ggml_metal_fusion_max(gf, i1);
+        }
+        i1 = MIN(i1, gf->n_nodes);
+
+        id<MTLCommandBuffer> cmd_buf = [queue commandBufferWithUnretainedReferences];
+        [cmd_buf retain];
+        [cmd_buf enqueue];
+
+        if (wait_value) {
+            [cmd_buf encodeWaitForEvent:ctx->host_ev value:wait_value];
+            wait_value = 0;
+        }
+
+        if (i1 > i0) {
+            ggml_metal_op_t ctx_op = ggml_metal_op_init(ctx->dev, cmd_buf, gf, ctx->finfo, i0, i1,
+                    ctx->use_concurrency, false, ctx->debug_graph);
+
+            for (int idx = 0; idx < ggml_metal_op_n_nodes(ctx_op); ++idx) {
+                const int res = ggml_metal_op_encode(ctx_op, idx);
+                if (res == 0) {
+                    break;
+                }
+
+                idx += res - 1;
+            }
+
+            ggml_metal_op_free(ctx_op);
+        }
+
+        if (i1 < gf->n_nodes && ggml_metal_is_host_callback(gf->nodes[i1])) {
+            struct ggml_tensor * node = gf->nodes[i1];
+
+            const uint64_t v = ++ctx->host_ev_value;
+            ctx->host_ev_value++;
+
+            [cmd_buf encodeSignalEvent:ctx->host_ev value:v];
+            [ctx->host_ev notifyListener:ctx->host_listener atValue:v block:^(id<MTLSharedEvent> ev, uint64_t value) {
+                ggml_metal_run_host_callback(node);
+                ev.signaledValue = value + 1;
+            }];
+            wait_value = v + 1;
+
+            i1++;
+        }
+
+        [cmd_buf commit];
+
+        // checked and released by ggml_metal_synchronize
+        [ctx->cmd_bufs_ext addObject:cmd_buf];
+
+        ctx->cmd_buf_last = cmd_buf;
+
+        i0 = i1;
+    }
+
+    if (wait_value) {
+        // the graph ends at a host callback: synchronize waits on a command buffer that waits for it
+        id<MTLCommandBuffer> cmd_buf = [queue commandBufferWithUnretainedReferences];
+        [cmd_buf retain];
+        [cmd_buf enqueue];
+        [cmd_buf encodeWaitForEvent:ctx->host_ev value:wait_value];
+        [cmd_buf commit];
+        [ctx->cmd_bufs_ext addObject:cmd_buf];
+        ctx->cmd_buf_last = cmd_buf;
+    }
+
+    return GGML_STATUS_SUCCESS;
+}
+
 enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph * gf) {
     if (ctx->has_error) {
         GGML_LOG_ERROR("%s: backend is in error state from a previous command buffer failure - recreate the backend to recover\n", __func__);
@@ -562,6 +677,14 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
 
         // short-hand
         id<MTLCommandQueue> queue = ggml_metal_device_get_queue(ctx->dev);
+
+        if (!use_capture) {
+            for (int i = 0; i < gf->n_nodes; ++i) {
+                if (ggml_metal_is_host_callback(gf->nodes[i])) {
+                    return ggml_metal_graph_compute_host_callbacks(ctx, gf, queue);
+                }
+            }
+        }
 
         // with one command buffer thread (the default), encode the graph in chunks and commit each chunk as soon as it
         // is encoded, so the GPU runs a chunk while the next one is encoded. the path below lets the GPU wait while the

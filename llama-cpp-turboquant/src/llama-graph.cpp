@@ -2609,16 +2609,18 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     if (msl) {
         // worst-case distinct experts: n_expert_used per token, but never more than n_expert total
         const uint64_t n_touch_max = std::min<uint64_t>((uint64_t) n_expert, (uint64_t) n_tokens*n_expert_used);
-        if (n_touch_max > msl->n_slots) {
+        // permanent experts (expert pool) are always resident and run in wave 0; only the others need slots
+        const uint32_t n_unpinned  = msl->n_unpinned_max(n_touch_max);
+        if (n_unpinned > msl->n_dynamic()) {
             // the cache holds two sets at once: this wave's experts and the next wave's preloaded
-            //   experts (so its loads overlap this wave's compute) -> cap = n_slots/2. the pairs of
+            //   experts (so its loads overlap this wave's compute) -> cap = dynamic slots/2. the pairs of
             //   the other waves get id -1, which the expert GEMMs skip (and write as zero rows)
-            stream_wave_cap = msl->n_slots/2;
+            stream_wave_cap = msl->n_dynamic()/2;
             if (stream_wave_cap < 1) {
-                GGML_ABORT("MoE expert streaming: multi-pass expert GEMMs need an expert cache of at least 2 slots "
-                           "(have %u); increase --moe-stream-cache or reduce -ub", msl->n_slots);
+                GGML_ABORT("MoE expert streaming: multi-pass expert GEMMs need at least 2 dynamic cache slots "
+                           "(have %u); increase --moe-stream-cache or reduce -ub", msl->n_dynamic());
             }
-            n_stream_waves = (uint32_t) ((n_touch_max + stream_wave_cap - 1)/stream_wave_cap); // ceil(n_touch_max/cap)
+            n_stream_waves = (n_unpinned + stream_wave_cap - 1)/stream_wave_cap; // ceil(n_unpinned/cap)
         }
     }
 
@@ -2626,6 +2628,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     if (msl && n_stream_waves == 1) {
         ggml_tensor * ids_cont = ggml_cont(ctx0, selected_experts); // top_k output is a view
         ids_gemm = ggml_map_custom1(ctx0, ids_cont, llama_moe_stream_remap, 1, msl);
+        // runs inside the GPU's command stream on unified memory (no graph split per layer)
+        ids_gemm->flags |= GGML_TENSOR_FLAG_HOST_CALLBACK;
         cb(ids_gemm, "ffn_moe_topk_stream", il);
     }
 
@@ -2806,6 +2810,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
             ggml_tensor * ids_w = ggml_custom_4d(ctx0, GGML_TYPE_I32,
                     ids_cont->ne[0], ids_cont->ne[1], 1, 1,
                     args, n_args, llama_moe_stream_wave_ids, 1, msl->wave_userdata(w, stream_wave_cap));
+            ids_w->flags |= GGML_TENSOR_FLAG_HOST_CALLBACK;
             cb(ids_w, "ffn_moe_wave_ids", il);
 
             ggml_tensor * e_w = build_experts(cur, selected_experts, ids_w, false);
