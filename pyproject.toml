@@ -92,7 +92,8 @@ addopts = "-q -m 'not real_models'"
 # Put repo root + src on sys.path so `from localcode...` resolves under a
 # bare `pytest` invocation (CI), not just
 # `python -m pytest` (which adds CWD itself).
-pythonpath = [".", "src"]
+# Prefer this checkout over any other editable Inspect suite.
+pythonpath = [".", "src", "evals"]
 markers = [
   "slow: heavyweight tests (real venv install, network) — opt-in, skipped by default",
   "real_models: load a downloaded GGUF and run a real inference turn — opt-in (`-m real_models`), auto-skipped when the model file is absent (so CI skips).",
