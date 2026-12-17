@@ -2307,6 +2307,15 @@ ggml_tensor * llm_graph_context::build_ffn(
                 cur = ggml_sqr(ctx0, cur);
                 cb(cur, "ffn_sqr(relu)", il);
             } break;
+        case LLM_FFN_RELU_SQR_TANH:
+            {
+                const float c = hparams.m5_sqrelu_clamp;
+                if (c > 0.0f) {
+                    cur = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, cur, 1.0f/c)), c);
+                }
+                cur = ggml_sqr(ctx0, ggml_relu(ctx0, cur));
+                cb(cur, "ffn_sqr(relu(tanh))", il);
+            } break;
         case LLM_FFN_SWIGLU:
             {
                 cur = ggml_swiglu(ctx0, cur);
@@ -2719,6 +2728,16 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                     cur = ggml_relu(ctx0, cur);
                     cur = ggml_sqr(ctx0, cur);
                     cb(cur, "ffn_moe_relu_sqr", il);
+                } break;
+            case LLM_FFN_RELU_SQR_TANH:
+                {
+                    GGML_ASSERT(!has_gate && "gated clamped squared relu not implemented");
+                    const float c = hparams.m5_sqrelu_clamp;
+                    if (c > 0.0f) {
+                        cur = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, cur, 1.0f/c)), c);
+                    }
+                    cur = ggml_sqr(ctx0, ggml_relu(ctx0, cur));
+                    cb(cur, "ffn_moe_relu_sqr_tanh", il);
                 } break;
             default:
                 GGML_ABORT("fatal error");

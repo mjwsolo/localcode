@@ -337,6 +337,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
             return new llama_model_inkling2(params);
         case LLM_ARCH_INKLING2_LOOP:
             return new llama_model_inkling2_loop(params);
+        case LLM_ARCH_MISTRAL5:
+            return new llama_model_mistral5(params);
         case LLM_ARCH_LFM2:
             return new llama_model_lfm2(params);
         case LLM_ARCH_LFM2MOE:
@@ -3421,7 +3423,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                     // only the sparse-attention architectures use llama_memory_hybrid_idx
                     // a null filter_idx means the GGUF has no indexer tensors
                     llama_memory_hybrid::layer_filter_cb filter_idx  = nullptr;
-                    const bool needs_mem_idx = (arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_KIMI_K31);
+                    const bool needs_mem_idx = (arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_KIMI_K31 || arch == LLM_ARCH_MISTRAL5);
                     if (arch == LLM_ARCH_KIMI_K31) {
                         // DSA layers keep a K-only MLA cache plus a per-token indexer key cache,
                         // the KDA layers stay recurrent
@@ -3434,6 +3436,20 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
                         filter_idx = [&](uint32_t il) {
                             return il < hparams.n_layer() && !hparams.is_recr(il) && hparams.is_indexer_full(il);
                         };
+                    } else if (arch == LLM_ARCH_MISTRAL5) {
+                        // Mistral 5: GDP blocks are recurrent, the NoPE MQA blocks keep a KV cache
+                        // and a DSA indexer key cache, the dense FFN-only blocks keep nothing
+                        filter_attn = [&](uint32_t il) {
+                            return il < hparams.n_layer() && !hparams.is_recr(il) && hparams.n_head_kv(il) > 0;
+                        };
+                        filter_recr = [&](uint32_t il) {
+                            return il < hparams.n_layer() && hparams.is_recr(il);
+                        };
+                        if (hparams.indexer_top_k > 0) {
+                            filter_idx = [&](uint32_t il) {
+                                return il < hparams.n_layer() && !hparams.is_recr(il) && hparams.n_head_kv(il) > 0;
+                            };
+                        }
                     } else if (arch == LLM_ARCH_FALCON_H1 || arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP || arch == LLM_ARCH_ZAYA1) {
                         filter_attn = [&](uint32_t) { return true; };
                         filter_recr = [&](uint32_t) { return true; };
@@ -3815,6 +3831,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
         case LLM_ARCH_INKLING2:
         case LLM_ARCH_INKLING2_LOOP:
         case LLM_ARCH_KOKORO:
+        case LLM_ARCH_MISTRAL5:
             return LLAMA_ROPE_TYPE_NONE;
 
         // use what we call a normal RoPE, operating on pairs of consecutive head values

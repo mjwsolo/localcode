@@ -5,6 +5,10 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- NemoChonk Nano 95B-A7B, Mistral's December 2026 preview (Mistral 5 Nano): a MoE with about 7B active parameters whose 44 blocks are mostly recurrent, with 8 sparse-attention layers, so its cache stays small at long context. The bundled server now runs its architecture (it loads the community MXFP4 quant, 55.2 GB, made for ds4) with the experts on the GPU, and LocalCode supplies its chat template, which the file lacks. It decodes at about 56 tokens a second on Apple Silicon and answers a needle question correctly at 11K tokens. It needs a 96 GB Mac, has no image input here, and is never the default pick yet. Its reasoning levels are low, high and max; with thinking off (the default) it answers directly.
+
 ### Fixed
 
 - A shell command still running at its time limit (2 minutes unless the agent sets one) is now stopped, and the agent gets the output it printed so far and what to do next: rerun with a larger limit, run it in the background, or search a narrower folder. Such a command used to move to the background while the agent was told to wait for it, so a `find /` kept a headless run going until its 15 minute limit.

@@ -357,6 +357,25 @@ QWEN4_ISTA_NOTES = (
     "Image input. Apache 2.0."
 )
 
+# NemoChonk Nano (Mistral 5 Nano, Mistral, 2026-12-16 preview): 95B MoE with about 7B active per token.
+# 44 blocks of Gated DeltaProduct mixers (recurrent) and 8 NoPE attention layers with a sparse top-k
+# indexer, a 3-stream residual, and 512 latent experts (10 used, MXFP4 in the original weights). The
+# only llama.cpp-loadable GGUF is a community quant in ds4's `mistral5` layout; the bundled server
+# runs it with patch 0047 and the packaged v15 chat template (the GGUF has none). Its MTP head is in
+# the file but not run yet.
+NEMOCHONK_NANO_REPO = "danil-van/NemoChonk-Nano-MC-GGUF"
+NEMOCHONK_NANO_REVISION = "2adb80cace77b364a05e8b42153ca30761854108"
+NEMOCHONK_NANO_NOTES = (
+    "Mistral's NemoChonk Nano preview (Mistral 5 Nano): 95B total, about 7B "
+    "active per token (10 of 512 experts plus one shared), mostly recurrent "
+    "layers with 8 sparse-attention layers, so its cache stays small at long "
+    "context. Reasoning levels low, high and max (no off level: thinking off "
+    "asks for low). Community quant with Mistral's MXFP4 experts and Q8_0 for "
+    "the rest. Text-only here. Mistral 5 Ecosystem Open-Weight License: free "
+    "to use and redistribute with its notice; a separate license is needed to "
+    "sell it as a hosted model API or above $1B yearly revenue."
+)
+
 CHOICES: list[ModelChoice] = [
     ModelChoice(
         key="gemma",
@@ -707,6 +726,22 @@ CHOICES: list[ModelChoice] = [
         mmproj_hf_filename="mmproj-F16.gguf",
     ),
     ModelChoice(
+        key="nemochonk-nano",
+        # Pinned: a community quant under a mutable `main`. A re-upload must be a visible change here.
+        revision=NEMOCHONK_NANO_REVISION,
+        sha256="b55dde0abc4a9bb50a2903cdc10741d71afe01d7b7bff3e5fb0f8acb73d8b3c1",
+        size_bytes=55168915968,
+        name="NemoChonk Nano 95B-A7B (MXFP4)",
+        hf_repo=NEMOCHONK_NANO_REPO,
+        filename="NemoChonk-Nano-95B-A7B-Preview-MC-MXFP4-Q8_0.gguf",
+        size_gb=55.2,
+        active_params="about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
+        architecture="mistral5",
+        license="Mistral 5 Ecosystem Open-Weight License",
+        humaneval_pass_at_1=None,
+        notes=NEMOCHONK_NANO_NOTES + " MXFP4-Q8_0: for 96 GB Macs and up.",
+    ),
+    ModelChoice(
         key="kolibri",
         # Pinned: a community quant under a mutable `main`. A re-upload must be
         # a visible change here, never a silent swap under the same filename.
@@ -948,13 +983,14 @@ _NO_AUTO_RECOMMEND_ARCHS = {"diffusion_gemma", "kolibri1"}
 # recommended one: OpenJev is a qwen35 like Qwen 3.8, but it is a decision
 # model and must never be a first-run coding default. Flint reasons on every
 # step (no off switch) and timed out where Qwen 3.6 finished on the 48 GB tier.
-# Qwen4 is new: it becomes a default only after the release eval measures it.
+# Qwen4 and NemoChonk Nano are new: they become defaults only after the release eval measures them.
 # DeepSeek V4 Flash is a 97 GB first download that leaves a 128 GB Mac about
 # 30 GB for everything else, so it is a choice the user makes, never a default.
 _NO_AUTO_RECOMMEND_KEYS = {"openjev", "flint", "flint-q8", "flint-1.1", "flint-1.1-q8",
                            "deepseek-v4-flash",
                            "inkling-2-mini", "inkling-2-mini-q8",
-                           "qwen4", "qwen4-q2", "qwen4-ista-q2"}
+                           "qwen4", "qwen4-q2", "qwen4-ista-q2",
+                           "nemochonk-nano"}
 
 
 def _auto_recommendable(c: "ModelChoice") -> bool:
@@ -1357,6 +1393,18 @@ MODEL_GROUPS: list[ModelGroup] = [
         mmproj_hf_filename="mmproj-Muse-Glimmer-30B-Q8_0.gguf",
         mmproj_previous=("mmproj-Muse-Glimmer-30B-BF16.gguf",),
         drafter=DRAFTER_MUSE,
+    ),
+    ModelGroup(
+        key="nemochonk-nano",
+        display_name="NemoChonk Nano 95B-A7B",
+        maker="Mistral",
+        hf_repo=NEMOCHONK_NANO_REPO,
+        family="mistral",
+        architecture="mistral5",
+        license="Mistral 5 Ecosystem Open-Weight License",
+        notes=NEMOCHONK_NANO_NOTES,
+        revision=NEMOCHONK_NANO_REVISION,
+        section="community",
     ),
     ModelGroup(
         key="kolibri-1",

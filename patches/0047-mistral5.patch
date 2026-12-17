@@ -1,0 +1,1019 @@
+From: LocalCode, ported from antirez/ds4 PR 1421 (MIT) onto the pinned upstream
+Subject: mistral5: NemoChonk Nano (Mistral 5) from the ds4-format GGUF
+
+New `mistral5` architecture that loads the ds4-layout GGUF (general.architecture
+= mistral5) as published: 44 blocks from `mistral5.hybrid_layer_pattern`
+(Gated DeltaProduct mixers, NoPE MQA attention with a DSA top-k indexer, latent
+shortcut MoE with 512 MXFP4 experts, dense squared-ReLU blocks), a 3-stream wide
+residual, and the Tekken tokenizer stored as a rank-ordered vocab with no merges
+(merge ranks are read from token ids, tiktoken semantics). GDP runs on the
+existing gated delta net op as n_householder sub-steps per token. The MTP head
+(mtp.*) is skipped at load. No chat template in the GGUF: LocalCode supplies one.
+Drop when upstream llama.cpp supports Mistral 5 (draft PR 35025).
+---
+diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
+index fe3dc513..5d1aa589 100644
+--- a/src/llama-arch.cpp
++++ b/src/llama-arch.cpp
+@@ -193,6 +193,7 @@ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
+     { LLM_ARCH_INKLING2,         "inkling2"         },
+     { LLM_ARCH_INKLING2_LOOP,    "inkling2_loop"    },
+     { LLM_ARCH_DOMYN_EDGE,       "domynedge"        },
++    { LLM_ARCH_MISTRAL5,         "mistral5"         },
+     { LLM_ARCH_UNKNOWN,          "(unknown)"        },
+ };
+ 
+@@ -908,6 +909,37 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
+     { LLM_TENSOR_VISEXP_FFN_UP,                          "blk.%d.vis_up" },
+     { LLM_TENSOR_INDEXER_K_NORM,                         "blk.%d.indexer.k_norm" },
+     { LLM_TENSOR_INDEXER_PROJ,                           "blk.%d.indexer.proj" },
++    { LLM_TENSOR_M5_OUTPUT_WIDE_READ, "output_wide_read" },
++    { LLM_TENSOR_M5_ATTN_READ, "blk.%d.attn_read" },
++    { LLM_TENSOR_M5_ATTN_WRITE, "blk.%d.attn_write" },
++    { LLM_TENSOR_M5_ATTN_RETAIN, "blk.%d.attn_retain" },
++    { LLM_TENSOR_M5_FFN_READ, "blk.%d.ffn_read" },
++    { LLM_TENSOR_M5_FFN_WRITE, "blk.%d.ffn_write" },
++    { LLM_TENSOR_M5_FFN_RETAIN, "blk.%d.ffn_retain" },
++    { LLM_TENSOR_M5_MOE_SC_READ, "blk.%d.moe_sc_read" },
++    { LLM_TENSOR_M5_MOE_SC_NORM, "blk.%d.moe_sc_norm" },
++    { LLM_TENSOR_M5_GDP_Q, "blk.%d.gdp_q" },
++    { LLM_TENSOR_M5_GDP_K, "blk.%d.gdp_k" },
++    { LLM_TENSOR_M5_GDP_V, "blk.%d.gdp_v" },
++    { LLM_TENSOR_M5_GDP_DECAY, "blk.%d.gdp_decay" },
++    { LLM_TENSOR_M5_GDP_BETA, "blk.%d.gdp_beta" },
++    { LLM_TENSOR_M5_GDP_GATE, "blk.%d.gdp_gate" },
++    { LLM_TENSOR_M5_GDP_OUT, "blk.%d.gdp_out" },
++    { LLM_TENSOR_M5_GDP_Q_CONV, "blk.%d.gdp_q_conv" },
++    { LLM_TENSOR_M5_GDP_K_CONV, "blk.%d.gdp_k_conv" },
++    { LLM_TENSOR_M5_GDP_V_CONV, "blk.%d.gdp_v_conv" },
++    { LLM_TENSOR_M5_GDP_A_LOG, "blk.%d.gdp_a_log" },
++    { LLM_TENSOR_M5_GDP_DT_BIAS, "blk.%d.gdp_dt_bias" },
++    { LLM_TENSOR_M5_GDP_O_NORM, "blk.%d.gdp_o_norm" },
++    { LLM_TENSOR_M5_IDX_Q_NORM, "blk.%d.idx_q_norm" },
++    { LLM_TENSOR_M5_IDX_WQ_B, "blk.%d.idx_wq_b" },
++    { LLM_TENSOR_M5_IDX_WK, "blk.%d.idx_wk" },
++    { LLM_TENSOR_M5_IDX_K_NORM, "blk.%d.idx_k_norm" },
++    { LLM_TENSOR_M5_IDX_WEIGHTS, "blk.%d.idx_weights" },
++    { LLM_TENSOR_M5_MOE_DOWN_PROJ, "blk.%d.moe_down_proj" },
++    { LLM_TENSOR_M5_MOE_UP_NORM, "blk.%d.moe_up_norm" },
++    { LLM_TENSOR_M5_MOE_UP_PROJ, "blk.%d.moe_up_proj" },
++    { LLM_TENSOR_M5_FFN_EXP_PROBS_B, "blk.%d.ffn_exp_probs_b" },
+     { LLM_TENSOR_INDEXER_ATTN_K,                         "blk.%d.indexer.attn_k" },
+     { LLM_TENSOR_INDEXER_ATTN_Q_B,                       "blk.%d.indexer.attn_q_b" },
+     { LLM_TENSOR_INDEXER_Q_PROJ,                         "blk.%d.indexer.q_proj" },
+@@ -1285,6 +1317,37 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
+     {LLM_TENSOR_VISEXP_FFN_UP,              {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_INDEXER_K_NORM,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
+     {LLM_TENSOR_INDEXER_PROJ,               {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_M5_OUTPUT_WIDE_READ, {LLM_TENSOR_LAYER_OUTPUT, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_ATTN_READ, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_ATTN_WRITE, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_ATTN_RETAIN, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_FFN_READ, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_FFN_WRITE, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_FFN_RETAIN, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_MOE_SC_READ, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_MOE_SC_NORM, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_GDP_Q, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_M5_GDP_K, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_M5_GDP_V, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_M5_GDP_DECAY, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_M5_GDP_BETA, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_M5_GDP_GATE, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_M5_GDP_OUT, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_M5_GDP_Q_CONV, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_GDP_K_CONV, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_GDP_V_CONV, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_GDP_A_LOG, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_GDP_DT_BIAS, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_ADD}},
++    {LLM_TENSOR_M5_GDP_O_NORM, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_IDX_Q_NORM, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_IDX_WQ_B, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_M5_IDX_WK, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_M5_IDX_K_NORM, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_IDX_WEIGHTS, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_M5_MOE_DOWN_PROJ, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_M5_MOE_UP_NORM, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_M5_MOE_UP_PROJ, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_M5_FFN_EXP_PROBS_B, {LLM_TENSOR_LAYER_REPEATING, GGML_OP_ADD}},
+     {LLM_TENSOR_INDEXER_ATTN_K,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_INDEXER_ATTN_Q_B,           {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_INDEXER_Q_PROJ,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+@@ -1533,6 +1596,7 @@ bool llm_arch_is_hybrid(const llm_arch & arch) {
+         case LLM_ARCH_ZONOS3:
+         case LLM_ARCH_INKLING2:
+         case LLM_ARCH_INKLING2_LOOP:
++        case LLM_ARCH_MISTRAL5:
+             return true;
+         default:
+             return false;
+diff --git a/src/llama-arch.h b/src/llama-arch.h
+index afd94aac..ed6eacc7 100644
+--- a/src/llama-arch.h
++++ b/src/llama-arch.h
+@@ -197,6 +197,7 @@ enum llm_arch {
+     LLM_ARCH_INKLING2,
+     LLM_ARCH_INKLING2_LOOP,
+     LLM_ARCH_DOMYN_EDGE,
++    LLM_ARCH_MISTRAL5,
+     LLM_ARCH_UNKNOWN,
+ };
+ 
+@@ -899,6 +900,37 @@ enum llm_tensor {
+     LLM_TENSOR_VISEXP_FFN_UP,
+     LLM_TENSOR_INDEXER_K_NORM,
+     LLM_TENSOR_INDEXER_PROJ,
++    LLM_TENSOR_M5_OUTPUT_WIDE_READ,
++    LLM_TENSOR_M5_ATTN_READ,
++    LLM_TENSOR_M5_ATTN_WRITE,
++    LLM_TENSOR_M5_ATTN_RETAIN,
++    LLM_TENSOR_M5_FFN_READ,
++    LLM_TENSOR_M5_FFN_WRITE,
++    LLM_TENSOR_M5_FFN_RETAIN,
++    LLM_TENSOR_M5_MOE_SC_READ,
++    LLM_TENSOR_M5_MOE_SC_NORM,
++    LLM_TENSOR_M5_GDP_Q,
++    LLM_TENSOR_M5_GDP_K,
++    LLM_TENSOR_M5_GDP_V,
++    LLM_TENSOR_M5_GDP_DECAY,
++    LLM_TENSOR_M5_GDP_BETA,
++    LLM_TENSOR_M5_GDP_GATE,
++    LLM_TENSOR_M5_GDP_OUT,
++    LLM_TENSOR_M5_GDP_Q_CONV,
++    LLM_TENSOR_M5_GDP_K_CONV,
++    LLM_TENSOR_M5_GDP_V_CONV,
++    LLM_TENSOR_M5_GDP_A_LOG,
++    LLM_TENSOR_M5_GDP_DT_BIAS,
++    LLM_TENSOR_M5_GDP_O_NORM,
++    LLM_TENSOR_M5_IDX_Q_NORM,
++    LLM_TENSOR_M5_IDX_WQ_B,
++    LLM_TENSOR_M5_IDX_WK,
++    LLM_TENSOR_M5_IDX_K_NORM,
++    LLM_TENSOR_M5_IDX_WEIGHTS,
++    LLM_TENSOR_M5_MOE_DOWN_PROJ,
++    LLM_TENSOR_M5_MOE_UP_NORM,
++    LLM_TENSOR_M5_MOE_UP_PROJ,
++    LLM_TENSOR_M5_FFN_EXP_PROBS_B,
+     LLM_TENSOR_INDEXER_ATTN_K,
+     LLM_TENSOR_INDEXER_ATTN_Q_B,
+     LLM_TENSOR_INDEXER_Q_PROJ,
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 10f79f77..6e1c476b 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -367,6 +367,10 @@ llama_context::llama_context(
+             LLAMA_LOG_INFO("%s: LLAMA_KV_ROWS_DISABLE set, disabling kv_rows\n", __func__);
+             cparams.auto_fkvr = false;
+         }
++        // the mistral5 DSA indexer scores the whole cache against the dense mask, not per-sequence rows
++        if (model.arch == LLM_ARCH_MISTRAL5) {
++            cparams.auto_fkvr = false;
++        }
+     }
+ 
+     // initialized later
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 6cdf7746..dd37e097 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2307,6 +2307,15 @@ ggml_tensor * llm_graph_context::build_ffn(
+                 cur = ggml_sqr(ctx0, cur);
+                 cb(cur, "ffn_sqr(relu)", il);
+             } break;
++        case LLM_FFN_RELU_SQR_TANH:
++            {
++                const float c = hparams.m5_sqrelu_clamp;
++                if (c > 0.0f) {
++                    cur = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, cur, 1.0f/c)), c);
++                }
++                cur = ggml_sqr(ctx0, ggml_relu(ctx0, cur));
++                cb(cur, "ffn_sqr(relu(tanh))", il);
++            } break;
+         case LLM_FFN_SWIGLU:
+             {
+                 cur = ggml_swiglu(ctx0, cur);
+@@ -2720,6 +2729,16 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+                     cur = ggml_sqr(ctx0, cur);
+                     cb(cur, "ffn_moe_relu_sqr", il);
+                 } break;
++            case LLM_FFN_RELU_SQR_TANH:
++                {
++                    GGML_ASSERT(!has_gate && "gated clamped squared relu not implemented");
++                    const float c = hparams.m5_sqrelu_clamp;
++                    if (c > 0.0f) {
++                        cur = ggml_scale(ctx0, ggml_tanh(ctx0, ggml_scale(ctx0, cur, 1.0f/c)), c);
++                    }
++                    cur = ggml_sqr(ctx0, ggml_relu(ctx0, cur));
++                    cb(cur, "ffn_moe_relu_sqr_tanh", il);
++                } break;
+             default:
+                 GGML_ABORT("fatal error");
+         }
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index 4406399c..3686a774 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -69,6 +69,7 @@ enum llm_ffn_op_type : int {
+     LLM_FFN_REGLU,
+     LLM_FFN_SWIGLU_OAI_MOE,
+     LLM_FFN_SITU,           // kimi-k3
++    LLM_FFN_RELU_SQR_TANH,  // mistral5: relu(c*tanh(x/c))^2, c = hparams.m5_sqrelu_clamp
+ };
+ 
+ enum llm_ffn_gate_type {
+diff --git a/src/llama-hparams.cpp b/src/llama-hparams.cpp
+index 807f7987..2226b2f6 100644
+--- a/src/llama-hparams.cpp
++++ b/src/llama-hparams.cpp
+@@ -226,6 +226,12 @@ uint32_t llama_hparams::n_embd_r() const {
+         return 2 * (ssm_d_conv - 1) * n_cca_qk;
+     }
+ 
++    if (m5_n_wide != 0) {
++        // mistral5 GDP: one conv history over q | k (one per Householder step) | v (likewise)
++        const uint32_t ch = m5_gdp_qk_heads*m5_gdp_qk_head_dim*(1 + m5_gdp_householder) + m5_gdp_v_heads*m5_gdp_v_head_dim*m5_gdp_householder;
++        return (ssm_d_conv - 1) * ch;
++    }
++
+     if (n_embd_head_kda != 0) {
+         // for Kimi KDA layers
+         // Conv state for Q, K, V: 3 * (d_conv - 1) * n_head * head_dim
+@@ -254,6 +260,12 @@ uint32_t llama_hparams::n_embd_s() const {
+         return n_embd_v_gqa() / 2;
+     }
+ 
++    if (m5_n_wide != 0) {
++        // mistral5 GDP: the gdn op keeps a square state, v is zero-padded up to the key size
++        const uint32_t s = std::max(m5_gdp_qk_head_dim, m5_gdp_v_head_dim);
++        return s * s * m5_gdp_v_heads;
++    }
++
+     if (n_embd_head_kda != 0) {
+         // for Kimi KDA layers
+         // Full recurrent state: head_dim * head_dim * n_head
+diff --git a/src/llama-hparams.h b/src/llama-hparams.h
+index bc93fe59..eb06aea3 100644
+--- a/src/llama-hparams.h
++++ b/src/llama-hparams.h
+@@ -220,6 +220,18 @@ struct llama_hparams {
+ 
+     // for Kimi Linear KDA
+     uint32_t n_embd_head_kda = 0;
++
++    // mistral5 (NemoChonk): wide residual streams, Gated DeltaProduct mixer, clamped squared ReLU
++    uint32_t m5_n_wide          = 0;     // residual streams, 0 = not mistral5
++    float    m5_max_forget      = 0.0f;
++    uint32_t m5_gdp_qk_heads    = 0;
++    uint32_t m5_gdp_v_heads     = 0;
++    uint32_t m5_gdp_qk_head_dim = 0;
++    uint32_t m5_gdp_v_head_dim  = 0;
++    uint32_t m5_gdp_householder = 0;
++    float    m5_gdp_decay_lb    = 0.0f;  // 0 = no lower bound
++    float    m5_sqrelu_clamp    = 0.0f;  // x -> c*tanh(x/c) before the squared ReLU, 0 = none
++    std::array<uint8_t, LLAMA_MAX_LAYERS> m5_ffn_type = {}; // 0 = none, 1 = dense, 2 = MoE
+     bool     kda_safe_gate = false;
+ 
+     // for ZAYA1 CCA layers: q + k channels in the conv state
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 76fd7582..c3556d30 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -337,6 +337,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
+             return new llama_model_inkling2(params);
+         case LLM_ARCH_INKLING2_LOOP:
+             return new llama_model_inkling2_loop(params);
++        case LLM_ARCH_MISTRAL5:
++            return new llama_model_mistral5(params);
+         case LLM_ARCH_LFM2:
+             return new llama_model_lfm2(params);
+         case LLM_ARCH_LFM2MOE:
+@@ -3421,7 +3423,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                     // only the sparse-attention architectures use llama_memory_hybrid_idx
+                     // a null filter_idx means the GGUF has no indexer tensors
+                     llama_memory_hybrid::layer_filter_cb filter_idx  = nullptr;
+-                    const bool needs_mem_idx = (arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_KIMI_K31);
++                    const bool needs_mem_idx = (arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_KIMI_K31 || arch == LLM_ARCH_MISTRAL5);
+                     if (arch == LLM_ARCH_KIMI_K31) {
+                         // DSA layers keep a K-only MLA cache plus a per-token indexer key cache,
+                         // the KDA layers stay recurrent
+@@ -3434,6 +3436,20 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+                         filter_idx = [&](uint32_t il) {
+                             return il < hparams.n_layer() && !hparams.is_recr(il) && hparams.is_indexer_full(il);
+                         };
++                    } else if (arch == LLM_ARCH_MISTRAL5) {
++                        // Mistral 5: GDP blocks are recurrent, the NoPE MQA blocks keep a KV cache
++                        // and a DSA indexer key cache, the dense FFN-only blocks keep nothing
++                        filter_attn = [&](uint32_t il) {
++                            return il < hparams.n_layer() && !hparams.is_recr(il) && hparams.n_head_kv(il) > 0;
++                        };
++                        filter_recr = [&](uint32_t il) {
++                            return il < hparams.n_layer() && hparams.is_recr(il);
++                        };
++                        if (hparams.indexer_top_k > 0) {
++                            filter_idx = [&](uint32_t il) {
++                                return il < hparams.n_layer() && !hparams.is_recr(il) && hparams.n_head_kv(il) > 0;
++                            };
++                        }
+                     } else if (arch == LLM_ARCH_FALCON_H1 || arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP || arch == LLM_ARCH_ZAYA1) {
+                         filter_attn = [&](uint32_t) { return true; };
+                         filter_recr = [&](uint32_t) { return true; };
+@@ -3815,6 +3831,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
+         case LLM_ARCH_INKLING2:
+         case LLM_ARCH_INKLING2_LOOP:
+         case LLM_ARCH_KOKORO:
++        case LLM_ARCH_MISTRAL5:
+             return LLAMA_ROPE_TYPE_NONE;
+ 
+         // use what we call a normal RoPE, operating on pairs of consecutive head values
+diff --git a/src/llama-model.h b/src/llama-model.h
+index 7ec82934..f78aa737 100644
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -578,6 +578,25 @@ struct llama_layer {
+     struct ggml_tensor * ffn_routed_up   = nullptr; // latent MoE: n_expert_latent -> n_embd
+     struct ggml_tensor * ffn_routed_norm = nullptr;
+ 
++    // mistral5: wide residual read/write/retain logits, shortcut MoE read, GDP mixer, DSA query norm
++    struct ggml_tensor * m5_attn_read   = nullptr;
++    struct ggml_tensor * m5_attn_write  = nullptr;
++    struct ggml_tensor * m5_attn_retain = nullptr;
++    struct ggml_tensor * m5_ffn_read    = nullptr;
++    struct ggml_tensor * m5_ffn_write   = nullptr;
++    struct ggml_tensor * m5_ffn_retain  = nullptr;
++    struct ggml_tensor * m5_moe_sc_read = nullptr;
++    struct ggml_tensor * m5_moe_sc_norm = nullptr;
++    struct ggml_tensor * m5_gdp_q       = nullptr;
++    struct ggml_tensor * m5_gdp_k       = nullptr;
++    struct ggml_tensor * m5_gdp_v       = nullptr;
++    struct ggml_tensor * m5_gdp_decay   = nullptr;
++    struct ggml_tensor * m5_gdp_beta    = nullptr;
++    struct ggml_tensor * m5_gdp_gate    = nullptr;
++    struct ggml_tensor * m5_gdp_q_conv  = nullptr;
++    struct ggml_tensor * m5_gdp_k_conv  = nullptr;
++    struct ggml_tensor * m5_gdp_v_conv  = nullptr;
++
+     // DSA (deepseek sparse attention)
+     struct ggml_tensor * indexer_k_norm   = nullptr;
+     struct ggml_tensor * indexer_k_norm_b = nullptr;
+@@ -852,6 +871,7 @@ struct llama_model {
+ 
+     struct ggml_tensor * output_norm     = nullptr;
+     struct ggml_tensor * output_res_score = nullptr; // kimi-k3: final cross-layer residual mix
++    struct ggml_tensor * output_wide_read = nullptr; // mistral5: final wide residual read logits
+     struct ggml_tensor * output_res_query = nullptr; // inkling2: query of the final attention-residual mix
+     struct ggml_tensor * output_norm_b   = nullptr;
+     struct ggml_tensor * output          = nullptr;
+diff --git a/src/llama-vocab.cpp b/src/llama-vocab.cpp
+index 8e327761..42c03d44 100644
+--- a/src/llama-vocab.cpp
++++ b/src/llama-vocab.cpp
+@@ -2168,6 +2168,11 @@ struct llama_vocab::impl {
+     std::deque<std::string> bpe_rank_strs; // stable backing storage for bpe_ranks keys
+     std::unordered_map<bpe_rank_key, int, pair_hash> bpe_ranks;
+ 
++    // tiktoken-style vocab stored without merges (ds4 Mistral 5 GGUFs): the rank of a pair is
++    // the id of the concatenated token, which is exactly how tiktoken picks the next merge
++    bool     bpe_ranks_from_ids = false;
++    uint32_t n_tekken_special   = 0;
++
+     // set of all tokens that cause "end of generation"
+     std::set<llama_token> special_eog_ids;
+ 
+@@ -2341,7 +2346,11 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
+             const bool is_kimi_k2 = (tokenizer_pre == "kimi-k2");
+ 
+             // read bpe merges and populate bpe ranks
+-            if (!load_bpe_ranks(ctx, kv)) {
++            // ds4 Mistral 5 GGUFs store the Tekken vocab in rank order and no merges (see bpe_ranks_from_ids)
++            const bool is_tekken_ranks = tokenizer_pre == "tekken" &&
++                gguf_find_key(ctx, "tokenizer.ggml.tekken_special_count") != -1;
++
++            if (!load_bpe_ranks(ctx, kv) && !is_tekken_ranks) {
+                 if (!is_kimi_k2) {
+                     throw std::runtime_error("cannot find tokenizer merges in model file\n");
+                 }
+@@ -2626,6 +2635,13 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
+             } else if (
+                 tokenizer_pre == "jais") {
+                 pre_type = LLAMA_VOCAB_PRE_TYPE_JAIS;
++            } else if (
++                tokenizer_pre == "tekken" && ml.get_arch() == LLM_ARCH_MISTRAL5) {
++                // Mistral 5 ships Tekken v15, which splits numbers into right-aligned groups of 3
++                pre_type = LLAMA_VOCAB_PRE_TYPE_TEKKEN_NUM3;
++                clean_spaces = false;
++                ignore_merges = true;
++                add_bos = true;
+             } else if (
+                 tokenizer_pre == "tekken" ||
+                 tokenizer_pre == "pixtral") {
+@@ -2907,6 +2923,22 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
+     }
+     GGML_ASSERT(id_to_token.size() == token_to_id.size());
+ 
++    // ds4 Mistral 5 GGUFs carry the Tekken vocab in rank order with no merges and no token types:
++    // the first tekken_special_count ids are control tokens and merges come from the ranks
++    if (type == LLAMA_VOCAB_TYPE_BPE && bpe_ranks.empty() && tokenizer_pre == "tekken") {
++        const int sc_idx = gguf_find_key(ctx, "tokenizer.ggml.tekken_special_count");
++        if (sc_idx != -1) {
++            n_tekken_special   = gguf_get_val_u32(ctx, sc_idx);
++            bpe_ranks_from_ids = true;
++            if (!toktypes) {
++                for (uint32_t i = 0; i < std::min<uint32_t>(n_tekken_special, n_tokens); i++) {
++                    id_to_token[i].attr = LLAMA_TOKEN_ATTR_CONTROL;
++                }
++            }
++            LLAMA_LOG_INFO("%s: Tekken vocab without merges: %u special tokens, merge ranks from token ids\n", __func__, n_tekken_special);
++        }
++    }
++
+     // hybriddna: the marker suffix kept k-mer ids distinct in token_to_id; erase
+     // it from id_to_token so the k-mers detokenize to the bare DNA sequence. The
+     // k-mers are the block right after <oov>, so only scan from there.
+@@ -4630,6 +4662,18 @@ int llama_vocab::find_bpe_rank(std::string_view token_left, std::string_view tok
+     GGML_ASSERT(token_left.find(' ')  == std::string_view::npos);
+     GGML_ASSERT(token_right.find(' ') == std::string_view::npos);
+ 
++    if (pimpl->bpe_ranks_from_ids) {
++        std::string merged;
++        merged.reserve(token_left.size() + token_right.size());
++        merged.append(token_left);
++        merged.append(token_right);
++        const auto id = pimpl->token_to_id.find(merged);
++        if (id == pimpl->token_to_id.end() || (uint32_t) id->second < pimpl->n_tekken_special) {
++            return -1;
++        }
++        return id->second;
++    }
++
+     auto it = pimpl->bpe_ranks.find(std::make_pair(token_left, token_right));
+     if (it == pimpl->bpe_ranks.end()) {
+         return -1;
+diff --git a/src/models/mistral5.cpp b/src/models/mistral5.cpp
+new file mode 100644
+index 00000000..227667b1
+--- /dev/null
++++ b/src/models/mistral5.cpp
+@@ -0,0 +1,530 @@
++#include "models.h"
++
++#include "llama-memory-recurrent.h"
++#include "llama-memory-hybrid-idx.h"
++
++#include <algorithm>
++
++//
++// Mistral 5 (NemoChonk Nano / Flash), read from the ds4-format GGUF (general.architecture = mistral5).
++//
++// mistral5.hybrid_layer_pattern spells the sublayers: 'M' Gated DeltaProduct mixer, '*' NoPE MQA with a
++// DSA top-k indexer, 'E' latent shortcut MoE (attached to the mixer before it), '-' dense FFN-only block.
++// A block is a mixer with an optional 'E', or a lone '-'.
++//
++// Wide residual: the hidden state is n_wide streams R_k. A sublayer reads x = sum_k sigmoid(r_k) R_k and
++// writes R_k = (1 - max_forget * sigmoid(-retain_k)) R_k + 2 sigmoid(w_k) u.
++// The MoE router and experts read the block input (shortcut), the shared expert reads after the mixer.
++// GDP with n_h Householder steps per token runs as the gated delta rule over n_h sub-steps: the decay
++// is applied on the first one and the query is read on the last one.
++// Reference: the ds4 CPU forward (antirez/ds4 PR 1421, mistral5_ref_forward_token), MIT.
++//
++
++void llama_model_mistral5::load_arch_hparams(llama_model_loader & ml) {
++    const std::string arch = "mistral5.";
++
++    std::string pattern;
++    ml.get_key(arch + "hybrid_layer_pattern", pattern);
++
++    // the MTP head is stored apart (mtp.*), not as trailing blocks
++    hparams.n_layer_nextn = 0;
++
++    ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
++    // the DSA LayerNorms use 1e-6
++    hparams.f_norm_eps = 1e-6f;
++
++    ml.get_key(arch + "wide_residual.count",      hparams.m5_n_wide);
++    ml.get_key(arch + "wide_residual.max_forget", hparams.m5_max_forget);
++    ml.get_key(arch + "gdp.qk_head_count",        hparams.m5_gdp_qk_heads);
++    ml.get_key(arch + "gdp.v_head_count",         hparams.m5_gdp_v_heads);
++    ml.get_key(arch + "gdp.qk_head_dim",          hparams.m5_gdp_qk_head_dim);
++    ml.get_key(arch + "gdp.v_head_dim",           hparams.m5_gdp_v_head_dim);
++    ml.get_key(arch + "gdp.num_householder",      hparams.m5_gdp_householder);
++    ml.get_key(arch + "gdp.decay_lower_bound",    hparams.m5_gdp_decay_lb, false);
++    ml.get_key(arch + "squared_relu_tanh_clamp_scale", hparams.m5_sqrelu_clamp, false);
++
++    uint32_t conv_kernel = 0;
++    ml.get_key(arch + "gdp.conv_kernel", conv_kernel);
++    hparams.ssm_d_conv = conv_kernel;
++
++    ml.get_key(arch + "expert_latent_dim", hparams.n_expert_latent);
++    ml.get_key(arch + "expert_weight_scale", hparams.expert_weights_scale);
++    ml.get_key(LLM_KV_EXPERT_SHARED_COUNT, hparams.n_expert_shared, false);
++    hparams.expert_weights_norm = true;
++    hparams.expert_gating_func  = LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID;
++
++    std::string bias_space = "score";
++    ml.get_key(arch + "router_bias_space", bias_space, false);
++    if (bias_space != "score") {
++        throw std::runtime_error("mistral5: only router_bias_space = score is supported, got " + bias_space);
++    }
++
++    uint32_t n_ff_exp = 0;
++    ml.get_key(LLM_KV_EXPERT_FEED_FORWARD_LENGTH, n_ff_exp);
++
++    ml.get_key(arch + "dsa.head_count", hparams.indexer_n_head,    false);
++    ml.get_key(arch + "dsa.head_dim",   hparams.indexer_head_size, false);
++    ml.get_key(arch + "dsa.top_k",      hparams.indexer_top_k,     false);
++    if (hparams.indexer_top_k > 0) {
++        GGML_ASSERT(hparams.indexer_n_head > 0 && hparams.indexer_head_size > 0);
++    }
++
++    if (hparams.m5_n_wide == 0 || hparams.m5_gdp_householder == 0) {
++        throw std::runtime_error("mistral5: wide_residual.count and gdp.num_householder must be set");
++    }
++
++    // parse the block pattern into per-layer flags
++    const uint32_t n_ff_dense = hparams.n_ff_arr[0];
++    const uint32_t n_head     = hparams.n_head_arr[0];
++    const uint32_t n_head_kv  = hparams.n_head_kv_arr[0];
++    uint32_t il = 0;
++    for (size_t pos = 0; pos < pattern.size();) {
++        if (il >= hparams.n_layer_all) {
++            throw std::runtime_error("mistral5: hybrid_layer_pattern has more blocks than block_count");
++        }
++        const char ch = pattern[pos];
++        uint8_t ffn = 0;
++        if (ch == 'M' || ch == '*') {
++            hparams.is_recr_impl[il]  = ch == 'M';
++            hparams.n_head_arr[il]    = n_head;
++            hparams.n_head_kv_arr[il] = ch == '*' ? n_head_kv : 0;
++            if (pos + 1 < pattern.size() && pattern[pos + 1] == 'E') {
++                ffn = 2;
++                pos += 2;
++            } else {
++                pos += 1;
++            }
++        } else if (ch == '-') {
++            hparams.is_recr_impl[il]  = false;
++            hparams.n_head_arr[il]    = n_head;
++            hparams.n_head_kv_arr[il] = 0;
++            ffn = 1;
++            pos += 1;
++        } else {
++            throw std::runtime_error(format("mistral5: invalid char '%c' in hybrid_layer_pattern", ch));
++        }
++        hparams.m5_ffn_type[il]  = ffn;
++        hparams.n_ff_arr[il]     = ffn == 1 ? n_ff_dense : 0;
++        // expert sizes and counts stay set on every layer: layer 0 has no MoE and the global getters read it
++        hparams.n_ff_exp_arr[il] = n_ff_exp;
++        il++;
++    }
++    if (il != hparams.n_layer_all) {
++        throw std::runtime_error(format("mistral5: hybrid_layer_pattern gives %u blocks, block_count is %u", il, hparams.n_layer_all));
++    }
++
++    switch (hparams.n_layer()) {
++        case 44: type = LLM_TYPE_UNKNOWN; break; // Nano 95B-A7B
++        default: type = LLM_TYPE_UNKNOWN;
++    }
++}
++
++void llama_model_mistral5::load_arch_tensors(llama_model_loader & ml) {
++    LLAMA_LOAD_LOCALS;
++
++    const int64_t W      = hparams.m5_n_wide;
++    const int64_t qk_h   = hparams.m5_gdp_qk_heads;
++    const int64_t v_h    = hparams.m5_gdp_v_heads;
++    const int64_t qk_d   = hparams.m5_gdp_qk_head_dim;
++    const int64_t v_d    = hparams.m5_gdp_v_head_dim;
++    const int64_t nh     = hparams.m5_gdp_householder;
++    const int64_t d_conv = hparams.ssm_d_conv;
++    const int64_t n_lat  = hparams.n_expert_latent;
++
++    tok_embd         = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
++    output_wide_read = create_tensor(tn(LLM_TENSOR_M5_OUTPUT_WIDE_READ, "weight"), {W}, 0);
++    output_norm      = create_tensor(tn(LLM_TENSOR_OUTPUT_NORM, "weight"), {n_embd}, 0);
++    output           = create_tensor(tn(LLM_TENSOR_OUTPUT, "weight"), {n_embd, n_vocab}, 0);
++
++    for (int i = 0; i < n_layer; ++i) {
++        auto & layer = layers[i];
++        const uint8_t ffn       = hparams.m5_ffn_type[i];
++        const bool    has_mixer = ffn != 1;
++
++        if (has_mixer) {
++            layer.attn_norm      = create_tensor(tn(LLM_TENSOR_ATTN_NORM,      "weight", i), {n_embd}, 0);
++            layer.m5_attn_read   = create_tensor(tn(LLM_TENSOR_M5_ATTN_READ,   "weight", i), {W}, 0);
++            layer.m5_attn_write  = create_tensor(tn(LLM_TENSOR_M5_ATTN_WRITE,  "weight", i), {W}, 0);
++            layer.m5_attn_retain = create_tensor(tn(LLM_TENSOR_M5_ATTN_RETAIN, "weight", i), {W}, 0);
++        }
++
++        if (has_mixer && hparams.is_recr(i)) {
++            layer.m5_gdp_q      = create_tensor(tn(LLM_TENSOR_M5_GDP_Q,      "weight", i), {n_embd, qk_h*qk_d}, 0);
++            layer.m5_gdp_k      = create_tensor(tn(LLM_TENSOR_M5_GDP_K,      "weight", i), {n_embd, nh*qk_h*qk_d}, 0);
++            layer.m5_gdp_v      = create_tensor(tn(LLM_TENSOR_M5_GDP_V,      "weight", i), {n_embd, nh*v_h*v_d}, 0);
++            layer.m5_gdp_decay  = create_tensor(tn(LLM_TENSOR_M5_GDP_DECAY,  "weight", i), {n_embd, v_h}, 0);
++            layer.m5_gdp_beta   = create_tensor(tn(LLM_TENSOR_M5_GDP_BETA,   "weight", i), {n_embd, nh*v_h}, 0);
++            layer.m5_gdp_gate   = create_tensor(tn(LLM_TENSOR_M5_GDP_GATE,   "weight", i), {n_embd, v_h*v_d}, 0);
++            layer.ssm_out       = create_tensor(tn(LLM_TENSOR_M5_GDP_OUT,    "weight", i), {v_h*v_d, n_embd}, 0);
++            layer.m5_gdp_q_conv = create_tensor(tn(LLM_TENSOR_M5_GDP_Q_CONV, "weight", i), {d_conv, qk_h*qk_d}, 0);
++            layer.m5_gdp_k_conv = create_tensor(tn(LLM_TENSOR_M5_GDP_K_CONV, "weight", i), {d_conv, nh*qk_h*qk_d}, 0);
++            layer.m5_gdp_v_conv = create_tensor(tn(LLM_TENSOR_M5_GDP_V_CONV, "weight", i), {d_conv, nh*v_h*v_d}, 0);
++            layer.ssm_a         = create_tensor(tn(LLM_TENSOR_M5_GDP_A_LOG,  "weight", i), {v_h}, 0);
++            layer.ssm_dt_b      = create_tensor(tn(LLM_TENSOR_M5_GDP_DT_BIAS,"weight", i), {v_h}, 0);
++            layer.ssm_norm      = create_tensor(tn(LLM_TENSOR_M5_GDP_O_NORM, "weight", i), {v_h*v_d}, 0);
++        } else if (has_mixer) {
++            const int64_t n_head_i = hparams.n_head(i);
++            layer.wq = create_tensor(tn(LLM_TENSOR_ATTN_Q,   "weight", i), {n_embd, n_embd_head_k * n_head_i}, 0);
++            layer.wk = create_tensor(tn(LLM_TENSOR_ATTN_K,   "weight", i), {n_embd, hparams.n_embd_k_gqa(i)}, 0);
++            layer.wv = create_tensor(tn(LLM_TENSOR_ATTN_V,   "weight", i), {n_embd, hparams.n_embd_v_gqa(i)}, 0);
++            layer.wo = create_tensor(tn(LLM_TENSOR_ATTN_OUT, "weight", i), {n_embd_head_v * n_head_i, n_embd}, 0);
++
++            if (hparams.indexer_top_k > 0) {
++                const int64_t ih = hparams.indexer_n_head;
++                const int64_t id = hparams.indexer_head_size;
++                layer.indexer_q_norm   = create_tensor(tn(LLM_TENSOR_M5_IDX_Q_NORM,  "weight", i), {n_embd}, 0);
++                layer.indexer_q_norm_b = create_tensor(tn(LLM_TENSOR_M5_IDX_Q_NORM,  "bias",   i), {n_embd}, 0);
++                layer.indexer_attn_q_b = create_tensor(tn(LLM_TENSOR_M5_IDX_WQ_B,    "weight", i), {n_embd, ih*id}, 0);
++                layer.indexer_attn_k   = create_tensor(tn(LLM_TENSOR_M5_IDX_WK,      "weight", i), {n_embd, id}, 0);
++                layer.indexer_k_norm   = create_tensor(tn(LLM_TENSOR_M5_IDX_K_NORM,  "weight", i), {id}, 0);
++                layer.indexer_k_norm_b = create_tensor(tn(LLM_TENSOR_M5_IDX_K_NORM,  "bias",   i), {id}, 0);
++                layer.indexer_proj     = create_tensor(tn(LLM_TENSOR_M5_IDX_WEIGHTS, "weight", i), {n_embd, ih}, 0);
++            }
++        }
++
++        if (ffn != 0) {
++            layer.ffn_norm      = create_tensor(tn(LLM_TENSOR_FFN_NORM,      "weight", i), {n_embd}, 0);
++            layer.m5_ffn_read   = create_tensor(tn(LLM_TENSOR_M5_FFN_READ,   "weight", i), {W}, 0);
++            layer.m5_ffn_write  = create_tensor(tn(LLM_TENSOR_M5_FFN_WRITE,  "weight", i), {W}, 0);
++            layer.m5_ffn_retain = create_tensor(tn(LLM_TENSOR_M5_FFN_RETAIN, "weight", i), {W}, 0);
++        }
++
++        if (ffn == 1) {
++            layer.ffn_up   = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", i), {n_embd, hparams.n_ff(i)}, 0);
++            layer.ffn_down = create_tensor(tn(LLM_TENSOR_FFN_DOWN, "weight", i), {hparams.n_ff(i), n_embd}, 0);
++        } else if (ffn == 2) {
++            const int64_t n_ff_exp = hparams.n_ff_exp(i);
++            layer.m5_moe_sc_read  = create_tensor(tn(LLM_TENSOR_M5_MOE_SC_READ,     "weight", i), {W}, 0);
++            layer.m5_moe_sc_norm  = create_tensor(tn(LLM_TENSOR_M5_MOE_SC_NORM,     "weight", i), {n_embd}, 0);
++            layer.ffn_gate_inp    = create_tensor(tn(LLM_TENSOR_FFN_GATE_INP,       "weight", i), {n_embd, n_expert}, 0);
++            layer.ffn_exp_probs_b = create_tensor(tn(LLM_TENSOR_M5_FFN_EXP_PROBS_B, i), {n_expert}, 0);
++            layer.ffn_routed_down = create_tensor(tn(LLM_TENSOR_M5_MOE_DOWN_PROJ,   "weight", i), {n_embd, n_lat}, 0);
++            layer.ffn_routed_norm = create_tensor(tn(LLM_TENSOR_M5_MOE_UP_NORM,     "weight", i), {n_lat}, 0);
++            layer.ffn_routed_up   = create_tensor(tn(LLM_TENSOR_M5_MOE_UP_PROJ,     "weight", i), {n_lat, n_embd}, 0);
++            layer.ffn_up_exps     = create_tensor(tn(LLM_TENSOR_FFN_UP_EXPS,        "weight", i), {n_lat, n_ff_exp, n_expert}, 0);
++            layer.ffn_down_exps   = create_tensor(tn(LLM_TENSOR_FFN_DOWN_EXPS,      "weight", i), {n_ff_exp, n_lat, n_expert}, 0);
++            layer.ffn_up_shexp    = create_tensor(tn(LLM_TENSOR_FFN_UP_SHEXP,       "weight", i), {n_embd, n_ff_exp}, 0);
++            layer.ffn_down_shexp  = create_tensor(tn(LLM_TENSOR_FFN_DOWN_SHEXP,     "weight", i), {n_ff_exp, n_embd}, 0);
++        }
++    }
++
++    // the MTP head (mtp.*) and any other tensor this graph does not use are skipped
++    for (const auto & [name, w] : ml.weights_map) {
++        if (name.rfind("mtp.", 0) == 0) {
++            ml.size_data -= ggml_nbytes(w.tensor);
++            ml.n_created++;
++        }
++    }
++}
++
++std::unique_ptr<llm_graph_context> llama_model_mistral5::build_arch_graph(const llm_graph_params & params) const {
++    return std::make_unique<graph>(params);
++}
++
++ggml_tensor * llama_model_mistral5::graph::wide_read(ggml_tensor * R, ggml_tensor * read_logits) {
++    // [W, E, T] * sigmoid(r)[W] summed over the streams -> [E, T]
++    ggml_tensor * w = ggml_sigmoid(ctx0, read_logits);
++    ggml_tensor * x = ggml_sum_rows(ctx0, ggml_mul(ctx0, R, w));
++    return ggml_reshape_2d(ctx0, x, R->ne[1], R->ne[2]);
++}
++
++ggml_tensor * llama_model_mistral5::graph::wide_write(ggml_tensor * R, ggml_tensor * u,
++        ggml_tensor * write_logits, ggml_tensor * retain_logits) {
++    // gamma = 1 - max_forget * sigmoid(-retain), w = 2 sigmoid(write)
++    ggml_tensor * gamma = ggml_scale_bias(ctx0, ggml_sigmoid(ctx0, ggml_scale(ctx0, retain_logits, -1.0f)),
++                                          -hparams.m5_max_forget, 1.0f);
++    ggml_tensor * w = ggml_scale(ctx0, ggml_sigmoid(ctx0, write_logits), 2.0f);
++
++    ggml_tensor * u3 = ggml_reshape_3d(ctx0, u, 1, u->ne[0], u->ne[1]);
++    ggml_tensor * uw = ggml_mul(ctx0, ggml_repeat(ctx0, u3, R), w);
++    return ggml_add(ctx0, ggml_mul(ctx0, R, gamma), uw);
++}
++
++ggml_tensor * llama_model_mistral5::graph::build_sqrelu_ffn(ggml_tensor * cur, ggml_tensor * up, ggml_tensor * down, int il) {
++    return build_ffn(cur, up, nullptr, nullptr, nullptr, down, nullptr, nullptr,
++                     LLM_FFN_RELU_SQR_TANH, LLM_FFN_SEQ, il);
++}
++
++ggml_tensor * llama_model_mistral5::graph::build_gdp(llm_graph_input_rs * inp, ggml_tensor * cur, const llama_layer & layer, int il) {
++    const auto * mctx_cur = inp->mctx;
++
++    const int64_t qk_h = hparams.m5_gdp_qk_heads;
++    const int64_t v_h  = hparams.m5_gdp_v_heads;
++    const int64_t qk_d = hparams.m5_gdp_qk_head_dim;
++    const int64_t v_d  = hparams.m5_gdp_v_head_dim;
++    const int64_t nh   = hparams.m5_gdp_householder;
++    const int64_t S    = std::max(qk_d, v_d);
++
++    const int64_t n_seqs       = ubatch.n_seqs;
++    const int64_t n_seq_tokens = ubatch.n_seq_tokens;
++
++    GGML_ASSERT(n_seqs != 0 && ubatch.equal_seqs());
++    GGML_ASSERT(ubatch.n_tokens == n_seq_tokens * n_seqs);
++    GGML_ASSERT(qk_h == v_h && "mistral5 GDP: grouped query heads are not implemented");
++    GGML_ASSERT(qk_d == S && "mistral5 GDP: the key head must be the wider one");
++
++    const int64_t d_q  = qk_h*qk_d;
++    const int64_t d_k  = nh*qk_h*qk_d;
++    const int64_t d_v  = nh*v_h*v_d;
++    const int64_t d_ch = d_q + d_k + d_v;
++
++    ggml_tensor * q_raw = build_lora_mm(layer.m5_gdp_q, cur);
++    ggml_tensor * k_raw = build_lora_mm(layer.m5_gdp_k, cur);
++    ggml_tensor * v_raw = build_lora_mm(layer.m5_gdp_v, cur);
++
++    ggml_tensor * qkv = ggml_concat(ctx0, ggml_concat(ctx0, q_raw, k_raw, 0), v_raw, 0);
++    qkv = ggml_reshape_3d(ctx0, qkv, d_ch, n_seq_tokens, n_seqs);
++    cb(qkv, "gdp_qkv", il);
++
++    ggml_tensor * conv_w = ggml_concat(ctx0, ggml_concat(ctx0, layer.m5_gdp_q_conv, layer.m5_gdp_k_conv, 1), layer.m5_gdp_v_conv, 1);
++
++    ggml_tensor * conv_states_all = mctx_cur->get_r_l(il);
++    ggml_tensor * ssm_states_all  = mctx_cur->get_s_l(il);
++
++    ggml_tensor * conv_input = build_conv_state(inp, conv_states_all, qkv, hparams.ssm_d_conv, d_ch, il);
++    ggml_tensor * conv_out   = ggml_silu(ctx0, ggml_ssm_conv(ctx0, conv_input, conv_w)); // [d_ch, n_seq_tokens, n_seqs]
++    cb(conv_out, "gdp_conv", il);
++
++    const int64_t T   = n_seq_tokens*n_seqs;
++    const size_t  esz = ggml_element_size(conv_out);
++    const size_t  row = d_ch*esz;
++
++    // q [qk_d, qk_h, T]
++    ggml_tensor * q = ggml_view_3d(ctx0, conv_out, qk_d, qk_h, T, qk_d*esz, row, 0);
++    q = ggml_l2_norm(ctx0, ggml_cont(ctx0, q), 1e-6f);
++
++    // k per token is [qk_h][nh][qk_d]: view [qk_d, nh, qk_h, T], step-major [qk_d, qk_h, nh, T]
++    ggml_tensor * k = ggml_view_4d(ctx0, conv_out, qk_d, nh, qk_h, T, qk_d*esz, nh*qk_d*esz, row, d_q*esz);
++    k = ggml_cont(ctx0, ggml_permute(ctx0, k, 0, 2, 1, 3));
++    k = ggml_l2_norm(ctx0, k, 1e-6f);
++
++    // v likewise, zero-padded to the key size so the gdn op keeps a square state
++    ggml_tensor * v = ggml_view_4d(ctx0, conv_out, v_d, nh, v_h, T, v_d*esz, nh*v_d*esz, row, (d_q + d_k)*esz);
++    v = ggml_cont(ctx0, ggml_permute(ctx0, v, 0, 2, 1, 3));
++    if (v_d < S) {
++        v = ggml_pad(ctx0, v, S - v_d, 0, 0, 0);
++    }
++
++    // beta per token is [v_h][nh] -> [v_h, nh, T]
++    ggml_tensor * beta = build_lora_mm(layer.m5_gdp_beta, cur);
++    beta = ggml_reshape_3d(ctx0, beta, nh, v_h, T);
++    beta = ggml_cont(ctx0, ggml_permute(ctx0, ggml_sigmoid(ctx0, beta), 1, 0, 2, 3));
++
++    // log decay -exp(A_log) * softplus(x + dt_bias), applied on the first sub-step only
++    ggml_tensor * dec = build_lora_mm(layer.m5_gdp_decay, cur); // [v_h, T]
++    dec = ggml_softplus(ctx0, ggml_add(ctx0, dec, layer.ssm_dt_b));
++    ggml_tensor * g = ggml_mul(ctx0, dec, ggml_scale(ctx0, ggml_exp(ctx0, layer.ssm_a), -1.0f));
++    if (hparams.m5_gdp_decay_lb < 0.0f) {
++        g = ggml_clamp(ctx0, g, hparams.m5_gdp_decay_lb, INFINITY);
++    }
++    g = ggml_reshape_3d(ctx0, g, v_h, 1, T);
++    if (nh > 1) {
++        g = ggml_pad(ctx0, g, 0, nh - 1, 0, 0);
++    }
++
++    // the query is read on the last sub-step, the other outputs are dropped
++    ggml_tensor * qr = ggml_repeat_4d(ctx0, ggml_reshape_4d(ctx0, q, qk_d, qk_h, 1, T), qk_d, qk_h, nh, T);
++
++    const int64_t n_steps = nh*n_seq_tokens;
++    qr   = ggml_reshape_4d(ctx0, qr,   S, qk_h, n_steps, n_seqs);
++    k    = ggml_reshape_4d(ctx0, k,    S, qk_h, n_steps, n_seqs);
++    v    = ggml_reshape_4d(ctx0, v,    S, v_h,  n_steps, n_seqs);
++    g    = ggml_reshape_4d(ctx0, g,    1, v_h,  n_steps, n_seqs);
++    beta = ggml_reshape_4d(ctx0, beta, 1, v_h,  n_steps, n_seqs);
++
++    ggml_tensor * state = build_rs(inp, ssm_states_all, hparams.n_embd_s(), n_seqs);
++    state = ggml_reshape_4d(ctx0, state, S, S, v_h, n_seqs);
++
++    ggml_tensor * o_all = build_recurrent_attn(inp, ssm_states_all, qr, k, v, g, beta, state, il); // [S, v_h, n_steps, n_seqs]
++
++    const size_t oesz = ggml_element_size(o_all);
++    ggml_tensor * o = ggml_view_3d(ctx0, o_all, v_d, v_h, T,
++            S*oesz, nh*v_h*S*oesz, (nh - 1)*v_h*S*oesz);
++    o = ggml_cont(ctx0, o);
++    cb(o, "gdp_out", il);
++
++    // Mamba2 gated RMSNorm per head: norm(o * silu(gate))
++    ggml_tensor * gate = build_lora_mm(layer.m5_gdp_gate, cur);
++    gate = ggml_reshape_3d(ctx0, gate, v_d, v_h, T);
++    o = ggml_mul(ctx0, o, ggml_silu(ctx0, gate));
++    o = ggml_rms_norm(ctx0, o, hparams.f_norm_rms_eps);
++    o = ggml_mul(ctx0, o, ggml_reshape_2d(ctx0, layer.ssm_norm, v_d, v_h));
++
++    o = ggml_reshape_2d(ctx0, o, v_d*v_h, T);
++    return build_lora_mm(layer.ssm_out, o);
++}
++
++ggml_tensor * llama_model_mistral5::graph::build_mqa_dsa(llm_graph_input_attn_kv * inp, const llama_kv_cache_context * mctx_idx,
++        ggml_tensor * cur, const llama_layer & layer, int il) {
++    const int64_t n_embd_head = hparams.n_embd_head_k();
++    const int64_t n_head_i    = hparams.n_head(il);
++    const int64_t n_head_kv_i = hparams.n_head_kv(il);
++
++    ggml_tensor * Qcur = ggml_reshape_3d(ctx0, build_lora_mm(layer.wq, cur), n_embd_head, n_head_i,    n_tokens);
++    ggml_tensor * Kcur = ggml_reshape_3d(ctx0, build_lora_mm(layer.wk, cur), n_embd_head, n_head_kv_i, n_tokens);
++    ggml_tensor * Vcur = ggml_reshape_3d(ctx0, build_lora_mm(layer.wv, cur), n_embd_head, n_head_kv_i, n_tokens);
++
++    const float kq_scale = 1.0f / sqrtf(float(n_embd_head));
++
++    if (hparams.indexer_top_k == 0 || mctx_idx == nullptr || layer.indexer_attn_q_b == nullptr) {
++        return build_attn(inp, layer.wo, nullptr, Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
++    }
++
++    // DSA: score = sum_h w_h relu(q_h . k), keep the top_k cells (all of them while the cache is smaller)
++    const int64_t ih = hparams.indexer_n_head;
++    const int64_t id = hparams.indexer_head_size;
++
++    ggml_tensor * qin = build_norm(cur, layer.indexer_q_norm, layer.indexer_q_norm_b, LLM_NORM, il);
++    ggml_tensor * iq  = ggml_reshape_3d(ctx0, build_lora_mm(layer.indexer_attn_q_b, qin), id, ih, n_tokens);
++
++    ggml_tensor * ik = build_lora_mm(layer.indexer_attn_k, cur);
++    ik = build_norm(ik, layer.indexer_k_norm, layer.indexer_k_norm_b, LLM_NORM, il);
++    ik = ggml_reshape_3d(ctx0, ik, id, 1, n_tokens);
++    cb(ik, "indexer_k", il);
++
++    ggml_build_forward_expand(gf, mctx_idx->cpy_k(ctx0, ik, inp->get_k_idxs(), il));
++
++    ggml_tensor * iw = build_lora_mm(layer.indexer_proj, cur);
++    iw = ggml_scale(ctx0, iw, 1.0f / sqrtf(float(id * ih)));
++
++    ik = mctx_idx->get_k(ctx0, il);
++
++    const int64_t n_stream = ik->ne[3];
++    iq = ggml_view_4d(ctx0, iq, id, ih, n_tokens/n_stream, n_stream, iq->nb[1], iq->nb[2], iq->nb[3]/n_stream, 0);
++    iw = ggml_view_4d(ctx0, iw, ih, n_tokens/n_stream, 1, n_stream, iw->nb[1], iw->nb[2]/n_stream, iw->nb[2]/n_stream, 0);
++
++    ggml_tensor * kq_mask = inp->self_attn_mask.raw;
++    ggml_tensor * kq_mask_f16 = kq_mask->type == GGML_TYPE_F16 ? kq_mask : ggml_cast(ctx0, kq_mask, GGML_TYPE_F16);
++
++    ggml_tensor * score = ggml_lightning_indexer(ctx0, iq, ik, iw, kq_mask_f16);
++    cb(score, "indexer_score", il);
++
++    const int64_t n_top_k = std::min<int64_t>(score->ne[0], hparams.indexer_top_k);
++    ggml_tensor * top_k = ggml_cont(ctx0, ggml_top_k(ctx0, score, n_top_k));
++    cb(top_k, "indexer_top_k", il);
++
++    ggml_tensor * sel = build_top_k_mask(kq_mask, top_k, il);
++    cb(sel, "kq_mask_dsa", il);
++
++    // store K/V and attend over the selected cells
++    ggml_build_forward_expand(gf, Qcur);
++    ggml_build_forward_expand(gf, Vcur);
++    ggml_build_forward_expand(gf, Kcur);
++
++    const auto * mctx_cur = inp->mctx;
++    ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, Kcur, inp->get_k_idxs(), il));
++    ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, Vcur, inp->get_v_idxs(), il));
++
++    ggml_tensor * k = mctx_cur->get_k(ctx0, il);
++    ggml_tensor * v = mctx_cur->get_v(ctx0, il);
++
++    const int64_t n_stream_kv = k->ne[3];
++    sel = ggml_reshape_4d(ctx0, sel, sel->ne[0], sel->ne[1]/n_stream_kv, 1, n_stream_kv);
++
++    ggml_tensor * out = build_attn_mha(Qcur, k, v, sel, nullptr, nullptr, nullptr, nullptr, nullptr, n_top_k, kq_scale, il);
++    cb(out, "kqv_out", il);
++
++    return build_lora_mm(layer.wo, out);
++}
++
++ggml_tensor * llama_model_mistral5::graph::build_latent_moe(ggml_tensor * rx, ggml_tensor * sx, const llama_layer & layer, int il) {
++    // the router and the experts read the shortcut input, the experts in the latent space
++    ggml_tensor * logits = build_lora_mm(layer.ffn_gate_inp, rx);
++    cb(logits, "ffn_moe_logits", il);
++
++    ggml_tensor * latent = build_lora_mm(layer.ffn_routed_down, rx);
++
++    ggml_tensor * moe_out = build_moe_ffn(latent,
++        nullptr,
++        layer.ffn_up_exps,
++        nullptr,
++        layer.ffn_down_exps,
++        layer.ffn_exp_probs_b,
++        n_expert, n_expert_used,
++        LLM_FFN_RELU_SQR_TANH, hparams.expert_weights_norm,
++        hparams.expert_weights_scale,
++        LLAMA_EXPERT_GATING_FUNC_TYPE_SIGMOID,
++        il,
++        logits);
++    cb(moe_out, "ffn_moe_out", il);
++
++    moe_out = build_norm(moe_out, layer.ffn_routed_norm, nullptr, LLM_NORM_RMS, il);
++    moe_out = build_lora_mm(layer.ffn_routed_up, moe_out);
++
++    ggml_tensor * sh = build_sqrelu_ffn(sx, layer.ffn_up_shexp, layer.ffn_down_shexp, il);
++    cb(sh, "ffn_shexp", il);
++
++    return ggml_add(ctx0, moe_out, sh);
++}
++
++llama_model_mistral5::graph::graph(const llm_graph_params & params) :
++    llm_build_delta_net_base(params) {
++    const int64_t W = hparams.m5_n_wide;
++
++    auto * inp = build_inp_mem_hybrid();
++
++    // mistral5 always builds llama_memory_hybrid_idx; the indexer cache is absent without DSA tensors
++    const auto * mctx_hyb = static_cast<const llama_memory_hybrid_idx_context *>(inp->mctx);
++    const llama_kv_cache_context * mctx_idx = mctx_hyb->get_idx();
++
++    ggml_tensor * inpL = build_inp_embd(model.tok_embd);
++    cb(inpL, "inp_embd", -1);
++
++    ggml_tensor * inp_out_ids = build_inp_out_ids();
++
++    // the wide residual starts as W copies of the embedding: [W, E, T]
++    ggml_tensor * R = ggml_repeat_4d(ctx0, ggml_reshape_3d(ctx0, inpL, 1, n_embd, n_tokens), W, n_embd, n_tokens, 1);
++
++    for (int il = 0; il < n_layer; ++il) {
++        const auto & layer = model.layers[il];
++        const uint8_t ffn = hparams.m5_ffn_type[il];
++
++        ggml_tensor * R_in = R;
++
++        if (ffn != 1) {
++            ggml_tensor * x = wide_read(R, layer.m5_attn_read);
++            x = build_norm(x, layer.attn_norm, nullptr, LLM_NORM_RMS, il);
++            cb(x, "attn_norm", il);
++
++            ggml_tensor * u = hparams.is_recr(il)
++                ? build_gdp(inp->get_recr(), x, layer, il)
++                : build_mqa_dsa(inp->get_attn(), mctx_idx, x, layer, il);
++            cb(u, "mixer_out", il);
++
++            R = wide_write(R, u, layer.m5_attn_write, layer.m5_attn_retain);
++        }
++
++        if (ffn == 1) {
++            ggml_tensor * x = wide_read(R, layer.m5_ffn_read);
++            x = build_norm(x, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
++            ggml_tensor * u = build_sqrelu_ffn(x, layer.ffn_up, layer.ffn_down, il);
++            cb(u, "ffn_out", il);
++            R = wide_write(R, u, layer.m5_ffn_write, layer.m5_ffn_retain);
++        } else if (ffn == 2) {
++            ggml_tensor * rx = wide_read(R_in, layer.m5_moe_sc_read);
++            rx = build_norm(rx, layer.m5_moe_sc_norm, nullptr, LLM_NORM_RMS, il);
++            ggml_tensor * sx = wide_read(R, layer.m5_ffn_read);
++            sx = build_norm(sx, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
++            ggml_tensor * u = build_latent_moe(rx, sx, layer, il);
++            cb(u, "ffn_out", il);
++            R = wide_write(R, u, layer.m5_ffn_write, layer.m5_ffn_retain);
++        }
++
++        cb(R, "wide_residual", il);
++    }
++
++    ggml_tensor * cur = wide_read(R, model.output_wide_read);
++    if (inp_out_ids) {
++        cur = ggml_get_rows(ctx0, cur, inp_out_ids);
++    }
++
++    cur = build_norm(cur, model.output_norm, nullptr, LLM_NORM_RMS, -1);
++    cb(cur, "result_norm", -1);
++    res->t_embd = cur;
++
++    cur = build_lora_mm(model.output, cur);
++    cb(cur, "result_output", -1);
++    res->t_logits = cur;
++
++    ggml_build_forward_expand(gf, cur);
++}
+diff --git a/src/models/models.h b/src/models/models.h
+index ded29606..8a347921 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -3445,6 +3445,28 @@ struct llama_model_kimi_k3 : public llama_model_base {
+ };
+ 
+ // Kimi-K3.1: Kimi-K3 with a lightning indexer and top-k sparse attention on the full-attention layers
++struct llama_model_mistral5 : public llama_model_base {
++    llama_model_mistral5(const struct llama_model_params & params) : llama_model_base(params) {}
++    void load_arch_hparams(llama_model_loader & ml) override;
++    void load_arch_tensors(llama_model_loader & ml) override;
++
++    struct graph : public llm_build_delta_net_base {
++        graph(const llm_graph_params & params);
++
++        // wide residual: R is [n_wide, n_embd, n_tokens], the streams of a value side by side
++        ggml_tensor * wide_read(ggml_tensor * R, ggml_tensor * read_logits);
++        ggml_tensor * wide_write(ggml_tensor * R, ggml_tensor * u, ggml_tensor * write_logits, ggml_tensor * retain_logits);
++
++        ggml_tensor * build_gdp(llm_graph_input_rs * inp, ggml_tensor * cur, const llama_layer & layer, int il);
++        ggml_tensor * build_mqa_dsa(llm_graph_input_attn_kv * inp, const llama_kv_cache_context * mctx_idx,
++                                    ggml_tensor * cur, const llama_layer & layer, int il);
++        ggml_tensor * build_sqrelu_ffn(ggml_tensor * cur, ggml_tensor * up, ggml_tensor * down, int il);
++        ggml_tensor * build_latent_moe(ggml_tensor * rx, ggml_tensor * sx, const llama_layer & layer, int il);
++    };
++
++    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
++};
++
+ struct llama_model_kimi_k31 : public llama_model_base {
+     llama_model_kimi_k31(const struct llama_model_params & params) : llama_model_base(params) {}
+     void load_arch_hparams(llama_model_loader & ml) override;

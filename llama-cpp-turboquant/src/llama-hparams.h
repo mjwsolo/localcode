@@ -220,6 +220,18 @@ struct llama_hparams {
 
     // for Kimi Linear KDA
     uint32_t n_embd_head_kda = 0;
+
+    // mistral5 (NemoChonk): wide residual streams, Gated DeltaProduct mixer, clamped squared ReLU
+    uint32_t m5_n_wide          = 0;     // residual streams, 0 = not mistral5
+    float    m5_max_forget      = 0.0f;
+    uint32_t m5_gdp_qk_heads    = 0;
+    uint32_t m5_gdp_v_heads     = 0;
+    uint32_t m5_gdp_qk_head_dim = 0;
+    uint32_t m5_gdp_v_head_dim  = 0;
+    uint32_t m5_gdp_householder = 0;
+    float    m5_gdp_decay_lb    = 0.0f;  // 0 = no lower bound
+    float    m5_sqrelu_clamp    = 0.0f;  // x -> c*tanh(x/c) before the squared ReLU, 0 = none
+    std::array<uint8_t, LLAMA_MAX_LAYERS> m5_ffn_type = {}; // 0 = none, 1 = dense, 2 = MoE
     bool     kda_safe_gate = false;
 
     // for ZAYA1 CCA layers: q + k channels in the conv state

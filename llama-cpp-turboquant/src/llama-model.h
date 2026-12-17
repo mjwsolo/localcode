@@ -578,6 +578,25 @@ struct llama_layer {
     struct ggml_tensor * ffn_routed_up   = nullptr; // latent MoE: n_expert_latent -> n_embd
     struct ggml_tensor * ffn_routed_norm = nullptr;
 
+    // mistral5: wide residual read/write/retain logits, shortcut MoE read, GDP mixer, DSA query norm
+    struct ggml_tensor * m5_attn_read   = nullptr;
+    struct ggml_tensor * m5_attn_write  = nullptr;
+    struct ggml_tensor * m5_attn_retain = nullptr;
+    struct ggml_tensor * m5_ffn_read    = nullptr;
+    struct ggml_tensor * m5_ffn_write   = nullptr;
+    struct ggml_tensor * m5_ffn_retain  = nullptr;
+    struct ggml_tensor * m5_moe_sc_read = nullptr;
+    struct ggml_tensor * m5_moe_sc_norm = nullptr;
+    struct ggml_tensor * m5_gdp_q       = nullptr;
+    struct ggml_tensor * m5_gdp_k       = nullptr;
+    struct ggml_tensor * m5_gdp_v       = nullptr;
+    struct ggml_tensor * m5_gdp_decay   = nullptr;
+    struct ggml_tensor * m5_gdp_beta    = nullptr;
+    struct ggml_tensor * m5_gdp_gate    = nullptr;
+    struct ggml_tensor * m5_gdp_q_conv  = nullptr;
+    struct ggml_tensor * m5_gdp_k_conv  = nullptr;
+    struct ggml_tensor * m5_gdp_v_conv  = nullptr;
+
     // DSA (deepseek sparse attention)
     struct ggml_tensor * indexer_k_norm   = nullptr;
     struct ggml_tensor * indexer_k_norm_b = nullptr;
@@ -852,6 +871,7 @@ struct llama_model {
 
     struct ggml_tensor * output_norm     = nullptr;
     struct ggml_tensor * output_res_score = nullptr; // kimi-k3: final cross-layer residual mix
+    struct ggml_tensor * output_wide_read = nullptr; // mistral5: final wide residual read logits
     struct ggml_tensor * output_res_query = nullptr; // inkling2: query of the final attention-residual mix
     struct ggml_tensor * output_norm_b   = nullptr;
     struct ggml_tensor * output          = nullptr;
