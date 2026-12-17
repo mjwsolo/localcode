@@ -26,6 +26,11 @@ from statistics import median
 from typing import NamedTuple
 
 TOOL_PREVIEW_BYTES = 16 * 1024
+# The largest result one tool call can add, whatever the shell preview is: the
+# runtime's read tool returns up to 50 KiB of a file (web fetch up to 20k
+# characters). The step reserve must cover it, or two reads in one step at the
+# budget push the prompt past the loaded context.
+TOOL_RESULT_MAX_BYTES = 50 * 1024
 REREAD_MAX_S = 60.0    # a cache miss (compaction, restart, model switch) may cost this long
 DECODE_FLOOR = 0.5     # keep at least half of the short-prompt decode speed
 PP_MIN_CHUNK = 256     # prefill chunks smaller than this measure overhead, not speed
@@ -186,6 +191,17 @@ def prefix_tokens(samples: list[Sample]) -> int:
 def _snap(c: int, step: int, floor: int, cap: int) -> int:
     c = (c // step) * step
     return min(cap, max(floor, c))
+
+
+# Longest single reply: a quarter of the context, up to this ceiling. A fixed 8192 cut off whole-file
+# writes (a ~22K-character page is ~8K tokens once JSON-escaped), so the Write call never ran.
+OUTPUT_CEILING = 32768
+
+
+def output_limit(n_ctx: int) -> int:
+    """Tokens one reply may use: a quarter of the context window, at most OUTPUT_CEILING. The runtime
+    applies the same quarter rule to the ceiling the launcher configures (provider/localcode.ts)."""
+    return min(OUTPUT_CEILING, max(1, n_ctx // 4))
 
 
 def step_reserve(n_ctx: int, output: int, tool_output_bytes: int) -> int:

@@ -934,6 +934,20 @@
         "maker": "Aleph Alpha",
         "logo": null,
         "experimental": true
+      },
+      {
+        "name": "NemoChonk Nano 95B-A7B (MXFP4)",
+        "base": "NemoChonk Nano 95B-A7B",
+        "quant": "MXFP4",
+        "total": "95B",
+        "active": "about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "95B total MoE, top-10 of 512 experts + 1 shared",
+        "file": "NemoChonk-Nano-95B-A7B-Preview-MC-MXFP4-Q8_0.gguf",
+        "size": 55.2,
+        "maker": "Mistral",
+        "logo": null,
+        "experimental": false
       }
     ]
   },
@@ -1207,6 +1221,20 @@
         "size": 54.7,
         "maker": "Alibaba",
         "logo": "qwen",
+        "experimental": false
+      },
+      {
+        "name": "NemoChonk Nano 95B-A7B (MXFP4)",
+        "base": "NemoChonk Nano 95B-A7B",
+        "quant": "MXFP4",
+        "total": "95B",
+        "active": "about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "95B total MoE, top-10 of 512 experts + 1 shared",
+        "file": "NemoChonk-Nano-95B-A7B-Preview-MC-MXFP4-Q8_0.gguf",
+        "size": 55.2,
+        "maker": "Mistral",
+        "logo": null,
         "experimental": false
       },
       {

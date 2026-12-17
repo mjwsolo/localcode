@@ -19,6 +19,11 @@ env:
   # Required CI cannot silently skip tests when runner capabilities are missing.
   LOCALCODE_REQUIRE_INTEGRATION: "1"
 
+# macOS jobs for pull requests opened from branches of this repository run on the project's own
+# self-hosted Apple Silicon runner (label lc-self) instead of waiting in the hosted macOS queue. Pull
+# requests from forks, pushes to main and manual runs keep the GitHub-hosted macOS images, so main
+# still gets the full macos-15 / macos-26 coverage. Job names keep the matrix OS so required checks
+# are unchanged.
 jobs:
   # ── Required gate: the comprehensive suite must pass on every push ──
   # Full non-model Python suite, including RAM/KV and failure recovery.
@@ -37,8 +42,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@v5
+        if: runner.environment == 'github-hosted'
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "${{ matrix.python-version }}"
+      - name: Python from the self-hosted runner's cache
+        if: runner.environment != 'github-hosted'
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/${{ matrix.python-version }}.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - name: Install package and test tools
         run: |
           python -m pip install --upgrade pip
@@ -58,7 +67,7 @@ jobs:
   # real-whisper test stays gated (needs a 540 MB model download).
   comprehensive-macos:
     name: comprehensive (${{ matrix.os }}, py${{ matrix.python-version }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-self"]') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -69,8 +78,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@v5
+        if: runner.environment == 'github-hosted'
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "${{ matrix.python-version }}"
+      - name: Python from the self-hosted runner's cache
+        if: runner.environment != 'github-hosted'
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/${{ matrix.python-version }}.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - name: Install package and test tools
         run: |
           python -m pip install --upgrade pip
@@ -84,15 +97,22 @@ jobs:
   # ── The default interface's plugin + supervisor contract (bun tests) ──
   ui-tests:
     name: ui plugin + supervisor (bun)
-    runs-on: macos-15
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-self"]') || 'macos-15' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@v5
+        if: runner.environment == 'github-hosted'
         with:
           python-version: "3.13"
+      - name: Python from the self-hosted runner's cache
+        if: runner.environment != 'github-hosted'
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.2   # the UI runtime (opencode v2) requires bun 1.4.2
+      - uses: actions/setup-node@v4   # the verification tests run node fixtures
+        with:
+          node-version: "22"
       - run: python -m pip install -e .
       - name: bun tests
         working-directory: tests/ui
@@ -103,13 +123,17 @@ jobs:
   # ── Evals: the no-model parts (Checks drive the real UI against canned servers) ──
   evals-checks:
     name: evals checks (no model)
-    runs-on: macos-15
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-self"]') || 'macos-15' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@v5
+        if: runner.environment == 'github-hosted'
         with:
           python-version: "3.13"
+      - name: Python from the self-hosted runner's cache
+        if: runner.environment != 'github-hosted'
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - run: python -m pip install -e . pytest pytest-timeout syrupy
       - name: Task graders prove both ways (null run fails, oracle passes)
         run: python evals/verify_oracles.py
@@ -129,13 +153,17 @@ jobs:
   # mock model server (no model). Separate job so it never gates the others. ──
   ui-e2e:
     name: ui screen snapshots (macos arm64)
-    runs-on: macos-15
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-self"]') || 'macos-15' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@v5
+        if: runner.environment == 'github-hosted'
         with:
           python-version: "3.13"
+      - name: Python from the self-hosted runner's cache
+        if: runner.environment != 'github-hosted'
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -159,8 +187,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@v5
+        if: runner.environment == 'github-hosted'
         with:
           python-version: "3.13"
+      - name: Python from the self-hosted runner's cache
+        if: runner.environment != 'github-hosted'
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - run: python -m pip install --upgrade pip build cython wheel setuptools
       - run: python -m build
       - name: Wheel carries both binaries and is tagged for macOS arm64
@@ -183,7 +215,7 @@ jobs:
   install-upgrade:
     name: install (${{ matrix.os }}, ${{ matrix.installer }}, ${{ matrix.previous }})
     needs: packaging
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-self"]') || matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -194,8 +226,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-python@v5
+        if: runner.environment == 'github-hosted'
         with:
           python-version: "3.13"
+      - name: Python from the self-hosted runner's cache
+        if: runner.environment != 'github-hosted'
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: candidate-wheel
@@ -214,13 +250,17 @@ jobs:
   evals-field:
     name: evals field (installed wheel drives the UI)
     needs: packaging
-    runs-on: macos-15
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-self"]') || 'macos-15' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@v5
+        if: runner.environment == 'github-hosted'
         with:
           python-version: "3.13"
+      - name: Python from the self-hosted runner's cache
+        if: runner.environment != 'github-hosted'
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - uses: actions/download-artifact@v4
         with:
           name: candidate-wheel
@@ -243,8 +283,12 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-python@v5
+        if: runner.environment == 'github-hosted'
         with:
           python-version: "3.13"
+      - name: Python from the self-hosted runner's cache
+        if: runner.environment != 'github-hosted'
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/3.13.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: candidate-wheel

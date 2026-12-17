@@ -33,7 +33,8 @@ os.makedirs(OUT, exist_ok=True)
 CTX = int(os.environ.get("SCENARIO_CTX", "32768"))
 LOCK = threading.Lock()
 STATE = {"n": 0, "next": 0, "calls": 0}
-COMPACTION_MARKERS = ("[Summary guidance from LocalCode", "summarize the conversation", "Summarize the conversation")
+COMPACTION_MARKERS = ("[Summary guidance from LocalCode", "summarize the conversation", "Summarize the conversation",
+                      "Update the existing checkpoint")
 
 
 def is_compaction(body):

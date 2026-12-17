@@ -238,6 +238,9 @@ def _log_disconnect_context(stage: str, error: Any, *, mid_stream: bool = False)
 # drafts poorly on fresh text, so it only rides with a drafter. Every drafted
 # token is verified by the target model.
 COPY_DRAFT = ",ngram-mod"
+# Model-specific in-GGUF MTP draft lengths, selected by paired generation runs.
+_MTP_DRAFT_N_MAX = {"mistral5": 2}
+_MTP_NO_NGRAM_ARCHS = frozenset({"mistral5"})
 
 
 # Context checkpoints the server keeps for sliding-window models (--ctx-checkpoints).
@@ -254,9 +257,12 @@ def _kv_layers(n_layers: int, n_kv_heads: int, head_dim: int, value_head_dim: in
     heads = found.get("kv_heads_list")
     pattern = found.get("swa_pattern")
     interval = found.get("full_attention_interval")
+    blocks = mistral5_blocks(found.get("hybrid_layer_pattern", ""))
     out = []
     for i in range(n_layers):
         if interval and (i + 1) % interval != 0:
+            continue
+        if blocks and (i >= len(blocks) or blocks[i] != "*"):
             continue
         h = heads[i % len(heads)] if heads else n_kv_heads
         if h <= 0:
@@ -266,6 +272,21 @@ def _kv_layers(n_layers: int, n_kv_heads: int, head_dim: int, value_head_dim: in
         vd = found.get("value_head_dim_swa", value_head_dim) if sliding else value_head_dim
         out.append((h, kd, vd, sliding))
     return out
+
+def mistral5_blocks(pattern: str) -> list[str]:
+    """Mixer of each block of a Mistral 5 GGUF (`mistral5.hybrid_layer_pattern`).
+
+    The pattern spells sublayers: "M" a Gated DeltaProduct mixer (recurrent state), "*" attention
+    (KV cache), "E" a MoE attached to the mixer before it, "-" a dense FFN block with no mixer.
+    Returns one of "M", "*", "-" per block; empty for any other model."""
+    out: list[str] = []
+    for ch in pattern or "":
+        if ch in "M*-":
+            out.append(ch)
+        elif ch != "E":
+            return []
+    return out
+
 
 class RuntimeErrorWithContext(RuntimeError):
     pass
@@ -585,8 +606,13 @@ class LocalCodeRuntimeGateway:
             # (30 tok/s) because the misses cost more than the hits save.
             # `llama_cpp_spec_type = "none"` or `llama_cpp_mtp_draft = 0`
             # turns it off. Models without the metadata are untouched.
-            cmd.extend(["--spec-type", "draft-mtp" + COPY_DRAFT,
-                        "--spec-draft-n-max", str(self.config.llama_cpp_mtp_draft)])
+            # Mistral 5 Nano: paired Apple Silicon runs found two draft tokens
+            # faster than one in both fresh-code and rewrite tasks. MTP-only
+            # also beat MTP + ngram-mod; generated outputs were byte-identical.
+            architecture = self._gguf_architecture(model_path)
+            n_max = _MTP_DRAFT_N_MAX.get(architecture, self.config.llama_cpp_mtp_draft)
+            spec = "draft-mtp" + ("" if architecture in _MTP_NO_NGRAM_ARCHS else COPY_DRAFT)
+            cmd.extend(["--spec-type", spec, "--spec-draft-n-max", str(n_max)])
         # Otherwise NO speculative decoding. An empty `llama_cpp_spec_type`
         # means OFF — NOT a cue to fall back to in-context n-gram decoding.
         # The previous default here emitted `--spec-type ngram-mod`, which
@@ -612,6 +638,12 @@ class LocalCodeRuntimeGateway:
         # Honor the GGUF's embedded jinja chat template (Unsloth Apr-2026 GGUFs ship
         # the corrected Gemma 4 template that fixes tool-call special-token round-tripping)
         cmd.extend(["--jinja"])
+        # Mistral 5 GGUFs (ds4 format) carry no chat template; the packaged one renders the v15 format.
+        meta = self._gguf_kv_meta(model_path) or {}
+        if meta.get("architecture") == "mistral5" and not meta.get("has_chat_template"):
+            from pathlib import Path as _P
+            template = _P(__file__).parent / "ui" / "templates" / "mistral5.jinja"
+            cmd.extend(["--chat-template-file", str(template)])
         # Enable context shifting so sessions that exceed our ctx-size degrade
         # gracefully instead of hard-crashing the request. llama.cpp's
         # `--context-shift` updates RoPE frequencies of existing tokens and
@@ -898,6 +930,12 @@ class LocalCodeRuntimeGateway:
                                 found["ssm_state"] = v
                             elif k.endswith(".ssm.conv_kernel") and isinstance(v, int):
                                 found["ssm_conv"] = v
+                            elif k.endswith(".hybrid_layer_pattern") and isinstance(v, str):
+                                found["hybrid_layer_pattern"] = v
+                            elif ".gdp." in k and isinstance(v, int):
+                                found["gdp_" + k.rsplit(".", 1)[-1]] = v
+                            elif k == "tokenizer.chat_template" and isinstance(v, str):
+                                found["has_chat_template"] = 1
                         n_layers = found.get(".block_count")
                         n_heads = found.get(".attention.head_count")
                         heads_list = found.get("kv_heads_list")
@@ -923,6 +961,16 @@ class LocalCodeRuntimeGateway:
                                 recurrent = n_layers - n_layers // found["full_attention_interval"]
                                 per_layer = found["ssm_inner"] * (found.get("ssm_state", 0) + found.get("ssm_conv", 0))
                                 meta["recurrent_state_bytes"] = recurrent * per_layer * 4  # f32 state
+                            if architecture == "mistral5":
+                                meta["has_chat_template"] = bool(found.get("has_chat_template"))
+                                blocks = mistral5_blocks(found.get("hybrid_layer_pattern", ""))
+                                qk_h, v_h = found.get("gdp_qk_head_count", 0), found.get("gdp_v_head_count", 0)
+                                qk_d, v_d = found.get("gdp_qk_head_dim", 0), found.get("gdp_v_head_dim", 0)
+                                nh, conv = found.get("gdp_num_householder", 1), found.get("gdp_conv_kernel", 4)
+                                s = max(qk_d, v_d)
+                                # per GDP block: an s x s state per value head and the conv tail of q, k and v (f32)
+                                per_layer = s * s * v_h + (conv - 1) * (qk_h * qk_d * (1 + nh) + v_h * v_d * nh)
+                                meta["recurrent_state_bytes"] = blocks.count("M") * per_layer * 4
         except Exception:
             meta = None
         cache[path] = meta
@@ -960,6 +1008,10 @@ class LocalCodeRuntimeGateway:
         Cheap heuristic on the repo's model name prefix."""
         stem = group.hf_repo.split("/", 1)[-1].removesuffix("-GGUF").lower()
         return name.lower().startswith(stem.lower())
+
+    def _gguf_architecture(self, model_path: str | None = None) -> str:
+        """`general.architecture` of the GGUF, "" when the file can't be read."""
+        return str((self._gguf_kv_meta(model_path) or {}).get("architecture") or "")
 
     def _gguf_mtp_layers(self, model_path: str | None = None) -> int:
         """Number of multi-token-prediction (MTP) draft layers stored in the

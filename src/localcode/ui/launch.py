@@ -18,6 +18,7 @@ import sys
 import time
 import urllib.request
 from localcode.ui.http import bypass_local_proxies, local_urlopen
+from localcode.ui.context_budget import OUTPUT_CEILING, output_limit
 from pathlib import Path
 from urllib.parse import quote
 
@@ -195,7 +196,10 @@ def write_config(path: Path, *, port: int, ctx: int, alias: str | None) -> None:
                         # Compaction starts at the input limit (no buffer is configured):
                         # leave room for one response, as opencode v1 did. Once the
                         # supervisor reports its measured budget, the runtime uses that.
-                        "limit": {"context": ctx, "output": 8192, **({"input": ctx - 8192} if ctx > 8192 else {})},
+                        # "output" is the ceiling; the runtime lowers it to a quarter of
+                        # the loaded model's context (context_budget.output_limit).
+                        "limit": {"context": ctx, "output": OUTPUT_CEILING,
+                                  **({"input": ctx - output_limit(ctx)} if ctx > output_limit(ctx) else {})},
                     }
                 },
             }

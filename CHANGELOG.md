@@ -5,6 +5,10 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- NemoChonk Nano 95B-A7B, Mistral's December 2026 preview (Mistral 5 Nano): a MoE with about 7B active parameters whose 44 blocks are mostly recurrent, with 8 sparse-attention layers, so its cache stays small at long context. The bundled server now runs its architecture (it loads the community MXFP4 quant, 55.2 GB, made for ds4) with the experts on the GPU, and LocalCode supplies its chat template, which the file lacks. It drafts with its own built-in prediction head, one token ahead, for about 17% faster replies with identical output: about 66 tokens a second on Apple Silicon. It answers a needle question correctly at 11K tokens. It needs a 96 GB Mac, has no image input here, and is never the default pick yet. Its reasoning levels are low, high and max; with thinking off (the default) it answers directly.
+
 ### Fixed
 
 - /models no longer moves part of a model to the CPU when leaving out its drafter is enough to keep it whole on the GPU. Qwen 4 IQ1 and IQ2 sizes on 24 GB Macs were listed as "runs slower" (split) although they run entirely on the GPU without the 2 GB drafter; they now load that way. A smaller size is never rated worse than a larger one (a size could show "tight" while the next one up showed "fits"), and the free-memory figure no longer counts a drafter that is not loaded.
@@ -21,7 +25,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Fixed
 
-- Long sessions compacted over and over once the model's prompt reading slowed down: a session on a 131k context that fetched long web pages compacted 4 times in 6 minutes, and the step after each waited 30 to 60 seconds to re-read its prompt. A slow re-read alone no longer triggers compaction before half the context is used, and each step reserves room for a 16 KB tool result preview instead of 50 KB, so compaction comes later. Replaying that session's server timings, compaction now starts at 65k tokens instead of 35k. A measured drop in reply speed can still compact sooner.
+- Long sessions compacted over and over once the model's prompt reading slowed down: a session on a 131k context that fetched long web pages compacted 4 times in 6 minutes, and the step after each waited 30 to 60 seconds to re-read its prompt. A slow re-read alone no longer triggers compaction before half the context is used. Replaying that session's server timings, compaction now starts at 65k tokens instead of 35k. A measured drop in reply speed can still compact sooner.
 - Searching Hugging Face in /models crashed LocalCode with "socket connection was closed unexpectedly" when the search failed. A failed search now says "Hugging Face search is not available right now" and the app keeps running. httpx is held below 1.0: an install that allowed pre-releases pulled httpx 1.0.dev6, which removed the call the search uses.
 - Installing a new LocalCode while it was open made the running app reload LocalCode's own files mid-install, failing with a "Plugin failed" toast showing a file path and a "1 plugin failed /plugins" footer. LocalCode no longer reloads its own files while running, and says "LocalCode was updated. Restart LocalCode to use 0.5.x." when a new version is installed under it. Any other failure says to restart LocalCode, and to use Settings > Create a support report if it keeps happening, with no file paths or commands.
 - Qwen 4's per-layer embedding table (11.5 GB, read from disk as needed) no longer counts as memory the model needs, so Qwen 4 Q4 fits 48 GB Macs (it was marked too big below 64 GB) and gets the context size those Macs can hold.
@@ -30,6 +34,10 @@ All notable changes to LocalCode will be documented here. The format follows
 - The plugins list moved to /plugins and Settings > Plugins. It was reachable only from a failure toast.
 - Permission prompts for MCP tools show what the call will do (the text to type, the keys, the target), not only the tool's name, so you can refuse it with the facts in front of you.
 - Settings > Thinking now works, with levels. Turning it on did nothing on Gemma 4, Qwen 3.6, Qwen 3.8 and Qwen 4: the request switched thinking on but the server's thinking budget stayed at zero, so no thought was written. Thinking is now off, low, medium, high or highest, and each model uses its nearest level: models with their own effort levels (Qwen 4 low/high/xhigh, Qwen 3.8 low/medium/xhigh, Inkling 2 minimal to max) use those, and on/off models (Gemma 4, Qwen 3.6) get thinking budgets sized from the reply limit. Levels come from what the loaded model's server reports, so Hugging Face models get them too. Checked on all 27 installed model files: the highest level thinks on every model that can. The level also applies from a new session's first message (it used to start with the second). ctrl+t still cycles a model's levels.
+
+### Fixed
+
+- A model can now write a large file in one step. Replies were capped at 8,192 tokens for every model, so asking for a whole page (about 20,000 characters) often cut the file off mid-write and nothing was saved. The cap is now a quarter of the model's context window, up to 32,768 tokens. Measured with Qwen 3.6 and Gemma 4 12B writing a full page, 4 runs each way: the old cap cut off 2 writes; with the change the only cut-off was Gemma repeating itself into an 86,000-character write that no cap would fit. On 96K-128K windows compaction starts somewhat earlier so a full reply still fits.
 
 ### Added
 

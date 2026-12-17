@@ -22,7 +22,8 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     validate_model_memory(gguf, g._system_ram_gb(), placement)
     cmd = g.llama_server_command(gguf, port)
     if placement.where == "split":
-        cmd = split_experts(cmd, placement.n_cpu_moe)
+        from localcode.placement import pool_profile
+        cmd = split_experts(cmd, placement.n_cpu_moe, placement.pool_mib, pool_profile(Path(gguf).name))
     elif not getattr(placement, "drafter", True):
         cmd = _without_drafter(cmd)  # the model fits on the GPU only without drafting (placement.plan)
     validate_kv_cache_settings(cmd)
@@ -286,10 +287,15 @@ def _without_drafter(cmd: list[str]) -> list[str]:
     return out
 
 
-def split_experts(cmd: list[str], n_cpu_moe: int) -> list[str]:
+def split_experts(cmd: list[str], n_cpu_moe: int, pool_mib: int = 0, profile: Path | None = None) -> list[str]:
     """Keep the experts of the first ``n_cpu_moe`` layers on the CPU, memory-mapped from the file
-    (``--no-repack``: a repacked copy is ordinary memory macOS can only swap), and leave drafting out."""
-    return _without_drafter(cmd) + ["--n-cpu-moe", str(n_cpu_moe), "--no-repack"]
+    (``--no-repack``: a repacked copy is ordinary memory macOS can only swap), and leave drafting out.
+    ``pool_mib`` with ``profile``: instead stream every expert into a permanent + dynamic GPU pool this
+    size, the profile's most used experts loaded at start, read past the page cache (patch 0042)."""
+    out = _without_drafter(cmd)
+    if pool_mib and profile is not None:
+        return out + ["--moe-stream-cache", f"{pool_mib}M", "--moe-stream-hot", str(profile), "--moe-stream-direct"]
+    return out + ["--n-cpu-moe", str(n_cpu_moe), "--no-repack"]
 
 
 def validate_model_memory(gguf: str, ram_gb: float, placement=None) -> None:

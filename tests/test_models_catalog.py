@@ -84,6 +84,7 @@ _EXPECTED_VISION = {
     "diffusiongemma": False,
     "north-mini-code": False,
     "kolibri": False,
+    "nemochonk-nano": False,
     "flint": False,
     "flint-q8": False,
     "flint-1.1": False,

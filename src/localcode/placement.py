@@ -162,6 +162,57 @@ class Plan:
     n_cpu_moe: int = 0
     cpu_bytes: int = 0
     drafter: bool = True
+    pool_mib: int = 0                # > 0: every expert streams into a permanent + dynamic GPU pool this size
+
+
+# Families that ship an expert routing profile (localcode/expert_profiles/<family>.txt: decode routing
+# counts per layer and expert from synthetic coding traffic). When such a MoE does not fit the GPU, its
+# experts stream from the SSD into a fixed pool on the GPU (llama-server --moe-stream-hot, patch 0042):
+# the most used experts load at start and are never evicted, a small dynamic part per layer takes the
+# rest, and every expert runs on the GPU. The pool takes the GPU room the weights outside the experts
+# leave on this Mac. It replaces the CPU split, which keeps its experts in a page cache a 16 GB Mac
+# cannot spare. Measurements: llama-cpp-turboquant/PATCHES.md (0042).
+POOL: tuple[str, ...] = ("Qwen4-35B-A3B",)
+# Below this share of the expert bytes nearly every token reads experts from the SSD.
+POOL_MIN_SHARE = 0.25
+
+
+# The bundled llama-server only understands the pool once it is built with patch 0042. Until then
+# a pool launch would fail to start, so the CPU split stays in use (found by the flag's own name in
+# the binary, read once per binary file).
+POOL_FLAG = b"--moe-stream-hot"
+
+
+@lru_cache(maxsize=4)
+def _binary_has(path: str, size: int, mtime: float, needle: bytes) -> bool:
+    import mmap
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            return m.find(needle) >= 0
+    except (OSError, ValueError):
+        return False
+
+
+def pool_supported() -> bool:
+    """True when the bundled llama-server was built with the expert pool (patch 0042)."""
+    from localcode.bootstrap import _turboquant_binary_path
+    path = _turboquant_binary_path()
+    if path is None:
+        return False
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    return _binary_has(str(path), st.st_size, st.st_mtime, POOL_FLAG)
+
+
+def pool_profile(filename: str) -> Path | None:
+    """The shipped expert routing profile for this quant's family, or None."""
+    for family in POOL:
+        if filename.startswith(family):
+            path = Path(__file__).parent / "expert_profiles" / f"{family}.txt"
+            return path if path.is_file() else None
+    return None
 
 
 def split_overhead_gb(filename: str, files_gb: float) -> float:
@@ -211,6 +262,14 @@ def plan(lay: Layout, ram_gb: float, filename: str, extras_gb: float = 0.0, draf
     if (not lay.moe or _family(filename, EXPERT_SHARE) is None
             or resident + extras_gb > SPLIT_MAX_RAM_FACTOR * ram_gb):
         return Plan("too_big")
+    if pool_profile(filename) is not None and pool_supported():
+        experts = sum(lay.experts) / 1e9
+        base = resident + extras_gb - experts
+        available = gpu_budget_gb(ram_gb) - FIT_MARGIN_GB - base - split_overhead_gb(filename, base)
+        if available < POOL_MIN_SHARE * experts:
+            return Plan("too_big")
+        pool_mib = int(min(available, experts) * 1e9 / (1 << 20))
+        return Plan("split", fit="fits", cpu_bytes=max(0, sum(lay.experts) - pool_mib * (1 << 20)), pool_mib=pool_mib)
     room = gpu_budget_gb(ram_gb) - FIT_MARGIN_GB
     moved = 0
     for n, layer_bytes in enumerate(lay.experts):
