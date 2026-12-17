@@ -93,19 +93,23 @@ which broke Hugging Face search. To go back to the stable release:
 `scripts/release_eval.sh --model <name> [--candidate-venv DIR]` runs six fixed
 Harness-Bench tasks (`002-monorepo-affected-build`, `010-layered-config-resolution`,
 `035-workspace-dependency-resolution`, `092-bounded-cache-eviction-repair`,
-`089-file-watcher-atomic-save-repair`, `120-http-cookie-jar-policy-repair`) twice
-with the same local model: on the candidate, then on the previous release
-installed from PyPI into a temporary venv. Each run has a fresh `HOME`. It prints
-mean score, tasks passed and total wall time for both. It exits 1 if the mean
-score drops by more than 0.05. The 25% slowdown limit applies separately to
-the total time for tasks with matching outcomes and the total time for tasks
-that passed both runs without errors. This keeps faster failures from masking
-slower successes. If no task passed both runs, the report says that successful
-completion times cannot be compared. Missing or invalid times for matched
-outcomes block promotion. A crash, timeout or grading error also blocks
-promotion. The report keeps partial scores for diagnosis and excludes the
-affected pairs from speed comparisons. Each log directory must contain
-one attempt per task. Use a fresh directory for each repeat.
+`089-file-watcher-atomic-save-repair`, `120-http-cookie-jar-policy-repair`) in two
+rounds. The candidate runs first in round one and the previous PyPI release
+runs first in round two. Each of the four runs has a fresh home directory.
+Use a new work directory and keep the Mac on AC power throughout.
+Budget for 24 attempts, twice the previous workload.
+
+Promotion requires at least as many verified passes across both rounds and a
+mean score drop of at most 0.05. Only attempts that passed on both versions
+of the same task in the same round count toward speed. Each round needs a
+shared success. The 25% slowdown limit applies to the sum of these successful
+completion times. The median percentage change per pair is diagnostic.
+A pass means the candidate met these limits. Two rounds cannot establish
+a statistically reliable speedup.
+
+Missing tasks, duplicate attempts, invalid wall times, incomplete logs,
+missing completion flags, timeouts, crashes and model or power mismatches
+block promotion. The report lists changed outcomes by task and round.
 
 The script refuses to
 start while any `llama-server` is running (GPU contention ruins timings) and never

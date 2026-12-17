@@ -9,7 +9,7 @@
 A "run" is an Inspect AI log (or a directory of them) or the JSON that
 `summarize` writes. `compare` exits 0 when the candidate is acceptable, 1 when
 its mean score fell by more than the margin or it took more than the allowed
-fraction longer on matched outcomes or verified successes, and 2 when the runs
+fraction longer on matched successes, and 2 when the runs
 cannot be compared (different or missing tasks). Only reading Inspect logs
 requires inspect_ai.
 """
@@ -19,6 +19,7 @@ import argparse
 import json
 import math
 import re
+import statistics
 import sys
 import urllib.request
 from pathlib import Path
@@ -63,7 +64,9 @@ def summarize_log(path: str | Path) -> dict:
     tasks: dict[str, dict] = {}
     for f in logs:
         log = read_eval_log(str(f))
-        for s in log.samples or []:
+        if log.status != "success" or not log.samples:
+            raise Incomparable(f"incomplete Inspect log: {f.name}")
+        for s in log.samples:
             if str(s.id) in tasks:
                 raise Incomparable(f"duplicate attempt for task {s.id}, compare each run separately")
             scores = s.scores or {}
@@ -74,6 +77,7 @@ def summarize_log(path: str | Path) -> dict:
             # A grader can award points for files written before the CLI
             # crashed or timed out. Keep those points for diagnosis only.
             metadata = (measured.metadata or {}) if measured is not None else {}
+            runtime = metadata.get("runtime") or {}
             usage = metadata.get("usage_tokens")
             output_tokens = _num(usage.get("output")) if isinstance(usage, dict) else None
             success = value.get("task_success")
@@ -82,6 +86,9 @@ def summarize_log(path: str | Path) -> dict:
                          or success not in (0, 1) or score is None or not 0 <= score <= 1)
             tasks[str(s.id)] = {"score": score or 0.0, "passed": not error and success == 1,
                                 "wall_s": wall, "error": error, "output_tokens": output_tokens,
+                                "model": runtime.get("model"), "on_battery": metadata.get("on_battery"),
+                                "completion_recorded": all(type(metadata.get(k)) is bool
+                                                           for k in ("runtime_failed", "timed_out")),
                                 **_decode_totals(metadata.get("server_requests"))}
     return {"tasks": tasks}
 
@@ -113,7 +120,28 @@ def totals(run: dict) -> dict:
             "timed": n > 0 and all(_wall(r) is not None for r in rows.values())}
 
 
+def paired_rounds(first: dict, second: dict) -> dict:
+    """Pair by task AND round, so a later pass cannot replace a failed trial."""
+    if first["tasks"].keys() != second["tasks"].keys():
+        raise Incomparable("different tasks between rounds")
+    return {"rounds": 2, "tasks": {f"{task}#{index}": row
+                      for index, run in enumerate((first, second), 1)
+                      for task, row in run["tasks"].items()}}
+
+
+def check_release_run(run: dict) -> None:
+    for task, row in run["tasks"].items():
+        if row.get("on_battery") is not False:
+            raise Incomparable(f"release timing requires recorded AC power for {task}")
+        if not isinstance(row.get("model"), str) or not row["model"].strip():
+            raise Incomparable(f"missing runtime model for {task}")
+        if row.get("completion_recorded") is not True:
+            raise Incomparable(f"missing runtime completion flags for {task}")
+
+
 def compare(previous: dict, candidate: dict, score_margin: float = 0.05, max_slowdown: float = 0.25) -> dict:
+    if not 0 <= score_margin <= 1 or not math.isfinite(max_slowdown) or max_slowdown < 0:
+        raise Incomparable("invalid score or slowdown limit")
     a, b = set(previous["tasks"]), set(candidate["tasks"])
     if not a or not b:
         raise Incomparable("a run has no tasks")
@@ -126,6 +154,10 @@ def compare(previous: dict, candidate: dict, score_margin: float = 0.05, max_slo
             score = _num(row.get("score"))
             if score is None or not 0 <= score <= 1:
                 raise Incomparable(f"invalid score for task {task}")
+    for key in ("model", "on_battery"):
+        values = {row.get(key) for run in (previous, candidate) for row in run["tasks"].values()}
+        if len(values) > 1:
+            raise Incomparable(f"inconsistent {key} across attempts")
     pt, ct = totals(previous), totals(candidate)
     reasons = []
     valid = sorted(t for t in a if not previous["tasks"][t].get("error") and not candidate["tasks"][t].get("error"))
@@ -134,11 +166,11 @@ def compare(previous: dict, candidate: dict, score_margin: float = 0.05, max_slo
     drop = pt["mean_score"] - ct["mean_score"]
     if drop > score_margin + 1e-12:
         reasons.append(f"mean score fell {drop:.3f} (limit {score_margin:.3f})")
-    # Speed is compared like for like: only on tasks both runs passed, or both
-    # failed. A version that solves a task the other gave up on takes longer for
-    # a good reason, and must not be blocked as "slower" for it.
-    same = [t for t in valid if previous["tasks"][t]["passed"] == candidate["tasks"][t]["passed"]]
-    solved = [t for t in same if previous["tasks"][t]["passed"]]
+    if ct["passed"] < pt["passed"]:
+        reasons.append(f"fewer verified passes ({pt['passed']} → {ct['passed']})")
+    if not pt["timed"] or not ct["timed"]:
+        reasons.append("wall time missing or invalid for some tasks, cannot judge speed")
+    solved = [t for t in valid if previous["tasks"][t]["passed"] and candidate["tasks"][t]["passed"]]
 
     def timing(ids):
         before = [_wall(previous["tasks"][t]) for t in ids]
@@ -148,17 +180,20 @@ def compare(previous: dict, candidate: dict, score_margin: float = 0.05, max_slo
         return {"tasks": len(ids), "previous_s": sum(before), "candidate_s": sum(after),
                 "slowdown": sum(after) / sum(before) - 1}
 
-    slowdown = timing(same)["slowdown"]
-    if same and slowdown is None:
-        reasons.append("wall time missing or invalid for some tasks, cannot judge speed")
-    elif slowdown is not None and slowdown > max_slowdown + 1e-12:
-        reasons.append(f"{slowdown * 100:.0f}% slower on {len(same)} like-for-like task(s) (limit {max_slowdown * 100:.0f}%)")
-    # Faster failures cannot offset slower successes. If every task passed,
-    # the first check already covers this set.
     successful = timing(solved)
-    delta = successful["slowdown"]
-    if len(solved) < len(same) and delta is not None and delta > max_slowdown + 1e-12:
-        reasons.append(f"{delta:.1%} slower on {len(solved)} task(s) that passed both runs (limit {max_slowdown:.1%})")
+    slowdown = successful["slowdown"]
+    median_change = None
+    if previous.get("rounds") == 2 and solved:
+        for index in (1, 2):
+            if not any(t.endswith(f"#{index}") for t in solved):
+                reasons.append(f"no shared verified success in round {index}")
+    if not solved:
+        reasons.append("no shared verified success to measure")
+    elif slowdown is not None:
+        median_change = statistics.median(
+            _wall(candidate["tasks"][t]) / _wall(previous["tasks"][t]) - 1 for t in solved)
+        if slowdown > max_slowdown + 1e-12:
+            reasons.append(f"{slowdown:.1%} slower on {len(solved)} task(s) that passed both runs (limit {max_slowdown:.1%})")
     # Report generation cost only for the same completed work. A partial
     # counter or missing telemetry on either version makes totals misleading.
     generation = {}
@@ -178,7 +213,9 @@ def compare(previous: dict, candidate: dict, score_margin: float = 0.05, max_slo
                 break
             seconds = sums["decode_ms"] / 1000
             decode[label] = {"seconds": seconds, "tps": sums["decode_tokens"] / seconds}
-    return {"decode": decode, "generation": generation, "successful_pairs": successful, "previous": pt, "candidate": ct, "score_drop": drop, "slowdown": slowdown, "speed_tasks": len(same), "ok": not reasons, "reasons": reasons,
+    return {"decode": decode, "generation": generation, "successful_pairs": successful,
+            "previous": pt, "candidate": ct, "score_drop": drop, "slowdown": slowdown,
+            "speed_tasks": len(solved), "median_time_change": median_change, "ok": not reasons, "reasons": reasons,
             "regressed": sorted(t for t in valid if previous["tasks"][t]["passed"] and not candidate["tasks"][t]["passed"]),
             "fixed": sorted(t for t in valid if candidate["tasks"][t]["passed"] and not previous["tasks"][t]["passed"])}
 
@@ -188,8 +225,7 @@ def render(result: dict, previous_label: str = "previous", candidate_label: str 
         return f"{label:<11} score {t['mean_score']:.3f}   passed {t['passed']}/{t['tasks']}   wall {t['wall_s']:.0f}s   errors {t['errors']}"
     change = f"score change {-result['score_drop']:+.3f}"
     if result["slowdown"] is not None:
-        failed = result["speed_tasks"] - result["successful_pairs"]["tasks"]
-        change += f"   gate time change {result['slowdown'] * 100:+.0f}% ({result['speed_tasks']} pairs, {failed} unverified)"
+        change += f"   median paired time change {result['median_time_change']:+.1%}"
     lines = [row(previous_label, result["previous"]), row(candidate_label, result["candidate"]), change]
     pairs = result["successful_pairs"]
     if not pairs["tasks"]:
@@ -235,6 +271,7 @@ def main(argv=None) -> int:
     s = sub.add_parser("summarize")
     s.add_argument("run")
     s.add_argument("--out")
+    s.add_argument("--release", action="store_true", help="Require AC power and runtime metadata")
     s.add_argument("--expected-tasks", help="Require exactly these comma-separated task IDs")
     c = sub.add_parser("compare")
     c.add_argument("previous")
@@ -244,6 +281,7 @@ def main(argv=None) -> int:
     c.add_argument("--previous-label", default="previous")
     c.add_argument("--candidate-label", default="candidate")
     c.add_argument("--json-out")
+    c.add_argument("--second-round", nargs=2, metavar=("PREVIOUS", "CANDIDATE"))
     v = sub.add_parser("previous")
     v.add_argument("--candidate", required=True)
     v.add_argument("--index-json", help="PyPI JSON file to read instead of fetching")
@@ -274,13 +312,21 @@ def main(argv=None) -> int:
                     raise Incomparable("expected task IDs must be nonempty and unique")
                 if actual != expected:
                     raise Incomparable(f"missing tasks {sorted(expected - actual)}, unexpected tasks {sorted(actual - expected)}")
+            if a.release:
+                check_release_run(run)
             text = json.dumps(run, indent=2)
             if a.out:
                 Path(a.out).write_text(text + "\n")
             else:
                 print(text)
             return 0
-        result = compare(load_run(a.previous), load_run(a.candidate), a.score_margin, a.max_slowdown)
+        previous, candidate = load_run(a.previous), load_run(a.candidate)
+        if a.second_round:
+            previous = paired_rounds(previous, load_run(a.second_round[0]))
+            candidate = paired_rounds(candidate, load_run(a.second_round[1]))
+            check_release_run(previous)
+            check_release_run(candidate)
+        result = compare(previous, candidate, a.score_margin, a.max_slowdown)
     except Incomparable as exc:
         print(f"cannot compare: {exc}", file=sys.stderr)
         return 2

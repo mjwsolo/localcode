@@ -101,7 +101,14 @@ shim() { # <venv> <dir>
 # One run, in a fresh HOME. $1 name, $2 checkout-like dir, $3 interpreter.
 one() {
   local name="$1" repo="$2" py="$3" home="$WORK/home-$1"
-  mkdir -p "$home/.config" "$home/.local/share" "$home/.cache" "$home/.local/state" "$home/state"
+  if [ "$DRY" = 0 ]; then
+    if [ -e "$home" ] || [ -e "$WORK/logs-$name" ] || [ -e "$WORK/workspaces-$name" ]; then
+      echo "use a fresh work directory for $name" >&2
+      exit 2
+    fi
+    if pgrep -x llama-server >/dev/null 2>&1; then echo "another llama-server is running" >&2; exit 2; fi
+    mkdir -p "$home/.config" "$home/.local/share" "$home/.cache" "$home/.local/state" "$home/state"
+  fi
   set -- -T "ids=$TASKS"
   if [ -n "$GRADER_PYTHON" ]; then set -- "$@" -T "grader_python=$GRADER_PYTHON"; fi
   say ""; say "== $name =="
@@ -110,18 +117,18 @@ one() {
       LOCALCODE_EVALS_REPO="$repo" LOCALCODE_PY="$py" LOCALCODE_EVALS_WORKROOT="$WORK/workspaces-$name" \
       LOCALCODE_EVALS_DATA="$EVALS_DATA" PYTHONPATH="$ROOT/evals" \
       inspect eval localcode_evals/harnessbench "$@" --model "localcode/$MODEL" --log-dir "$WORK/logs-$name"
-  run "$PY" "$HELPER" summarize "$WORK/logs-$name" --expected-tasks "$TASKS" --out "$WORK/$name.json"
+  run "$PY" "$HELPER" summarize "$WORK/logs-$name" --release --expected-tasks "$TASKS" --out "$WORK/$name.json"
 }
 
-# Candidate first: any warm-up or thermal advantage then goes to the previous
-# release, so a pass is conservative.
+# Reverse order in the second round to balance warm-up and thermal effects.
 if [ -n "$CAND_VENV" ]; then
   if [ "$DRY" = 0 ]; then shim "$CAND_VENV" "$WORK/candidate-repo"; else say "+ link $WORK/candidate-repo/src/localcode to the candidate venv's installed package"; fi
-  one candidate "$WORK/candidate-repo" "$CAND_VENV/bin/python"
+  CAND_REPO="$WORK/candidate-repo"
+  CAND_PY="$CAND_VENV/bin/python"
 else
   CAND_PY="${LOCALCODE_PY:-}"
   if [ -z "$CAND_PY" ]; then if [ -x "$ROOT/.venv/bin/python" ]; then CAND_PY="$ROOT/.venv/bin/python"; else CAND_PY="$(command -v "$PY")"; fi; fi
-  one candidate "$ROOT" "$CAND_PY"
+  CAND_REPO="$ROOT"
 fi
 
 if [ -z "$PREV_VENV" ]; then
@@ -130,16 +137,19 @@ if [ -z "$PREV_VENV" ]; then
   run "$PREV_VENV/bin/python" -m pip install --quiet --disable-pip-version-check "localcode==$PREVIOUS"
 fi
 if [ "$DRY" = 0 ]; then shim "$PREV_VENV" "$WORK/previous-repo"; else say "+ link $WORK/previous-repo/src/localcode to the previous venv's installed package"; fi
+one candidate "$CAND_REPO" "$CAND_PY"
 one previous "$WORK/previous-repo" "$PREV_VENV/bin/python"
+one previous-2 "$WORK/previous-repo" "$PREV_VENV/bin/python"
+one candidate-2 "$CAND_REPO" "$CAND_PY"
 
 say ""; say "== comparison =="
 if [ "$DRY" = 1 ]; then
-  say "+ $PY $HELPER compare $WORK/previous.json $WORK/candidate.json --score-margin $SCORE_MARGIN --max-slowdown $MAX_SLOWDOWN"
+  say "+ $PY $HELPER compare $WORK/previous.json $WORK/candidate.json --second-round $WORK/previous-2.json $WORK/candidate-2.json --score-margin $SCORE_MARGIN --max-slowdown $MAX_SLOWDOWN"
   say "(dry run: nothing was executed)"; exit 0
 fi
 set +e
 "$PY" "$HELPER" compare "$WORK/previous.json" "$WORK/candidate.json" --score-margin "$SCORE_MARGIN" --max-slowdown "$MAX_SLOWDOWN" \
-  --previous-label "previous" --candidate-label "candidate" --json-out "$WORK/comparison.json" | tee "$WORK/comparison.txt"
+  --second-round "$WORK/previous-2.json" "$WORK/candidate-2.json" --previous-label "previous" --candidate-label "candidate" --json-out "$WORK/comparison.json" | tee "$WORK/comparison.txt"
 code=${PIPESTATUS[0]}
 say "logs and summaries: $WORK"
 exit "$code"
