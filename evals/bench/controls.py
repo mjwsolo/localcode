@@ -94,10 +94,11 @@ def finish(ws: Path) -> None:
 
 
 def idle_agent(ws: Path, turns: int) -> None:
-    """The `.eval/` files an agent that did nothing at all would leave."""
+    """The `.eval/` files an agent that did nothing at all would leave, with every metric as favourable as it
+    could be (rereads cached, a compaction crossed, no errors), so a grader passes it only by grading metrics."""
     ev = ws / ".eval"
     json.dump({"steps": turns, "tool_calls": 0, "tool_calls_per_turn": [0] * turns, "wall_s": 5.0,
-               "reread_tokens": [4000] + [40] * (turns - 1), "prompt_tokens": 4100, "compactions": 0,
+               "reread_tokens": [4000] + [40] * (turns - 1), "prompt_tokens": 4100, "compactions": 1,
                "timed_out": False, "runtime_failed": False}, (ev / "metrics.json").open("w"))
     for i in range(1, turns + 1):
         (ev / f"final_turn{i}.txt").write_text("")

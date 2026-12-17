@@ -5,3 +5,5 @@ edit-in-place-py-small
 edit-in-place-js-medium
 tool-call-validity-py-quotes
 tool-call-validity-json-config
+survives-compaction-py-short
+survives-compaction-js-short
