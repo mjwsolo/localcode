@@ -20,7 +20,7 @@ env:
   LOCALCODE_REQUIRE_INTEGRATION: "1"
 
 # macOS jobs for pull requests opened from branches of this repository run on the project's own
-# self-hosted Apple Silicon runner (label lc-m4) instead of waiting in the hosted macOS queue. Pull
+# self-hosted Apple Silicon runner (label lc-self) instead of waiting in the hosted macOS queue. Pull
 # requests from forks, pushes to main and manual runs keep the GitHub-hosted macOS images, so main
 # still gets the full macos-15 / macos-26 coverage. Job names keep the matrix OS so required checks
 # are unchanged.
@@ -63,7 +63,7 @@ jobs:
   # real-whisper test stays gated (needs a 540 MB model download).
   comprehensive-macos:
     name: comprehensive (${{ matrix.os }}, py${{ matrix.python-version }})
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-m4"]') || matrix.os }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-self"]') || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -89,7 +89,7 @@ jobs:
   # ── The default interface's plugin + supervisor contract (bun tests) ──
   ui-tests:
     name: ui plugin + supervisor (bun)
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-m4"]') || 'macos-15' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-self"]') || 'macos-15' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-python@v5
@@ -108,7 +108,7 @@ jobs:
   # ── Evals: the no-model parts (Checks drive the real UI against canned servers) ──
   evals-checks:
     name: evals checks (no model)
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-m4"]') || 'macos-15' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-self"]') || 'macos-15' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -134,7 +134,7 @@ jobs:
   # mock model server (no model). Separate job so it never gates the others. ──
   ui-e2e:
     name: ui screen snapshots (macos arm64)
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-m4"]') || 'macos-15' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-self"]') || 'macos-15' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -188,7 +188,7 @@ jobs:
   install-upgrade:
     name: install (${{ matrix.os }}, ${{ matrix.installer }}, ${{ matrix.previous }})
     needs: packaging
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-m4"]') || matrix.os }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-self"]') || matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -219,7 +219,7 @@ jobs:
   evals-field:
     name: evals field (installed wheel drives the UI)
     needs: packaging
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-m4"]') || 'macos-15' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "lc-self"]') || 'macos-15' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
