@@ -216,6 +216,9 @@ function callTarget(input: any): string | undefined {
   return undefined;
 }
 
+/** The runtime's HTTP status failure: "StatusCode: non 2xx status code (403 GET https://...)". */
+const WEB_STATUS = /\bnon 2xx status code \((\d{3}) [A-Z]+ /;
+
 const sentence = (text: string) => { const t = text.trim(); return !t || /[.!?:]$/.test(t) ? t : `${t}.`; };
 
 /** A failed tool call, written for the model: which tool, what failed, what to do now. */
@@ -235,6 +238,15 @@ export function toolErrorText(tool: string, error: { type: string; message: stri
   }
   if (error.type.startsWith("tool.input")) {
     return withOutput(`The ${tool} call failed because its arguments were invalid: ${message} Fix the arguments and call ${tool} again.`);
+  }
+  // A web request the site refused or that found nothing: the generic "fix the cause and try again" sent the
+  // model back to the same URL or made it drop the research. Say it is a dead end and point to other sources.
+  const status = Number(WEB_STATUS.exec(error.message)?.[1] ?? 0);
+  if ([401, 403, 429, 451].includes(status)) {
+    return withOutput(`The ${tool} call failed: the site refused this automated fetch (HTTP ${status}). Do not retry it; use another source, such as another search result.`);
+  }
+  if (status === 404 || status === 410) {
+    return withOutput(`The ${tool} call failed: nothing at that URL (HTTP ${status}). Check the URL or use another search result.`);
   }
   const hint = ADVICE.test(error.message) ? ""
     : /\b(not found|no such file|does not exist|ENOENT)\b/i.test(error.message)

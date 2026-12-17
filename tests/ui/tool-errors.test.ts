@@ -119,3 +119,21 @@ test("an answer that names the refused file is not sent back as citing a missing
   expect(citesRefused("src/missing.py:12", refused, root)).toBe(false);
   expect(citesRefused("~/sum.md", [], root)).toBe(false);
 });
+
+test("a site that refuses a web fetch reads as a dead end with a way forward, not a cause to fix", () => {
+  const status = (code: number, url = "https://www.example.com/game/screens") => toolErrorText("webfetch",
+    { type: "unknown", message: `StatusCode: non 2xx status code (${code} GET ${url})` }, { url, format: "markdown" });
+  for (const code of [401, 403, 429, 451]) {
+    expect(status(code)).toBe(`The webfetch call failed: the site refused this automated fetch (HTTP ${code}). Do not retry it; use another source, such as another search result.`);
+  }
+  expect(status(404)).toBe("The webfetch call failed: nothing at that URL (HTTP 404). Check the URL or use another search result.");
+  // Other statuses keep the generic advice.
+  expect(status(500)).toBe("The webfetch call failed: StatusCode: non 2xx status code (500 GET https://www.example.com/game/screens). Fix the cause and try again, or take a different approach.");
+  // Through the history rewrite, as the model reads it.
+  const messages = [
+    { role: "user", content: [{ type: "text", text: "find screenshots" }] },
+    call("w1", "webfetch", { url: "https://www.example.com/g", format: "markdown" }),
+    failed("w1", "webfetch", "unknown", "StatusCode: non 2xx status code (403 GET https://www.example.com/g)"),
+  ];
+  expect(readableToolErrors(messages)[2].content[0].result.value).toContain("refused this automated fetch (HTTP 403). Do not retry it");
+});
