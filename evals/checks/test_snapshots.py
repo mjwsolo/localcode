@@ -141,7 +141,7 @@ def test_compaction_keeps_user_facts_and_the_date(runs, name):
     bodies = [r["body"] for r in res["requests"]]
     summary = [b for b in bodies if any("Summary guidance from LocalCode" in _user_text(m) for m in b["messages"])]
     assert summary and "Copy word for word" in json.dumps(summary[0])
-    after = [b for b in bodies if _user_text(b["messages"][1]).startswith("<conversation-checkpoint>")]
+    after = [b for b in bodies if "<conversation-checkpoint>" in _user_text(b["messages"][1])]
     assert after, "no request after the compaction"
     assert all("Today's date: " in _user_text(b["messages"][1]) for b in after)
 
@@ -160,12 +160,12 @@ def test_user_facts_survive_lossy_summaries(runs, name):
         text = json.dumps(r["body"]["messages"])
         assert "Summary guidance from LocalCode" in text and "Copy word for word" in text
         assert "That never applies to what the user stated or asked you to remember" in text
-    after = [r for r in reqs if r["kind"] != "compaction" and _user_text(r["body"]["messages"][1]).startswith("<conversation-checkpoint>")]
+    after = [r for r in reqs if r["kind"] != "compaction" and "<conversation-checkpoint>" in _user_text(r["body"]["messages"][1])]
     assert len(after) >= 2, "no request after the compactions"
     first_said = "Keep in mind for this session: the staging host is stage-4.internal, and never edit calc.py. Read README.md."
     for r in after:
         checkpoint = _user_text(r["body"]["messages"][1])
-        assert "The user's earlier messages in this session, word for word" in checkpoint
+        assert "Earlier messages from the user in this session, word for word" in checkpoint
         assert first_said in checkpoint and "Read SETUP.md and remember what it says." in checkpoint
     # The last turn's request is answered from the user's own words, not from the summary.
     last = res["turns"][-1]["requests"]

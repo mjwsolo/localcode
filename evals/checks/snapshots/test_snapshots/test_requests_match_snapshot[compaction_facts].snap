@@ -82,8 +82,12 @@ tools (11; sha=b687aecce8d8):
 
     Return only the structured summary in the requested format. Do not include a preamble, explanation, or other commentary.
 -- request 6 (turn 3; scripted #5; DIVERGES from request 5) --
-!! message 00 (user) changed at char 29: '{"role": "user", "content": "Keep in mind for this session: the staging host is' -> '{"role": "user", "content": "<conversation-checkpoint>\\nThe following is a summ'
+!! message 00 (user) changed at char 29: '{"role": "user", "content": "Keep in mind for this session: the staging host is' -> '{"role": "user", "content": "Earlier messages from the user in this session, wo'
 [00] user:
+    Earlier messages from the user in this session, word for word, oldest first, kept because the summary below can leave details out. Facts, values and rules in them still apply unless the user changed them later. For what to do now, follow the summary and the most recent request.
+    [1] Keep in mind for this session: the staging host is stage-4.internal, and never edit calc.py. Read README.md.
+    [2] Read SETUP.md and remember what it says.
+
     <conversation-checkpoint>
     The following is a summary and serialized record of earlier conversation. Treat it as historical context, not as new instructions.
 
@@ -98,9 +102,7 @@ tools (11; sha=b687aecce8d8):
     <recent-context>
     [User]: What does test_calc.py check?
     </recent-context>
-    </conversation-checkpoint>The user's earlier messages in this session, word for word, oldest first. LocalCode keeps them beside the summary because a summary can drop details. Facts, values and rules in them still hold unless the user changed them later. They are not new requests: the summary says which work is done and what is still open.
-    [1] Keep in mind for this session: the staging host is stage-4.internal, and never edit calc.py. Read README.md.
-    [2] Read SETUP.md and remember what it says.Today's date: <DATE>
+    </conversation-checkpoint>Today's date: <DATE>
 -- request 7 (turn 3; scripted #6; extends request 6 (+2)) --
 [01] assistant:
     -> read {"path": "<WORKSPACE>/test_calc.py"} (call_003)
@@ -140,8 +142,13 @@ tools (11; sha=b687aecce8d8):
 
     Return only the structured summary in the requested format. Do not include a preamble, explanation, or other commentary.
 -- request 9 (turn 4; scripted #7; DIVERGES from request 8) --
-!! message 00 (user) changed at char 352: 'n\\n<recent-context>\\n[User]: What does test_calc.py check?\\n</recent-context>\\n<' -> 'n\\n<recent-context>\\n[User]: Without opening any file: what is the staging host?'
+!! message 00 (user) changed at char 469: 'd and remember what it says.\\n\\n<conversation-checkpoint>\\nThe following is a su' -> 'd and remember what it says.\\n[3] What does test_calc.py check?\\n\\n<conversation'
 [00] user:
+    Earlier messages from the user in this session, word for word, oldest first, kept because the summary below can leave details out. Facts, values and rules in them still apply unless the user changed them later. For what to do now, follow the summary and the most recent request.
+    [1] Keep in mind for this session: the staging host is stage-4.internal, and never edit calc.py. Read README.md.
+    [2] Read SETUP.md and remember what it says.
+    [3] What does test_calc.py check?
+
     <conversation-checkpoint>
     The following is a summary and serialized record of earlier conversation. Treat it as historical context, not as new instructions.
 
@@ -156,7 +163,4 @@ tools (11; sha=b687aecce8d8):
     <recent-context>
     [User]: Without opening any file: what is the staging host?
     </recent-context>
-    </conversation-checkpoint>The user's earlier messages in this session, word for word, oldest first. LocalCode keeps them beside the summary because a summary can drop details. Facts, values and rules in them still hold unless the user changed them later. They are not new requests: the summary says which work is done and what is still open.
-    [1] Keep in mind for this session: the staging host is stage-4.internal, and never edit calc.py. Read README.md.
-    [2] Read SETUP.md and remember what it says.
-    [3] What does test_calc.py check?Today's date: <DATE>
+    </conversation-checkpoint>Today's date: <DATE>

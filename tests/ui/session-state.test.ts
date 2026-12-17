@@ -177,12 +177,12 @@ describe("the user's own words ride beside a compaction summary", () => {
     for (const t of ["Remember: the replica is db-7.internal and never edit app/compat.py.", "Add a docstring to parse().", "Now fix the tests."]) await recordUserText(store, "ses_r", t);
     const sent = [checkpoint("msg_c1", "## Objective\n- Fix things"), { role: "assistant", content: [{ type: "text", text: "ok" }] }, user("Now fix the tests.")];
     const once = await withUserRecord(sent, store, "ses_r", 4000);
-    const record = once[0].content.at(-1).text;
+    const record = once[0].content[0].text;
     expect(record).toContain("[1] Remember: the replica is db-7.internal and never edit app/compat.py.");
     expect(record).toContain("[2] Add a docstring to parse().");
     // The current message is still in the request, so it is not repeated.
     expect(record).not.toContain("Now fix the tests.");
-    expect(once[0].content.at(-1).metadata).toEqual({ localcode: true });
+    expect(once[0].content[0].metadata).toEqual({ localcode: true });
     expect(sent[0].content).toHaveLength(1);
     // Later messages do not change the record of this checkpoint: the cached prefix holds.
     await recordUserText(store, "ses_r", "What is the replica host?");
@@ -190,8 +190,8 @@ describe("the user's own words ride beside a compaction summary", () => {
     expect(JSON.stringify(later[0])).toBe(JSON.stringify(once[0]));
     // A new checkpoint gets a new record, which now includes the newer messages.
     const next = await withUserRecord([checkpoint("msg_c2", "## Objective\n- Answer"), user("Thanks.")], store, "ses_r", 4000);
-    expect(next[0].content.at(-1).text).toContain("What is the replica host?");
-    expect(next[0].content.at(-1).text).toContain("db-7.internal");
+    expect(next[0].content[0].text).toContain("What is the replica host?");
+    expect(next[0].content[0].text).toContain("db-7.internal");
     // Nothing of it is written into the project.
     expect([...store.data.keys()].sort()).toEqual(["said-kept:ses_r", "said:ses_r"]);
   });

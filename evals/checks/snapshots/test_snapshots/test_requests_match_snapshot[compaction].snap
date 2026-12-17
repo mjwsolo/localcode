@@ -72,9 +72,12 @@ settings: {"max_completion_tokens": 1024, "model": "canned-model", "stream": tru
 
     Return only the structured summary in the requested format. Do not include a preamble, explanation, or other commentary.
 -- request 4 (turn 1; scripted #3; DIVERGES from request 3) --
-!! message 00 (user) changed at char 29: '{"role": "user", "content": "Read README.md and calc.py. Constraint: do not edi' -> '{"role": "user", "content": "<conversation-checkpoint>\\nThe following is a summ'
+!! message 00 (user) changed at char 29: '{"role": "user", "content": "Read README.md and calc.py. Constraint: do not edi' -> '{"role": "user", "content": "Earlier messages from the user in this session, wo'
 settings: {"max_completion_tokens": 4096, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [00] user:
+    Earlier messages from the user in this session, word for word, oldest first, kept because the summary below can leave details out. Facts, values and rules in them still apply unless the user changed them later. For what to do now, follow the summary and the most recent request.
+    [1] Read README.md and calc.py. Constraint: do not edit calc.py.
+
     <conversation-checkpoint>
     The following is a summary and serialized record of earlier conversation. Treat it as historical context, not as new instructions.
 
@@ -88,8 +91,7 @@ settings: {"max_completion_tokens": 4096, "model": "canned-model", "stream": tru
     ## Next Move
     1. Answer the next question.
     </summary>
-    </conversation-checkpoint>The user's earlier messages in this session, word for word, oldest first. LocalCode keeps them beside the summary because a summary can drop details. Facts, values and rules in them still hold unless the user changed them later. They are not new requests: the summary says which work is done and what is still open.
-    [1] Read README.md and calc.py. Constraint: do not edit calc.py.Today's date: <DATE>
+    </conversation-checkpoint>Today's date: <DATE>
 -- request 5 (turn 2; scripted #4; extends request 4 (+2)) --
 [01] assistant:
     README.md describes a calculator; calc.py defines add().
