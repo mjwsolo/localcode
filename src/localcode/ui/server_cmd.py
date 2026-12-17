@@ -131,6 +131,12 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
         cmd += ["--reasoning", "off", "--reasoning-budget", "0"]
     from localcode.hf_community import repo_for_file
     custom = choice is None or repo_for_file(Path(gguf).name)
+    # Flint always reasons. Without a limit it can exhaust a 4096-token
+    # reply before emitting any code. Only the curated Q4 has been tested.
+    if (not custom and control == "always" and choice is not None
+            and choice.key == "flint-1.1" and Path(gguf).name == choice.filename
+            and not thinking_mode_on(mode) and "--reasoning-budget" not in cmd):
+        cmd += ["--reasoning-budget", "512"]
     if custom and control in ("server", "chat_template") and not {"--chat-template", "--chat-template-file"}.intersection(cmd):
         template = _community_template(Path(gguf), thinking=thinking_mode_on(mode))
         if template:

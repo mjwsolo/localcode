@@ -151,3 +151,28 @@ def test_kv_shift_flags_dropped_with_an_image_projector(tmp_path, monkeypatch):
     monkeypatch.setattr(server_cmd, 'mmproj_for', lambda _: tmp_path / 'mmproj.gguf')
     cmd = server_cmd.server_command(str(tmp_path / 'plain.gguf'), 8123, 'plain')
     assert '--mmproj' in cmd and '--cache-reuse' not in cmd and '--context-shift' not in cmd
+
+
+@pytest.mark.parametrize("key,mode,community,cap", [
+    ("flint-1.1", "off", False, True),
+    ("flint-1.1", "on", False, False),
+    ("flint-1.1", "off", True, False),
+    ("flint-1.1-q8", "off", False, False),
+])
+def test_flint_keeps_room_for_visible_code(monkeypatch, tmp_path, key, mode, community, cap):
+    from localcode import hf_community
+    choice = models_catalog.by_key(key)
+    config = AppConfig(runtime=RuntimeConfig(), ui=UIConfig())
+    config.runtime.llama_cpp_binary = str(tmp_path / "llama-server")
+    Path(config.runtime.llama_cpp_binary).touch()
+    monkeypatch.setattr(models_catalog, "model_dir", lambda: tmp_path)
+    monkeypatch.setattr(server_cmd, "load_config", lambda: config)
+    monkeypatch.setattr(LocalCodeRuntimeGateway, "_system_ram_gb", lambda _: 128)
+    monkeypatch.setattr(hf_community, "repo_for_file", lambda name: "community/repo" if community else None)
+    monkeypatch.setenv("LOCALCODE_INTERNAL_THINKING_MODE", mode)
+    monkeypatch.setenv("LOCALCODE_AGENT_RUN_DIR", str(tmp_path / "run"))
+    cmd = server_cmd.server_command(str(tmp_path / choice.filename), 8123, key)
+    assert cmd.count("--reasoning-budget") == int(cap)
+    if cap:
+        assert cmd[cmd.index("--reasoning-budget") + 1] == "512"
+    assert "--reasoning" not in cmd
