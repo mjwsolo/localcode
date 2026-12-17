@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import plugin, { engineEvents, engineTool, parseTodos, renderChecklist, transformSystem, withToolChoiceNone, withTurnContext } from "../../src/localcode/ui/plugin/server";
-import LocalcodePluginDefault from "../../src/localcode/ui/plugin/localcode";
+import LocalcodePluginDefault, { promisesBuild } from "../../src/localcode/ui/plugin/localcode";
 
 const { editedPaths } = LocalcodePluginDefault as any;
 const directories: string[] = [];
@@ -499,5 +499,33 @@ test("a large replacement after compaction needs a fresh read in the same sessio
     await before(shorter);
   } finally {
     await dispose();
+  }
+});
+
+test("a fresh active checklist followed by a promise cannot silently end a build", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  const sessionID = "promised";
+  try {
+    await runtime.sessionHooks.get("prompt")!({sessionID, prompt:{text:"Implement the report"}, metadata:{}});
+    await runtime.tools[0].execute({todos:[{content:"Implement report", status:"in_progress"}]}, {sessionID});
+    runtime.publish({type:"session.text.ended", data:{sessionID, text:"I will implement the report."}});
+    runtime.publish({type:"session.execution.succeeded", data:{sessionID}});
+    await settle(() => runtime.synthetic.length > 0);
+    expect(runtime.synthetic).toHaveLength(1);
+    expect(runtime.synthetic[0].text).toContain("Implement report");
+  } finally { await dispose?.(); }
+});
+
+test("a checklist reminder needs a direct request and an unconditional promise", () => {
+  const promise = "I'll implement the report.";
+  expect(promisesBuild("Input is a CSV. Create a report for files with only the header.", promise)).toBe(true);
+  for (const request of ["Write a plan only", "Build it after my approval", "How would you build it?",
+    "Implement step 2 only", "Please create this and wait", "Explain how to write tests"]) {
+    expect(promisesBuild(request, promise)).toBe(false);
+  }
+  for (const answer of ["I'll build it when you approve.", "I will implement it if you agree.",
+    "I will not implement it.", "I built it.", "Let me test it?", "I need access."]) {
+    expect(promisesBuild("Build the report.", answer)).toBe(false);
   }
 });

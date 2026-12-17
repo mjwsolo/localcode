@@ -288,6 +288,15 @@ function stubLines(files: string[]): string[] {
   return hits;
 }
 
+export function promisesBuild(request: string, answer: string): boolean {
+  // A mere mention of a task (e.g. "how would you implement it?") isn't a request.
+  if (!/(?:^|[.!?\n]\s*)(?:please\s+)?(?:implement|build|create|write|edit|fix|add|update|run|test)\b/i.test(request.trim())
+      || /\b(?:plan|outline|wait|stop|pause|hold off|no changes|read.only|only (?:step|task|item|explain|describe|show|review|discuss)|(?:step|task|item) #?\d+ only|approval|permission|before|do not|don['’]t)\b/i.test(request)) return false;
+  const line = answer.trim();
+  return /^(?:I(?:['’]ll| will)|Let me) (?:implement|build|create|write|edit|fix|add|update|run|test)\b[^!?\n]{0,220}$/i.test(line)
+    && !/\b(?:if|when|once|after|unless|upon|approval|permission|wait|confirm|but|not)\b/i.test(line);
+}
+
 // A single-item directive can intentionally leave other todos pending.
 // Keep ambiguous instructions on the ordinary model-reviewed path.
 function requestedStep(text: string): number | undefined {
@@ -1973,7 +1982,12 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           await client.tui?.showToast?.({ body: { title: "Output limit reached", message: "The response reached its output limit again after one continuation and may be incomplete. Send Continue to resume.", variant: "warning", duration: 15000 } });
         } catch {} // A headless client may not have a TUI.
       }
-      if (!workspaceActive) return;
+      // A build may stop after planning, before its first workspace tool.
+      // Only a fresh, active plan and an unconditional promise qualify for
+      // one reminder. Never start the file checks for a plan alone.
+      if (!workspaceActive && (todoNudged || !todosThisTurn ||
+          !todos.some(t => t.status === "in_progress") ||
+          !promisesBuild(userText, lastAnswer))) return;
       // Flush a trailing round if a step-finish never arrived; then, if the
       // plateau breaker stopped this session, none of the gates may restart it.
       if ((await onRoundEnd(sessionID)) !== "none" || g.stopped) return;
@@ -2004,6 +2018,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         }
       }
 
+      if (!workspaceActive) return;
       const created = preexisting ? await filesCreatedSinceAsync(directory, firstToolAt, 200, await preexisting) : [];
       if (g !== idleGuard || interrupted.has(sessionID)) return;
       const changed = [...new Set([...created, ...g.plateau.mem.changedPaths].map((file) => resolve(directory, file)))].filter((file) => existsSync(file));
