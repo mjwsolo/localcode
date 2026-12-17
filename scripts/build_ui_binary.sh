@@ -16,6 +16,11 @@ case "$(bun --version)" in 0.*|1.[0-3].*|1.4.[01]) echo "bun 1.4.2 or later is r
 mkdir -p "$WORK"
 if [ ! -d "$WORK/opencode/.git" ]; then git clone -q "$REPO" "$WORK/opencode"; fi
 git -C "$WORK/opencode" fetch -q origin
+# Build only from a commit the fork's remote has: rc2 was once built from commits that were never
+# pushed and lived only in this scratch clone, so a reboot deleted the only copy of its source.
+if [ -z "$(git -C "$WORK/opencode" branch -r --contains "$COMMIT" 2>/dev/null)" ]; then
+  echo "fork commit $COMMIT is not on $REPO; push it first (git push origin <branch>)"; exit 1
+fi
 # Undo complete patch stacks first, including later edits to patch-created files.
 PATCHES=("$ROOT"/patches/ui/*.patch)
 for ((i=${#PATCHES[@]}-1; i>=0; i--)); do
@@ -77,9 +82,14 @@ done
 # without a rebuild, so bake the release's base version (0.5.42 for 0.5.42rc3).
 PYVER="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/pyproject.toml" | head -1)"
 export OPENCODE_VERSION="$(echo "$PYVER" | sed -E 's/(a|b|rc)[0-9]+$//')"
-# opencode v2: the CLI (and the UI it embeds) builds from packages/cli; the browser app is not bundled.
-( cd "$WORK/opencode/packages/cli" && bun run script/build.ts --single --skip-install --skip-web-ui >/dev/null )
+# opencode v2: the CLI (and the UI it embeds) builds from packages/cli. The browser app that /remote serves to a
+# phone is built too, but written beside the binary (localcode-web.bin) because the binary alone nears 100 MiB.
+( cd "$WORK/opencode/packages/cli" && bun run script/build.ts --single --skip-install --external-web-ui >/dev/null )
 OUT="$(ls "$WORK"/opencode/packages/cli/dist/*/bin/localcode | head -1)"
+WEB="$(dirname "$OUT")/localcode-web.bin"
+[ -s "$WEB" ] || { echo "web UI archive missing beside $OUT"; exit 1; }
+WEBSIZE="$(stat -f %z "$WEB" 2>/dev/null || stat -c %s "$WEB")"
+[ "$WEBSIZE" -lt 104857600 ] || { echo "web UI archive is $WEBSIZE bytes; it must stay under 100 MiB"; exit 1; }
 file "$OUT" | grep -q 'arm64' || { echo "unexpected architecture: $(file "$OUT")"; exit 1; }
 # The binary is committed to this repository, whose host rejects files of 100 MiB or more.
 SIZE="$(stat -f %z "$OUT" 2>/dev/null || stat -c %s "$OUT")"
@@ -96,4 +106,6 @@ fi
 # leaves macOS with a stale code-signature cache, and the new one is killed.
 cp "$OUT" "$ROOT/src/localcode/bin/localcode-ui.new"; chmod 755 "$ROOT/src/localcode/bin/localcode-ui.new"
 mv -f "$ROOT/src/localcode/bin/localcode-ui.new" "$ROOT/src/localcode/bin/localcode-ui"
+cp "$WEB" "$ROOT/src/localcode/bin/localcode-web.bin.new"
+mv -f "$ROOT/src/localcode/bin/localcode-web.bin.new" "$ROOT/src/localcode/bin/localcode-web.bin"
 echo "installed into src/localcode/bin/localcode-ui"

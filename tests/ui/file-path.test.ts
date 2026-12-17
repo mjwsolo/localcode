@@ -47,6 +47,13 @@ test("a miscopied project path is corrected, a real outside path is left alone, 
     // a new file in an existing project directory is placed there
     expect(expected("app/new.py")).toContain(await before("write", path.join(parent, "cd6dvv2519-x", "T", "project", "app", "new.py")))
 
+    // a new file at the project root through the project's path with one character dropped (North, 0.5.44 gate)
+    expect(expected("STATUS.txt")).toContain(await before("write", path.join(parent, "cd6dv2519l0ts64fdxrrq180000gn", "T", "project", "STATUS.txt")))
+    expect(expected("app/b.py")).toContain(await before("write", path.join(parent, "cd6dvv2519l0ts64fdxrrq18000gn", "T", "project", "app", "b.py")))
+    // same shape but a different project folder name, or a name changed by more than two characters: left alone
+    expect(await before("write", path.join(parent, "cd6dv2519l0ts64fdxrrq180000gn", "T", "other", "STATUS.txt"))).toBe(path.join(parent, "cd6dv2519l0ts64fdxrrq180000gn", "T", "other", "STATUS.txt"))
+    expect(await before("write", path.join(parent, "zzzzz2519l0ts64fdxrrq180000gn", "T", "project", "STATUS.txt"))).toBe(path.join(parent, "zzzzz2519l0ts64fdxrrq180000gn", "T", "project", "STATUS.txt"))
+
     // untouched: relative paths, correct absolute paths, and real places outside the project
     expect(await before("read", "tests/test_calc.py")).toBe("tests/test_calc.py")
     expect(await before("read", path.join(directory, "tests", "test_calc.py"))).toBe(path.join(directory, "tests", "test_calc.py"))
@@ -65,5 +72,55 @@ test("a miscopied project path is corrected, a real outside path is left alone, 
     expect(await before("read", "/nonexistent-root-dir/nope.py")).toBe("/nonexistent-root-dir/nope.py")
   } finally {
     await fs.rm(parent, { recursive: true, force: true })
+  }
+})
+
+test("a write into LocalCode's temp folder under the project's name is refused with the project root", async () => {
+  // Kolibri in the model gate: <temp>/localcode-agent/<project>/STATUS.txt instead of <project>/STATUS.txt
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), "localcode-gate-"))
+  const directory = path.join(parent, "agent-edit")
+  const scratch = path.join(os.tmpdir(), "localcode-agent")
+  try {
+    await fs.mkdir(directory)
+    const hooks = await LocalcodePlugin({ client: {}, directory } as any)
+    const before = async (tool: string, filePath: string) => {
+      const output = { args: { filePath } }
+      await hooks["tool.execute.before"]!({ tool } as any, output)
+      return output.args.filePath
+    }
+    for (const base of [scratch, await fs.realpath(os.tmpdir()).then((t) => path.join(t, "localcode-agent"))]) {
+      await expect(before("write", path.join(base, "agent-edit", "STATUS.txt"))).rejects.toThrow(`The project root is ${directory}`)
+      await expect(before("write", path.join(base, "agent-edit", "STATUS.txt"))).rejects.toThrow('"STATUS.txt"')
+    }
+    // an ordinary scratch file is untouched
+    const note = path.join(scratch, "notes", "plan.md")
+    expect(await before("write", note)).toBe(note)
+    expect(await before("write", path.join(scratch, "agent-edit.txt"))).toBe(path.join(scratch, "agent-edit.txt"))
+  } finally {
+    await fs.rm(parent, { recursive: true, force: true })
+  }
+})
+
+test("a prompt reference copied into a file path loses its @ when the file exists", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "localcode-mention-"))
+  try {
+    await fs.mkdir(path.join(directory, "editors", "vscode", "src"), { recursive: true })
+    await fs.writeFile(path.join(directory, "editors", "vscode", "src", "extension.ts"), "")
+    await fs.mkdir(path.join(directory, "@scope"))
+    await fs.writeFile(path.join(directory, "@scope", "pkg.json"), "")
+    const hooks = await LocalcodePlugin({ client: {}, directory } as any)
+    const before = async (tool: string, filePath: string) => {
+      const output = { args: { filePath } }
+      await hooks["tool.execute.before"]!({ tool } as any, output)
+      return output.args.filePath
+    }
+    expect(await before("read", "@editors/vscode/src/extension.ts")).toBe("editors/vscode/src/extension.ts")
+    expect(await before("read", "@editors/vscode/src/extension.ts#L3-9")).toBe("editors/vscode/src/extension.ts")
+    expect(await before("edit", "@editors/vscode/src/extension.ts")).toBe("editors/vscode/src/extension.ts")
+    // a real name starting with @ is left alone, and so is one that matches nothing
+    expect(await before("read", "@scope/pkg.json")).toBe("@scope/pkg.json")
+    expect(await before("write", "@notes.md")).toBe("@notes.md")
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true })
   }
 })

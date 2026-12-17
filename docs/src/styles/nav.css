@@ -5,19 +5,40 @@
   position: sticky;
   top: 0;
   z-index: 10;
-  background: var(--lc-page);
+  background: color-mix(in srgb, var(--lc-page) 82%, transparent);
+  -webkit-backdrop-filter: saturate(160%) blur(14px);
+  backdrop-filter: saturate(160%) blur(14px);
   border-bottom: 1px solid var(--lc-line);
+}
+
+.lc-nav__cta {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  margin-left: 6px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: var(--lc-text);
+  color: var(--lc-page);
+  font-family: var(--lc-font-body);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  text-decoration: none;
+}
+.lc-nav__cta:hover {
+  opacity: 0.88;
 }
 
 .lc-nav__inner {
   /* Sized in px, not rem: Starlight sets a different root font-size to the
      landing page, so rem values here made the bar 8px taller and the links a
      half-step bigger on the docs — the nav visibly jumped between them. */
-  max-width: var(--lc-maxw);
+  max-width: 1160px;
   margin: 0 auto;
-  height: 60px;
+  height: 64px;
   box-sizing: border-box;
-  padding: 0 24px;
+  padding: 0 clamp(20px, 4vw, 40px);
   display: flex;
   align-items: center;
   gap: 24px;
@@ -51,7 +72,7 @@
   text-decoration: none;
 }
 .lc-nav__links a:hover {
-  color: var(--lc-accent);
+  color: var(--lc-text);
 }
 
 .lc-nav__tools {

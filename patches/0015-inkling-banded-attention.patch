@@ -1,0 +1,345 @@
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
+index d1b6d9882..7e1950d58 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
+@@ -1989,7 +1989,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+         bool has_mask,
+         bool has_sinks,
+         bool has_bias,
+-        bool has_scap) {
++        bool has_scap,
++        bool has_ibias) {
+     assert(op->op == GGML_OP_FLASH_ATTN_EXT);
+ 
+     char base[256];
+@@ -2001,7 +2002,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+     const char * type = op->src[1]->type == GGML_TYPE_BF16 ? "bf16" : "f16";
+ 
+     snprintf(base, 256, "kernel_flash_attn_ext_tensor_%s_dk%d_dv%d", type, dk, dv);
+-    snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d", base, has_mask, has_sinks, has_bias, has_scap);
++    snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_ibias=%d", base, has_mask, has_sinks, has_bias, has_scap, has_ibias);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+@@ -2011,6 +2012,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_t
+         ggml_metal_cv_set_bool(cv, has_sinks, FC_FLASH_ATTN_EXT_TENSOR + 1);
+         ggml_metal_cv_set_bool(cv, has_bias,  FC_FLASH_ATTN_EXT_TENSOR + 2);
+         ggml_metal_cv_set_bool(cv, has_scap,  FC_FLASH_ATTN_EXT_TENSOR + 3);
++        ggml_metal_cv_set_bool(cv, has_ibias, FC_FLASH_ATTN_EXT_TENSOR + 4);
+ 
+         res = ggml_metal_library_compile_pipeline(lib, base, name, cv);
+ 
+@@ -2031,7 +2033,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+         int32_t nsg,
+         bool    use_kv_f16,
+         int32_t ns10,
+-        int32_t ns20) {
++        int32_t ns20,
++        bool    has_ibias) {
+     assert(op->op == GGML_OP_FLASH_ATTN_EXT);
+ 
+     char base[256];
+@@ -2059,7 +2062,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+             dk,
+             dv);
+ 
+-    snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_kvpad=%d_bcm=%d_ns10=%d_ns20=%d_nsg=%d",
++    snprintf(name, 256, "%s_mask=%d_sinks=%d_bias=%d_scap=%d_kvpad=%d_bcm=%d_ns10=%d_ns20=%d_nsg=%d_ibias=%d",
+             base,
+             has_mask,
+             has_sinks,
+@@ -2069,7 +2072,8 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+             bc_mask,
+             ns10,
+             ns20,
+-            nsg);
++            nsg,
++            has_ibias);
+ 
+     ggml_metal_pipeline_with_params res = ggml_metal_library_get_pipeline(lib, name);
+     if (!res.pipeline) {
+@@ -2080,6 +2084,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+         ggml_metal_cv_set_bool(cv, has_bias,  FC_FLASH_ATTN_EXT + 2);
+         ggml_metal_cv_set_bool(cv, has_scap,  FC_FLASH_ATTN_EXT + 3);
+         ggml_metal_cv_set_bool(cv, has_kvpad, FC_FLASH_ATTN_EXT + 4);
++        ggml_metal_cv_set_bool(cv, has_ibias, FC_FLASH_ATTN_EXT + 5);
+ 
+         ggml_metal_cv_set_bool(cv, bc_mask, FC_FLASH_ATTN_EXT + 10);
+ 
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.h b/ggml/src/ggml-metal/ggml-metal-device.h
+index 234058e66..36068b4a7 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.h
++++ b/ggml/src/ggml-metal/ggml-metal-device.h
+@@ -208,7 +208,8 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_att
+         bool has_mask,
+         bool has_sinks,
+         bool has_bias,
+-        bool has_scap);
++        bool has_scap,
++        bool has_ibias);
+ 
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext(
+         ggml_metal_library_t lib,
+@@ -221,7 +222,8 @@ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_att
+         int32_t nsg,
+         bool    use_kv_f16,
+         int32_t ns10,
+-        int32_t ns20);
++        int32_t ns20,
++        bool    has_ibias);
+ 
+ struct ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_flash_attn_ext_rows(
+         ggml_metal_library_t lib,
+diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
+index eaad0e4b2..5e0a2937f 100644
+--- a/ggml/src/ggml-metal/ggml-metal-device.m
++++ b/ggml/src/ggml-metal/ggml-metal-device.m
+@@ -1879,7 +1879,26 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
+             return ggml_is_contiguous(op->src[0]);
+         case GGML_OP_FLASH_ATTN_EXT:
+             if (ggml_flash_attn_ext_has_bias(op)) {
+-                return false;
++                // fork-local (0015): the indexed bias (Inkling 2 relative positions) runs in the
++                // half8x8 and tensor kernels; a dense bias, K/V row lists and the turbo KV types do not
++                const struct ggml_tensor * bias      = op->src[6];
++                const struct ggml_tensor * bias_idxs = op->src[7];
++                if (!ggml_flash_attn_ext_bias_is_indexed(op) || !bias_idxs ||
++                    bias->type != GGML_TYPE_F32 || bias->nb[0] != sizeof(float) ||
++                    bias_idxs->type != GGML_TYPE_I32 || bias_idxs->nb[0] != sizeof(int32_t) ||
++                    op->src[5] != NULL) {
++                    return false;
++                }
++                for (int i = 1; i <= 2; ++i) {
++                    switch (op->src[i]->type) {
++                        case GGML_TYPE_TURBO2_0:
++                        case GGML_TYPE_TURBO3_0:
++                        case GGML_TYPE_TURBO4_0:
++                            return false;
++                        default:
++                            break;
++                    }
++                }
+             }
+             // K/V row lists (ggml_flash_attn_ext_rows): one list of cache rows per q slice
+             if (op->src[5] != NULL) {
+diff --git a/ggml/src/ggml-metal/ggml-metal-impl.h b/ggml/src/ggml-metal/ggml-metal-impl.h
+index 127733d37..b300d66e3 100644
+--- a/ggml/src/ggml-metal/ggml-metal-impl.h
++++ b/ggml/src/ggml-metal/ggml-metal-impl.h
+@@ -487,6 +487,10 @@ typedef struct {
+     float    m1;
+     int32_t  n_head_log2;
+     float    logit_softcap;
++    // indexed bias (src[6] bias [n_bins, n_head, n_q_total], src[7] bias_idxs [n_kv, n_q_total]), fork-local 0015
++    uint64_t nb_b1;   // bias stride over heads
++    uint64_t nb_b2;   // bias stride over queries (all streams flattened)
++    uint64_t nb_i1;   // bias_idxs stride over queries
+ } ggml_metal_kargs_flash_attn_ext;
+ 
+ typedef struct {
+diff --git a/ggml/src/ggml-metal/ggml-metal-ops.cpp b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+index b76e020af..4fa260228 100644
+--- a/ggml/src/ggml-metal/ggml-metal-ops.cpp
++++ b/ggml/src/ggml-metal/ggml-metal-ops.cpp
+@@ -3362,6 +3362,11 @@ bool ggml_metal_op_flash_attn_ext_use_vec(const ggml_tensor * op) {
+     const int64_t ne00 = op->src[0]->ne[0]; // head size
+     const int64_t ne01 = op->src[0]->ne[1]; // batch size
+ 
++    // fork-local (0015): the indexed bias runs on the half8x8 or the tensor kernel, also for decode
++    if (op->src[6] != nullptr) {
++        return false;
++    }
++
+     // TurboQuant: TURBO_FORCE_NONVEC=1 forces the non-vec kernel for turbo KV types
+     // (diagnostic knob: on some pre-M5 hardware the nl=2 non-vec path beats vec at batch=1).
+     const ggml_type ktype = op->src[1]->type;
+@@ -3463,6 +3468,11 @@ static int ggml_metal_op_flash_attn_ext_n_kv_max_sparse(const ggml_tensor * op)
+         return 0;
+     }
+ 
++    // fork-local (0015): the sparse (vec) path has no indexed bias
++    if (op->src[6] != nullptr) {
++        return 0;
++    }
++
+     int32_t n_kv_max = 0;
+     memcpy(&n_kv_max, ((const int32_t *) op->op_params) + 4, sizeof(n_kv_max));
+ 
+@@ -3812,6 +3822,17 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+ 
+     GGML_ASSERT(!has_rows || has_mask);
+     const bool has_bias  = max_bias != 0.0f;
++
++    // fork-local (0015): indexed bias, see ggml_flash_attn_ext_set_bias
++    const ggml_tensor * fa_bias      = op->src[6];
++    const ggml_tensor * fa_bias_idxs = op->src[7];
++    const bool has_ibias = fa_bias != nullptr;
++    GGML_ASSERT(!has_ibias || (fa_bias_idxs && !has_rows));
++    GGML_ASSERT(!has_ibias || (fa_bias->type == GGML_TYPE_F32 && fa_bias->nb[0] == sizeof(float)));
++    GGML_ASSERT(!has_ibias || (fa_bias_idxs->type == GGML_TYPE_I32 && fa_bias_idxs->nb[0] == sizeof(int32_t)));
++    const uint64_t nb_b1 = has_ibias ? fa_bias->nb[1]      : 0;
++    const uint64_t nb_b2 = has_ibias ? fa_bias->nb[2]      : 0;
++    const uint64_t nb_i1 = has_ibias ? fa_bias_idxs->nb[1] : 0;
+     const bool has_scap  = logit_softcap != 0.0f;
+ 
+     const uint32_t n_head      = op->src[0]->ne[2];
+@@ -3827,6 +3848,8 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+     ggml_metal_buffer_id bid_src2 = ggml_metal_get_buffer_id(op->src[2]);
+     ggml_metal_buffer_id bid_src3 = has_mask  ? ggml_metal_get_buffer_id(op->src[3]) : bid_src0;
+     ggml_metal_buffer_id bid_src4 = has_sinks ? ggml_metal_get_buffer_id(op->src[4]) : bid_src0;
++    ggml_metal_buffer_id bid_bias = has_ibias ? ggml_metal_get_buffer_id(fa_bias)      : bid_src0;
++    ggml_metal_buffer_id bid_bidx = has_ibias ? ggml_metal_get_buffer_id(fa_bias_idxs) : bid_src0;
+ 
+     ggml_metal_buffer_id bid_dst = ggml_metal_get_buffer_id(op);
+ 
+@@ -4101,12 +4124,15 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+             /*.m1            =*/ m1,
+             /*.n_head_log2   =*/ n_head_log2,
+             /*.logit_softcap =*/ logit_softcap,
++            /*.nb_b1         =*/ nb_b1,
++            /*.nb_b2         =*/ nb_b2,
++            /*.nb_i1         =*/ nb_i1,
+         };
+ 
+         // shared memory layout: queries (16-bit), scores (float), probabilities (16-bit), row scale (float), rescale flag (int)
+         const size_t smem = GGML_PAD(nqptg*ne00*sizeof(ggml_fp16_t) + nqptg*ncpsg*(sizeof(float) + sizeof(ggml_fp16_t)) + nqptg*sizeof(float) + sizeof(int32_t), 16);
+ 
+-        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_tensor(lib, op, has_mask, has_sinks, has_bias, has_scap);
++        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext_tensor(lib, op, has_mask, has_sinks, has_bias, has_scap, has_ibias);
+ 
+         GGML_ASSERT(nsg*32 <= ggml_metal_pipeline_max_theads_per_threadgroup(pipeline));
+         GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
+@@ -4120,6 +4146,8 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer  (enc, bid_src4, 5);
+         ggml_metal_encoder_set_buffer  (enc, bid_blk,  6);
+         ggml_metal_encoder_set_buffer  (enc, bid_dst,  7);
++        ggml_metal_encoder_set_buffer  (enc, bid_bias, 8);
++        ggml_metal_encoder_set_buffer  (enc, bid_bidx, 9);
+ 
+         ggml_metal_encoder_set_threadgroup_memory_size(enc, smem, 0);
+ 
+@@ -4261,9 +4289,12 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+             /*.m1            =*/ m1,
+             /*.n_head_log2   =*/ n_head_log2,
+             /*.logit_softcap =*/ logit_softcap,
++            /*.nb_b1         =*/ nb_b1,
++            /*.nb_b2         =*/ nb_b2,
++            /*.nb_i1         =*/ nb_i1,
+         };
+ 
+-        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, nsg, use_kv_f16, ns10, ns20);
++        auto pipeline = ggml_metal_library_get_pipeline_flash_attn_ext(lib, op, has_mask, has_sinks, has_bias, has_scap, has_kvpad, nsg, use_kv_f16, ns10, ns20, has_ibias);
+ 
+         ggml_metal_encoder_set_pipeline(enc, pipeline);
+         ggml_metal_encoder_set_bytes   (enc, &args, sizeof(args), 0);
+@@ -4275,6 +4306,8 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
+         ggml_metal_encoder_set_buffer  (enc, bid_pad,  6);
+         ggml_metal_encoder_set_buffer  (enc, bid_blk,  7);
+         ggml_metal_encoder_set_buffer  (enc, bid_dst,  8);
++        ggml_metal_encoder_set_buffer  (enc, bid_bias, 9);
++        ggml_metal_encoder_set_buffer  (enc, bid_bidx, 10);
+ 
+         GGML_ASSERT(smem <= props_dev->max_theadgroup_memory_size);
+ 
+diff --git a/ggml/src/ggml-metal/kernels/fa_common.metal b/ggml/src/ggml-metal/kernels/fa_common.metal
+index 0a2148bda..50064a4e6 100644
+--- a/ggml/src/ggml-metal/kernels/fa_common.metal
++++ b/ggml/src/ggml-metal/kernels/fa_common.metal
+@@ -3,6 +3,8 @@ constant bool FC_flash_attn_ext_has_sinks [[function_constant(FC_FLASH_ATTN_EXT
+ constant bool FC_flash_attn_ext_has_bias  [[function_constant(FC_FLASH_ATTN_EXT + 2)]];
+ constant bool FC_flash_attn_ext_has_scap  [[function_constant(FC_FLASH_ATTN_EXT + 3)]];
+ constant bool FC_flash_attn_ext_has_kvpad [[function_constant(FC_FLASH_ATTN_EXT + 4)]];
++// fork-local (0015): indexed bias, score += bias[bias_idxs[kv, q], head, q] (ggml_flash_attn_ext_set_bias)
++constant bool FC_flash_attn_ext_has_ibias [[function_constant(FC_FLASH_ATTN_EXT + 5)]];
+ 
+ constant bool FC_flash_attn_ext_bc_mask [[function_constant(FC_FLASH_ATTN_EXT + 10)]];
+ 
+@@ -43,6 +45,8 @@ void kernel_flash_attn_ext_impl(
+         device const char * pad,
+         device const char * blk,
+         device       char * dst,
++        device const char * bias,
++        device const char * bias_idxs,
+         threadgroup  half * shmem_f16,
+         uint3   tgpig,
+         ushort  tiisg,
+@@ -426,6 +430,22 @@ void kernel_flash_attn_ext_impl(
+                     s2 = args.logit_softcap*precise::tanh(s2);
+                 }
+ 
++                // indexed bias, added after the scale/softcap and scaled by the ALiBi slope like the mask
++                // the column of this thread is ic0*C + 2*tiisg (ic0 counts real chunks, also for the pad chunk)
++                if (FC_flash_attn_ext_has_ibias && iq1 + j < args.ne01) {
++                    const int32_t c0 = ic0*C + 2*tiisg;
++                    const uint64_t qf = (uint64_t) iq3*args.ne01 + iq1 + j;
++
++                    device const int32_t * pi = (device const int32_t *) (bias_idxs + qf*args.nb_i1);
++                    device const float   * pb = (device const float   *) (bias + qf*args.nb_b2 + iq2*args.nb_b1);
++
++                    float2 b2 = 0.0f;
++                    if (c0     < args.ne11) { b2[0] = pb[pi[c0    ]]; }
++                    if (c0 + 1 < args.ne11) { b2[1] = pb[pi[c0 + 1]]; }
++
++                    s2 += b2*slope;
++                }
++
+                 // mqk = mqk + slope*mask
+                 if (blk_cur != 2) {
+                     if (FC_flash_attn_ext_has_bias) {
+@@ -686,12 +706,14 @@ kernel void kernel_flash_attn_ext(
+         device const char * pad,
+         device const char * blk,
+         device       char * dst,
++        device const char * bias,
++        device const char * bias_idxs,
+         threadgroup  half * shmem_f16 [[threadgroup(0)]],
+         uint3   tgpig[[threadgroup_position_in_grid]],
+         ushort  tiisg[[thread_index_in_simdgroup]],
+         ushort  sgitg[[simdgroup_index_in_threadgroup]]) {
+ #define FWD_TMPL q_t, k_t, v_t, qk_t, s_t, o_t, kd4x4_t, nl_k, deq_k, vd4x4_t, nl_v, deq_v, DK, DV, Q, C
+-#define FWD_ARGS args, q, k, v, mask, sinks, pad, blk, dst, shmem_f16, tgpig, tiisg, sgitg
++#define FWD_ARGS args, q, k, v, mask, sinks, pad, blk, dst, bias, bias_idxs, shmem_f16, tgpig, tiisg, sgitg
+     switch (FC_flash_attn_ext_nsg) {
+       // note: disabled cases to reduce library load time
+       //case 1: kernel_flash_attn_ext_impl<FWD_TMPL, 1>(FWD_ARGS); break;
+diff --git a/ggml/src/ggml-metal/kernels/fa_tensor.metal b/ggml/src/ggml-metal/kernels/fa_tensor.metal
+index 8fba8f63b..f243279c2 100644
+--- a/ggml/src/ggml-metal/kernels/fa_tensor.metal
++++ b/ggml/src/ggml-metal/kernels/fa_tensor.metal
+@@ -6,6 +6,8 @@ constant bool FC_flash_attn_ext_tensor_has_mask  [[function_constant(FC_FLASH_AT
+ constant bool FC_flash_attn_ext_tensor_has_sinks [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 1)]];
+ constant bool FC_flash_attn_ext_tensor_has_bias  [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 2)]];
+ constant bool FC_flash_attn_ext_tensor_has_scap  [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 3)]];
++// fork-local (0015): indexed bias, score += bias[bias_idxs[kv, q], head, q] (ggml_flash_attn_ext_set_bias)
++constant bool FC_flash_attn_ext_tensor_has_ibias [[function_constant(FC_FLASH_ATTN_EXT_TENSOR + 4)]];
+ 
+ // ref: https://arxiv.org/pdf/2307.08691.pdf
+ template<
+@@ -24,6 +26,8 @@ kernel void kernel_flash_attn_ext_tensor(
+         device const char * sinks,
+         device const char * blk,
+         device       char * dst,
++        device const char * bias,
++        device const char * bias_idxs,
+         threadgroup  char * shmem [[threadgroup(0)]],
+         uint3  tgpig [[threadgroup_position_in_grid]],
+         ushort tiisg [[thread_index_in_simdgroup]],
+@@ -180,6 +184,18 @@ kernel void kernel_flash_attn_ext_tensor(
+                 }
+             }
+ 
++            // indexed bias, added after the scale/softcap and scaled by the ALiBi slope like the mask
++            if (FC_flash_attn_ext_tensor_has_ibias && iq1 + j < args.ne01) {
++                const uint64_t qf = (uint64_t) iq3*args.ne01 + iq1 + j;
++
++                device const int32_t * pi = (device const int32_t *) (bias_idxs + qf*args.nb_i1);
++                device const float   * pb = (device const float   *) (bias + qf*args.nb_b2 + iq2*args.nb_b1);
++
++                FOR_UNROLL (short ii = 0; ii < NC; ++ii) {
++                    s[ii] += slope*pb[pi[ic + ii*NW + tiisg]];
++                }
++            }
++
+             if (FC_flash_attn_ext_tensor_has_mask && blk_cur != 2 && iq1 + j < args.ne31) {
+                 FOR_UNROLL (short ii = 0; ii < NC; ++ii) {
+                     s[ii] += slope*(float) pm[jj][ic + ii*NW + tiisg];

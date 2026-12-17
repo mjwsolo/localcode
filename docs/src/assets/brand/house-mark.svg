@@ -15,13 +15,13 @@
     The 5×5 block cursor is the offset solid core carried over from the
     previous Finder Mark, so the two marks are one lineage.
 
-    32-unit grid, every edge on a 0.5 step. Strokes inherit currentColor; the
-    cursor reads --lc-mark-core and falls back to currentColor so the mark is
-    genuinely monochrome unless a theme opts in.
+    32-unit grid, every edge on a 0.5 step. Fixed brand colours: a filled blue
+    house (#5B86FF) with a lighter roof edge (#96B2FF) and a dark prompt and
+    cursor (#0B0E11), the mascot without its arms and legs.
 
     Below 20px use house-mark-compact.svg instead — the caret closes up.
   -->
-  <path d="M4 27V13L16 5L28 13V27Z"/>
-  <path d="M11 17.5L13.5 20L11 22.5"/>
-  <rect x="17" y="17.5" width="5" height="5" fill="var(--lc-mark-core, currentColor)" stroke="none"/>
+  <path d="M4 27V13L16 5L28 13V27Z" fill="#5B86FF" stroke="#5B86FF"/><path d="M2.75 12.33L16 3.5L29.25 12.33V15.34L16 6.5L2.75 15.34Z" fill="#96B2FF" stroke="none"/>
+  <path d="M11 17.5L13.5 20L11 22.5" fill="none" stroke="#0B0E11"/>
+  <rect x="17" y="17.5" width="5" height="5" fill="#0B0E11" stroke="none"/>
 </svg>

@@ -2,13 +2,13 @@
 
                                                                                 hello there
      hello there
-                                                                                Context
-                                                                                108 tokens
-     Hello from the mock model.                                                 0% used
+                                                                                Context 108 tokens · 0%
+
+     Hello from the mock model.
      This reply is fixed so screenshots stay stable.
 
 
-     Completed in <time>
+     Completed in <time> · 108 tokens
 
 
 
@@ -31,5 +31,5 @@
 
 
 
-   localcode · e2e-model
-  /private/tmp/lce-ws-sidebar:main
+
+   E2e Model

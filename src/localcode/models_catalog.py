@@ -94,7 +94,23 @@ DRAFTER_MUSE = Drafter(
     sha256="93dbfb6f88e4645dec1347cf93f9d6fc80b90d413038722385b2a8e53565c949",
     revision="880882627431093d99d3b2368efb4a6fcf12d4cb",
 )
-DRAFTERS: list[Drafter] = [DRAFTER_GEMMA_12B, DRAFTER_GEMMA_26B, DRAFTER_QWEN36, DRAFTER_MUSE]
+# Qwen4's quants carry an MTP layer, but Unsloth retrained it on 2026-12-07 and ships the new head
+# as a separate file (their B200 test: mean accepted length 2.51 -> 3.07; 1.31x -> 1.63x decode).
+# The file beats the layer inside the quants we pin, and it saves re-downloading a 25 GB shard.
+# Needs patches/0018 (upstream #33778) for the head's input norm. Measured on Apple Silicon,
+# UD-Q4_K_XL, greedy, fresh server per prompt (code / file edit / long-context answer):
+# no drafter 69 / 72 / 71 tok/s; in-GGUF layer at 4 tokens 95 / 73 / 74 (34-52% accepted);
+# this file at 4 tokens 105 / 78 / 86 (49-78% accepted). 3 tokens was ~4% faster, within
+# noise of the shared default, so it keeps llama_cpp_mtp_draft. Output differs from no-drafter
+# only at near-tie tokens, the same places the in-GGUF layer already differs.
+DRAFTER_QWEN4 = Drafter(
+    filename="mtp-Qwen4-35B-A3B-Q8_0.gguf", hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
+    hf_filename="MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf", spec_type="draft-mtp",
+    size_gb=2.01, size_bytes=2006805984,
+    sha256="09ee7bbed8eb6e8108c4d5eadbfb34f24e899a74ebae65a6675e7b0d660d7cf6",
+    revision="252c8a4e6592fd0e6e9a603f0230eb55eddcbe5c",
+)
+DRAFTERS: list[Drafter] = [DRAFTER_GEMMA_12B, DRAFTER_GEMMA_26B, DRAFTER_QWEN36, DRAFTER_MUSE, DRAFTER_QWEN4]
 # Sidecar files earlier releases downloaded on the user's behalf (the user never
 # picked them) that a newer Drafter record has replaced. The supervisor deletes
 # them from the models directory; nothing else ever references these names.
@@ -136,6 +152,9 @@ class ModelChoice:
     mmproj_filename: str | None = None
     mmproj_size_gb: float = 0.0  # download size of the mmproj sidecar
     mmproj_hf_filename: str | None = None  # HF-side filename; defaults to mmproj_filename
+    # Projectors an earlier release downloaded for this model: still used when present, so an existing install keeps
+    # image support without downloading the current file again.
+    mmproj_previous: tuple[str, ...] = ()
     # Integrity pinning (both optional, default = unpinned = current behavior).
     # `revision` pins the download to a specific git revision (commit SHA or
     # tag) instead of the mutable `main` branch tip — upstream silently swaps
@@ -161,6 +180,7 @@ class ModelChoice:
     #                   Glimmer: only "Reasoning strength: low|medium|high|xhigh" in the
     #                   system prompt; Meta recommends high/xhigh for agentic work)
     #   "none"          no reasoning channel at all (diffusion)
+    #   "reasoning_effort" the template's own effort kwarg, "none" when off (Inkling 2)
     #   "chat_template" legacy name for "server" (kept for old configs)
     reasoning_control: str = "chat_template"
     reasoning_budget_tokens: int = 8192
@@ -284,6 +304,59 @@ DEEPSEEK_V4_FLASH_NOTES = (
 )
 
 
+# Inkling 2 Mini (Thinking Machines, Nov 2026): a looped MoE with image input.
+# Unsloth's root GGUFs use its own looped layout, which mainline llama.cpp cannot
+# read; the same tensors in the mainline `inkling2_loop` layout sit in
+# `Mainline_Support/` as `.gguf_file` (see hf_quants.MAINLINE_FOLDERS). They need
+# llama.cpp after upstream #32694 plus #32704 (patch 0013) for the NVFP4 scales.
+INKLING2_MINI_REVISION = "ea0c79b2ecd73669e774c8519b79bfabfddbc027"
+INKLING2_MINI_NOTES = (
+    "Thinking Machines Inkling 2 Mini: looped MoE, 26B total, about 5B "
+    "effective active per token (the middle 12 of 24 layers run three times), "
+    "128 experts with 8 active, image input, 1M trained context. Apache 2.0."
+)
+
+
+# Flint 1.1 (Recursive, 2026-12-02): same base model, architecture, tokenizer and
+# chat template as Flint, newly post-trained. Pinned like every Unsloth upload.
+FLINT_1_1_REVISION = "3a53d35c54c9cc25c24d535df4d262e10ab04b33"
+FLINT_1_1_NOTES = (
+    "Recursive's coding-agent MoE, updated Dec 2026: 39.8B total, ~2.5B active "
+    "per token, sliding-window / full attention interleave, 256K context. Same "
+    "base as Flint, re-post-trained for agentic coding and tool use (Recursive "
+    "reports Terminal-Bench 2.1 64.5% vs 54.9%, and far fewer malformed tool "
+    "calls). Text-only. It reasons on every step and cannot be told not to, "
+    "so it is not the default pick."
+)
+
+# Qwen4 35B-A3B (Alibaba, 2026-12-03): new qwen4exp architecture (hybrid attention + SSM,
+# hyper-connections, a sparse-attention indexer, per-layer n-gram embeddings). Unsloth ships every
+# quant as two files; the second is the same 11.5 GB per-layer embedding table for every quant.
+QWEN4_REVISION = "85a51187d937d87d799be9a10fa30732ee31432c"
+QWEN4_NOTES = (
+    "Alibaba's Qwen4, Dec 2026: a 35B MoE with about 3B active per token "
+    "(top-8 of 256 experts + 1 shared), hybrid attention and SSM layers, a "
+    "sparse-attention indexer and 1M native context. Image input with the "
+    "F16 mmproj. Every quant includes an 11.5 GB per-layer embedding table, "
+    "so even the smallest is a 21 GB download. Apache 2.0."
+)
+
+# ISTA-DASLab's GSQ-RCO quants of the same Qwen4 (2026-12-11): a quantizer that keeps more quality at
+# 2-3 bits. Their measured average over AIME25, GPQA-D, LiveCodeBench v6, Terminal-Bench 2.1 and
+# DeepSWE 1.1: IQ2_S 72.31 vs 75.91 for BF16 (95.3%), IQ3_XXS 76.08. Each quant is one file plus
+# the repo's shared n-gram table (hf_quants.SHARED_LAST_SHARD), stored once for every size.
+QWEN4_ISTA_REPO = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+QWEN4_ISTA_REVISION = "5ad37d0645bfce69cab202c1077fad1243e25bed"
+QWEN4_ISTA_NGRAM = "ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf"
+QWEN4_ISTA_NOTES = (
+    "Alibaba's Qwen4 35B-A3B quantized by ISTA-DASLab with GSQ-RCO, which keeps more "
+    "quality at 2-3 bits: their IQ2_S scores 95.3% of the full model's average on "
+    "AIME25, GPQA-D, LiveCodeBench, Terminal-Bench 2.1 and DeepSWE. Every size shares "
+    "one 21.8 GB n-gram table, downloaded once and read from disk as needed. On Macs "
+    "where a size is too big for the GPU alone, part of it runs on the CPU, more slowly. "
+    "Image input. Apache 2.0."
+)
+
 CHOICES: list[ModelChoice] = [
     ModelChoice(
         key="gemma",
@@ -376,7 +449,7 @@ CHOICES: list[ModelChoice] = [
         key="diffusiongemma",
         sha256="24523b6c833c9ce9f5f34f9b333ab1517d73d6f1e76a103645353114c8028bc5",
         size_bytes=16806810208,
-        name="DiffusionGemma 26B-A4B (Q4)",
+        name="Gemma 4 Diffusion 26B-A4B (Q4)",
         hf_repo="unsloth/diffusiongemma-26B-A4B-it-GGUF",
         filename="diffusiongemma-26B-A4B-it-Q4_K_M.gguf",
         size_gb=15.7,
@@ -415,6 +488,49 @@ CHOICES: list[ModelChoice] = [
         reasoning_budget_tokens=0,
     ),
     ModelChoice(
+        key="inkling-2-mini",
+        # Pinned: a re-upload must be a visible change here.
+        revision=INKLING2_MINI_REVISION,
+        sha256="e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3",
+        size_bytes=17629760736,
+        name="Inkling 2 Mini 26B-A5B (Q4)",
+        hf_repo="unsloth/Inkling-2-Mini-GGUF",
+        filename="Inkling-2-Mini-UD-Q4_K_XL.gguf",
+        shards=(("Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file", 17629760736),),
+        size_gb=17.6,
+        active_params="about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
+        architecture="inkling2_loop",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=INKLING2_MINI_NOTES + " UD-Q4_K_XL: for 36 GB Macs and up.",
+        mmproj_filename="mmproj-Inkling-2-Mini-F16.gguf",
+        mmproj_size_gb=0.64,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        reasoning_control="reasoning_effort",
+        reasoning_budget_tokens=0,
+    ),
+    ModelChoice(
+        key="inkling-2-mini-q8",
+        revision=INKLING2_MINI_REVISION,
+        sha256="2da51788d43a17e1f033bec420fa83ba9cb87ac1f0130dc9135a4d2ed2678b68",
+        size_bytes=22867452896,
+        name="Inkling 2 Mini 26B-A5B (Q8)",
+        hf_repo="unsloth/Inkling-2-Mini-GGUF",
+        filename="Inkling-2-Mini-UD-Q8_K_XL.gguf",
+        shards=(("Mainline_Support/Inkling-2-Mini-UD-Q8_K_XL.gguf_file", 22867452896),),
+        size_gb=22.9,
+        active_params="about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
+        architecture="inkling2_loop",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=INKLING2_MINI_NOTES + " UD-Q8_K_XL: near-lossless, for 48 GB Macs and up.",
+        mmproj_filename="mmproj-Inkling-2-Mini-F16.gguf",
+        mmproj_size_gb=0.64,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        reasoning_control="reasoning_effort",
+        reasoning_budget_tokens=0,
+    ),
+    ModelChoice(
         key="muse-glimmer",
         sha256="82bece304887a313ece08400bc030f6066c7bff5b906b0cd40308ec8a409fd38",
         size_bytes=15878222368,
@@ -437,9 +553,12 @@ CHOICES: list[ModelChoice] = [
             "BF16 perception encoder for image input. ~15.9 GiB; recommend 32 GB+ "
             "unified memory."
         ),
-        mmproj_filename="mmproj-Muse-Glimmer-30B-BF16.gguf",
-        mmproj_size_gb=3.85,
-        mmproj_hf_filename="mmproj-Muse-Glimmer-30B-BF16.gguf",
+        # Q8_0 projector: half the BF16 one (2.05 vs 3.85 GB on disk and in memory) with the same answers on screenshot
+        # questions (table value, URL, option labels; temperature 0). An existing BF16 projector is still used.
+        mmproj_filename="mmproj-Muse-Glimmer-30B-Q8_0.gguf",
+        mmproj_size_gb=2.05,
+        mmproj_hf_filename="mmproj-Muse-Glimmer-30B-Q8_0.gguf",
+        mmproj_previous=("mmproj-Muse-Glimmer-30B-BF16.gguf",),
         reasoning_control="always",
         reasoning_budget_tokens=0,
         drafter=DRAFTER_MUSE,
@@ -456,7 +575,7 @@ CHOICES: list[ModelChoice] = [
         architecture="gemma4-iswa",
         license="Gemma (Google) — research + commercial w/ attribution",
         humaneval_pass_at_1=None,
-        notes="High-RAM workstation pick — same MoE architecture as the small Gemma entry, just near-lossless Q8 quant instead of IQ3_S. 3.8B active params = same decode speed class as the IQ3 version (~95 tok/s on M5 Max) at ~99% of BF16 quality vs ~80% on IQ3. Native multimodal — pair with the F16 mmproj for image input. Requires ≥48 GB unified memory; sweet spot on 128 GB Apple Silicon. Upstream silently refreshed these weights 2026-07-16 (tool-calling + vision fixes, same filenames) — copies downloaded before then are stale; delete and re-download.",
+        notes="High-RAM workstation pick — same MoE architecture as the small Gemma entry, just near-lossless Q8 quant instead of IQ3_S. 3.8B active params = same decode speed class as the IQ3 version (~95 tok/s on a 614 GB/s Mac) at ~99% of BF16 quality vs ~80% on IQ3. Native multimodal — pair with the F16 mmproj for image input. Requires ≥48 GB unified memory; sweet spot on 128 GB Apple Silicon. Upstream silently refreshed these weights 2026-07-16 (tool-calling + vision fixes, same filenames) — copies downloaded before then are stale; delete and re-download.",
         mmproj_filename="mmproj-gemma-4-26B-A4B-F16.gguf",
         mmproj_size_gb=1.2,
         mmproj_hf_filename="mmproj-F16.gguf",
@@ -479,6 +598,79 @@ CHOICES: list[ModelChoice] = [
         mmproj_size_gb=0.9,
         mmproj_hf_filename="mmproj-F16.gguf",
         drafter=DRAFTER_QWEN36,
+    ),
+    ModelChoice(
+        key="qwen4",
+        revision=QWEN4_REVISION,
+        # sha256 is the first shard (the header llama-server reads); every shard is size-checked.
+        sha256="c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",
+        size_bytes=36239364384,
+        name="Qwen 4 35B-A3B (Q4)",
+        hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
+        filename="Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        size_gb=36.2,
+        active_params="3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        architecture="qwen4exp",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=QWEN4_NOTES + " UD-Q4_K_XL: Unsloth's recommended quant.",
+        mmproj_filename="mmproj-Qwen4-35B-A3B-F16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        shards=(
+            ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 24719106144),
+            ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", 11520258240),
+        ),
+        # The server's --reasoning off sets enable_thinking=false, which the template maps to effort "off".
+        drafter=DRAFTER_QWEN4,
+    ),
+    ModelChoice(
+        key="qwen4-q2",
+        revision=QWEN4_REVISION,
+        sha256="01099c649b59bf60a5560403b198c0b95267fa631393d108e8ad2580b130be38",
+        size_bytes=26612994336,
+        name="Qwen 4 35B-A3B (Q2)",
+        hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
+        filename="Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+        size_gb=26.6,
+        active_params="3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        architecture="qwen4exp",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=QWEN4_NOTES + " UD-IQ2_M: the smaller pick.",
+        mmproj_filename="mmproj-Qwen4-35B-A3B-F16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        shards=(
+            ("UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf", 15092736096),
+            ("UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00002-of-00002.gguf", 11520258240),
+        ),
+        drafter=DRAFTER_QWEN4,
+    ),
+    ModelChoice(
+        key="qwen4-ista-q2",
+        revision=QWEN4_ISTA_REVISION,
+        # sha256 is the quant file (the header llama-server reads); the shared table is checked on download.
+        sha256="d7d93422aa6c6dc9b98aec2e641f4d623c01345e51a7252056694c794e09af11",
+        size_bytes=35146879456,
+        name="Qwen 4 35B-A3B ISTA (IQ2_S)",
+        hf_repo=QWEN4_ISTA_REPO,
+        filename="Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
+        size_gb=35.1,
+        active_params="3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        architecture="qwen4exp",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=QWEN4_ISTA_NOTES + " IQ2_S: the smallest, for 16 and 24 GB Macs.",
+        mmproj_filename="mmproj-Qwen4-35B-A3B-BF16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-Qwen4-35B-A3B-BF16.gguf",
+        mmproj_previous=("mmproj-Qwen4-35B-A3B-F16.gguf",),
+        shards=(
+            ("Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf", 13386391840),
+            (QWEN4_ISTA_NGRAM, 21760487616),
+        ),
+        drafter=DRAFTER_QWEN4,
     ),
     ModelChoice(
         key="qwen38",
@@ -513,23 +705,6 @@ CHOICES: list[ModelChoice] = [
         mmproj_filename="mmproj-Qwen3.8-27B-F16.gguf",
         mmproj_size_gb=0.9,
         mmproj_hf_filename="mmproj-F16.gguf",
-    ),
-    ModelChoice(
-        key="saluki",
-        name="Underdog Saluki 27B 1.0 (IQ2-mix)",
-        hf_repo="ConwayResearch/Underdog-Saluki-27B-1.0",
-        filename="Underdog-Saluki-27B-1.0-IQ2-mix.gguf",
-        revision="4f60eba09f4b6db63c72915d328d97e1d93edb8c",
-        sha256="4a673518b11b1c4445f9b9a9d3c40356f5ba39f6a6260dcb25f3fbfd475d9efb",
-        size_bytes=7898369152,
-        size_gb=7.9,
-        active_params="27B dense",
-        architecture="qwen35",
-        license="Apache 2.0",
-        humaneval_pass_at_1=None,
-        notes="Mixed 2-bit quantization of Qwen 3.8 27B by Underdog. 7.9 GB weights plus context, runtime and OS memory; file size is not total RAM use. Coding quality has not been benchmarked on LocalCode; opt-in, not an automatic recommendation. Optional F16 projector adds image input. No speculative drafter is bundled.",
-        mmproj_filename="mmproj-Underdog-Saluki-27B-1.0-F16.gguf",
-        mmproj_size_gb=0.928,
     ),
     ModelChoice(
         key="kolibri",
@@ -594,6 +769,47 @@ CHOICES: list[ModelChoice] = [
         mmproj_hf_filename="mmproj-OpenJev-Q8_0.gguf",
     ),
     ModelChoice(
+        key="flint-1.1",
+        revision=FLINT_1_1_REVISION,
+        sha256="22053cd4ac82aeb5b2cef4254e0d729635e0e9741796633788fbb9a06e577d59",
+        size_bytes=25105479424,
+        name="Flint 1.1 40B-A2.5B (Q4)",
+        hf_repo="unsloth/flint-v1.1-GGUF",
+        filename="flint-v1.1-UD-Q4_K_XL.gguf",
+        size_gb=25.1,
+        active_params="2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
+        architecture="flint",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=FLINT_1_1_NOTES + (
+            " UD-Q4_K_XL keeps sensitive layers above 4-bit. ~25 GB weights: "
+            "needs 48 GB unified memory, comfortable on 64 GB."
+        ),
+        # Same template as Flint: it reasons on every turn and has no off switch.
+        reasoning_control="always",
+        reasoning_budget_tokens=0,
+    ),
+    ModelChoice(
+        key="flint-1.1-q8",
+        revision=FLINT_1_1_REVISION,
+        sha256="32f914d5bc3c8762f4fa4b4c3565042350365db79d51e9e523b6fb509ae6684b",
+        size_bytes=42350360320,
+        name="Flint 1.1 40B-A2.5B (Q8)",
+        hf_repo="unsloth/flint-v1.1-GGUF",
+        filename="flint-v1.1-Q8_0.gguf",
+        size_gb=42.4,
+        active_params="2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
+        architecture="flint",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=FLINT_1_1_NOTES + (
+            " Near-lossless Q8_0, same decode-speed class as the Q4. ~42 GB "
+            "weights: fits 64 GB Macs, comfortable on 96 GB and up."
+        ),
+        reasoning_control="always",
+        reasoning_budget_tokens=0,
+    ),
+    ModelChoice(
         key="flint",
         revision="20468edfc38ab43d6914cc88b08cbecb05d0fc62",
         sha256="63c2ecc461ca545134b670c660e76fa20f47240f8d39b6510bfd21c4dd6e072f",
@@ -637,7 +853,7 @@ CHOICES: list[ModelChoice] = [
         notes=(
             "Same Flint MoE as the Q4 entry at near-lossless Q8_0. Same 2.5B "
             "active parameters, so decode speed stays in the same class. "
-            "~42 GB weights: the high-RAM pick, for 96-128 GB unified memory. "
+            "~42 GB weights: fits 64 GB Macs, comfortable on 96 GB and up. "
             "Text-only."
         ),
         reasoning_control="always",
@@ -730,12 +946,15 @@ def _system_ram_gb() -> int:
 _NO_AUTO_RECOMMEND_ARCHS = {"diffusion_gemma", "kolibri1"}
 # Entries excluded by key, for models that share an architecture with a
 # recommended one: OpenJev is a qwen35 like Qwen 3.8, but it is a decision
-# model and must never be a first-run coding default. Saluki remains opt-in
-# until coding quality has been measured on this stack. Flint reasons on every
+# model and must never be a first-run coding default. Flint reasons on every
 # step (no off switch) and timed out where Qwen 3.6 finished on the 48 GB tier.
+# Qwen4 is new: it becomes a default only after the release eval measures it.
 # DeepSeek V4 Flash is a 97 GB first download that leaves a 128 GB Mac about
 # 30 GB for everything else, so it is a choice the user makes, never a default.
-_NO_AUTO_RECOMMEND_KEYS = {"openjev", "saluki", "flint", "flint-q8", "deepseek-v4-flash"}
+_NO_AUTO_RECOMMEND_KEYS = {"openjev", "flint", "flint-q8", "flint-1.1", "flint-1.1-q8",
+                           "deepseek-v4-flash",
+                           "inkling-2-mini", "inkling-2-mini-q8",
+                           "qwen4", "qwen4-q2", "qwen4-ista-q2"}
 
 
 def _auto_recommendable(c: "ModelChoice") -> bool:
@@ -784,11 +1003,13 @@ def recommend(ram_gb: int | None = None) -> ModelChoice:
     """
     if ram_gb is None:
         ram_gb = _system_ram_gb()
-    from .fit import fit
-    candidates = [
+    from .fit import comfortable, fit
+    fitting = [
         c for c in CHOICES
         if _auto_recommendable(c) and fit(footprint_gb(c.size_gb, c), ram_gb, c.filename) == "fits"
     ]
+    # Prefer models that leave max(8 GB, 20% of RAM) free; fall back to any that fit.
+    candidates = [c for c in fitting if comfortable(footprint_gb(c.size_gb, c), ram_gb, c.filename)] or fitting
     if candidates:
         # Most capable that fits; tie-break toward the larger (better-quant) file.
         return min(candidates, key=lambda c: (_capability_rank(c), -c.size_gb))
@@ -816,14 +1037,28 @@ def by_filename(filename: str) -> ModelChoice | None:
     # downstream consumers (status bar, fit checks, and CRITICALLY the
     # runtime's architecture dispatch for diffusion models) see correct
     # metadata instead of None.
-    return _minted_for_filename(filename)
+    minted = _minted_for_filename(filename)
+    if minted is not None:
+        return minted
+    # A community download (Experimental features). Not cached: the registry
+    # gains the file when its download starts, after earlier lookups said None.
+    try:
+        from .hf_community import group_for_filename as community_group
+        g = community_group(filename)
+    except Exception:  # noqa: BLE001
+        g = None
+    return _choice_with_cached_size(g, filename) if g is not None else None
 
 
 @lru_cache(maxsize=64)
 def _minted_for_filename(filename: str) -> ModelChoice | None:
-    g = group_for_filename(filename)
+    g = _catalog_group_for_filename(filename)
     if g is None:
         return None
+    return _choice_with_cached_size(g, filename)
+
+
+def _choice_with_cached_size(g, filename: str) -> ModelChoice:
     # Fill the real size from the picker's 24h quant-listing cache when
     # available (cache-only — by_filename runs on the status bar's 2 s
     # tick, so NO network here). With a real size, completeness checks
@@ -844,8 +1079,7 @@ def _minted_for_filename(filename: str) -> ModelChoice | None:
     return choice_for_quant(g, filename, size_gb, shards)
 
 
-def group_for_filename(filename: str) -> ModelGroup | None:
-    """Match a GGUF filename to the MODEL_GROUPS repo it came from."""
+def _catalog_group_for_filename(filename: str) -> ModelGroup | None:
     for g in MODEL_GROUPS:
         stem = g.hf_repo.rsplit("/", 1)[-1]
         if stem.endswith("-GGUF"):
@@ -853,6 +1087,28 @@ def group_for_filename(filename: str) -> ModelGroup | None:
         if stem and filename.startswith(stem):
             return g
     return None
+
+
+def group_for_filename(filename: str) -> ModelGroup | None:
+    """Match a GGUF filename to the MODEL_GROUPS repo it came from, else to the
+    community repo it was downloaded from (hf_community's local registry)."""
+    g = _catalog_group_for_filename(filename)
+    if g is not None:
+        return g
+    try:
+        from .hf_community import group_for_filename as community_group
+        return community_group(filename)
+    except Exception:  # noqa: BLE001 - a broken registry must never break the catalog
+        return None
+
+
+def group_by_key(key: str) -> ModelGroup | None:
+    """A catalog group by key, or a community repo (``hf:<owner>/<repo>``)."""
+    g = next((g for g in MODEL_GROUPS if g.key == key), None)
+    if g is not None or not key.startswith("hf:"):
+        return g
+    from .hf_community import group as community_group
+    return community_group(key)
 
 
 def current(config) -> ModelChoice | None:
@@ -898,15 +1154,28 @@ class ModelGroup:
     mmproj_filename: str | None = None
     mmproj_size_gb: float = 0.0
     mmproj_hf_filename: str | None = None
+    mmproj_previous: tuple[str, ...] = ()
 
     supports_systemone: bool = False
     # Vendor-trained speculative drafter, same file for every quant of the model.
     drafter: Drafter | None = None
+    # Community repos (hf_community, Experimental features): downloads are pinned to the commit
+    # seen when the repo was opened, and the picker labels the model as not verified.
+    revision: str = "main"
+    community: bool = False
+    # /models section: "official" (the maker's own release) or "community" (someone else's version
+    # of it, verified here like any catalog model).
+    section: str = "official"
 
     @property
     def supports_vision(self) -> bool:
         return self.mmproj_filename is not None
 
+
+# Groups kept in the catalog (verified, loadable) but not offered in /models: the owner hid them for now. A hidden group
+# still shows while it is the loaded model, so the picker never hides what is running.
+# Flint is superseded by Flint 1.1 (same base and template, re-post-trained); an install that has it loaded keeps it.
+HIDDEN_GROUP_KEYS: frozenset[str] = frozenset({"openjev", "flint"})
 
 MODEL_GROUPS: list[ModelGroup] = [
     ModelGroup(
@@ -944,6 +1213,59 @@ MODEL_GROUPS: list[ModelGroup] = [
         mmproj_size_gb=0.18,  # 175 MB on HF as of 2026-09 (repo re-exported the projector)
         mmproj_hf_filename="mmproj-F16.gguf",
         drafter=DRAFTER_GEMMA_12B,
+    ),
+    ModelGroup(
+        key="diffusiongemma-26b-a4b",
+        display_name="Gemma 4 Diffusion 26B-A4B",
+        maker="Google",
+        hf_repo="unsloth/diffusiongemma-26B-A4B-it-GGUF",
+        family="gemma4",
+        architecture="diffusion_gemma",
+        license="Apache 2.0",
+        notes=(
+            "EXPERIMENTAL block-diffusion model — denoises whole 256-token "
+            "blocks in parallel instead of decoding token-by-token. Served by "
+            "the bundled llama-server like every other model (the fork hosts "
+            "the denoiser from llama.cpp PR #24423 inside the server), so the "
+            "model loads once and stays resident; output streams one block "
+            "at a time rather than token by token. The repo ships "
+            "plain quants only (Q4_K_M/Q5_K_M/Q6_K/Q8_0/BF16, no UD-* "
+            "dynamic quants); Q4_K_M (~15.7 GB) is the recommended pick. "
+            "Text-only."
+        ),
+        # Text-only: no vision sidecar.
+    ),
+    # Before the Unsloth group: both repos' files start "Qwen4-35B-A3B", and the first match wins.
+    ModelGroup(
+        key="qwen-4-35b-a3b-ista",
+        display_name="Qwen 4 35B-A3B ISTA",
+        maker="Alibaba · ISTA-DASLab",
+        hf_repo=QWEN4_ISTA_REPO,
+        family="qwen",
+        architecture="qwen4exp",
+        license="Apache 2.0",
+        notes=QWEN4_ISTA_NOTES,
+        mmproj_filename="mmproj-Qwen4-35B-A3B-BF16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-Qwen4-35B-A3B-BF16.gguf",
+        mmproj_previous=("mmproj-Qwen4-35B-A3B-F16.gguf",),
+        drafter=DRAFTER_QWEN4,
+        revision=QWEN4_ISTA_REVISION,
+        section="community",
+    ),
+    ModelGroup(
+        key="qwen-4-35b-a3b",
+        display_name="Qwen 4 35B-A3B",
+        maker="Alibaba",
+        hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
+        family="qwen",
+        architecture="qwen4exp",
+        license="Apache 2.0",
+        notes=QWEN4_NOTES,
+        mmproj_filename="mmproj-Qwen4-35B-A3B-F16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        drafter=DRAFTER_QWEN4,
     ),
     ModelGroup(
         key="qwen-3.6-35b-a3b",
@@ -999,6 +1321,19 @@ MODEL_GROUPS: list[ModelGroup] = [
         ),
     ),
     ModelGroup(
+        key="inkling-2-mini",
+        display_name="Inkling 2 Mini 26B-A5B",
+        maker="Thinking Machines",
+        hf_repo="unsloth/Inkling-2-Mini-GGUF",
+        family="inkling",
+        architecture="inkling2_loop",
+        license="Apache 2.0",
+        notes=INKLING2_MINI_NOTES,
+        mmproj_filename="mmproj-Inkling-2-Mini-F16.gguf",
+        mmproj_size_gb=0.64,
+        mmproj_hf_filename="mmproj-F16.gguf",
+    ),
+    ModelGroup(
         key="muse-glimmer-30b",
         display_name="Muse Glimmer 30B",
         maker="Meta",
@@ -1015,43 +1350,13 @@ MODEL_GROUPS: list[ModelGroup] = [
             "serves it with stock flags + --jinja. Pair with the BF16 perception "
             "encoder for image input."
         ),
-        mmproj_filename="mmproj-Muse-Glimmer-30B-BF16.gguf",
-        mmproj_size_gb=3.85,
-        mmproj_hf_filename="mmproj-Muse-Glimmer-30B-BF16.gguf",
+        # Q8_0 projector: half the BF16 one (2.05 vs 3.85 GB on disk and in memory) with the same answers on screenshot
+        # questions (table value, URL, option labels; temperature 0). An existing BF16 projector is still used.
+        mmproj_filename="mmproj-Muse-Glimmer-30B-Q8_0.gguf",
+        mmproj_size_gb=2.05,
+        mmproj_hf_filename="mmproj-Muse-Glimmer-30B-Q8_0.gguf",
+        mmproj_previous=("mmproj-Muse-Glimmer-30B-BF16.gguf",),
         drafter=DRAFTER_MUSE,
-    ),
-    ModelGroup(
-        key="diffusiongemma-26b-a4b",
-        display_name="DiffusionGemma 26B-A4B",
-        maker="Google",
-        hf_repo="unsloth/diffusiongemma-26B-A4B-it-GGUF",
-        family="gemma4",
-        architecture="diffusion_gemma",
-        license="Apache 2.0",
-        notes=(
-            "EXPERIMENTAL block-diffusion model — denoises whole 256-token "
-            "blocks in parallel instead of decoding token-by-token. Served by "
-            "the bundled llama-server like every other model (the fork hosts "
-            "the denoiser from llama.cpp PR #24423 inside the server), so the "
-            "model loads once and stays resident; output streams one block "
-            "at a time rather than token by token. The repo ships "
-            "plain quants only (Q4_K_M/Q5_K_M/Q6_K/Q8_0/BF16, no UD-* "
-            "dynamic quants); Q4_K_M (~15.7 GB) is the recommended pick. "
-            "Text-only."
-        ),
-        # Text-only: no vision sidecar.
-    ),
-    ModelGroup(
-        key="saluki-27b",
-        display_name="Underdog Saluki 27B 1.0",
-        maker="Underdog",
-        hf_repo="ConwayResearch/Underdog-Saluki-27B-1.0",
-        family="qwen",
-        architecture="qwen35",
-        license="Apache 2.0",
-        notes="Mixed 2-bit Qwen 3.8 27B: 7.9 GB weights, with additional RAM needed for context and runtime. Coding quality unmeasured on LocalCode; opt-in. Optional F16 projector enables images. No bundled speculative drafter.",
-        mmproj_filename="mmproj-Underdog-Saluki-27B-1.0-F16.gguf",
-        mmproj_size_gb=0.928,
     ),
     ModelGroup(
         key="kolibri-1",
@@ -1066,6 +1371,23 @@ MODEL_GROUPS: list[ModelGroup] = [
             "~3.5B active. Runs on a patch carried by the bundled server, from a "
             "community quant. Qwen-style reasoning tags and Hermes tool calls. "
             "Text-only."
+        ),
+    ),
+    # Before the Flint group: group_for_filename matches by repo-name prefix, and
+    # "flint-v1.1-..." also starts with "flint".
+    ModelGroup(
+        key="flint-1.1",
+        display_name="Flint 1.1 40B-A2.5B",
+        maker="Recursive",
+        hf_repo="unsloth/flint-v1.1-GGUF",
+        family="flint",
+        architecture="flint",
+        license="Apache 2.0",
+        notes=(
+            "Recursive's coding-agent sparse MoE, Dec 2026 update: 40B total, "
+            "~2.5B active. Same base as Flint, re-post-trained for agentic "
+            "coding and tool use. 256K context, always reasons. Unsloth Dynamic "
+            "quants. Text-only."
         ),
     ),
     ModelGroup(
@@ -1157,7 +1479,7 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
     canonical = next((c for c in CHOICES if c.hf_repo == group.hf_repo), None)
     return ModelChoice(
         key=f"{group.key}:{label}",
-        revision=canonical.revision if canonical and canonical.filename == filename else "main",
+        revision=canonical.revision if canonical and canonical.filename == filename else group.revision,
         sha256=canonical.sha256 if canonical and canonical.filename == filename else None,
         size_bytes=canonical.size_bytes if canonical and canonical.filename == filename else None,
         name=f"{group.display_name} ({label})",
@@ -1172,6 +1494,7 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
         mmproj_filename=group.mmproj_filename,
         mmproj_size_gb=group.mmproj_size_gb,
         mmproj_hf_filename=group.mmproj_hf_filename,
+        mmproj_previous=group.mmproj_previous,
         supports_systemone=group.supports_systemone,
         drafter=group.drafter,
         reasoning_control=canonical.reasoning_control if canonical else "chat_template",
@@ -1226,7 +1549,7 @@ def estimate_decode_tok_s(size_gb: float, name: str, bandwidth_gbps: float) -> i
                        quant size; dense models are lower (~2 ms/token) so
                        the model remains more bandwidth-bound there.
 
-    Calibration (M5 Max, 614 GB/s):
+    Calibration (614 GB/s Apple Silicon):
       Gemma-4-26B-A4B IQ3_S (~1.7 GB effective) → ~83 tok/s  [measured]
       Gemma-4-26B-A4B Q8    (~4.3 GB effective) → ~55 tok/s  [estimate]
       Dense Gemma-4-12B Q4  (~7.4 GB effective) → ~35 tok/s  [estimate]

@@ -94,6 +94,8 @@ test("system parts become one merged system message", async () => {
 test("runtime events translate to the events the engine's gates read", () => {
   expect(engineEvents({ type: "session.step.ended", id: "e1", data: { sessionID: "s", finish: "length" } }, "build").map((e) => e.type)).toEqual(["message.updated", "message.part.updated"]);
   expect(engineEvents({ type: "session.step.ended", id: "e1", data: { sessionID: "s", finish: "length" } }, "build")[0].properties.info.finish).toBe("length");
+  expect(engineEvents({ type: "session.text.ended", data: { sessionID: "s", text: "done" } }, "build")[0].properties.part).toEqual({ type: "text", text: "done", sessionID: "s" });
+  expect(engineEvents({ type: "session.tool.called", data: { sessionID: "s" } }, "build")[0].properties.part).toEqual({ type: "tool", sessionID: "s" });
   expect(engineEvents({ type: "session.execution.succeeded", data: { sessionID: "s" } }, "build")).toEqual([{ type: "session.idle", properties: { sessionID: "s" } }]);
   expect(engineEvents({ type: "session.execution.interrupted", data: { sessionID: "s", reason: "user" } }, "build")[0].properties.error.name).toBe("MessageAbortedError");
   expect(engineEvents({ type: "session.execution.interrupted", data: { sessionID: "s", reason: "shutdown" } }, "build")).toEqual([]);
@@ -127,6 +129,9 @@ test("the server plugin registers the todo tool, carries turn context, guards to
     await runtime.sessionHooks.get("context")!(request);
     expect(request.system).toHaveLength(1);
     expect(request.messages[0].content.some((part: any) => part.metadata?.localcode === true && part.text.startsWith("WORKSPACE SNAPSHOT"))).toBe(true);
+
+    // Not stopped: tools stay.
+    expect(Object.keys(request.tools)).toEqual(["shell", "todowrite"]);
 
     // Compaction requests carry LocalCode's checklist as its own labelled message, never
     // inside the user's turn (summaries recorded it as the user's words).
@@ -194,6 +199,39 @@ test("old tool output is pruned at a new turn using the local model's input budg
     const other: any = { ...request([...history, ...turn(6)]), sessionID: "other", model: { providerID: "else", id: "x" } };
     await runtime.sessionHooks.get("context")!(other);
     expect(values(other).some((v: string) => v === "[Old tool result content cleared]")).toBe(false);
+  } finally {
+    await dispose();
+  }
+});
+
+test("a plan with open items gets one reminder after 8 tool calls without a todowrite", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    await runtime.sessionHooks.get("prompt")!({ sessionID: "ses", messageID: "msg", prompt: { text: "build it" }, metadata: {} });
+    await runtime.tools[0].execute({ todos: [{ content: "write app", status: "in_progress" }, { content: "test app", status: "pending" }] }, { sessionID: "ses" });
+    const call = async (n: number) => {
+      for (let i = 0; i < n; i++) {
+        const shell = { tool: "shell", sessionID: "ses", input: { command: `echo ${i}` } };
+        await runtime.toolHooks.get("execute.before")!(shell);
+        await runtime.toolHooks.get("execute.after")!({ ...shell, status: "completed", result: { content: [{ type: "text", text: `${i}` }], metadata: { exit: 0 } } });
+      }
+    };
+    const reminders = () => runtime.synthetic.filter((s) => s.text.includes("Plan check"));
+    await call(7);
+    await Bun.sleep(20);
+    expect(reminders()).toHaveLength(0);
+    await call(1);
+    await settle(() => reminders().length > 0);
+    expect(reminders()).toHaveLength(1);
+    expect(reminders()[0]).toMatchObject({ sessionID: "ses", delivery: "steer" });
+    expect(reminders()[0].text).toContain("[>] write app");
+    // A todowrite resets the count; a finished plan is never reminded.
+    await runtime.tools[0].execute({ todos: [{ content: "write app", status: "completed" }, { content: "test app", status: "completed" }] }, { sessionID: "ses" });
+    await runtime.toolHooks.get("execute.after")!({ tool: "todowrite", sessionID: "ses", input: {}, status: "completed", result: { content: [] } });
+    await call(10);
+    await Bun.sleep(20);
+    expect(reminders()).toHaveLength(1);
   } finally {
     await dispose();
   }

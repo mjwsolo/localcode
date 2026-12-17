@@ -3,7 +3,7 @@ title: Configuration
 description: Environment variables, the run directory, localcode.json, and LOCALCODE.md.
 ---
 
-There is nothing to configure before the first run. Most day-to-day settings live in the interface: `/models`, `/settings`, `/themes`, `/permissions`, `/mcps`. This page covers what lives outside it.
+There is nothing to configure before the first run. Most day-to-day settings live in the interface: `/models`, `/settings` (theme, permissions, thinking, the shell sandbox, project context), `/mcps` and `/skills`. This page covers what lives outside it.
 
 ## Context
 
@@ -57,8 +57,8 @@ tail -f .localcode-agent/localcode-plugin.log
 ## `LOCALCODE.md`
 
 `LOCALCODE.md` stores project instructions: checks to run, conventions and files
-to leave alone. `/project-context` opens it for editing. Full context mode
-includes it automatically; in minimal mode, ask the agent to read it when relevant.
+to leave alone. Settings, Project context opens it for editing. It is sent to the
+model with every request; Settings, Use project context switches that off.
 
 ## `localcode.json`
 

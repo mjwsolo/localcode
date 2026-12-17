@@ -1,0 +1,1328 @@
+"""Model catalog — single source of truth for available models.
+
+Every entry must be transparent: name, source, exact filename, size, license,
+where it'll be downloaded, and any caveats. The picker UI reads from this list
+so users see exactly what they're choosing.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+
+DEFAULT_MODEL_DIR = Path.home() / ".local" / "share" / "localcode" / "models"
+
+
+def model_dir() -> Path:
+    """Resolve where GGUFs should live. Honors `runtime.model_dir` in config
+    when set (expanded + normalized); otherwise falls back to the default
+    under `~/.local/share/localcode/models`.
+    """
+    try:
+        from .config import load_config
+        raw = (load_config().runtime.model_dir or "").strip()
+        if raw:
+            return Path(raw).expanduser().resolve()
+    except Exception:
+        pass
+    return DEFAULT_MODEL_DIR
+
+
+# Backwards-compat name for code that imports the constant. Lookups on this
+# object still resolve through `model_dir()`, not the module-load snapshot.
+# Most callers should use `model_dir()` or `ModelChoice.local_path` directly.
+CANONICAL_MODEL_DIR = DEFAULT_MODEL_DIR
+
+
+@dataclass(frozen=True)
+class Drafter:
+    """A vendor-trained speculative drafter for ONE target model (MTP head or
+    DFlash block drafter). It ships with the model: the download that installs
+    the model installs the drafter too, and the launcher passes it as
+    `--model-draft` with its `--spec-type`. Every drafted token is verified by
+    the target, so the output is the target's own; measured 1.5x to 2.3x decode
+    on Apple Silicon. Only drafters trained for the exact model are listed:
+    a generic small model as drafter is what failed in the past.
+    """
+    filename: str          # local name (unique across families)
+    hf_repo: str           # repo that ships it (may differ from the model's)
+    hf_filename: str       # path inside that repo
+    spec_type: str         # llama-server --spec-type: "draft-mtp" | "draft-dflash"
+    size_gb: float
+    size_bytes: int        # exact, from the HF API (download completeness)
+    sha256: str            # verified after download
+    revision: str = "main"
+
+    @property
+    def local_path(self) -> Path:
+        return model_dir() / self.filename
+
+
+# Verified live 2026-10-09 (greedy, same coding prompt, bundled v0.6.0 server):
+# gemma-4-12b Q4_K_XL 55 -> 120-139 tok/s; Qwen3.6-35B IQ2_M 129 -> 224 (DFlash);
+# Muse Glimmer Q4_K_XL 30 -> 45 (DFlash). Qwen 3.8 27B carries its head inside
+# the GGUF (`nextn_predict_layers`) and needs no file.
+DRAFTER_GEMMA_12B = Drafter(
+    filename="mtp-gemma-4-12b-it-Q8_0.gguf", hf_repo="unsloth/gemma-4-12b-it-GGUF",
+    hf_filename="MTP/mtp-gemma-4-12b-it-Q8_0.gguf", spec_type="draft-mtp",
+    size_gb=0.47, size_bytes=465109248,
+    sha256="145db9094bc0f85f1701e255a2ed216dcc9800fc8bc8631ad00905b456bd451b",
+    revision="fc034cfff751157913579611efad8462ac1be606",
+)
+DRAFTER_GEMMA_26B = Drafter(
+    filename="mtp-gemma-4-26B-A4B-it-Q8_0.gguf", hf_repo="unsloth/gemma-4-26B-A4B-it-GGUF",
+    hf_filename="MTP/mtp-gemma-4-26B-A4B-it-Q8_0.gguf", spec_type="draft-mtp",
+    size_gb=0.46, size_bytes=461766816,
+    sha256="6326fb9f5e487aa8dcdd313a091e3c67724cb2a666ec3b7d2895b5b26d93ed1b",
+    revision="c099eb48e663fd284577b04978a94ffccb261841",
+)
+DRAFTER_QWEN36 = Drafter(
+    filename="dflash-Qwen3.6-35B-A3B-Q8_0.gguf", hf_repo="ggml-org/Qwen3.6-35B-A3B-GGUF",
+    hf_filename="dflash-Qwen3.6-35B-A3B-Q8_0.gguf", spec_type="draft-dflash",
+    size_gb=0.42, size_bytes=421060800,
+    sha256="339030c9dad4f410c7ef2d6cbd6e38251a84fabb59c44db992538c2451a0efee",
+    revision="baec3ebee244827cda0f4557eafa8b28f7545fa6",
+)
+# DFlash 2 from the DFlash authors (z-lab mirror of incoai). Measured against
+# ggml-org's DFlash v1 on the same Q4_K_XL Muse, greedy, 600 tokens: accept
+# rate 0.74 vs 0.60, decode +12%, identical output, vision unaffected.
+DRAFTER_MUSE = Drafter(
+    filename="dflash2-Muse-Glimmer-30B-Q4_K_M.gguf", hf_repo="z-lab/Muse-Glimmer-30B-DFlash2-GGUF",
+    hf_filename="Muse-Glimmer-30B-DFlash2-Q4_K_M.gguf", spec_type="draft-dflash",
+    size_gb=1.65, size_bytes=1645657280,
+    sha256="93dbfb6f88e4645dec1347cf93f9d6fc80b90d413038722385b2a8e53565c949",
+    revision="880882627431093d99d3b2368efb4a6fcf12d4cb",
+)
+DRAFTERS: list[Drafter] = [DRAFTER_GEMMA_12B, DRAFTER_GEMMA_26B, DRAFTER_QWEN36, DRAFTER_MUSE]
+# Sidecar files earlier releases downloaded on the user's behalf (the user never
+# picked them) that a newer Drafter record has replaced. The supervisor deletes
+# them from the models directory; nothing else ever references these names.
+RETIRED_SIDECARS: tuple[str, ...] = (
+    "dflash-Muse-Glimmer-30B-Q4_0.gguf",   # DFlash v1, replaced by DFlash 2 in 0.5.9
+)
+
+
+@dataclass(frozen=True)
+class ModelChoice:
+    key: str               # short id used in config (e.g. "gemma", "qwen")
+    name: str              # display name
+    hf_repo: str           # HuggingFace repo (e.g. "unsloth/gemma-4-26B-A4B-it-GGUF")
+    filename: str          # exact GGUF filename in the repo
+    size_gb: float         # download size
+    active_params: str     # active parameter count (for MoE)
+    architecture: str      # architecture identifier (matches llama.cpp arch enum)
+    license: str           # license tag
+    # HumanEval pass@1 measured ON THIS STACK (quantized weights + our
+    # TurboQuant KV cache + llama-server path). NOT the paper/upstream
+    # number. None when we haven't measured. The earlier field
+    # `swe_bench_verified` was the paper number of the full-precision
+    # upstream model — removed because quoting it next to our config
+    # was misleading.
+    humaneval_pass_at_1: float | None
+    notes: str             # honest caveats / fit info
+    # Optional vision sidecar. When set, llama-server can be launched
+    # with `--mmproj <path>` to enable image input. The mmproj is a
+    # separate file from the text-decoder GGUF; it lives in the same
+    # HF repo and the same model_dir on disk. Identical for all quants
+    # of the same model family (the projector quality is independent
+    # of the text-decoder quant).
+    #
+    # `mmproj_filename` is the LOCAL filename — must be unique across
+    # model families so Gemma's mmproj and Qwen's mmproj don't overwrite
+    # each other on download. `mmproj_hf_filename` is what HF calls it
+    # in the repo (commonly just `mmproj-F16.gguf` for both families,
+    # which is why we need the separate local name).
+    mmproj_filename: str | None = None
+    mmproj_size_gb: float = 0.0  # download size of the mmproj sidecar
+    mmproj_hf_filename: str | None = None  # HF-side filename; defaults to mmproj_filename
+    # Integrity pinning (both optional, default = unpinned = current behavior).
+    # `revision` pins the download to a specific git revision (commit SHA or
+    # tag) instead of the mutable `main` branch tip — upstream silently swaps
+    # weights under the same filename (see the Gemma notes), and a pinned
+    # revision makes a swap visible. `sha256` is the expected hex digest of the
+    # GGUF; when set, the download is verified after completion and DELETED +
+    # rejected on mismatch. Populate these as hashes/revisions are captured;
+    # any entry left unpinned downloads exactly as before.
+    revision: str = "main"
+    sha256: str | None = None
+    # Exact byte size from the HF API. The old completeness check allowed a
+    # 3% tolerance, which cannot distinguish a good file from a stale one:
+    # upstream re-published gemma-4-26B-A4B UD-Q8_K_XL with the same name and
+    # a 1,984-byte difference, and the stale copy was silently kept for months
+    # while emitting <unused17> garbage instead of text. An exact size catches
+    # that for free; sha256 above catches a same-size swap.
+    size_bytes: int | None = None
+    # How hidden reasoning is controlled for this model. ONE switch, applied by
+    # the server command (server_cmd / runtime), never by per-wire request hints:
+    #   "server"        llama-server --reasoning off --reasoning-budget 0 silences it
+    #                   (gemma 4, Qwen 3.x: verified 4 tokens, empty reasoning channel)
+    #   "always"        the model always reasons and ships no off switch (Muse
+    #                   Glimmer: only "Reasoning strength: low|medium|high|xhigh" in the
+    #                   system prompt; Meta recommends high/xhigh for agentic work)
+    #   "none"          no reasoning channel at all (diffusion)
+    #   "reasoning_effort" the template's own effort kwarg, "none" when off (Inkling 2)
+    #   "chat_template" legacy name for "server" (kept for old configs)
+    reasoning_control: str = "chat_template"
+    reasoning_budget_tokens: int = 8192
+    preserves_reasoning: bool = True
+    supports_parallel_tools: bool = False
+    supports_systemone: bool = False
+    # Vendor-trained speculative drafter shipped with the model (see Drafter).
+    drafter: Drafter | None = None
+    # Split (sharded) GGUF: ((repo_path, bytes), ...) in shard order. Empty for
+    # a single file. `filename` is then the first shard; all shards are stored
+    # flat beside it and size_gb is their sum.
+    shards: tuple[tuple[str, int], ...] = ()
+
+    @property
+    def hf_url(self) -> str:
+        return f"https://huggingface.co/{self.hf_repo}/blob/{self.revision}/{self.filename}"
+
+    @property
+    def local_path(self) -> Path:
+        return model_dir() / self.filename
+
+    @property
+    def mmproj_path(self) -> Path | None:
+        """Where the vision projector lives on disk (None if model has no
+        vision sidecar)."""
+        if not self.mmproj_filename:
+            return None
+        return model_dir() / self.mmproj_filename
+
+    # ------------------------------------------------------------------
+    # Declarative capability surface.
+    #
+    # These properties make a model's intended modalities EXPLICIT so the
+    # picker/runtime can reason about them and a misconfigured future entry
+    # can't silently lose a capability. They describe the model's INTENT,
+    # not whether the host can currently exercise it — the actual gates are:
+    #   * vision: requires an mmproj sidecar AND the launch path passing
+    #     `--mmproj` to llama-server (see runtime.py / mmproj_path below).
+    #   * audio in/out: hardware-gated only (macOS mic/speakers, handled in
+    #     voice.py). It is model-AGNOSTIC today — every text model can be
+    #     spoken to / read aloud because audio is transcribed to / synthesized
+    #     from text at the voice layer, not inside the model. So we default
+    #     both audio flags True for all entries and let voice.py do the real
+    #     hardware gating.
+    # ------------------------------------------------------------------
+
+    @property
+    def supports_vision(self) -> bool:
+        """True iff the model ships a vision projector (mmproj) sidecar.
+
+        Derived from `mmproj_filename` — this is the single, obvious place
+        that defines vision capability. Unchanged in behavior from the
+        original inference (`mmproj_filename is not None`); now documented
+        as the declarative source of truth. Note the runtime must still pass
+        `--mmproj` at launch for image input to actually work.
+        """
+        return self.mmproj_filename is not None
+
+    @property
+    def supports_thinking(self) -> bool:
+        """True iff the model has a toggleable hidden-reasoning channel.
+
+        Gate for the `/thinking` policy. Block-diffusion models (`diffusion_*`)
+        generate spans in parallel, not token-by-token, so they have no
+        hidden-reasoning stream to toggle (the status bar shows `n/a`); every
+        other catalog arch supports it. Derived from the architecture.
+        """
+        return self.reasoning_control != "none"
+
+    @property
+    def supports_audio_in(self) -> bool:
+        """True if the model may be addressed by voice (speech -> text).
+
+        Model-agnostic today: speech is transcribed to text before it reaches
+        the model, so every entry supports it. The real gate is microphone
+        hardware availability (macOS), enforced in voice.py.
+        """
+        return True
+
+    @property
+    def supports_audio_out(self) -> bool:
+        """True if the model's replies may be spoken (text -> speech).
+
+        Model-agnostic today: replies are synthesized from text after the
+        model produces them, so every entry supports it. The real gate is
+        speaker/TTS hardware availability (macOS), enforced in voice.py.
+        """
+        return True
+
+    @property
+    def capabilities(self) -> frozenset[str]:
+        """The set of capability tags this model declares.
+
+        A convenience rollup of the individual `supports_*` properties for
+        callers that prefer set membership (e.g. `"vision" in choice.capabilities`).
+        Always derived from the properties above so the two views can't drift.
+        """
+        caps = set()
+        if self.supports_vision:
+            caps.add("vision")
+        if self.supports_thinking:
+            caps.add("thinking")
+        if self.supports_audio_in:
+            caps.add("audio_in")
+        if self.supports_audio_out:
+            caps.add("audio_out")
+        return frozenset(caps)
+
+
+# DeepSeek V4 Flash ships only as split quants of 82 GB and more, so it is a
+# 128 GB Mac model. Vision-Exp is DeepSeek's V4 Flash with image input; it
+# scores above the text-only 0731 release on DeepSeek's agent benchmarks.
+DEEPSEEK_V4_FLASH_REVISION = "87ce15810931a270f165e5e50439cd446f6b4ba5"
+DEEPSEEK_V4_FLASH_NOTES = (
+    "DeepSeek V4 Flash: 284B total, about 13B active per token (6 of 256 "
+    "experts plus one shared), compressed sparse attention, 1M-token trained "
+    "context. This is DeepSeek's Vision-Exp release (Sept 2026): V4 Flash "
+    "0731 with image input added, scoring higher than 0731 on DeepSeek's "
+    "agent benchmarks. Every quant is a multi-part download of 82 GB or "
+    "more: 128 GB Macs only. Pair with the F16 projector for image input."
+)
+
+
+# Inkling 2 Mini (Thinking Machines, Nov 2026): a looped MoE with image input.
+# Unsloth's root GGUFs use its own looped layout, which mainline llama.cpp cannot
+# read; the same tensors in the mainline `inkling2_loop` layout sit in
+# `Mainline_Support/` as `.gguf_file` (see hf_quants.MAINLINE_FOLDERS). They need
+# llama.cpp after upstream #32694 plus #32704 (patch 0013) for the NVFP4 scales.
+INKLING2_MINI_REVISION = "ea0c79b2ecd73669e774c8519b79bfabfddbc027"
+INKLING2_MINI_NOTES = (
+    "Thinking Machines Inkling 2 Mini: looped MoE, 26B total, about 5B "
+    "effective active per token (the middle 12 of 24 layers run three times), "
+    "128 experts with 8 active, image input, 1M trained context. Apache 2.0."
+)
+
+
+CHOICES: list[ModelChoice] = [
+    ModelChoice(
+        key="gemma",
+        sha256="878be93f9c238ea853b3fd1eb602637ce3cf1cddea56dc345d9a7bf2d6093e29",
+        size_bytes=11289671136,
+        name="Gemma 4 26B-A4B (Q3)",
+        hf_repo="unsloth/gemma-4-26B-A4B-it-GGUF",
+        filename="gemma-4-26B-A4B-it-UD-IQ3_S.gguf",
+        size_gb=11.2,
+        active_params="3.8B (top-8 of 128 experts)",
+        architecture="gemma4-iswa",
+        license="Gemma (Google) — research + commercial w/ attribution",
+        humaneval_pass_at_1=0.951,  # 156/164 measured on this stack 2026-04-22
+        notes="Comfortable fit on 16 GB Mac. Has Apr-11 chat template + Apr-8 tokenizer fixes. Tool calling via Gemma 4 native format. Measured 95.1% HumanEval pass@1 at IQ3_S + TurboQuant KV on our harness. Upstream silently refreshed these weights 2026-07-16 (tool-calling + vision fixes, same filenames) — copies downloaded before then are stale; delete and re-download to pick up the fixes.",
+        mmproj_filename="mmproj-gemma-4-26B-A4B-F16.gguf",
+        mmproj_size_gb=1.2,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        drafter=DRAFTER_GEMMA_26B,
+    ),
+    ModelChoice(
+        key="gemma-12b",
+        sha256="90fd944d227e9d9b68e7e2c7d5b57b79d4c66ed521b0919fbbd932cf834f6f8e",
+        size_bytes=7366423360,
+        name="Gemma 4 12B (Q4)",
+        hf_repo="unsloth/gemma-4-12b-it-GGUF",
+        filename="gemma-4-12b-it-UD-Q4_K_XL.gguf",
+        size_gb=7.37,
+        active_params="12B (dense)",
+        architecture="gemma4-iswa",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=(
+            "Mid-sized dense Gemma 4 — sits between E4B and the 26B MoE. "
+            "UD-Q4_K_XL fits 16 GB unified memory (~7.4 GB weights + KV + mmproj). "
+            "Native multimodal (vision + audio). Apache 2.0. Upstream silently "
+            "refreshed these weights 2026-07-16 (tool-calling + vision fixes, same "
+            "filenames) — copies downloaded before then are stale; delete and "
+            "re-download to pick up the fixes."
+        ),
+        mmproj_filename="mmproj-gemma-4-12b-F16.gguf",
+        mmproj_size_gb=0.18,  # 175 MB on HF as of 2026-09 (repo re-exported the projector)
+        mmproj_hf_filename="mmproj-F16.gguf",
+        drafter=DRAFTER_GEMMA_12B,
+    ),
+    ModelChoice(
+        key="gemma-12b-bf16",
+        sha256="5a5eefea73350705c6753105b725a51301d653e8d6646173db29a7e8da8e6efd",
+        size_bytes=23832066656,
+        name="Gemma 4 12B (BF16, full)",
+        hf_repo="unsloth/gemma-4-12b-it-GGUF",
+        filename="gemma-4-12b-it-BF16.gguf",
+        size_gb=23.8,
+        active_params="12B (dense)",
+        architecture="gemma4-iswa",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=(
+            "Full-precision BF16 — reference quality, zero quantization loss (this is the 100% "
+            "baseline every quant's '% of BF16' is measured against). ~24 GB weights → needs "
+            "≥48 GB unified memory (sweet spot 64-128 GB Apple Silicon). 16/24 GB Macs CANNOT run "
+            "this — use the [gemma-12b] Q4 entry instead. Same dense 12B as the Q4 entry, just "
+            "unquantized. Output quality untested on this stack, but the BF16 GGUF is verified to "
+            "exist as a SINGLE file (not sharded) and the mmproj filename is confirmed against the "
+            "repo (2026-06-12), so the download resolves."
+        ),
+        mmproj_filename="mmproj-gemma-4-12b-F16.gguf",
+        mmproj_size_gb=0.18,  # 175 MB on HF as of 2026-09
+        mmproj_hf_filename="mmproj-F16.gguf",
+        drafter=DRAFTER_GEMMA_12B,
+    ),
+    ModelChoice(
+        key="qwen",
+        sha256="2be7ef1ed7e1af8b10d3829102cf9a6c2bd5ddb64d675b4ece23a60799403d43",
+        size_bytes=11522702304,
+        name="Qwen 3.6 35B-A3B (Q2)",
+        hf_repo="unsloth/Qwen3.6-35B-A3B-GGUF",
+        filename="Qwen3.6-35B-A3B-UD-IQ2_M.gguf",
+        size_gb=10.7,
+        active_params="3.0B (top-8 + 1 shared of 256 experts)",
+        architecture="qwen35moe",
+        license="Apache 2.0",
+        humaneval_pass_at_1=0.947,  # 126/133 measured on this stack 2026-04-22 (stopped early at 81%)
+        notes="Full GPU offload on 16 GB M4. Hybrid attn + Mamba-2 SSM. Native 262K context. Requires the multi-region mmap patch (llama-cpp-turboquant commit 3d66675b8).",
+        mmproj_filename="mmproj-Qwen3.6-35B-A3B-F16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        drafter=DRAFTER_QWEN36,
+    ),
+    ModelChoice(
+        key="diffusiongemma",
+        sha256="24523b6c833c9ce9f5f34f9b333ab1517d73d6f1e76a103645353114c8028bc5",
+        size_bytes=16806810208,
+        name="Gemma 4 Diffusion 26B-A4B (Q4)",
+        hf_repo="unsloth/diffusiongemma-26B-A4B-it-GGUF",
+        filename="diffusiongemma-26B-A4B-it-Q4_K_M.gguf",
+        size_gb=15.7,
+        active_params="4B (adaptive diffusion MoE)",
+        architecture="diffusion_gemma",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=(
+            "Google DiffusionGemma 26B-A4B instruction model — experimental diffusion/denoising "
+            "text generation that can generate blocks in parallel instead of strictly token-by-token. "
+            "Apache 2.0. GGUF Q4_K_M is ~15.7 GiB, so treat as a 32 GB+ unified-memory pick until "
+            "this stack has measured load/runtime behavior. No LocalCode HumanEval number yet."
+        ),
+        reasoning_control="chat_template",
+        reasoning_budget_tokens=0,
+    ),
+    ModelChoice(
+        key="north-mini-code",
+        sha256="d59f4cb3abec1bd3e5e185b99cdd811e3be3402cbc2bab8223081a460d5724bf",
+        size_bytes=19203186784,
+        name="North Mini Code 30B-A3B (Q4)",
+        hf_repo="unsloth/North-Mini-Code-1.0-GGUF",
+        filename="North-Mini-Code-1.0-UD-Q4_K_M.gguf",
+        size_gb=17.9,
+        active_params="3B active (30B total MoE)",
+        architecture="cohere2_moe",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=(
+            "Cohere North Mini Code 1.0 — agentic coding model; 30B total / ~3B "
+            "active. Its cohere2moe arch isn't in the TurboQuant server, so "
+            "LocalCode builds a dedicated llama-server from llama.cpp PR #24260 "
+            "on first use (one-time, ~5-12 min) and serves it with stock flags. "
+            "Apache 2.0. ~17.9 GiB; recommend 32 GB+ unified memory."
+        ),
+        reasoning_budget_tokens=0,
+    ),
+    ModelChoice(
+        key="inkling-2-mini",
+        # Pinned: a re-upload must be a visible change here.
+        revision=INKLING2_MINI_REVISION,
+        sha256="e64276656f072e9b2197a61723667cbdb71da66a716ffd966e572c21088f3cd3",
+        size_bytes=17629760736,
+        name="Inkling 2 Mini 26B-A5B (Q4)",
+        hf_repo="unsloth/Inkling-2-Mini-GGUF",
+        filename="Inkling-2-Mini-UD-Q4_K_XL.gguf",
+        shards=(("Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file", 17629760736),),
+        size_gb=17.6,
+        active_params="about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
+        architecture="inkling2_loop",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=INKLING2_MINI_NOTES + " UD-Q4_K_XL: for 36 GB Macs and up.",
+        mmproj_filename="mmproj-Inkling-2-Mini-F16.gguf",
+        mmproj_size_gb=0.64,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        reasoning_control="reasoning_effort",
+        reasoning_budget_tokens=0,
+    ),
+    ModelChoice(
+        key="inkling-2-mini-q8",
+        revision=INKLING2_MINI_REVISION,
+        sha256="2da51788d43a17e1f033bec420fa83ba9cb87ac1f0130dc9135a4d2ed2678b68",
+        size_bytes=22867452896,
+        name="Inkling 2 Mini 26B-A5B (Q8)",
+        hf_repo="unsloth/Inkling-2-Mini-GGUF",
+        filename="Inkling-2-Mini-UD-Q8_K_XL.gguf",
+        shards=(("Mainline_Support/Inkling-2-Mini-UD-Q8_K_XL.gguf_file", 22867452896),),
+        size_gb=22.9,
+        active_params="about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
+        architecture="inkling2_loop",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=INKLING2_MINI_NOTES + " UD-Q8_K_XL: near-lossless, for 48 GB Macs and up.",
+        mmproj_filename="mmproj-Inkling-2-Mini-F16.gguf",
+        mmproj_size_gb=0.64,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        reasoning_control="reasoning_effort",
+        reasoning_budget_tokens=0,
+    ),
+    ModelChoice(
+        key="muse-glimmer",
+        sha256="82bece304887a313ece08400bc030f6066c7bff5b906b0cd40308ec8a409fd38",
+        size_bytes=15878222368,
+        name="Muse Glimmer 30B (Q4)",
+        hf_repo="unsloth/Muse-Glimmer-30B-GGUF",
+        filename="Muse-Glimmer-30B-UD-Q4_K_XL.gguf",
+        size_gb=15.9,
+        active_params="30B dense (+ perception encoder for vision)",
+        architecture="muse_glimmer",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=(
+            "Meta's Muse Glimmer 30B (Meta Superintelligence Lab, Aug 2026) — a "
+            "multimodal agentic model purpose-built for local deployment: multi-step "
+            "reasoning, tool use, failure recovery, and vision in one model. Unsloth "
+            "Dynamic UD-Q4_K_XL quant. Its muse_glimmer arch isn't in the TurboQuant "
+            "server, so LocalCode builds a dedicated stock llama-server from current "
+            "llama.cpp (PR #26841) on first use (one-time, ~5-12 min) and serves it "
+            "with stock flags + --jinja (required by its chat template). Pair with the "
+            "BF16 perception encoder for image input. ~15.9 GiB; recommend 32 GB+ "
+            "unified memory."
+        ),
+        mmproj_filename="mmproj-Muse-Glimmer-30B-BF16.gguf",
+        mmproj_size_gb=3.85,
+        mmproj_hf_filename="mmproj-Muse-Glimmer-30B-BF16.gguf",
+        reasoning_control="always",
+        reasoning_budget_tokens=0,
+        drafter=DRAFTER_MUSE,
+    ),
+    ModelChoice(
+        key="gemma-q8",
+        sha256="d4bf9791d727d7b88aeea89aba309c68086a4d51cf337047c4e51dde7e243058",
+        size_bytes=27636232928,
+        name="Gemma 4 26B-A4B (Q8)",
+        hf_repo="unsloth/gemma-4-26B-A4B-it-GGUF",
+        filename="gemma-4-26B-A4B-it-UD-Q8_K_XL.gguf",
+        size_gb=28.0,
+        active_params="3.8B (top-8 of 128 experts)",
+        architecture="gemma4-iswa",
+        license="Gemma (Google) — research + commercial w/ attribution",
+        humaneval_pass_at_1=None,
+        notes="High-RAM workstation pick — same MoE architecture as the small Gemma entry, just near-lossless Q8 quant instead of IQ3_S. 3.8B active params = same decode speed class as the IQ3 version (~95 tok/s on a 614 GB/s Mac) at ~99% of BF16 quality vs ~80% on IQ3. Native multimodal — pair with the F16 mmproj for image input. Requires ≥48 GB unified memory; sweet spot on 128 GB Apple Silicon. Upstream silently refreshed these weights 2026-07-16 (tool-calling + vision fixes, same filenames) — copies downloaded before then are stale; delete and re-download.",
+        mmproj_filename="mmproj-gemma-4-26B-A4B-F16.gguf",
+        mmproj_size_gb=1.2,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        drafter=DRAFTER_GEMMA_26B,
+    ),
+    ModelChoice(
+        key="qwen-q8",
+        sha256="b762215c5f507f4865df4ac3d1afa803828afa41e05ecac3fac431a67bbd88e8",
+        size_bytes=38451182560,
+        name="Qwen 3.6 35B-A3B (Q8)",
+        hf_repo="unsloth/Qwen3.6-35B-A3B-GGUF",
+        filename="Qwen3.6-35B-A3B-UD-Q8_K_XL.gguf",
+        size_gb=38.5,
+        active_params="3.0B (top-8 + 1 shared of 256 experts)",
+        architecture="qwen35moe",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes="High-RAM workstation pick (≥64 GB unified memory; sweet spot on 128 GB Apple Silicon). UD-Q8_K_XL keeps attention/router/embedding layers above 8-bit while bulk experts stay at Q8 → ~99.3% of BF16 quality vs ~75-80% on IQ2_M. Same 3B active params → same decode speed class as the IQ2 entry. Native 262K context. Requires the multi-region mmap patch (llama-cpp-turboquant commit 3d66675b8).",
+        mmproj_filename="mmproj-Qwen3.6-35B-A3B-F16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        drafter=DRAFTER_QWEN36,
+    ),
+    ModelChoice(
+        key="qwen38",
+        sha256="3f227079003add2511437e5b1e94812e363385225bf6a9b47b0054a72bc8b01e",
+        size_bytes=17559178144,
+        name="Qwen 3.8 27B (Q4)",
+        hf_repo="unsloth/Qwen3.8-27B-GGUF",
+        filename="Qwen3.8-27B-UD-Q4_K_XL.gguf",
+        size_gb=17.9,
+        active_params="27B dense (hybrid attention + Mamba-2 SSM, 1 MTP layer)",
+        architecture="qwen35",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes="Dense 27B — every parameter active each token (no MoE routing), so it's heavier per token than the 35B-A3B MoE but denser in capability. Hybrid attention + Mamba-2 SSM with a multi-token-prediction (MTP) layer; the TurboQuant fork loads the transformer stack and skips the MTP block at inference. UD-Q4_K_XL keeps attention/embedding above 4-bit. Needs ~32 GB unified memory to fit with context; comfortable on 48-64 GB Apple Silicon. Pair with the F16 mmproj for image input.",
+        mmproj_filename="mmproj-Qwen3.8-27B-F16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-F16.gguf",
+    ),
+    ModelChoice(
+        key="qwen38-q8",
+        sha256="af36ecb6b5db1407953345b746c14ac93f0657dda413910b4348683a2d990377",
+        size_bytes=31457991680,
+        name="Qwen 3.8 27B (Q8)",
+        hf_repo="unsloth/Qwen3.8-27B-GGUF",
+        filename="Qwen3.8-27B-UD-Q8_K_XL.gguf",
+        size_gb=31.5,
+        active_params="27B dense (hybrid attention + Mamba-2 SSM, 1 MTP layer)",
+        architecture="qwen35",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes="Same dense 27B as the Q4 entry, at much higher fidelity: UD-Q8_K_XL keeps attention/embedding above 8-bit while the bulk stays Q8, ~99% of BF16 quality. Same 27B dense compute per token, so decode speed is in the same class as the Q4 while quality is far higher. The high-RAM pick for this model — fits ~96 GB unified memory with context, comfortable on 128 GB Apple Silicon. Pair with the F16 mmproj for image input.",
+        mmproj_filename="mmproj-Qwen3.8-27B-F16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-F16.gguf",
+    ),
+    ModelChoice(
+        key="kolibri",
+        # Pinned: a community quant under a mutable `main`. A re-upload must be
+        # a visible change here, never a silent swap under the same filename.
+        revision="b08405e141706457126fa75b9f2f9e0729b30d0a",
+        sha256="c2ac1301424441ef210b6de50ce25e8ccf69f86494df53d6ba52ed558456062e",
+        size_bytes=47454113472,
+        name="Kolibri 1 78B-A3B (Q4)",
+        hf_repo="Hob-forge/Kolibri-1-GGUF",
+        filename="Kolibri-1-Q4_K_M.gguf",
+        size_gb=47.5,
+        active_params="3.5B active (78B total MoE)",
+        architecture="kolibri1",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=(
+            "Aleph Alpha's open-weight English/German MoE — 78B total, ~3.5B "
+            "active per token (top-6 of 384 experts plus one shared expert), "
+            "sliding-window / full attention interleave, 256K native context. "
+            "Upstream llama.cpp supports the kolibri1 architecture; this GGUF is a "
+            "community quant, not an Aleph Alpha release, and loads through a "
+            "small metadata-compatibility patch in the bundled server. Verified on every release: "
+            "load, generation, tool calling, reasoning on/off, and exact recall "
+            "at 60K tokens. Not benchmarked for coding quality. ~47.5 GB weights: "
+            "needs 64 GB unified memory at minimum, comfortable on 96-128 GB. "
+            "Text-only. Never auto-recommended."
+        ),
+        # Qwen-style template: <think> reasoning, Hermes <tool_call> JSON, and
+        # the standard server switch silences reasoning (measured: 2 completion
+        # tokens, empty reasoning channel). That is the default policy
+        # ("chat_template"), the same one the Gemma 4 and Qwen entries use.
+    ),
+    ModelChoice(
+        key="openjev",
+        supports_systemone=True,
+        # Pinned to the revision and digest that were verified live.
+        revision="10840f375658dea7afc5ff4711127bca8218b560",
+        sha256="38b512277edaeec6cd251d146bff6d97bc328fa9db19755401d6e9ab1ccbcba5",
+        size_bytes=18973872288,
+        name="OpenJev 27B (Q4, decision model)",
+        hf_repo="ggml-org/OpenJev-GGUF",
+        filename="OpenJev-Q4_K_M.gguf",
+        size_gb=19.0,
+        active_params="27B dense (Qwen 3.5 base, tuned for typed decisions)",
+        architecture="qwen35",
+        license="CC BY-NC 4.0 (non-commercial use only)",
+        humaneval_pass_at_1=None,
+        notes=(
+            "A DECISION model, not a coding model. It answers typed questions "
+            "about a state (text, JSON, a web page, a screenshot) with a choice, "
+            "a yes/no probability or a score, in one forward pass per question, "
+            "through the bundled server's /v1/systemone endpoint; `localcode api` "
+            "prints the endpoint and key. It also answers on the chat endpoint, "
+            "but it was tuned for decisions and is not benchmarked for coding. "
+            "The weights are CC BY-NC 4.0: research and non-commercial use only. "
+            "Needs ~32 GB unified memory. Pair with the mmproj for screenshot "
+            "input. Never auto-recommended."
+        ),
+        mmproj_filename="mmproj-OpenJev-Q8_0.gguf",
+        mmproj_size_gb=0.6,
+        mmproj_hf_filename="mmproj-OpenJev-Q8_0.gguf",
+    ),
+    ModelChoice(
+        key="flint",
+        revision="20468edfc38ab43d6914cc88b08cbecb05d0fc62",
+        sha256="63c2ecc461ca545134b670c660e76fa20f47240f8d39b6510bfd21c4dd6e072f",
+        size_bytes=25054688704,
+        name="Flint 40B-A2.5B (Q4)",
+        hf_repo="unsloth/flint-GGUF",
+        filename="flint-UD-Q4_K_XL.gguf",
+        size_gb=25.1,
+        active_params="2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
+        architecture="flint",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=(
+            "Recursive's coding-agent MoE (Oct 2026): 39.8B total, ~2.5B active "
+            "per token, sliding-window / full attention interleave, 256K context. "
+            "Trained for investigating codebases, fixing bugs and tool use. "
+            "UD-Q4_K_XL keeps sensitive layers above 4-bit. ~25 GB weights: "
+            "needs 48 GB unified memory, comfortable on 64 GB. Text-only. "
+            "It reasons on every step and cannot be told not to, so agent "
+            "tasks run slower than on Qwen 3.6, so it is not the default pick."
+        ),
+        # Flint reasons on every turn and has no off switch: with the server's
+        # reasoning flags it still opens <think>, and the thought leaked into the
+        # reply. "always" leaves the parser on so it lands in reasoning_content.
+        reasoning_control="always",
+        reasoning_budget_tokens=0,
+    ),
+    ModelChoice(
+        key="flint-q8",
+        revision="20468edfc38ab43d6914cc88b08cbecb05d0fc62",
+        sha256="5df42b56859c7b5142228005d7d63c327ec9e34c99c72548016d805309a0d284",
+        size_bytes=42301076928,
+        name="Flint 40B-A2.5B (Q8)",
+        hf_repo="unsloth/flint-GGUF",
+        filename="flint-Q8_0.gguf",
+        size_gb=42.3,
+        active_params="2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
+        architecture="flint",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=(
+            "Same Flint MoE as the Q4 entry at near-lossless Q8_0. Same 2.5B "
+            "active parameters, so decode speed stays in the same class. "
+            "~42 GB weights: the high-RAM pick, for 96-128 GB unified memory. "
+            "Text-only."
+        ),
+        reasoning_control="always",
+        reasoning_budget_tokens=0,
+    ),
+    ModelChoice(
+        key="deepseek-v4-flash",
+        # Pinned: the Vision-Exp quants are re-exported now and then; a new
+        # upload must be a visible change here. sha256 is the first shard
+        # (the header llama-server reads); every shard is size-checked, and
+        # size_bytes is the sum of the shards.
+        revision=DEEPSEEK_V4_FLASH_REVISION,
+        sha256="9b6a9671fc7edfca95cdf54b121f82c878c6bb75825c9f283beaa0ba1eacb6b6",
+        size_bytes=96832555936,
+        name="DeepSeek V4 Flash 284B-A13B (Q2)",
+        hf_repo="unsloth/DeepSeek-V4-Flash-Vision-Exp-GGUF",
+        filename="DeepSeek-V4-Flash-Vision-Exp-UD-Q2_K_XL-00001-of-00003.gguf",
+        size_gb=96.8,
+        active_params="13B active (284B total MoE, top-6 of 256 experts + 1 shared)",
+        architecture="deepseek4",
+        license="MIT",
+        humaneval_pass_at_1=None,
+        notes=DEEPSEEK_V4_FLASH_NOTES,
+        mmproj_filename="mmproj-DeepSeek-V4-Flash-Vision-Exp-F16.gguf",
+        mmproj_size_gb=0.93,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        shards=(
+            ("UD-Q2_K_XL/DeepSeek-V4-Flash-Vision-Exp-UD-Q2_K_XL-00001-of-00003.gguf", 5305248),
+            ("UD-Q2_K_XL/DeepSeek-V4-Flash-Vision-Exp-UD-Q2_K_XL-00002-of-00003.gguf", 49437013568),
+            ("UD-Q2_K_XL/DeepSeek-V4-Flash-Vision-Exp-UD-Q2_K_XL-00003-of-00003.gguf", 47390237120),
+        ),
+    ),
+]
+
+
+def _forced_ram_gb() -> int | None:
+    import os
+    raw = os.environ.get("LOCALCODE_RAM_GB", "").strip()
+    if not raw:
+        return None
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return None
+
+
+def _system_ram_gb() -> int:
+    """Standalone RAM probe — mirrors LocalCodeRuntimeGateway._system_ram_gb so
+    the picker doesn't need a runtime instance. Falls back to 16 on any failure
+    (conservative — favors the lightweight model).
+
+    LOCALCODE_RAM_GB makes the probe report that figure instead, so the evals
+    can run the choices a 16 or 24 GB Mac would make on a larger machine. It
+    is an eval knob, not a setting: every RAM-derived choice (quant fit,
+    context ceiling, slots) follows it, so set it only on a machine that can
+    actually hold what the smaller tier would pick."""
+    forced = _forced_ram_gb()
+    if forced is not None:
+        return forced
+    try:
+        import platform, subprocess
+        if platform.system() == "Darwin":
+            mem_bytes = int(subprocess.run(
+                ["/usr/sbin/sysctl", "-n", "hw.memsize"],
+                capture_output=True, text=True, timeout=2,
+            ).stdout.strip())
+            return max(1, mem_bytes // (1024 ** 3))
+        # Linux / others: read /proc/meminfo
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    kb = int(line.split()[1])
+                    return max(1, kb // (1024 * 1024))
+    except Exception:
+        pass
+    return 16
+
+
+# Architectures we never AUTO-recommend (users can still pick them explicitly
+# in the model picker). Every catalog architecture now loads on the bundled
+# binaries with no runtime build or download, so cohere2_moe (North-Mini-Code)
+# and muse_glimmer (Muse Glimmer) are recommendable like any other model.
+#
+# diffusion_gemma stays excluded on PRODUCT grounds, not technical ones: it is
+# a research block-denoising model. It is served by the same bundled
+# llama-server as everything else, but output arrives one 256-token block at a
+# time (not token by token) and it reasons visibly every turn. It works, but
+# it is not the coding-agent experience a first-run user should land on by
+# default. Owner can override by emptying this set.
+_NO_AUTO_RECOMMEND_ARCHS = {"diffusion_gemma", "kolibri1"}
+# Entries excluded by key, for models that share an architecture with a
+# recommended one: OpenJev is a qwen35 like Qwen 3.8, but it is a decision
+# model and must never be a first-run coding default. Flint reasons on every
+# step (no off switch) and timed out where Qwen 3.6 finished on the 48 GB tier.
+# DeepSeek V4 Flash is a 97 GB first download that leaves a 128 GB Mac about
+# 30 GB for everything else, so it is a choice the user makes, never a default.
+_NO_AUTO_RECOMMEND_KEYS = {"openjev", "flint", "flint-q8", "deepseek-v4-flash",
+                           "inkling-2-mini", "inkling-2-mini-q8"}
+
+
+def _auto_recommendable(c: "ModelChoice") -> bool:
+    return c.architecture not in _NO_AUTO_RECOMMEND_ARCHS and c.key not in _NO_AUTO_RECOMMEND_KEYS
+
+# Capability order for auto-recommend, best → worst for coding-agent use. This
+# is deliberately NOT raw file size: the big MoEs measure ~95% HumanEval here
+# (even at low bit) and must outrank the 12B dense, and a higher-bit quant of a
+# family wins. A 12B-BF16 must never be recommended over a 26B/35B MoE just
+# because its file happens to be larger.
+_RECOMMEND_ORDER = [
+    "qwen-q8",         # 35B-A3B MoE, near-lossless Q8
+    "gemma-q8",        # 26B-A4B MoE, near-lossless Q8
+    "qwen",            # 35B-A3B MoE Q2 — 94.7% HumanEval
+    "gemma",           # 26B-A4B MoE Q3 — 95.1% HumanEval
+    "gemma-12b-bf16",  # 12B dense, full precision
+    "gemma-12b",       # 12B dense Q4
+]
+
+
+def _capability_rank(choice) -> int:
+    """Lower = more capable. Curated models first; any other production model
+    sorts after them — so a newly-added quant is still recommendable, but never
+    outranks a curated MoE."""
+    order = {k: i for i, k in enumerate(_RECOMMEND_ORDER)}
+    return order.get(choice.key, len(_RECOMMEND_ORDER) + 1)
+
+
+def footprint_gb(weights_gb: float, spec) -> float:
+    """Files loaded for one quant: weights plus the model's vendor drafter and
+    vision projector. ``spec`` is a ModelChoice or ModelGroup. The picker's fit
+    badge and every recommendation use this one number so they always agree."""
+    draft = float(getattr(getattr(spec, "drafter", None), "size_gb", 0.0) or 0.0)
+    vision = float(getattr(spec, "mmproj_size_gb", 0.0) or 0.0) if getattr(spec, "mmproj_filename", None) else 0.0
+    return weights_gb + draft + vision
+
+
+def recommend(ram_gb: int | None = None) -> ModelChoice:
+    """Pick the best model for THIS machine's RAM — capability-ranked, never the
+    research diffusion architecture, and never a hardcoded default.
+
+    The files plus the model's measured run-time memory must fit the GPU's
+    working set (localcode.fit). Among the production-ready models that fit, return the
+    most capable (see ``_RECOMMEND_ORDER``) so the recommendation scales with
+    the user's hardware instead of defaulting to any one model.
+    """
+    if ram_gb is None:
+        ram_gb = _system_ram_gb()
+    from .fit import comfortable, fit
+    fitting = [
+        c for c in CHOICES
+        if _auto_recommendable(c) and fit(footprint_gb(c.size_gb, c), ram_gb, c.filename) == "fits"
+    ]
+    # Prefer models that leave max(8 GB, 20% of RAM) free; fall back to any that fit.
+    candidates = [c for c in fitting if comfortable(footprint_gb(c.size_gb, c), ram_gb, c.filename)] or fitting
+    if candidates:
+        # Most capable that fits; tie-break toward the larger (better-quant) file.
+        return min(candidates, key=lambda c: (_capability_rank(c), -c.size_gb))
+    # Nothing fits the budget — smallest production-ready model so the user still
+    # gets something runnable rather than an impossible recommendation.
+    prod = [c for c in CHOICES if _auto_recommendable(c)]
+    return min(prod or CHOICES, key=lambda c: c.size_gb)
+
+
+def by_key(key: str) -> ModelChoice | None:
+    for c in CHOICES:
+        if c.key == key:
+            return c
+    return None
+
+
+def by_filename(filename: str) -> ModelChoice | None:
+    for c in CHOICES:
+        if c.filename == filename:
+            return c
+    # Not one of the curated CHOICES — maybe a quant the user browsed via
+    # the HF-style picker (which can select ANY quant of a MODEL_GROUPS
+    # repo). Unsloth GGUF filenames are `<repo-stem>-<QUANT>.gguf`, so a
+    # prefix match on the repo stem identifies the group; mint a choice so
+    # downstream consumers (status bar, fit checks, and CRITICALLY the
+    # runtime's architecture dispatch for diffusion models) see correct
+    # metadata instead of None.
+    return _minted_for_filename(filename)
+
+
+@lru_cache(maxsize=64)
+def _minted_for_filename(filename: str) -> ModelChoice | None:
+    g = group_for_filename(filename)
+    if g is None:
+        return None
+    # Fill the real size from the picker's 24h quant-listing cache when
+    # available (cache-only — by_filename runs on the status bar's 2 s
+    # tick, so NO network here). With a real size, completeness checks
+    # treat partial downloads correctly.
+    size_gb = 0.0
+    shards: tuple = ()
+    try:
+        from .hf_quants import _read_cache
+        cached = _read_cache(g.hf_repo)
+        if cached:
+            for q in cached[0]:
+                if q.filename == filename and not q.is_mmproj:
+                    size_gb = q.size_gb
+                    shards = q.shards
+                    break
+    except Exception:
+        size_gb = 0.0
+    return choice_for_quant(g, filename, size_gb, shards)
+
+
+def group_for_filename(filename: str) -> ModelGroup | None:
+    """Match a GGUF filename to the MODEL_GROUPS repo it came from."""
+    for g in MODEL_GROUPS:
+        stem = g.hf_repo.rsplit("/", 1)[-1]
+        if stem.endswith("-GGUF"):
+            stem = stem[: -len("-GGUF")]
+        if stem and filename.startswith(stem):
+            return g
+    return None
+
+
+def current(config) -> ModelChoice | None:
+    """Resolve the currently selected model from config."""
+    model_path = (config.runtime.model or "").strip()
+    if not model_path:
+        return None
+    name = Path(model_path).name
+    return by_filename(name)
+
+
+# ---------------------------------------------------------------------------
+# Curated MODEL-GROUP layer (ADDITIVE — built on top of the catalog above).
+#
+# CHOICES is a hand-picked shortlist: one or two quants per model, chosen to
+# fit common Macs. The browsing UI wants something richer — like HuggingFace's
+# GGUF page, it lists EVERY quant a repo ships for a given model VERSION, each
+# with its exact size and a fit badge for this Mac's unified memory.
+#
+# A ModelGroup describes one model VERSION (repo + family + arch + license +
+# optional vision sidecar). The browser fetches the repo's quant list at
+# runtime, then calls `choice_for_quant(group, filename, size_gb)` to mint a
+# ModelChoice for whichever quant the user picks. That ModelChoice flows
+# through the EXISTING download/runtime path unchanged — it carries the same
+# hf_repo / architecture / license / mmproj fields the rest of the code reads.
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ModelGroup:
+    key: str               # short id for the group (e.g. "gemma-4-12b")
+    display_name: str      # SPECIFIC version, e.g. "Gemma 4 12B" — never bare "gemma"
+    maker: str             # Google / Alibaba / Cohere
+    hf_repo: str           # HuggingFace repo that ships the quants
+    family: str            # model family bucket (gemma4 / qwen / cohere)
+    architecture: str      # llama.cpp arch enum, copied onto each ModelChoice
+    license: str           # license tag, copied onto each ModelChoice
+    notes: str             # honest caveats, copied onto each minted ModelChoice
+    # Optional vision sidecar — mirrors ModelChoice's mmproj fields. None / 0
+    # for text-only models. `mmproj_filename` is the unique LOCAL name (so two
+    # families' mmprojs don't collide on disk); `mmproj_hf_filename` is what HF
+    # calls it in the repo (commonly just "mmproj-F16.gguf").
+    mmproj_filename: str | None = None
+    mmproj_size_gb: float = 0.0
+    mmproj_hf_filename: str | None = None
+
+    supports_systemone: bool = False
+    # Vendor-trained speculative drafter, same file for every quant of the model.
+    drafter: Drafter | None = None
+
+    @property
+    def supports_vision(self) -> bool:
+        return self.mmproj_filename is not None
+
+
+MODEL_GROUPS: list[ModelGroup] = [
+    ModelGroup(
+        key="gemma-4-26b-a4b",
+        display_name="Gemma 4 26B-A4B",
+        maker="Google",
+        hf_repo="unsloth/gemma-4-26B-A4B-it-GGUF",
+        family="gemma4",
+        architecture="gemma4-iswa",
+        license="Gemma (Google) — research + commercial w/ attribution",
+        notes=(
+            "Google's sparse MoE — ~3.8B active (top-8 of 128 experts). Native "
+            "multimodal: pair any quant with the F16 mmproj for image input. "
+            "Tool calling via Gemma 4 native format."
+        ),
+        mmproj_filename="mmproj-gemma-4-26B-A4B-F16.gguf",
+        mmproj_size_gb=1.2,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        drafter=DRAFTER_GEMMA_26B,
+    ),
+    ModelGroup(
+        key="gemma-4-12b",
+        display_name="Gemma 4 12B",
+        maker="Google",
+        hf_repo="unsloth/gemma-4-12b-it-GGUF",
+        family="gemma4",
+        architecture="gemma4-iswa",
+        license="Apache 2.0",
+        notes=(
+            "Mid-sized dense Gemma 4 — sits between E4B and the 26B MoE. Native "
+            "multimodal (vision + audio per Google's Gemma 4 announcement); pair "
+            "any quant with the F16 mmproj for image input. Apache 2.0 licensed."
+        ),
+        mmproj_filename="mmproj-gemma-4-12b-F16.gguf",
+        mmproj_size_gb=0.18,  # 175 MB on HF as of 2026-09 (repo re-exported the projector)
+        mmproj_hf_filename="mmproj-F16.gguf",
+        drafter=DRAFTER_GEMMA_12B,
+    ),
+    ModelGroup(
+        key="diffusiongemma-26b-a4b",
+        display_name="Gemma 4 Diffusion 26B-A4B",
+        maker="Google",
+        hf_repo="unsloth/diffusiongemma-26B-A4B-it-GGUF",
+        family="gemma4",
+        architecture="diffusion_gemma",
+        license="Apache 2.0",
+        notes=(
+            "EXPERIMENTAL block-diffusion model — denoises whole 256-token "
+            "blocks in parallel instead of decoding token-by-token. Served by "
+            "the bundled llama-server like every other model (the fork hosts "
+            "the denoiser from llama.cpp PR #24423 inside the server), so the "
+            "model loads once and stays resident; output streams one block "
+            "at a time rather than token by token. The repo ships "
+            "plain quants only (Q4_K_M/Q5_K_M/Q6_K/Q8_0/BF16, no UD-* "
+            "dynamic quants); Q4_K_M (~15.7 GB) is the recommended pick. "
+            "Text-only."
+        ),
+        # Text-only: no vision sidecar.
+    ),
+    ModelGroup(
+        key="qwen-3.6-35b-a3b",
+        display_name="Qwen 3.6 35B-A3B",
+        maker="Alibaba",
+        hf_repo="unsloth/Qwen3.6-35B-A3B-GGUF",
+        family="qwen",
+        architecture="qwen35moe",
+        license="Apache 2.0",
+        notes=(
+            "Alibaba's sparse MoE — ~3.0B active (top-8 + 1 shared of 256 experts). "
+            "Hybrid attn + Mamba-2 SSM, native 262K context. Native multimodal: "
+            "pair any quant with the F16 mmproj for image input. Requires the "
+            "multi-region mmap patch (llama-cpp-turboquant commit 3d66675b8)."
+        ),
+        mmproj_filename="mmproj-Qwen3.6-35B-A3B-F16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-F16.gguf",
+        drafter=DRAFTER_QWEN36,
+    ),
+    ModelGroup(
+        key="qwen-3.8-27b",
+        display_name="Qwen 3.8 27B",
+        maker="Alibaba",
+        hf_repo="unsloth/Qwen3.8-27B-GGUF",
+        family="qwen",
+        architecture="qwen35",
+        license="Apache 2.0",
+        notes=(
+            "Alibaba's dense 27B — all params active per token (no MoE routing). "
+            "Hybrid attention + Mamba-2 SSM with a multi-token-prediction layer; "
+            "the TurboQuant fork serves the transformer stack and skips the MTP "
+            "block. Native multimodal: pair any quant with the F16 mmproj for "
+            "image input. Tool calling via Qwen/Hermes format."
+        ),
+        mmproj_filename="mmproj-Qwen3.8-27B-F16.gguf",
+        mmproj_size_gb=0.9,
+        mmproj_hf_filename="mmproj-F16.gguf",
+    ),
+    ModelGroup(
+        key="north-mini-code-1.0",
+        display_name="North-Mini-Code 1.0 30B-A3B",
+        maker="Cohere",
+        hf_repo="unsloth/North-Mini-Code-1.0-GGUF",
+        family="cohere",
+        architecture="cohere2_moe",
+        license="Apache 2.0",
+        notes=(
+            "Cohere Labs' code-specialized sparse MoE — 30B total / ~3B active. "
+            "Its cohere2moe arch isn't in the TurboQuant server, so LocalCode "
+            "builds a dedicated llama-server from llama.cpp PR #24260 on first "
+            "use and serves it with stock flags. 256K context. Text-only."
+        ),
+    ),
+    ModelGroup(
+        key="inkling-2-mini",
+        display_name="Inkling 2 Mini 26B-A5B",
+        maker="Thinking Machines",
+        hf_repo="unsloth/Inkling-2-Mini-GGUF",
+        family="inkling",
+        architecture="inkling2_loop",
+        license="Apache 2.0",
+        notes=INKLING2_MINI_NOTES,
+        mmproj_filename="mmproj-Inkling-2-Mini-F16.gguf",
+        mmproj_size_gb=0.64,
+        mmproj_hf_filename="mmproj-F16.gguf",
+    ),
+    ModelGroup(
+        key="muse-glimmer-30b",
+        display_name="Muse Glimmer 30B",
+        maker="Meta",
+        hf_repo="unsloth/Muse-Glimmer-30B-GGUF",
+        family="muse",
+        architecture="muse_glimmer",
+        license="Apache 2.0",
+        notes=(
+            "Meta's multimodal agentic model for local deployment (Meta "
+            "Superintelligence Lab, Aug 2026): multi-step reasoning, tool use, "
+            "failure recovery, native vision. Unsloth Dynamic quants. Its "
+            "muse_glimmer arch isn't in the TurboQuant server — LocalCode builds a "
+            "dedicated stock llama-server from llama.cpp PR #26841 on first use and "
+            "serves it with stock flags + --jinja. Pair with the BF16 perception "
+            "encoder for image input."
+        ),
+        mmproj_filename="mmproj-Muse-Glimmer-30B-BF16.gguf",
+        mmproj_size_gb=3.85,
+        mmproj_hf_filename="mmproj-Muse-Glimmer-30B-BF16.gguf",
+        drafter=DRAFTER_MUSE,
+    ),
+    ModelGroup(
+        key="kolibri-1",
+        display_name="Kolibri 1 78B-A3B",
+        maker="Aleph Alpha",
+        hf_repo="Hob-forge/Kolibri-1-GGUF",
+        family="kolibri",
+        architecture="kolibri1",
+        license="Apache 2.0",
+        notes=(
+            "Aleph Alpha's open-weight English/German sparse MoE — 78B total, "
+            "~3.5B active. Runs on a patch carried by the bundled server, from a "
+            "community quant. Qwen-style reasoning tags and Hermes tool calls. "
+            "Text-only."
+        ),
+    ),
+    ModelGroup(
+        key="flint",
+        display_name="Flint 40B-A2.5B",
+        maker="Recursive",
+        hf_repo="unsloth/flint-GGUF",
+        family="flint",
+        architecture="flint",
+        license="Apache 2.0",
+        notes=(
+            "Recursive's coding-agent sparse MoE — 40B total, ~2.5B active. "
+            "Sliding-window / full attention interleave, 256K context, "
+            "reasoning and multi-turn tool use. Unsloth Dynamic quants. "
+            "Text-only."
+        ),
+    ),
+    ModelGroup(
+        key="deepseek-v4-flash",
+        display_name="DeepSeek V4 Flash 284B-A13B",
+        maker="DeepSeek",
+        hf_repo="unsloth/DeepSeek-V4-Flash-Vision-Exp-GGUF",
+        family="deepseek",
+        architecture="deepseek4",
+        license="MIT",
+        notes=DEEPSEEK_V4_FLASH_NOTES,
+        mmproj_filename="mmproj-DeepSeek-V4-Flash-Vision-Exp-F16.gguf",
+        mmproj_size_gb=0.93,
+        mmproj_hf_filename="mmproj-F16.gguf",
+    ),
+    ModelGroup(
+        key="openjev",
+        supports_systemone=True,
+        display_name="OpenJev 27B (decision model)",
+        maker="OpenJev",
+        hf_repo="ggml-org/OpenJev-GGUF",
+        family="qwen",
+        architecture="qwen35",
+        license="CC BY-NC 4.0 (non-commercial use only)",
+        notes=(
+            "Decision model, not a coding model: typed choice / yes-no / score "
+            "answers about text, web pages and screenshots through /v1/systemone. "
+            "Q4_K_M, Q8_0 and BF16 quants. Non-commercial licence."
+        ),
+        mmproj_filename="mmproj-OpenJev-Q8_0.gguf",
+        mmproj_size_gb=0.6,
+        mmproj_hf_filename="mmproj-OpenJev-Q8_0.gguf",
+    ),
+]
+
+
+def _quant_label(filename: str) -> str:
+    """Derive a readable quant label from a GGUF filename.
+
+    Strips the repo/model prefix and the `.gguf` suffix, leaving the quant
+    descriptor, e.g.:
+        "gemma-4-12b-it-UD-Q4_K_XL.gguf" -> "UD-Q4_K_XL"
+        "Qwen3.6-35B-A3B-UD-IQ2_M.gguf"  -> "UD-IQ2_M"
+        "gemma-4-12b-it-BF16.gguf"       -> "BF16"
+    Falls back to the bare stem if no quant token is recognizable.
+    """
+    import re
+    from .split_gguf import display_alias
+    stem = display_alias(filename) if filename.lower().endswith(".gguf") else filename
+    # Match a trailing quant descriptor: optional UD-/IQ/Q tier with K/_ parts,
+    # or a plain precision tag like BF16 / F16 / F32.
+    m = re.search(
+        r"(?:^|[-_.])((?:UD-)?(?:I?Q\d+[A-Z0-9_]*(?:-mix)?|BF16|F16|F32))$",
+        stem,
+    )
+    if m:
+        return m.group(1)
+    # Fallback: take the last hyphen-delimited chunk that looks quant-ish.
+    tail = stem.rsplit("-", 1)[-1]
+    return tail or stem
+
+
+def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
+                     shards: tuple[tuple[str, int], ...] | list = ()) -> ModelChoice:
+    """Mint a ModelChoice for a specific quant of `group` so the EXISTING
+    download/runtime path (download_model / get_model_path / launch) just
+    works. Copies repo / arch / license / mmproj from the group; the quant's
+    filename + size come from the (live-fetched) repo listing.
+    """
+    label = _quant_label(filename)
+    # Reasoning policy is a property of the MODEL, not the quant: copy it from
+    # the group's canonical catalog entry so a browsed quant of Muse Glimmer is
+    # still "always" and a browsed Qwen quant is still "server".
+    canonical = next((c for c in CHOICES if c.hf_repo == group.hf_repo), None)
+    return ModelChoice(
+        key=f"{group.key}:{label}",
+        revision=canonical.revision if canonical and canonical.filename == filename else "main",
+        sha256=canonical.sha256 if canonical and canonical.filename == filename else None,
+        size_bytes=canonical.size_bytes if canonical and canonical.filename == filename else None,
+        name=f"{group.display_name} ({label})",
+        hf_repo=group.hf_repo,
+        filename=filename,
+        size_gb=size_gb,
+        active_params="",  # not known per-quant from the listing; group-level
+        architecture=group.architecture,
+        license=group.license,
+        humaneval_pass_at_1=None,  # browsed quants are unmeasured on this stack
+        notes=group.notes,
+        mmproj_filename=group.mmproj_filename,
+        mmproj_size_gb=group.mmproj_size_gb,
+        mmproj_hf_filename=group.mmproj_hf_filename,
+        supports_systemone=group.supports_systemone,
+        drafter=group.drafter,
+        reasoning_control=canonical.reasoning_control if canonical else "chat_template",
+        reasoning_budget_tokens=canonical.reasoning_budget_tokens if canonical else 8192,
+        preserves_reasoning=canonical.preserves_reasoning if canonical else True,
+        shards=tuple(shards),
+    )
+
+
+def _parse_total_active_b(name: str) -> tuple[float, float]:
+    """(total_params_B, active_params_B) parsed from a model name.
+
+    "Gemma 4 26B-A4B" -> (26, 4); "Qwen 3.6 35B-A3B" -> (35, 3);
+    a dense "Gemma 4 12B" -> (12, 12). (0, 0) if no size is found.
+
+    Handles optional decimal totals ("Qwen 3.6 35B-A3B" → total=35.0) and
+    both hyphen and space separators between the total-B and A<n>B tokens.
+    The active figure parsed here may differ slightly from the exact active
+    count advertised per model (e.g. Gemma 26B-A4B has 3.8B actual active
+    but the name encodes "4B"); callers rely on the ratio active/total for
+    the bandwidth fraction, so small rounding in the name is acceptable.
+    """
+    import re
+    # MoE pattern: "<total>B[-_ ]A<active>B" (e.g. "26B-A4B", "35B-A3B")
+    m = re.search(r"(\d+(?:\.\d+)?)\s*B\s*[-_ ]?A(\d+(?:\.\d+)?)", name, re.I)
+    if m:
+        return float(m.group(1)), float(m.group(2))
+    # Dense pattern: single "<n>B" (active == total)
+    m = re.search(r"(\d+(?:\.\d+)?)\s*B", name, re.I)
+    if m:
+        v = float(m.group(1))
+        return v, v
+    return 0.0, 0.0
+
+
+def estimate_decode_tok_s(size_gb: float, name: str, bandwidth_gbps: float) -> int | None:
+    """Rough estimated decode speed (tokens/sec) for a quant on this machine.
+
+    Uses a saturating two-term model:
+
+        tok_s = 1 / (effective_gb / realized_bw + compute_overhead)
+
+    where:
+      effective_gb   = size_gb × (active / total)   — bytes read per token
+                       (for MoE only the active experts are read)
+      realized_bw    = bandwidth_gbps × 0.70         — Apple Silicon realises
+                       ~65-75 % of peak spec bandwidth during decode
+      compute_overhead                               — per-token floor that
+                       CAPS tiny-active MoE quants at a realistic ceiling.
+                       MoE routing and expert dispatch add ~8 ms/token of
+                       irreducible compute on Apple Silicon regardless of
+                       quant size; dense models are lower (~2 ms/token) so
+                       the model remains more bandwidth-bound there.
+
+    Calibration (614 GB/s Apple Silicon):
+      Gemma-4-26B-A4B IQ3_S (~1.7 GB effective) → ~83 tok/s  [measured]
+      Gemma-4-26B-A4B Q8    (~4.3 GB effective) → ~55 tok/s  [estimate]
+      Dense Gemma-4-12B Q4  (~7.4 GB effective) → ~35 tok/s  [estimate]
+
+    The ABSOLUTE number is approximate — it ignores attention/KV-cache reads,
+    context length, and per-session speculative decoding gains (which can add
+    3-8× on repetitive/code output but are invisible to this static formula).
+    The PRIMARY signal is the RATIO between quants of the same model family:
+    a 3× size difference in effective_gb produces a roughly 2× speed ratio
+    once compute overhead is included, matching observed MoE flatness.
+    Returns None when inputs are invalid.
+    """
+    if size_gb <= 0 or bandwidth_gbps <= 0:
+        return None
+    total, active = _parse_total_active_b(name)
+    frac = (active / total) if (total > 0 and active > 0) else 1.0
+    effective_gb = size_gb * frac
+    if effective_gb <= 0:
+        return None
+
+    # tok/s estimate inputs live in the central per-Mac config (model_config)
+    # so the calibration constants are edited in one place.
+    from .model_config import (
+        DECODE_COMPUTE_OVERHEAD_DENSE_S,
+        DECODE_COMPUTE_OVERHEAD_MOE_S,
+        DECODE_MOE_ACTIVE_FRAC_THRESHOLD,
+        DECODE_REALIZED_BW_FRACTION,
+    )
+
+    # Apple Silicon realises roughly 65-75% of advertised peak bandwidth
+    # during LLM decode (cache misses, memory controller overhead, etc.).
+    realized_bw = bandwidth_gbps * DECODE_REALIZED_BW_FRACTION
+
+    # Per-token compute overhead (seconds) — the irreducible floor that
+    # prevents tiny-active MoE quants from predicting unrealistic speeds.
+    # MoE models have significant routing/dispatch overhead (~8 ms/token);
+    # dense models are lower (~2 ms/token) so bandwidth dominates there.
+    is_moe = frac < DECODE_MOE_ACTIVE_FRAC_THRESHOLD
+    compute_overhead_s = (
+        DECODE_COMPUTE_OVERHEAD_MOE_S if is_moe else DECODE_COMPUTE_OVERHEAD_DENSE_S
+    )
+
+    tok_s = 1.0 / (effective_gb / realized_bw + compute_overhead_s)
+
+    if tok_s >= 100:
+        return int(round(tok_s / 10) * 10)
+    if tok_s >= 20:
+        return int(round(tok_s / 5) * 5)
+    return max(1, int(round(tok_s)))
+
+
+def by_group(key: str) -> ModelGroup | None:
+    for g in MODEL_GROUPS:
+        if g.key == key:
+            return g
+    return None

@@ -8,12 +8,10 @@ localcode [DIR] [--model TAG] [--resume SESSION_ID]
 localcode --version
 localcode api [--json] [--show-key] [--port PORT|auto]
 localcode doctor
-localcode mcp add|list|auth|debug
-localcode [DIR] --mode chat|decisions
-localcode decide --question TEXT [--type yes-no|choice|score] [--option LABEL ...]
+localcode mcp add|list|auth|debug|import|remove
 ```
 
-Run `localcode` by itself to open the interface. Setup, the model picker, and sessions all live inside it. There is no `localcode setup` subcommand and no benchmark subcommand.
+Run `localcode` by itself to open the interface. Setup, the model picker, and sessions all live inside it. There is no `localcode setup` subcommand.
 
 ## Options
 
@@ -21,7 +19,6 @@ Run `localcode` by itself to open the interface. Setup, the model picker, and se
 | --- | --- |
 | `DIR` | Project directory. The default is the current directory |
 | `--model TAG` | Start with an already-downloaded model alias, or a full path to a `.gguf` file, instead of the picker |
-| `--mode chat\|decisions` | Open Chat (default) or the typed decision screen |
 | `--trust-project` | Enable reviewed project configuration, plugins and MCP startup commands for this launch |
 | `--resume SESSION_ID` | Resume that session. If no directory is given, LocalCode opens the project saved with the session. Use `--resume last` for the latest session in the current project |
 | `--context minimal\|full` | Minimal context is the default. `full` also sends project instructions, skills and complete tool history |
@@ -35,5 +32,7 @@ A second `localcode` opens another interface session attached to the running mod
 
 `localcode mcp add|list|auth|debug` manages MCP servers; see [MCP](/localcode/guides/mcp).
 
-`localcode decide` evaluates a typed question using the running OpenJev model and prints JSON. Supply `--state TEXT` or `--state-file PATH`, and optionally `--image PATH`. Repeat `--option` for choice labels or ordered score levels. See [Chat and Decisions](/localcode/guides/decisions).
 
+## Support report
+
+`localcode doctor --report` (or Settings, Create a support report) saves a plain-text file to your Desktop for the LocalCode team: the `localcode doctor` report, LocalCode's settings switches, MCP servers and skills by name, and the most recent model server and LocalCode logs. It has no chats, prompts, files or code; keys and tokens, your home folder, your Mac's name, IP addresses and email addresses are removed. Nothing is sent: read it, then attach it to an issue or send it yourself.

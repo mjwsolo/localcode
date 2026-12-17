@@ -77,6 +77,6 @@ that is not on main):
 
 Install it (it is never the default install):
 
-  uv tool install --prerelease allow "localcode==$RC"
+  uv tool install --prerelease explicit "localcode==$RC"
   pip install "localcode==$RC"
 EOF

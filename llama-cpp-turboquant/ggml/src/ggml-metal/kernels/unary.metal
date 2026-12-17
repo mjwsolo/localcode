@@ -11,15 +11,50 @@ inline constexpr T ggml_metal_unary_cast(U x) {
 #if defined(GGML_METAL_HAS_BF16)
 // MSL has no C-style cast from float vectors to bfloat vectors
 template <>
-inline constexpr bfloat4 ggml_metal_unary_cast<bfloat4, float4>(float4 x) {
+inline bfloat4 ggml_metal_unary_cast<bfloat4, float4>(float4 x) {
     return bfloat4(bfloat(x[0]), bfloat(x[1]), bfloat(x[2]), bfloat(x[3]));
 }
 
 template <>
-inline constexpr bfloat4 ggml_metal_unary_cast<bfloat4, float>(float x) {
+inline bfloat4 ggml_metal_unary_cast<bfloat4, float>(float x) {
     return bfloat4(bfloat(x), bfloat(x), bfloat(x), bfloat(x));
 }
 #endif
+
+template <typename T>
+inline T ggml_metal_log1p(T x) {
+    const T y = x / (T(2.0f) + x);
+    const T y2 = y * y;
+    T p = T(1.0f / 13.0f);
+    p = p * y2 + T(1.0f / 11.0f);
+    p = p * y2 + T(1.0f / 9.0f);
+    p = p * y2 + T(1.0f / 7.0f);
+    p = p * y2 + T(1.0f / 5.0f);
+    p = p * y2 + T(1.0f / 3.0f);
+    p = p * y2 + T(1.0f);
+    const T s = T(2.0f) * y * p;
+    const T l = precise::log(T(1.0f) + x);
+    const auto in_series = (x >= T(-0.5f)) & (x <= T(1.0f));
+    const auto tiny = fabs(x) < T(2.5e-38f);
+    const T r = select(l, s, in_series);
+    return select(r, x, tiny);
+}
+
+// exp(x) - 1, accurate as x -> 0
+template <typename T>
+inline T ggml_metal_expm1(T x) {
+    T p = T(1.0f / 40320.0f);
+    p = p * x + T(1.0f / 5040.0f);
+    p = p * x + T(1.0f / 720.0f);
+    p = p * x + T(1.0f / 120.0f);
+    p = p * x + T(1.0f / 24.0f);
+    p = p * x + T(1.0f / 6.0f);
+    p = p * x + T(1.0f / 2.0f);
+    p = p * x + T(1.0f);
+    const T s = x * p;
+    const T e = precise::exp(x) - T(1.0f);
+    return select(e, s, fabs(x) <= T(0.5f));
+}
 
 template <typename T0, typename T, typename TC>
 kernel void kernel_unary_impl(
@@ -38,7 +73,7 @@ kernel void kernel_unary_impl(
     int i0;
 
     if (FC_CNT) {
-        i0 = tgpig.x;
+        i0 = tgpig.x*ntg.x + tpitg.x;
 
         src0_ptr = (device const T0 *) (src0);
         dst_ptr  = (device       T  *) (dst);
@@ -59,6 +94,10 @@ kernel void kernel_unary_impl(
 
         if (!FC_CNT) {
             if (i0 >= args.ne0) {
+                return;
+            }
+        } else {
+            if (i0 >= args.ne00*args.ne01*args.ne02*args.ne03) {
                 return;
             }
         }
@@ -130,7 +169,7 @@ kernel void kernel_unary_impl(
         }
 
         if (FC_OP == OP_UNARY_NUM_ELU) {
-            dst_ptr[i0] = ggml_metal_unary_cast<T>(elu_approx(x));
+            dst_ptr[i0] = ggml_metal_unary_cast<T>(select(ggml_metal_expm1(x), x, x > TC(0.0f)));
         }
 
         if (FC_OP == OP_UNARY_NUM_NEG) {
@@ -162,12 +201,11 @@ kernel void kernel_unary_impl(
         }
 
         if (FC_OP == OP_UNARY_NUM_SOFTPLUS) {
-            dst_ptr[i0] = ggml_metal_unary_cast<T>(select(log(1 + exp(x)), x, x > 20));
+            dst_ptr[i0] = ggml_metal_unary_cast<T>(select(ggml_metal_log1p(precise::exp(x)), x, x > TC(20.0f)));
         }
 
         if (FC_OP == OP_UNARY_NUM_EXPM1) {
-            // TODO: precise implementation
-            dst_ptr[i0] = ggml_metal_unary_cast<T>(exp(x) - 1);
+            dst_ptr[i0] = ggml_metal_unary_cast<T>(ggml_metal_expm1(x));
         }
 
         if (FC_OP == OP_UNARY_NUM_FLOOR) {
@@ -191,7 +229,7 @@ kernel void kernel_unary_impl(
             const TC gate    = TC(xi > TC(0.0f));
             const TC clamped = fmin(xi, TC(args.val));
             const TC y_pos   = TC(args.scale) * xi * xi + TC(args.bias) * xi;
-            const TC y_neg   = (exp(clamped) - TC(1.0f) - xi) * TC(args.slope) + TC(args.bias) * xi;
+            const TC y_neg   = (ggml_metal_expm1(clamped) - xi) * TC(args.slope) + TC(args.bias) * xi;
             dst_ptr[i0] = ggml_metal_unary_cast<T>(gate * y_pos + (TC(1.0f) - gate) * y_neg);
         }
     }
@@ -231,14 +269,15 @@ kernel void kernel_reglu(
         device const char * src0,
         device const char * src1,
         device       char * dst,
-        uint tgpig[[threadgroup_position_in_grid]],
-        uint tpitg[[thread_position_in_threadgroup]],
-        uint   ntg[[threads_per_threadgroup]]) {
-    device const T * src0_row = (device const T *) ((device const char *) src0 + tgpig*args.nb01) + args.i00;
-    device const T * src1_row = (device const T *) ((device const char *) src1 + tgpig*args.nb11) + args.i10;
-    device       T * dst_row  = (device       T *) ((device       char *) dst  + tgpig*args.nb1);
+        uint2 tgpig[[threadgroup_position_in_grid]],
+        uint2 tpitg[[thread_position_in_threadgroup]],
+        uint2   ntg[[threads_per_threadgroup]],
+        uint2  ntgs[[threadgroups_per_grid]]) {
+    device const T * src0_row = (device const T *) ((device const char *) src0 + tgpig.y*args.nb01) + args.i00;
+    device const T * src1_row = (device const T *) ((device const char *) src1 + tgpig.y*args.nb11) + args.i10;
+    device       T * dst_row  = (device       T *) ((device       char *) dst  + tgpig.y*args.nb1);
 
-    for (int i0 = tpitg; i0 < args.ne0; i0 += ntg) {
+    for (int i0 = tgpig.x*ntg.x + tpitg.x; i0 < args.ne0; i0 += ntg.x*ntgs.x) {
         const float x0 = src0_row[i0];
         const float x1 = src1_row[i0];
 
@@ -257,14 +296,15 @@ kernel void kernel_geglu(
         device const char * src0,
         device const char * src1,
         device       char * dst,
-        uint tgpig[[threadgroup_position_in_grid]],
-        uint tpitg[[thread_position_in_threadgroup]],
-        uint   ntg[[threads_per_threadgroup]]) {
-    device const T * src0_row = (device const T *) ((device const char *) src0 + tgpig*args.nb01) + args.i00;
-    device const T * src1_row = (device const T *) ((device const char *) src1 + tgpig*args.nb11) + args.i10;
-    device       T * dst_row  = (device       T *) ((device       char *) dst  + tgpig*args.nb1);
+        uint2 tgpig[[threadgroup_position_in_grid]],
+        uint2 tpitg[[thread_position_in_threadgroup]],
+        uint2   ntg[[threads_per_threadgroup]],
+        uint2  ntgs[[threadgroups_per_grid]]) {
+    device const T * src0_row = (device const T *) ((device const char *) src0 + tgpig.y*args.nb01) + args.i00;
+    device const T * src1_row = (device const T *) ((device const char *) src1 + tgpig.y*args.nb11) + args.i10;
+    device       T * dst_row  = (device       T *) ((device       char *) dst  + tgpig.y*args.nb1);
 
-    for (int i0 = tpitg; i0 < args.ne0; i0 += ntg) {
+    for (int i0 = tgpig.x*ntg.x + tpitg.x; i0 < args.ne0; i0 += ntg.x*ntgs.x) {
         const float x0 = src0_row[i0];
         const float x1 = src1_row[i0];
 
@@ -285,14 +325,15 @@ kernel void kernel_swiglu(
         device const char * src0,
         device const char * src1,
         device       char * dst,
-        uint tgpig[[threadgroup_position_in_grid]],
-        uint tpitg[[thread_position_in_threadgroup]],
-        uint   ntg[[threads_per_threadgroup]]) {
-    device const T * src0_row = (device const T *) ((device const char *) src0 + tgpig*args.nb01) + args.i00;
-    device const T * src1_row = (device const T *) ((device const char *) src1 + tgpig*args.nb11) + args.i10;
-    device       T * dst_row  = (device       T *) ((device       char *) dst  + tgpig*args.nb1);
+        uint2 tgpig[[threadgroup_position_in_grid]],
+        uint2 tpitg[[thread_position_in_threadgroup]],
+        uint2   ntg[[threads_per_threadgroup]],
+        uint2  ntgs[[threadgroups_per_grid]]) {
+    device const T * src0_row = (device const T *) ((device const char *) src0 + tgpig.y*args.nb01) + args.i00;
+    device const T * src1_row = (device const T *) ((device const char *) src1 + tgpig.y*args.nb11) + args.i10;
+    device       T * dst_row  = (device       T *) ((device       char *) dst  + tgpig.y*args.nb1);
 
-    for (int i0 = tpitg; i0 < args.ne0; i0 += ntg) {
+    for (int i0 = tgpig.x*ntg.x + tpitg.x; i0 < args.ne0; i0 += ntg.x*ntgs.x) {
         const float x0 = src0_row[i0];
         const float x1 = src1_row[i0];
 
@@ -313,14 +354,15 @@ kernel void kernel_swiglu_oai(
         device const char * src0,
         device const char * src1,
         device       char * dst,
-        uint tgpig[[threadgroup_position_in_grid]],
-        uint tpitg[[thread_position_in_threadgroup]],
-        uint   ntg[[threads_per_threadgroup]]) {
-    device const T * src0_row = (device const T *) ((device const char *) src0 + tgpig*args.nb01) + args.i00;
-    device const T * src1_row = (device const T *) ((device const char *) src1 + tgpig*args.nb11) + args.i10;
-    device       T * dst_row  = (device       T *) ((device       char *) dst  + tgpig*args.nb1);
+        uint2 tgpig[[threadgroup_position_in_grid]],
+        uint2 tpitg[[thread_position_in_threadgroup]],
+        uint2   ntg[[threads_per_threadgroup]],
+        uint2  ntgs[[threadgroups_per_grid]]) {
+    device const T * src0_row = (device const T *) ((device const char *) src0 + tgpig.y*args.nb01) + args.i00;
+    device const T * src1_row = (device const T *) ((device const char *) src1 + tgpig.y*args.nb11) + args.i10;
+    device       T * dst_row  = (device       T *) ((device       char *) dst  + tgpig.y*args.nb1);
 
-    for (int i0 = tpitg; i0 < args.ne0; i0 += ntg) {
+    for (int i0 = tgpig.x*ntg.x + tpitg.x; i0 < args.ne0; i0 += ntg.x*ntgs.x) {
         float x0 = src0_row[i0];
         float x1 = src1_row[i0];
 
@@ -339,20 +381,56 @@ typedef decltype(kernel_swiglu_oai<float>) kernel_swiglu_oai_t;
 template [[host_name("kernel_swiglu_oai_f32")]] kernel kernel_swiglu_oai_t kernel_swiglu_oai<float>;
 template [[host_name("kernel_swiglu_oai_f16")]] kernel kernel_swiglu_oai_t kernel_swiglu_oai<half>;
 
+// SiTU: beta*tanh(gate/beta)*sigmoid(gate) * (linear_beta > 0 ? linear_beta*tanh(up/linear_beta) : up)
+// (ggml_situ stores beta and linear_beta in op params 2 and 3, which the GLU dispatch passes as alpha and limit)
+template<typename T>
+kernel void kernel_situ(
+        constant ggml_metal_kargs_glu & args,
+        device const char * src0,
+        device const char * src1,
+        device       char * dst,
+        uint2 tgpig[[threadgroup_position_in_grid]],
+        uint2 tpitg[[thread_position_in_threadgroup]],
+        uint2   ntg[[threads_per_threadgroup]],
+        uint2  ntgs[[threadgroups_per_grid]]) {
+    device const T * src0_row = (device const T *) ((device const char *) src0 + tgpig.y*args.nb01) + args.i00;
+    device const T * src1_row = (device const T *) ((device const char *) src1 + tgpig.y*args.nb11) + args.i10;
+    device       T * dst_row  = (device       T *) ((device       char *) dst  + tgpig.y*args.nb1);
+
+    const float beta        = args.alpha;
+    const float linear_beta = args.limit;
+
+    for (int i0 = tgpig.x*ntg.x + tpitg.x; i0 < args.ne0; i0 += ntg.x*ntgs.x) {
+        const float gate = src0_row[i0];
+        const float up   = src1_row[i0];
+
+        const float act = beta*precise::tanh(gate/beta)/(1.0f + exp(-gate));
+        const float lin = linear_beta > 0.0f ? linear_beta*precise::tanh(up/linear_beta) : up;
+
+        dst_row[i0] = (T)(act*lin);
+    }
+}
+
+typedef decltype(kernel_situ<float>) kernel_situ_t;
+
+template [[host_name("kernel_situ_f32")]] kernel kernel_situ_t kernel_situ<float>;
+template [[host_name("kernel_situ_f16")]] kernel kernel_situ_t kernel_situ<half>;
+
 template<typename T>
 kernel void kernel_swiglu_clamp(
         constant ggml_metal_kargs_glu & args,
         device const char * src0,
         device const char * src1,
         device       char * dst,
-        uint tgpig[[threadgroup_position_in_grid]],
-        uint tpitg[[thread_position_in_threadgroup]],
-        uint   ntg[[threads_per_threadgroup]]) {
-    device const T * src0_row = (device const T *) ((device const char *) src0 + tgpig*args.nb01) + args.i00;
-    device const T * src1_row = (device const T *) ((device const char *) src1 + tgpig*args.nb11) + args.i10;
-    device       T * dst_row  = (device       T *) ((device       char *) dst  + tgpig*args.nb1);
+        uint2 tgpig[[threadgroup_position_in_grid]],
+        uint2 tpitg[[thread_position_in_threadgroup]],
+        uint2   ntg[[threads_per_threadgroup]],
+        uint2  ntgs[[threadgroups_per_grid]]) {
+    device const T * src0_row = (device const T *) ((device const char *) src0 + tgpig.y*args.nb01) + args.i00;
+    device const T * src1_row = (device const T *) ((device const char *) src1 + tgpig.y*args.nb11) + args.i10;
+    device       T * dst_row  = (device       T *) ((device       char *) dst  + tgpig.y*args.nb1);
 
-    for (int i0 = tpitg; i0 < args.ne0; i0 += ntg) {
+    for (int i0 = tgpig.x*ntg.x + tpitg.x; i0 < args.ne0; i0 += ntg.x*ntgs.x) {
         const float gate = min((float) src0_row[i0], args.limit);
         const float up = clamp((float) src1_row[i0], -args.limit, args.limit);
 
@@ -371,14 +449,15 @@ kernel void kernel_geglu_erf(
         device const char * src0,
         device const char * src1,
         device       char * dst,
-        uint tgpig[[threadgroup_position_in_grid]],
-        uint tpitg[[thread_position_in_threadgroup]],
-        uint   ntg[[threads_per_threadgroup]]) {
-    device const T * src0_row = (device const T *) ((device const char *) src0 + tgpig*args.nb01) + args.i00;
-    device const T * src1_row = (device const T *) ((device const char *) src1 + tgpig*args.nb11) + args.i10;
-    device       T * dst_row  = (device       T *) ((device       char *) dst  + tgpig*args.nb1);
+        uint2 tgpig[[threadgroup_position_in_grid]],
+        uint2 tpitg[[thread_position_in_threadgroup]],
+        uint2   ntg[[threads_per_threadgroup]],
+        uint2  ntgs[[threadgroups_per_grid]]) {
+    device const T * src0_row = (device const T *) ((device const char *) src0 + tgpig.y*args.nb01) + args.i00;
+    device const T * src1_row = (device const T *) ((device const char *) src1 + tgpig.y*args.nb11) + args.i10;
+    device       T * dst_row  = (device       T *) ((device       char *) dst  + tgpig.y*args.nb1);
 
-    for (int i0 = tpitg; i0 < args.ne0; i0 += ntg) {
+    for (int i0 = tgpig.x*ntg.x + tpitg.x; i0 < args.ne0; i0 += ntg.x*ntgs.x) {
         const float x0 = src0_row[i0];
         const float x1 = src1_row[i0];
 
@@ -399,14 +478,15 @@ kernel void kernel_geglu_quick(
         device const char * src0,
         device const char * src1,
         device       char * dst,
-        uint tgpig[[threadgroup_position_in_grid]],
-        uint tpitg[[thread_position_in_threadgroup]],
-        uint   ntg[[threads_per_threadgroup]]) {
-    device const T * src0_row = (device const T *) ((device const char *) src0 + tgpig*args.nb01) + args.i00;
-    device const T * src1_row = (device const T *) ((device const char *) src1 + tgpig*args.nb11) + args.i10;
-    device       T * dst_row  = (device       T *) ((device       char *) dst  + tgpig*args.nb1);
+        uint2 tgpig[[threadgroup_position_in_grid]],
+        uint2 tpitg[[thread_position_in_threadgroup]],
+        uint2   ntg[[threads_per_threadgroup]],
+        uint2  ntgs[[threadgroups_per_grid]]) {
+    device const T * src0_row = (device const T *) ((device const char *) src0 + tgpig.y*args.nb01) + args.i00;
+    device const T * src1_row = (device const T *) ((device const char *) src1 + tgpig.y*args.nb11) + args.i10;
+    device       T * dst_row  = (device       T *) ((device       char *) dst  + tgpig.y*args.nb1);
 
-    for (int i0 = tpitg; i0 < args.ne0; i0 += ntg) {
+    for (int i0 = tgpig.x*ntg.x + tpitg.x; i0 < args.ne0; i0 += ntg.x*ntgs.x) {
         const float x0 = src0_row[i0];
         const float x1 = src1_row[i0];
 

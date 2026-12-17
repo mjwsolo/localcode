@@ -54,6 +54,13 @@ def test_picker_lists_local_only_quant_and_selects_it_offline(tmp_path, monkeypa
     sup.state = {'state': 'idle', 'pct': None}
     sup._rec_repo = lambda: None
     assert next(g for g in sup.catalog()['groups'] if g['key'] == group.key)['installed_count'] == 1
+    row = next(g for g in sup.catalog()['groups'] if g['key'] == group.key)
+    assert row['vision'] == 'download' and row['vision_size_gb'] == round(group.mmproj_size_gb, 2)
+    with open(cache / group.mmproj_filename, 'wb') as f:   # sparse: the size is what counts
+        f.truncate(int(group.mmproj_size_gb * 1024 ** 3 * 0.95))
+    assert next(g for g in sup.catalog()['groups'] if g['key'] == group.key)['vision'] == 'ready'
+    text_only = next(g for g in MODEL_GROUPS if not g.mmproj_filename)
+    assert next(g for g in sup.catalog()['groups'] if g['key'] == text_only.key)['vision'] == 'none'
     row = next(q for q in sup.quants(group.key)['quants'] if q['filename'] == filename)
     assert row['downloaded'] is True
     selected = []
@@ -84,3 +91,36 @@ def test_existing_weights_do_not_trigger_an_unrequested_drafter_download(tmp_pat
     sup._select_worker(group, filename, 'custom')
     assert sup.state['state'] == 'ready'
     assert not sup.lock.locked()
+
+
+def test_hidden_groups_stay_out_of_the_picker_unless_loaded(tmp_path, monkeypatch):
+    """OpenJev is hidden from /models for now; it still shows while it is the loaded model."""
+    from localcode.models_catalog import HIDDEN_GROUP_KEYS, MODEL_GROUPS
+    from localcode.ui import supervisor as supmod
+
+    assert "openjev" in HIDDEN_GROUP_KEYS
+    sup = supmod.Supervisor.__new__(supmod.Supervisor)
+    sup._installed_models = lambda: {}
+    sup._group_vision = lambda g, dirs: {}
+    sup.downloading = lambda: False
+    sup.download = {}
+    sup.state = {"state": "idle", "pct": None}
+    sup.ram_gb = 64
+    sup.bandwidth = 150
+    sup.models_dir = tmp_path
+    sup.current = None
+    sup._rec_repo = lambda: None
+    sup._current_repo = lambda: None
+    groups = sup.catalog()["groups"]
+    keys = [g["key"] for g in groups]
+    assert "openjev" not in keys
+    official = [g for g in groups if g["section"] == "official"]
+    shown = [g for g in MODEL_GROUPS if g.key not in HIDDEN_GROUP_KEYS]
+    assert len(official) == len([g for g in shown if g.section == "official"])
+    # A catalog group can be someone else's version of a model (ISTA's Qwen 4): Community section,
+    # still a verified catalog entry, not one marked unverified.
+    ista = next(g for g in groups if g["key"] == "qwen-4-35b-a3b-ista")
+    assert ista["section"] == "community" and ista["community"] is False
+    openjev = next(g for g in MODEL_GROUPS if g.key == "openjev")
+    sup._current_repo = lambda: openjev.hf_repo
+    assert "openjev" in [g["key"] for g in sup.catalog()["groups"]]

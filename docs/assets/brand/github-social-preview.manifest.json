@@ -2,15 +2,15 @@
   "output": "github-social-preview.png",
   "width": 1280,
   "height": 640,
-  "bytes": 59985,
-  "sha256": "2db32346f45a8abba1b83a14360d3dbbef9436127656e1a421ed0678db312215",
+  "bytes": 57440,
+  "sha256": "808be65cd87f55227363845279271b62532337a317aa04ec854883dd3fe655d7",
   "renderer": {
-    "playwright": "1.62.1",
-    "chromiumRevision": "1234",
+    "playwright": "1.64.0-beta-1791568591000",
+    "chromiumRevision": "1248",
     "platform": "darwin-arm64"
   },
   "inputs": {
-    "svg": "ff941ac956f06fe8",
+    "svg": "8d78aeb07a4986ea",
     "fonts": {
       "martian-mono/files/martian-mono-latin-400-normal.woff2": "bb677c9c5cf5b384",
       "martian-mono/files/martian-mono-latin-600-normal.woff2": "e6d4bb7a1594d254",

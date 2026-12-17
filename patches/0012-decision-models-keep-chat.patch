@@ -1,8 +1,8 @@
 diff --git a/tools/server/server-decision.h b/tools/server/server-decision.h
-index 45933ffa1..6ebf1a79e 100644
+index a02c7b9ee..e5606dd8d 100644
 --- a/tools/server/server-decision.h
 +++ b/tools/server/server-decision.h
-@@ -78,8 +78,16 @@ struct server_decision_context {
+@@ -85,8 +85,16 @@ struct server_decision_context {
  
      // false for a decision-only model, it serves no text generation
      bool can_generate() const {

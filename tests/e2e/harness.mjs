@@ -54,7 +54,8 @@ async function waitHttp(url, ms = 30_000) {
 
 // Text that changes between runs is replaced before comparing or snapshotting.
 const MASKS = [
-  [/\b\d+\.\d+\.\d+(?:a\d+|b\d+|rc\d+)?\b/g, "<version>"],
+  // Also the home header's "v0.5.48": no word boundary between the v and the digits.
+  [/(?<![\w.])v?\d+\.\d+\.\d+(?:a\d+|b\d+|rc\d+)?\b/g, "<version>"],
   [/Completed in \d+(?:\.\d+)?m?s/g, "Completed in <time>"],
   [/Ask anything… ".*?"/g, 'Ask anything… "<placeholder>"'],
   [/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/g, "<spin>"],
@@ -97,7 +98,7 @@ export function expectSnapshot(name, text) {
  * Open a session. opts.model false starts with no model loaded.
  * Returns { term, screen(), type(), key(), waitFor(), settle(), snap(), ws, close() }.
  */
-export async function open(name, { model = true, files } = {}) {
+export async function open(name, { model = true, files, mockArgs = [], autoApprove = false, plugins = [], dump } = {}) {
   const root = join("/tmp", `lce-${process.pid}-${name.replace(/\W+/g, "_")}`)
   rmSync(root, { recursive: true, force: true })
   const home = join(root, "home")
@@ -117,7 +118,17 @@ export async function open(name, { model = true, files } = {}) {
   spawnSync("git", ["init", "-q", "-b", "main"], { cwd: ws })
 
   const mockPort = await freePort()
-  const mock = spawn(PYTHON, [join(HERE, "mock_server.py"), String(mockPort), ...(model ? [] : ["--no-model"])], { stdio: "ignore" })
+  const mock = spawn(PYTHON, [join(HERE, "mock_server.py"), String(mockPort), ...(model ? [] : ["--no-model"]), ...mockArgs], { stdio: "ignore", env: { ...process.env, E2E_HOME: home, E2E_WS: ws, ...(dump ? { E2E_DUMP: dump } : {}) } })
+  // Plugins as /plugins installs them: the marker LocalCode writes (the app itself must already be on this Mac).
+  for (const key of plugins) {
+    mkdirSync(join(home, ".local/share/localcode/plugins", key), { recursive: true })
+    writeFileSync(join(home, ".local/share/localcode/plugins", key, "installed.json"), JSON.stringify({ version: "test", sha256: "", ours: false }))
+  }
+  if (autoApprove) {
+    // The UI's own setting for auto-approve, as /permissions writes it.
+    mkdirSync(join(home, ".config/localcode-agent"), { recursive: true })
+    writeFileSync(join(home, ".config/localcode-agent/cli.json"), JSON.stringify({ session: { permissions: "autoaccept" } }))
+  }
   await waitHttp(`http://127.0.0.1:${mockPort}/health`)
 
   // The same runtime config a real session gets, written by the product code.
@@ -126,7 +137,8 @@ export async function open(name, { model = true, files } = {}) {
     PYTHON,
     ["-c", "import sys; from pathlib import Path; from localcode.ui.launch import write_config; write_config(Path(sys.argv[1]), port=int(sys.argv[2]), ctx=32768, alias=(sys.argv[3] or None))", cfg, String(mockPort), model ? "e2e-model" : ""],
     // Installed mode: no checkout on the path and a neutral cwd, so only the installed package can be imported.
-    { env: { ...process.env, PYTHONPATH: INSTALLED_PY ? "" : join(REPO, "src") }, cwd: INSTALLED_PY ? tmpdir() : undefined, encoding: "utf8" },
+    // The throwaway HOME here too: plugins this machine installed (computer use) must not reach the test config.
+    { env: { ...process.env, HOME: home, PYTHONPATH: INSTALLED_PY ? "" : join(REPO, "src") }, cwd: INSTALLED_PY ? tmpdir() : undefined, encoding: "utf8" },
   )
   if (gen.status !== 0) throw new Error(`write_config failed: ${gen.stderr}`)
 
@@ -160,6 +172,11 @@ export async function open(name, { model = true, files } = {}) {
   const api = {
     term,
     ws,
+    home,
+    /** Paths of every POST the mock saw (control and chat endpoints). */
+    posts: async () => (await (await fetch(`http://127.0.0.1:${mockPort}/_log`)).json()),
+    /** POST to the mock's control API, as another client (the CLI) would. */
+    mockPost: async (path) => (await fetch(`http://127.0.0.1:${mockPort}${path}`, { method: "POST", body: "{}" })).json(),
     screen,
     type: (t) => term.type(t),
     key: (...k) => term.press(...k),
@@ -200,6 +217,9 @@ export async function open(name, { model = true, files } = {}) {
     async close() {
       await term.closeQuiet()
       if (mock.exitCode === null) mock.kill("SIGTERM")
+      // Cua Driver starts one background service per home folder and leaves it running; stop this test home's.
+      if (plugins.length)
+        spawnSync("sh", ["-c", `for p in $(pgrep -f "cua-driver serve"); do lsof -p $p 2>/dev/null | grep -q "${home}/Library/Caches/cua-driver" && kill $p; done`])
       rmSync(root, { recursive: true, force: true })
       rmSync(ws, { recursive: true, force: true })
     },

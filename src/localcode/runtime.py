@@ -310,6 +310,24 @@ def apply_param_overrides(cmd: list[str], env: dict | None = None) -> list[str]:
     return cmd
 
 
+def _performance_cores() -> int | None:
+    """Apple Silicon cores that are not efficiency cores (every hw.perflevel whose
+    name is not "Efficiency"), or None when unknown."""
+    import subprocess
+
+    def sysctl(key: str) -> str:
+        return subprocess.run(["sysctl", "-n", key], capture_output=True, text=True, timeout=2, check=False).stdout.strip()
+    try:
+        levels = int(sysctl("hw.nperflevels") or 0)
+        total = 0
+        for i in range(levels):
+            if sysctl(f"hw.perflevel{i}.name").lower() != "efficiency":
+                total += int(sysctl(f"hw.perflevel{i}.physicalcpu") or 0)
+        return total or None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+
+
 class LocalCodeRuntimeGateway:
     """Talks to the local llama.cpp (llama-server) backend."""
 
@@ -426,7 +444,10 @@ class LocalCodeRuntimeGateway:
         if self.config.llama_cpp_threads <= 0:
             cpu_count = os.cpu_count() or 4
             if platform.system() == "Darwin":
-                threads = max(4, min(cpu_count, 12))  # Apple Silicon: use perf cores
+                # Never the efficiency cores, and at most 12. Measured with every
+                # layer on the GPU: 4-12 threads were within noise, and more threads
+                # than that slowed MoE decode by about 10%.
+                threads = max(4, min(_performance_cores() or cpu_count, 12))
             else:
                 threads = max(2, min(cpu_count, 8))
         else:
@@ -511,6 +532,8 @@ class LocalCodeRuntimeGateway:
         # Metal (llama-cpp-turboquant/PATCHES.md). Keys fall back to q8_0.
         if (ctk or "").lower() == "turbo2":
             ctk = "q8_0"
+        if self._kv_f16_only(model_path):
+            ctk = ctv = "f16"
         if ctk and ctk != "f16":
             cmd.extend(["--cache-type-k", ctk])
         if ctv and ctv != "f16":
@@ -599,15 +622,8 @@ class LocalCodeRuntimeGateway:
         # a turn's own payload blows past the budget mid-decode, shifting is
         # the safety net. Cost is effectively zero (only fires on overflow).
         cmd.extend(["--context-shift"])
-        # KV-cache defragmentation. Long agentic sessions with context-shift on
-        # churn the KV cache (oldest tokens evicted, new ones appended, cache-reuse
-        # salvaging chunks after compaction gaps), which fragments the cache into
-        # unusable holes and slowly wastes cells until decode stalls or the slot
-        # can't fit a new prompt. `--defrag-thold 0.1` triggers a compaction pass
-        # whenever fragmentation exceeds 10%, reclaiming those holes automatically.
-        # Cheap (only fires when fragmented) and directly helps the long multi-turn
-        # coding sessions this agent runs. Default is off (-1.0).
-        cmd.extend(["--defrag-thold", "0.1"])
+        # No --defrag-thold: llama.cpp v1.0 removed the flag (the server rejects
+        # it at startup). The KV cache no longer needs a defragmentation pass.
         # SSM context checkpoints — critical for hybrid-memory models like
         # Qwen 3.6 where the Mamba-2 state is recurrent and llama-server
         # cannot naturally reuse KV cache across requests. Checkpointing
@@ -797,7 +813,7 @@ class LocalCodeRuntimeGateway:
         model — not just config, which can disagree with the launch path.
         The cohere2moe stock path ignores --cache-type and runs uncompressed
         f16; every other path uses the configured types (default f16)."""
-        if self._is_cohere_gguf(model_path):
+        if self._is_cohere_gguf(model_path) or self._kv_f16_only(model_path):
             return ("f16", "f16")
         k = (getattr(self.config, "kv_cache_type_k", "") or "f16").lower()
         v = (getattr(self.config, "kv_cache_type_v", "") or "f16").lower()
@@ -1018,14 +1034,23 @@ class LocalCodeRuntimeGateway:
         return int(per_row * rows * (1 + SWA_CHECKPOINT_COPIES))
 
     def _model_file_bytes(self, model_path: str | None = None) -> int:
+        """Bytes of the model that load into memory: every shard, less tables the server reads from
+        disk on demand (Qwen 4's per-layer embedding table, localcode.placement)."""
         from pathlib import Path as _Path
+        try:
+            from .placement import layout_for_file
+            layout = layout_for_file(_Path(str(model_path or self.config.model or "")))
+            if layout is not None:
+                return layout.resident
+        except Exception:  # noqa: BLE001, S110 - fall back to the file sizes
+            pass
         try:
             from .split_gguf import total_bytes
             return total_bytes(_Path(str(model_path or self.config.model or ""))) or _Path(str(model_path or self.config.model or "")).stat().st_size
         except Exception:
             return 0
 
-    def _kv_aware_ctx_ceiling(self, model_path: str | None, ram_gb: int) -> int:
+    def _kv_aware_ctx_ceiling(self, model_path: str | None, ram_gb: int, offloaded_bytes: int = 0) -> int:
         """Largest context whose KV cache fits in RAM beside the weights, with
         headroom for the OS, the app, and compute activations. Returns a large
         sentinel (no clamp) when KV size isn't confidently computable, so the
@@ -1038,7 +1063,8 @@ class LocalCodeRuntimeGateway:
         if not bpt or bpt <= 0:
             return CTX_NO_CLAMP_SENTINEL
         total = ram_gb * (1024 ** 3)
-        weights = self._model_file_bytes(model_path)
+        # Experts left on the CPU (localcode.placement) page in from the file, so they do not count.
+        weights = self._model_file_bytes(model_path) - offloaded_bytes
         # Reserve the larger of 3 GB or 15% of RAM for OS + app + activations.
         reserve = max(KV_FIT_RESERVE_GB * 1024 ** 3, int(total * KV_FIT_RESERVE_FRACTION))
         kv_budget = total - weights - reserve - self._kv_fixed_bytes(model_path)
@@ -1081,6 +1107,21 @@ class LocalCodeRuntimeGateway:
 
     def _is_large_local_gguf(self, model_path: str | None = None) -> bool:
         return self._is_large_qwen_gguf(model_path) or self._is_large_gemma_gguf(model_path)
+
+    def _kv_f16_only(self, model_path: str | None = None) -> bool:
+        """True for models whose attention is faster AND smaller with an f16
+        KV cache. Inkling 2's banded attention has no quantized-cache kernel:
+        a q8_0 cache is converted to f16 in a scratch buffer on every chunk.
+        Measured at 128K context: 6.2 GB of scratch against 0.9 GB, 3.3 GB
+        less memory in total, and prompts read 2x faster at 32K tokens
+        (313 -> 646 tok/s) and 1.3x faster on an empty context."""
+        try:
+            from pathlib import Path
+            from localcode.models_catalog import by_filename
+            choice = by_filename(Path(str(model_path or getattr(self.config, "model", "") or "")).name)
+        except Exception:  # noqa: BLE001
+            return False
+        return choice is not None and choice.architecture == "inkling2_loop"
 
     def _is_cohere_gguf(self, model_path: str | None = None) -> bool:
         """True for the cohere2moe (North-Mini-Code) model.

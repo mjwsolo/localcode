@@ -94,7 +94,10 @@ def test_write_config_points_at_local_server_and_plugin(tmp_path):
     # no subagents and no code mode
     assert {(rule["action"], rule["effect"]) for rule in cfg["permissions"]} == {
         ("subagent", "deny"), ("execute", "deny"), ("doom_loop", "ask"),
+        ("shell.unsandboxed", "ask"),
         ("external_directory", "ask"), ("external_directory", "allow"),
+        ("shell", "ask"),  # package installs
+        ("edit.protected", "ask"),
     }
     assert cfg["agents"] == {"plan": {"disabled": True}}
     assert cfg["compaction"] == {"buffer": 0}
@@ -170,7 +173,7 @@ def test_packaging_declares_ui_files():
 
 CONTROL_ROUTES = [
     "/status", "/catalog", "/quants", "/select", "/cancel", "/progress",
-    "/models_dir", "/vision/install",
+    "/models_dir", "/vision/install", "/support/report",
     "/voice/status", "/voice/setup", "/voice/start", "/voice/stop", "/voice/transcribe", "/voice/speak",
 ]
 
@@ -314,6 +317,38 @@ def test_mcp_command_forwards_to_the_runtime_with_session_env(monkeypatch, tmp_p
     assert len(calls) == 2
 
 
+def test_mcp_add_forwards_double_dash_command_intact(monkeypatch, tmp_path):
+    from localcode.ui import launch
+
+    calls = []
+    monkeypatch.setattr(launch, "ui_binary_path", lambda: tmp_path / "localcode-ui")
+    monkeypatch.setattr(launch, "run_dir", lambda: tmp_path / "run")
+    monkeypatch.setattr(launch.subprocess, "call", lambda argv, cwd, env: (calls.append(argv), 0)[1])
+    monkeypatch.chdir(tmp_path)
+    assert launch.mcp_main(["add", "files", "--", "npx", "-y", "srv", "--flag"]) == 0
+    assert calls[-1][1:] == ["mcp", "add", "files", "--", "npx", "-y", "srv", "--flag"]
+
+
+def test_mcp_remove_deletes_from_project_and_user_config(monkeypatch, tmp_path, capsys):
+    from localcode.ui import launch
+
+    monkeypatch.chdir(tmp_path)
+    xdg = tmp_path / "xdg"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    spec = {"type": "local", "command": ["x"]}
+    (tmp_path / "localcode.json").write_text(json.dumps({"model": "k", "mcp": {"servers": {"a": spec, "b": spec}}}))
+    assert launch.mcp_main(["remove", "a"]) == 0
+    data = json.loads((tmp_path / "localcode.json").read_text())
+    assert list(data["mcp"]["servers"]) == ["b"] and data["model"] == "k"
+    assert launch.mcp_main(["remove", "a"]) == 1
+    assert "--global" in capsys.readouterr().err
+    (xdg / "localcode-agent").mkdir(parents=True)
+    (xdg / "localcode-agent" / "localcode.json").write_text(json.dumps({"mcp": {"g": spec}}))
+    assert launch.mcp_main(["remove", "g", "--global"]) == 0
+    assert json.loads((xdg / "localcode-agent" / "localcode.json").read_text())["mcp"] == {}
+    assert launch.mcp_main(["remove"]) == 2
+
+
 def test_mcp_add_explains_project_scope_trust(monkeypatch, tmp_path, capsys):
     from localcode.ui import launch
 
@@ -361,3 +396,39 @@ def test_runtime_env_never_downloads_language_servers_on_its_own(monkeypatch, tm
 
     monkeypatch.delenv("OPENCODE_DISABLE_LSP_DOWNLOAD", raising=False)
     assert runtime_env(tmp_path / "runtime.json", 1)["OPENCODE_DISABLE_LSP_DOWNLOAD"] == "1"
+
+
+def test_project_mcp_names_handle_inline_jsonc_comments(tmp_path):
+    from localcode.ui.launch import _project_mcp_names
+    (tmp_path / "opencode.jsonc").write_text(
+        '{\n  "mcp": { /* block */\n    "files": {"type": "remote", "url": "https://x/a"}, // inline\n'
+        '    "mail": {"type": "local", "command": ["x"]} // "quoted" text\n  }\n}\n')
+    assert _project_mcp_names(tmp_path) == ["files", "mail"]
+
+
+def test_relative_project_is_resolved_once(tmp_path, monkeypatch):
+    (tmp_path / "proj").mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("localcode.ui.platform_supported", lambda: True)
+    monkeypatch.setattr("localcode.ui.ui_binary_path", lambda: tmp_path / "ui")
+    seen = {}
+    monkeypatch.setattr("localcode.ui.launch.main", lambda model, project=None, **k: seen.update(project=project) or 0)
+    with pytest.raises(SystemExit):
+        entrypoint.main(["proj"])
+    assert Path(seen["project"]) == (tmp_path / "proj").resolve()
+    assert Path(seen["project"]).is_absolute()
+
+
+def test_external_model_with_managed_name_collision_is_reported(tmp_path):
+    from localcode.ui.launch import _model_alias
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "test.gguf").write_bytes(b"GGUFmanaged")
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    (outside / "test.gguf").write_bytes(b"GGUFexternal")
+    with pytest.raises(OSError) as e:
+        _model_alias(str(outside / "test.gguf"), managed)
+    assert str(outside / "test.gguf") in str(e.value) and str(managed / "test.gguf") in str(e.value)
+    # the same file reached through the managed folder is fine
+    assert _model_alias(str(managed / "test.gguf"), managed) == "test"

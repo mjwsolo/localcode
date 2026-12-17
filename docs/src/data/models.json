@@ -42,20 +42,6 @@
         "experimental": false
       },
       {
-        "name": "Underdog Saluki 27B 1.0 (IQ2-mix)",
-        "base": "Underdog Saluki 27B 1.0",
-        "quant": "IQ2-mix",
-        "total": "27B",
-        "active": "27B dense",
-        "kind": "Dense",
-        "detail": null,
-        "file": "Underdog-Saluki-27B-1.0-IQ2-mix.gguf",
-        "size": 7.9,
-        "maker": "Underdog",
-        "logo": "qwen",
-        "experimental": false
-      },
-      {
         "name": "Qwen 3.6 35B-A3B (Q2)",
         "base": "Qwen 3.6 35B-A3B",
         "quant": "Q2",
@@ -106,20 +92,6 @@
         "experimental": false
       },
       {
-        "name": "Underdog Saluki 27B 1.0 (IQ2-mix)",
-        "base": "Underdog Saluki 27B 1.0",
-        "quant": "IQ2-mix",
-        "total": "27B",
-        "active": "27B dense",
-        "kind": "Dense",
-        "detail": null,
-        "file": "Underdog-Saluki-27B-1.0-IQ2-mix.gguf",
-        "size": 7.9,
-        "maker": "Underdog",
-        "logo": "qwen",
-        "experimental": false
-      },
-      {
         "name": "Qwen 3.6 35B-A3B (Q2)",
         "base": "Qwen 3.6 35B-A3B",
         "quant": "Q2",
@@ -145,6 +117,20 @@
         "size": 11.2,
         "maker": "Google",
         "logo": "gemma",
+        "experimental": false
+      },
+      {
+        "name": "Inkling 2 Mini 26B-A5B (UD-Q3_K_XL)",
+        "base": "Inkling 2 Mini 26B-A5B",
+        "quant": "UD-Q3_K_XL",
+        "total": "26B",
+        "active": "about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
+        "kind": "MoE",
+        "detail": "26B total looped MoE, 128 experts, 8 active",
+        "file": "Inkling-2-Mini-UD-Q3_K_XL.gguf",
+        "size": 13.6,
+        "maker": "Thinking Machines",
+        "logo": null,
         "experimental": false
       },
       {
@@ -184,20 +170,6 @@
         "experimental": false
       },
       {
-        "name": "Underdog Saluki 27B 1.0 (IQ2-mix)",
-        "base": "Underdog Saluki 27B 1.0",
-        "quant": "IQ2-mix",
-        "total": "27B",
-        "active": "27B dense",
-        "kind": "Dense",
-        "detail": null,
-        "file": "Underdog-Saluki-27B-1.0-IQ2-mix.gguf",
-        "size": 7.9,
-        "maker": "Underdog",
-        "logo": "qwen",
-        "experimental": false
-      },
-      {
         "name": "Qwen 3.6 35B-A3B (Q2)",
         "base": "Qwen 3.6 35B-A3B",
         "quant": "Q2",
@@ -226,8 +198,8 @@
         "experimental": false
       },
       {
-        "name": "DiffusionGemma 26B-A4B (Q4)",
-        "base": "DiffusionGemma 26B-A4B",
+        "name": "Gemma 4 Diffusion 26B-A4B (Q4)",
+        "base": "Gemma 4 Diffusion 26B-A4B",
         "quant": "Q4",
         "total": "26B",
         "active": "4B (adaptive diffusion MoE)",
@@ -238,6 +210,20 @@
         "maker": "Google",
         "logo": "gemma",
         "experimental": true
+      },
+      {
+        "name": "Inkling 2 Mini 26B-A5B (Q4)",
+        "base": "Inkling 2 Mini 26B-A5B",
+        "quant": "Q4",
+        "total": "26B",
+        "active": "about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
+        "kind": "MoE",
+        "detail": "26B total looped MoE, 128 experts, 8 active",
+        "file": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+        "size": 17.6,
+        "maker": "Thinking Machines",
+        "logo": null,
+        "experimental": false
       },
       {
         "name": "North Mini Code 30B-A3B (Q4)",
@@ -276,20 +262,6 @@
         "experimental": false
       },
       {
-        "name": "Underdog Saluki 27B 1.0 (IQ2-mix)",
-        "base": "Underdog Saluki 27B 1.0",
-        "quant": "IQ2-mix",
-        "total": "27B",
-        "active": "27B dense",
-        "kind": "Dense",
-        "detail": null,
-        "file": "Underdog-Saluki-27B-1.0-IQ2-mix.gguf",
-        "size": 7.9,
-        "maker": "Underdog",
-        "logo": "qwen",
-        "experimental": false
-      },
-      {
         "name": "Qwen 3.6 35B-A3B (Q2)",
         "base": "Qwen 3.6 35B-A3B",
         "quant": "Q2",
@@ -318,8 +290,8 @@
         "experimental": false
       },
       {
-        "name": "DiffusionGemma 26B-A4B (Q4)",
-        "base": "DiffusionGemma 26B-A4B",
+        "name": "Gemma 4 Diffusion 26B-A4B (Q4)",
+        "base": "Gemma 4 Diffusion 26B-A4B",
         "quant": "Q4",
         "total": "26B",
         "active": "4B (adaptive diffusion MoE)",
@@ -343,6 +315,20 @@
         "size": 15.9,
         "maker": "Meta",
         "logo": "meta",
+        "experimental": false
+      },
+      {
+        "name": "Inkling 2 Mini 26B-A5B (Q4)",
+        "base": "Inkling 2 Mini 26B-A5B",
+        "quant": "Q4",
+        "total": "26B",
+        "active": "about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
+        "kind": "MoE",
+        "detail": "26B total looped MoE, 128 experts, 8 active",
+        "file": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+        "size": 17.6,
+        "maker": "Thinking Machines",
+        "logo": null,
         "experimental": false
       },
       {
@@ -374,17 +360,17 @@
         "experimental": false
       },
       {
-        "name": "OpenJev 27B (Q4, decision model)",
-        "base": "OpenJev 27B",
-        "quant": "Q4, decision model",
-        "total": "27B",
-        "active": "27B dense (Qwen 3.5 base, tuned for typed decisions)",
-        "kind": "Dense",
-        "detail": "Qwen 3.5 base, tuned for typed decisions",
-        "file": "OpenJev-Q4_K_M.gguf",
-        "size": 19.0,
-        "maker": "OpenJev",
-        "logo": "qwen",
+        "name": "Inkling 2 Mini 26B-A5B (Q8)",
+        "base": "Inkling 2 Mini 26B-A5B",
+        "quant": "Q8",
+        "total": "26B",
+        "active": "about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
+        "kind": "MoE",
+        "detail": "26B total looped MoE, 128 experts, 8 active",
+        "file": "Inkling-2-Mini-UD-Q8_K_XL.gguf",
+        "size": 22.9,
+        "maker": "Thinking Machines",
+        "logo": null,
         "experimental": false
       },
       {
@@ -399,6 +385,34 @@
         "size": 23.8,
         "maker": "Google",
         "logo": "gemma",
+        "experimental": false
+      },
+      {
+        "name": "Flint 1.1 40B-A2.5B (Q4)",
+        "base": "Flint 1.1 40B-A2.5B",
+        "quant": "Q4",
+        "total": "40B",
+        "active": "2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "40B total MoE, top-6 of 256 experts + 1 shared",
+        "file": "flint-v1.1-UD-Q4_K_XL.gguf",
+        "size": 25.1,
+        "maker": "Recursive",
+        "logo": null,
+        "experimental": false
+      },
+      {
+        "name": "Qwen 4 35B-A3B (Q2)",
+        "base": "Qwen 4 35B-A3B",
+        "quant": "Q2",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+        "size": 26.6,
+        "maker": "Alibaba",
+        "logo": "qwen",
         "experimental": false
       },
       {
@@ -438,20 +452,6 @@
         "experimental": false
       },
       {
-        "name": "Underdog Saluki 27B 1.0 (IQ2-mix)",
-        "base": "Underdog Saluki 27B 1.0",
-        "quant": "IQ2-mix",
-        "total": "27B",
-        "active": "27B dense",
-        "kind": "Dense",
-        "detail": null,
-        "file": "Underdog-Saluki-27B-1.0-IQ2-mix.gguf",
-        "size": 7.9,
-        "maker": "Underdog",
-        "logo": "qwen",
-        "experimental": false
-      },
-      {
         "name": "Qwen 3.6 35B-A3B (Q2)",
         "base": "Qwen 3.6 35B-A3B",
         "quant": "Q2",
@@ -480,8 +480,8 @@
         "experimental": false
       },
       {
-        "name": "DiffusionGemma 26B-A4B (Q4)",
-        "base": "DiffusionGemma 26B-A4B",
+        "name": "Gemma 4 Diffusion 26B-A4B (Q4)",
+        "base": "Gemma 4 Diffusion 26B-A4B",
         "quant": "Q4",
         "total": "26B",
         "active": "4B (adaptive diffusion MoE)",
@@ -505,6 +505,20 @@
         "size": 15.9,
         "maker": "Meta",
         "logo": "meta",
+        "experimental": false
+      },
+      {
+        "name": "Inkling 2 Mini 26B-A5B (Q4)",
+        "base": "Inkling 2 Mini 26B-A5B",
+        "quant": "Q4",
+        "total": "26B",
+        "active": "about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
+        "kind": "MoE",
+        "detail": "26B total looped MoE, 128 experts, 8 active",
+        "file": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+        "size": 17.6,
+        "maker": "Thinking Machines",
+        "logo": null,
         "experimental": false
       },
       {
@@ -536,17 +550,17 @@
         "experimental": false
       },
       {
-        "name": "OpenJev 27B (Q4, decision model)",
-        "base": "OpenJev 27B",
-        "quant": "Q4, decision model",
-        "total": "27B",
-        "active": "27B dense (Qwen 3.5 base, tuned for typed decisions)",
-        "kind": "Dense",
-        "detail": "Qwen 3.5 base, tuned for typed decisions",
-        "file": "OpenJev-Q4_K_M.gguf",
-        "size": 19.0,
-        "maker": "OpenJev",
-        "logo": "qwen",
+        "name": "Inkling 2 Mini 26B-A5B (Q8)",
+        "base": "Inkling 2 Mini 26B-A5B",
+        "quant": "Q8",
+        "total": "26B",
+        "active": "about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
+        "kind": "MoE",
+        "detail": "26B total looped MoE, 128 experts, 8 active",
+        "file": "Inkling-2-Mini-UD-Q8_K_XL.gguf",
+        "size": 22.9,
+        "maker": "Thinking Machines",
+        "logo": null,
         "experimental": false
       },
       {
@@ -564,17 +578,31 @@
         "experimental": false
       },
       {
-        "name": "Flint 40B-A2.5B (Q4)",
-        "base": "Flint 40B-A2.5B",
+        "name": "Flint 1.1 40B-A2.5B (Q4)",
+        "base": "Flint 1.1 40B-A2.5B",
         "quant": "Q4",
         "total": "40B",
         "active": "2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
         "kind": "MoE",
         "detail": "40B total MoE, top-6 of 256 experts + 1 shared",
-        "file": "flint-UD-Q4_K_XL.gguf",
+        "file": "flint-v1.1-UD-Q4_K_XL.gguf",
         "size": 25.1,
         "maker": "Recursive",
         "logo": null,
+        "experimental": false
+      },
+      {
+        "name": "Qwen 4 35B-A3B (Q2)",
+        "base": "Qwen 4 35B-A3B",
+        "quant": "Q2",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+        "size": 26.6,
+        "maker": "Alibaba",
+        "logo": "qwen",
         "experimental": false
       },
       {
@@ -606,6 +634,20 @@
         "experimental": false
       },
       {
+        "name": "Qwen 4 35B-A3B (Q4)",
+        "base": "Qwen 4 35B-A3B",
+        "quant": "Q4",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        "size": 36.2,
+        "maker": "Alibaba",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
         "name": "Qwen 3.6 35B-A3B (Q8)",
         "base": "Qwen 3.6 35B-A3B",
         "quant": "Q8",
@@ -617,6 +659,20 @@
         "size": 38.5,
         "maker": "Alibaba",
         "logo": "qwen",
+        "experimental": false
+      },
+      {
+        "name": "Flint 1.1 40B-A2.5B (Q8)",
+        "base": "Flint 1.1 40B-A2.5B",
+        "quant": "Q8",
+        "total": "40B",
+        "active": "2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "40B total MoE, top-6 of 256 experts + 1 shared",
+        "file": "flint-v1.1-Q8_0.gguf",
+        "size": 42.4,
+        "maker": "Recursive",
+        "logo": null,
         "experimental": false
       }
     ]
@@ -642,20 +698,6 @@
         "experimental": false
       },
       {
-        "name": "Underdog Saluki 27B 1.0 (IQ2-mix)",
-        "base": "Underdog Saluki 27B 1.0",
-        "quant": "IQ2-mix",
-        "total": "27B",
-        "active": "27B dense",
-        "kind": "Dense",
-        "detail": null,
-        "file": "Underdog-Saluki-27B-1.0-IQ2-mix.gguf",
-        "size": 7.9,
-        "maker": "Underdog",
-        "logo": "qwen",
-        "experimental": false
-      },
-      {
         "name": "Qwen 3.6 35B-A3B (Q2)",
         "base": "Qwen 3.6 35B-A3B",
         "quant": "Q2",
@@ -684,8 +726,8 @@
         "experimental": false
       },
       {
-        "name": "DiffusionGemma 26B-A4B (Q4)",
-        "base": "DiffusionGemma 26B-A4B",
+        "name": "Gemma 4 Diffusion 26B-A4B (Q4)",
+        "base": "Gemma 4 Diffusion 26B-A4B",
         "quant": "Q4",
         "total": "26B",
         "active": "4B (adaptive diffusion MoE)",
@@ -709,6 +751,20 @@
         "size": 15.9,
         "maker": "Meta",
         "logo": "meta",
+        "experimental": false
+      },
+      {
+        "name": "Inkling 2 Mini 26B-A5B (Q4)",
+        "base": "Inkling 2 Mini 26B-A5B",
+        "quant": "Q4",
+        "total": "26B",
+        "active": "about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
+        "kind": "MoE",
+        "detail": "26B total looped MoE, 128 experts, 8 active",
+        "file": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+        "size": 17.6,
+        "maker": "Thinking Machines",
+        "logo": null,
         "experimental": false
       },
       {
@@ -740,17 +796,17 @@
         "experimental": false
       },
       {
-        "name": "OpenJev 27B (Q4, decision model)",
-        "base": "OpenJev 27B",
-        "quant": "Q4, decision model",
-        "total": "27B",
-        "active": "27B dense (Qwen 3.5 base, tuned for typed decisions)",
-        "kind": "Dense",
-        "detail": "Qwen 3.5 base, tuned for typed decisions",
-        "file": "OpenJev-Q4_K_M.gguf",
-        "size": 19.0,
-        "maker": "OpenJev",
-        "logo": "qwen",
+        "name": "Inkling 2 Mini 26B-A5B (Q8)",
+        "base": "Inkling 2 Mini 26B-A5B",
+        "quant": "Q8",
+        "total": "26B",
+        "active": "about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
+        "kind": "MoE",
+        "detail": "26B total looped MoE, 128 experts, 8 active",
+        "file": "Inkling-2-Mini-UD-Q8_K_XL.gguf",
+        "size": 22.9,
+        "maker": "Thinking Machines",
+        "logo": null,
         "experimental": false
       },
       {
@@ -768,17 +824,31 @@
         "experimental": false
       },
       {
-        "name": "Flint 40B-A2.5B (Q4)",
-        "base": "Flint 40B-A2.5B",
+        "name": "Flint 1.1 40B-A2.5B (Q4)",
+        "base": "Flint 1.1 40B-A2.5B",
         "quant": "Q4",
         "total": "40B",
         "active": "2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
         "kind": "MoE",
         "detail": "40B total MoE, top-6 of 256 experts + 1 shared",
-        "file": "flint-UD-Q4_K_XL.gguf",
+        "file": "flint-v1.1-UD-Q4_K_XL.gguf",
         "size": 25.1,
         "maker": "Recursive",
         "logo": null,
+        "experimental": false
+      },
+      {
+        "name": "Qwen 4 35B-A3B (Q2)",
+        "base": "Qwen 4 35B-A3B",
+        "quant": "Q2",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+        "size": 26.6,
+        "maker": "Alibaba",
+        "logo": "qwen",
         "experimental": false
       },
       {
@@ -810,6 +880,20 @@
         "experimental": false
       },
       {
+        "name": "Qwen 4 35B-A3B (Q4)",
+        "base": "Qwen 4 35B-A3B",
+        "quant": "Q4",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        "size": 36.2,
+        "maker": "Alibaba",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
         "name": "Qwen 3.6 35B-A3B (Q8)",
         "base": "Qwen 3.6 35B-A3B",
         "quant": "Q8",
@@ -824,15 +908,15 @@
         "experimental": false
       },
       {
-        "name": "Flint 40B-A2.5B (Q8)",
-        "base": "Flint 40B-A2.5B",
+        "name": "Flint 1.1 40B-A2.5B (Q8)",
+        "base": "Flint 1.1 40B-A2.5B",
         "quant": "Q8",
         "total": "40B",
         "active": "2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
         "kind": "MoE",
         "detail": "40B total MoE, top-6 of 256 experts + 1 shared",
-        "file": "flint-Q8_0.gguf",
-        "size": 42.3,
+        "file": "flint-v1.1-Q8_0.gguf",
+        "size": 42.4,
         "maker": "Recursive",
         "logo": null,
         "experimental": false
@@ -874,20 +958,6 @@
         "experimental": false
       },
       {
-        "name": "Underdog Saluki 27B 1.0 (IQ2-mix)",
-        "base": "Underdog Saluki 27B 1.0",
-        "quant": "IQ2-mix",
-        "total": "27B",
-        "active": "27B dense",
-        "kind": "Dense",
-        "detail": null,
-        "file": "Underdog-Saluki-27B-1.0-IQ2-mix.gguf",
-        "size": 7.9,
-        "maker": "Underdog",
-        "logo": "qwen",
-        "experimental": false
-      },
-      {
         "name": "Qwen 3.6 35B-A3B (Q2)",
         "base": "Qwen 3.6 35B-A3B",
         "quant": "Q2",
@@ -916,8 +986,8 @@
         "experimental": false
       },
       {
-        "name": "DiffusionGemma 26B-A4B (Q4)",
-        "base": "DiffusionGemma 26B-A4B",
+        "name": "Gemma 4 Diffusion 26B-A4B (Q4)",
+        "base": "Gemma 4 Diffusion 26B-A4B",
         "quant": "Q4",
         "total": "26B",
         "active": "4B (adaptive diffusion MoE)",
@@ -941,6 +1011,20 @@
         "size": 15.9,
         "maker": "Meta",
         "logo": "meta",
+        "experimental": false
+      },
+      {
+        "name": "Inkling 2 Mini 26B-A5B (Q4)",
+        "base": "Inkling 2 Mini 26B-A5B",
+        "quant": "Q4",
+        "total": "26B",
+        "active": "about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
+        "kind": "MoE",
+        "detail": "26B total looped MoE, 128 experts, 8 active",
+        "file": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+        "size": 17.6,
+        "maker": "Thinking Machines",
+        "logo": null,
         "experimental": false
       },
       {
@@ -972,17 +1056,17 @@
         "experimental": false
       },
       {
-        "name": "OpenJev 27B (Q4, decision model)",
-        "base": "OpenJev 27B",
-        "quant": "Q4, decision model",
-        "total": "27B",
-        "active": "27B dense (Qwen 3.5 base, tuned for typed decisions)",
-        "kind": "Dense",
-        "detail": "Qwen 3.5 base, tuned for typed decisions",
-        "file": "OpenJev-Q4_K_M.gguf",
-        "size": 19.0,
-        "maker": "OpenJev",
-        "logo": "qwen",
+        "name": "Inkling 2 Mini 26B-A5B (Q8)",
+        "base": "Inkling 2 Mini 26B-A5B",
+        "quant": "Q8",
+        "total": "26B",
+        "active": "about 5B effective active (26B total looped MoE, 128 experts, 8 active)",
+        "kind": "MoE",
+        "detail": "26B total looped MoE, 128 experts, 8 active",
+        "file": "Inkling-2-Mini-UD-Q8_K_XL.gguf",
+        "size": 22.9,
+        "maker": "Thinking Machines",
+        "logo": null,
         "experimental": false
       },
       {
@@ -1000,17 +1084,31 @@
         "experimental": false
       },
       {
-        "name": "Flint 40B-A2.5B (Q4)",
-        "base": "Flint 40B-A2.5B",
+        "name": "Flint 1.1 40B-A2.5B (Q4)",
+        "base": "Flint 1.1 40B-A2.5B",
         "quant": "Q4",
         "total": "40B",
         "active": "2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
         "kind": "MoE",
         "detail": "40B total MoE, top-6 of 256 experts + 1 shared",
-        "file": "flint-UD-Q4_K_XL.gguf",
+        "file": "flint-v1.1-UD-Q4_K_XL.gguf",
         "size": 25.1,
         "maker": "Recursive",
         "logo": null,
+        "experimental": false
+      },
+      {
+        "name": "Qwen 4 35B-A3B (Q2)",
+        "base": "Qwen 4 35B-A3B",
+        "quant": "Q2",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+        "size": 26.6,
+        "maker": "Alibaba",
+        "logo": "qwen",
         "experimental": false
       },
       {
@@ -1042,6 +1140,20 @@
         "experimental": false
       },
       {
+        "name": "Qwen 4 35B-A3B (Q4)",
+        "base": "Qwen 4 35B-A3B",
+        "quant": "Q4",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        "size": 36.2,
+        "maker": "Alibaba",
+        "logo": "qwen",
+        "experimental": false
+      },
+      {
         "name": "Qwen 3.6 35B-A3B (Q8)",
         "base": "Qwen 3.6 35B-A3B",
         "quant": "Q8",
@@ -1056,15 +1168,15 @@
         "experimental": false
       },
       {
-        "name": "Flint 40B-A2.5B (Q8)",
-        "base": "Flint 40B-A2.5B",
+        "name": "Flint 1.1 40B-A2.5B (Q8)",
+        "base": "Flint 1.1 40B-A2.5B",
         "quant": "Q8",
         "total": "40B",
         "active": "2.5B active (40B total MoE, top-6 of 256 experts + 1 shared)",
         "kind": "MoE",
         "detail": "40B total MoE, top-6 of 256 experts + 1 shared",
-        "file": "flint-Q8_0.gguf",
-        "size": 42.3,
+        "file": "flint-v1.1-Q8_0.gguf",
+        "size": 42.4,
         "maker": "Recursive",
         "logo": null,
         "experimental": false

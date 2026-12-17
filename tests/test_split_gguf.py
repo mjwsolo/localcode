@@ -133,6 +133,20 @@ def test_link_and_remove_cover_all_shards(tmp_path):
     assert all((src / n).exists() for n in names)
 
 
+def test_link_split_follows_snapshot_symlinks_to_hash_named_blobs(tmp_path):
+    snap, blobs, dst = tmp_path / "snap", tmp_path / "blobs", tmp_path / "models"
+    snap.mkdir()
+    blobs.mkdir()
+    names = make_split(tmp_path / "scratch") if (tmp_path / "scratch").mkdir() is None else []
+    for i, n in enumerate(names):
+        blob = blobs / f"hash{i}"
+        blob.write_bytes((tmp_path / "scratch" / n).read_bytes())
+        (snap / n).symlink_to(blob)
+    split_gguf.link_split(snap / names[0], dst)
+    assert sorted(p.name for p in dst.iterdir()) == names
+    assert all((dst / n).resolve().parent == blobs.resolve() for n in names)
+
+
 def group_and_stem():
     g = supervisor.MODEL_GROUPS[0]
     stem = g.hf_repo.rsplit("/", 1)[-1].removesuffix("-GGUF")
@@ -259,6 +273,7 @@ def test_dspark_drafters_are_sidecars_not_quants():
     assert [q.label for q in quants] == ["UD-Q2_K_XL"]
 
 
+@pytest.mark.projector_download
 def test_projector_of_a_split_model_downloads_one_file(tmp_path, monkeypatch):
     # The projector proxy must not inherit the model's shard list, or the
     # "projector" download fetches the model's shards instead.
@@ -270,11 +285,149 @@ def test_projector_of_a_split_model_downloads_one_file(tmp_path, monkeypatch):
     calls = []
 
     def download(url, dest, num_threads=16, on_progress=None, cancel_event=None):
+        if threading.current_thread() is not caller:
+            return  # a stray background download from another test
         calls.append(url.rsplit("/resolve/", 1)[1])
         dest.write_bytes(b"p" * (1024 ** 3 + 1))
 
+    caller = threading.current_thread()
     monkeypatch.setattr(bootstrap, "_download_parallel", download)
     ok, res = bootstrap.download_mmproj(choice)
     assert ok, res
     assert calls == ["main/mmproj-F16.gguf"]
     assert Path(res).name == g.mmproj_filename
+
+
+INKLING = "unsloth/Inkling-2-Mini-GGUF"
+
+
+def inkling_tree():
+    return [
+        # Unsloth's own looped layout at the root: mainline llama.cpp cannot load these.
+        entry("Inkling-2-Mini-UD-Q4_K_XL.gguf", 17 * GB),
+        entry("Inkling-2-Mini-UD-IQ2_XXS.gguf", 8 * GB),
+        entry("dspark-Inkling-2-Mini-Q8_0.gguf", GB // 2),
+        entry("mmproj-F16.gguf", GB // 2),
+        # The same tensors in the mainline layout, renamed so tools do not mix them.
+        entry("Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file", 17 * GB + 1),
+        entry("Mainline_Support/Inkling-2-Mini-UD-IQ2_XXS.gguf_file", 8 * GB + 1),
+        entry("Mainline_Support/README.md", 4000),
+    ]
+
+
+def test_mainline_folder_repo_lists_only_the_mainline_copies(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALCODE_HOME", str(tmp_path))
+
+    class Resp:
+        def raise_for_status(self): pass
+        def json(self): return inkling_tree()
+
+    monkeypatch.setattr(hf_quants.httpx, "get", lambda *a, **k: Resp())
+    quants = hf_quants.fetch_quants(INKLING)
+    assert [(q.filename, q.label) for q in quants] == [
+        ("Inkling-2-Mini-UD-IQ2_XXS.gguf", "UD-IQ2_XXS"),
+        ("Inkling-2-Mini-UD-Q4_K_XL.gguf", "UD-Q4_K_XL"),
+    ]
+    assert quants[1].shards == (("Mainline_Support/Inkling-2-Mini-UD-Q4_K_XL.gguf_file", 17 * GB + 1),)
+
+
+def test_mainline_file_downloads_under_its_gguf_name(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALCODE_MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(bootstrap, "get_model_path", lambda *_: None)
+    g = next(x for x in models_catalog.MODEL_GROUPS if x.hf_repo == INKLING)
+    repo_path = "Mainline_Support/Inkling-2-Mini-UD-IQ2_XXS.gguf_file"
+    q = hf_quants.Quant("Inkling-2-Mini-UD-IQ2_XXS.gguf", 3 * 1048576 / 1e9, "UD-IQ2_XXS", False,
+                        ((repo_path, 3 * 1048576),))
+    calls, msgs = [], []
+    monkeypatch.setattr(bootstrap, "_download_parallel", fake_download({repo_path: b"z" * 3 * 1048576}, calls))
+    monkeypatch.setattr(bootstrap, "_verify_download_integrity", lambda *_: (True, ""))
+    choice = choice_for(g, q)
+    assert choice.mmproj_filename  # every Inkling quant keeps image input
+    ok, res = bootstrap.download_model(choice, on_progress=msgs.append)
+    assert ok, res
+    models = tmp_path / "models"
+    assert calls == [f"https://huggingface.co/{INKLING}/resolve/main/{repo_path}"]
+    assert res == str(models / "Inkling-2-Mini-UD-IQ2_XXS.gguf")
+    assert (models / "Inkling-2-Mini-UD-IQ2_XXS.gguf").stat().st_size == 3 * 1048576
+    assert not list(models.glob("*.gguf_file"))
+    assert "more parts" not in msgs[0]
+    assert bootstrap._is_complete_download(models / "Inkling-2-Mini-UD-IQ2_XXS.gguf", choice)
+
+
+def test_local_name_only_rewrites_the_mainline_suffix():
+    assert hf_quants.local_name("Mainline_Support/a-Q4_K_M.gguf_file") == "a-Q4_K_M.gguf"
+    assert hf_quants.local_name("BF16/a-BF16-00001-of-00002.gguf") == "a-BF16-00001-of-00002.gguf"
+
+
+# ---- a repo that ships its last part once for every quant (ISTA's Qwen 4 n-gram table)
+
+ISTA = "ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF"
+
+
+def test_listing_fills_the_last_part_from_the_shared_file():
+    shared = hf_quants.SHARED_LAST_SHARD[ISTA]
+    tree = [entry("Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf", 13 * GB),
+            entry("Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf", 16 * GB),
+            entry(shared.hf_filename, shared.size_bytes),
+            entry("ngram/Qwen4-35B-A3B-ngram-BF16.gguf", 41 * GB),
+            entry("mmproj-Qwen4-35B-A3B-BF16.gguf", GB)]
+    quants = {q.label: q for q in hf_quants._split_quants(tree, shared)}
+    assert sorted(quants) == ["IQ2_S", "IQ3_S"]
+    assert quants["IQ2_S"].shards == (("Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf", 13 * GB),
+                                      (shared.hf_filename, shared.size_bytes))
+    # Without the shared file a half split is still not a model.
+    assert hf_quants._split_quants(tree) == []
+    # The table itself is never a quant row, and the stored copy is never a model.
+    assert all(hf_quants._quant_from_entry(e) is None for e in tree if "ngram" in e["path"])
+
+
+def test_shared_part_downloads_once_and_links_beside_each_quant(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALCODE_MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(bootstrap, "get_model_path", lambda *_: None)
+    ngram = b"n" * 3 * 1048576
+    import hashlib
+    shared = hf_quants.SharedShard("ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf", "ngram-Qwen4-35B-A3B-Q8_0.gguf",
+                                   len(ngram), hashlib.sha256(ngram).hexdigest())
+    monkeypatch.setitem(hf_quants.SHARED_LAST_SHARD, ISTA, shared)
+    g = models_catalog.group_by_key("qwen-4-35b-a3b-ista")
+    data = {shared.hf_filename: ngram}
+    for size_label in ("IQ2_S", "IQ3_S"):
+        data[f"Qwen4-35B-A3B-GSQ-RCO-{size_label}-00001-of-00002.gguf"] = b"w" * 2 * 1048576
+    calls = []
+
+    def download(url, dest, **kw):
+        path = url.split("/resolve/", 1)[1].split("/", 1)[1]
+        calls.append(path)
+        dest.write_bytes(data[path])
+    monkeypatch.setattr(bootstrap, "_download_parallel", download)
+    monkeypatch.setattr(bootstrap, "_verify_download_integrity", lambda *_: (True, ""))
+    models = tmp_path / "models"
+    for size_label in ("IQ2_S", "IQ3_S"):
+        first = f"Qwen4-35B-A3B-GSQ-RCO-{size_label}-00001-of-00002.gguf"
+        q = hf_quants.Quant(first, 0, size_label, False, ((first, 2 * 1048576), (shared.hf_filename, len(ngram))))
+        ok, res = bootstrap.download_model(choice_for(g, q))
+        assert ok, res
+        second = models / f"Qwen4-35B-A3B-GSQ-RCO-{size_label}-00002-of-00002.gguf"
+        assert second.read_bytes() == ngram
+        assert second.stat().st_ino == (models / shared.filename).stat().st_ino   # one copy on disk
+        assert split_gguf.split_complete(models / first)
+    assert calls.count(shared.hf_filename) == 1
+    assert sorted(model_files(models)) == ["Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
+                                           "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf"]
+
+
+def test_a_shared_part_that_fails_its_checksum_is_deleted(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALCODE_MODEL_DIR", str(tmp_path / "models"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(bootstrap, "get_model_path", lambda *_: None)
+    shared = hf_quants.SharedShard("ngram/t.gguf", "ngram-t.gguf", 4, "0" * 64)
+    monkeypatch.setitem(hf_quants.SHARED_LAST_SHARD, ISTA, shared)
+    monkeypatch.setattr(bootstrap, "_download_parallel", lambda url, dest, **kw: dest.write_bytes(b"abcd"))
+    g = models_catalog.group_by_key("qwen-4-35b-a3b-ista")
+    first = "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf"
+    q = hf_quants.Quant(first, 0, "IQ2_S", False, ((first, 4), (shared.hf_filename, 4)))
+    ok, res = bootstrap.download_model(choice_for(g, q))
+    assert not ok and "checksum" in res
+    assert not (tmp_path / "models" / "ngram-t.gguf").exists()

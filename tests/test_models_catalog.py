@@ -13,7 +13,7 @@ def test_diffusiongemma_catalog_entry_uses_release_gguf() -> None:
     choice = by_key("diffusiongemma")
 
     assert choice is not None
-    assert choice.name == "DiffusionGemma 26B-A4B (Q4)"
+    assert choice.name == "Gemma 4 Diffusion 26B-A4B (Q4)"
     assert choice.hf_repo == "unsloth/diffusiongemma-26B-A4B-it-GGUF"
     assert choice.filename == "diffusiongemma-26B-A4B-it-Q4_K_M.gguf"
     assert choice.size_gb == 15.7
@@ -86,9 +86,15 @@ _EXPECTED_VISION = {
     "kolibri": False,
     "flint": False,
     "flint-q8": False,
+    "flint-1.1": False,
+    "flint-1.1-q8": False,
+    "qwen4": True,
+    "qwen4-q2": True,
+    "qwen4-ista-q2": True,
     "deepseek-v4-flash": True,
+    "inkling-2-mini": True,
+    "inkling-2-mini-q8": True,
     "openjev": True,
-    "saluki": True,
 }
 
 
@@ -212,7 +218,7 @@ class TestEstimateDecodeTokS:
         # show 150+ tok/s even on the fastest chip (M5 Max at 614 GB/s).
         result = estimate_decode_tok_s(10.7, "Qwen 3.6 35B-A3B", M5_MAX_BW)
         assert result is not None
-        assert result <= 100, f"Qwen IQ2 on M5 Max predicted {result} tok/s — unrealistically high"
+        assert result <= 100, f"Qwen IQ2 at 614 GB/s predicted {result} tok/s — unrealistically high"
 
     def test_moe_quants_monotonic_with_size(self) -> None:
         # Larger quants (same model) must be slower, not faster.
@@ -235,7 +241,7 @@ class TestEstimateDecodeTokS:
         low = estimate_decode_tok_s(11.2, "Gemma 4 26B-A4B", 200.0)
         high = estimate_decode_tok_s(11.2, "Gemma 4 26B-A4B", M5_MAX_BW)
         assert low is not None and high is not None
-        assert high > low, f"M5 Max ({high}) should beat 200 GB/s machine ({low})"
+        assert high > low, f"614 GB/s ({high}) should beat 200 GB/s machine ({low})"
 
     def test_moe_spread_is_sane(self) -> None:
         # For MoE the quant-to-quant ratio should be modest — NOT 5x.
@@ -250,12 +256,12 @@ class TestEstimateDecodeTokS:
         )
 
     def test_gemma_iq3_ballpark_m5_max(self) -> None:
-        # Anchor: measured ~83 tok/s on M5 Max stack (IQ3_S + TurboQuant KV).
+        # Anchor: measured ~83 tok/s at 614 GB/s (IQ3_S + TurboQuant KV).
         # We allow ±20 tok/s since this is a rough estimate.
         result = estimate_decode_tok_s(11.2, "Gemma 4 26B-A4B", M5_MAX_BW)
         assert result is not None
         assert 60 <= result <= 105, (
-            f"Gemma IQ3 estimated {result} tok/s on M5 Max — expected 60-105 range"
+            f"Gemma IQ3 estimated {result} tok/s at 614 GB/s — expected 60-105 range"
         )
 
 
@@ -328,11 +334,16 @@ def test_drafters_are_pinned_and_attached_to_every_quant_of_their_model():
         "gemma-12b": "mtp-gemma-4-12b-it-Q8_0.gguf", "gemma-12b-bf16": "mtp-gemma-4-12b-it-Q8_0.gguf",
         "qwen": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf", "qwen-q8": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf",
         "muse-glimmer": "dflash2-Muse-Glimmer-30B-Q4_K_M.gguf",
+        "qwen4": "mtp-Qwen4-35B-A3B-Q8_0.gguf", "qwen4-q2": "mtp-Qwen4-35B-A3B-Q8_0.gguf",
+        "qwen4-ista-q2": "mtp-Qwen4-35B-A3B-Q8_0.gguf",
     }
     # Qwen 3.8 carries its head in the GGUF; the others have no vendor drafter.
     assert all(c.drafter is None for c in CHOICES if c.key in {"qwen38", "qwen38-q8", "kolibri", "openjev", "north-mini-code", "diffusiongemma"})
     g = next(g for g in MODEL_GROUPS if g.key == "gemma-4-12b")
     assert choice_for_quant(g, "gemma-4-12b-it-UD-IQ2_M.gguf", 4.2).drafter is g.drafter
+    # Qwen4's quants also carry an older MTP layer; the separate retrained head wins on every quant.
+    g = next(g for g in MODEL_GROUPS if g.key == "qwen-4-35b-a3b")
+    assert g.drafter is not None and g.drafter.filename == "mtp-Qwen4-35B-A3B-Q8_0.gguf"
 
 
 def test_retired_sidecars_are_names_nothing_current_uses(tmp_path):
@@ -357,37 +368,6 @@ def test_retired_sidecars_are_names_nothing_current_uses(tmp_path):
     assert bootstrap.remove_retired_sidecars(tmp_path / "missing") == []
 
 
-def test_saluki_picker_identity_capabilities_and_recommendation():
-    from localcode.models_catalog import by_filename, by_group, group_for_filename, recommend
-    from localcode.model_families import infer_family_from_profile, ModelFamily
-    from localcode.reasoning_capabilities import reasoning_capabilities
-    c = by_key("saluki")
-    assert c is not None and c.architecture == "qwen35"
-    assert len(c.revision) == 40 and len(c.sha256) == 64
-    assert c.size_bytes == 7898369152
-    assert by_filename(c.filename) == c
-    assert group_for_filename(c.filename) == by_group("saluki-27b")
-    assert c.supports_vision and c.supports_thinking and not c.supports_systemone
-    assert c.drafter is None and c.humaneval_pass_at_1 is None
-    assert infer_family_from_profile(c.filename) == ModelFamily.QWEN
-    assert reasoning_capabilities(c.filename).supports_budget
-    for ram in (8, 16, 24, 32, 64, 128):
-        assert recommend(ram).key != "saluki"
-
-
-def test_saluki_mixed_quant_is_visible_and_keeps_integrity_pin():
-    from localcode.hf_quants import _parse_label, _quant_from_entry
-    from localcode.models_catalog import by_group, choice_for_quant
-    c = by_key("saluki")
-    assert _parse_label(c.filename) == "IQ2-mix"
-    assert _quant_from_entry({"path": c.filename, "size": c.size_bytes}).label == "IQ2-mix"
-    assert _quant_from_entry({"path": c.mmproj_filename}) is None
-    browsed = choice_for_quant(by_group("saluki-27b"), c.filename, c.size_gb)
-    assert browsed.name.endswith("(IQ2-mix)")
-    assert (browsed.revision, browsed.sha256, browsed.size_bytes) == (c.revision, c.sha256, c.size_bytes)
-    assert _parse_label("model-draft-mtp.gguf") is None
-
-
 def test_ram_probe_honours_the_eval_knob(monkeypatch):
     from localcode import models_catalog as mc
 
@@ -397,3 +377,49 @@ def test_ram_probe_honours_the_eval_knob(monkeypatch):
     assert mc._system_ram_gb() >= 1 and mc._forced_ram_gb() is None   # ignored, real probe used
     monkeypatch.delenv("LOCALCODE_RAM_GB")
     assert mc._forced_ram_gb() is None
+
+
+def test_flint_1_1_files_map_to_their_own_group() -> None:
+    # "flint-v1.1-..." also starts with "flint": the 1.1 group must win.
+    from localcode.models_catalog import by_filename, group_for_filename
+    assert group_for_filename("flint-v1.1-UD-IQ2_XXS.gguf").key == "flint-1.1"
+    assert group_for_filename("flint-UD-IQ2_XXS.gguf").key == "flint"
+    assert by_filename("flint-v1.1-UD-Q4_K_XL.gguf").key == "flint-1.1"
+    assert by_filename("flint-v1.1-Q8_0.gguf").key == "flint-1.1-q8"
+    for key in ("flint-1.1", "flint-1.1-q8"):
+        choice = next(c for c in CHOICES if c.key == key)
+        assert choice.reasoning_control == "always"
+        assert choice.architecture == "flint"
+
+
+def test_qwen4_is_sharded_and_not_yet_a_default() -> None:
+    from localcode.models_catalog import by_filename, group_for_filename, recommend
+    assert group_for_filename("Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf").key == "qwen-4-35b-a3b"
+    assert group_for_filename("Qwen3.6-35B-A3B-UD-IQ2_M.gguf").key == "qwen-3.6-35b-a3b"
+    for key, fname in (("qwen4", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"),
+                       ("qwen4-q2", "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf")):
+        choice = by_filename(fname)
+        assert choice.key == key
+        assert choice.architecture == "qwen4exp"
+        assert len(choice.shards) == 2 and sum(b for _, b in choice.shards) == choice.size_bytes
+        # Thinking goes off through the server switch, which the template maps to effort "off".
+        assert choice.reasoning_control in ("chat_template", "server")
+    for ram in (16, 24, 32, 48, 64, 96, 128):
+        assert not recommend(ram).key.startswith("qwen4")
+
+
+def test_qwen4_ista_is_its_own_group_and_never_a_default() -> None:
+    from localcode.hf_quants import SHARED_LAST_SHARD
+    from localcode.models_catalog import by_filename, group_for_filename, recommend
+    name = "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf"
+    assert group_for_filename(name).key == "qwen-4-35b-a3b-ista"
+    assert group_for_filename("Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf").key == "qwen-4-35b-a3b"
+    choice = by_filename(name)
+    assert choice.key == "qwen4-ista-q2" and choice.architecture == "qwen4exp"
+    shared = SHARED_LAST_SHARD[choice.hf_repo]
+    assert choice.shards[-1] == (shared.hf_filename, shared.size_bytes)
+    assert sum(b for _, b in choice.shards) == choice.size_bytes
+    # The Unsloth projector already on a Mac is used before ISTA's own is fetched.
+    assert "mmproj-Qwen4-35B-A3B-F16.gguf" in choice.mmproj_previous
+    for ram in (16, 24, 32, 48, 64, 96, 128):
+        assert recommend(ram).key != "qwen4-ista-q2"

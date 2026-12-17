@@ -15,6 +15,7 @@ import math
 import os
 import secrets
 import socket
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -47,7 +48,12 @@ if INSTALLED:
 else:
     assert BIN == (ROOT / "src/localcode/bin").resolve(), "the checkout's package was not the one imported"
 
-REQUIRED_KEYS = {"gemma-12b", "qwen", "qwen38", "diffusiongemma", "north-mini-code", "muse-glimmer", "kolibri", "openjev", "saluki", "flint", "deepseek-v4-flash"}
+REQUIRED_KEYS = {"gemma-12b", "qwen", "qwen38", "diffusiongemma", "north-mini-code", "muse-glimmer", "kolibri", "openjev", "flint", "flint-1.1", "inkling-2-mini", "qwen4"}
+# Models too large to share the Mac with anything else (DeepSeek V4 Flash needs about
+# 97 GB of a 128 GB Mac). The release gate leaves them out, so it can run while the
+# owner's localcode has a model loaded; check them on their own on an idle Mac:
+#   python scripts/verify_models.py --models deepseek-v4-flash
+SEPARATE_KEYS = {"deepseek-v4-flash"}
 TOOL = {"type": "function", "function": {"name": "get_weather", "description": "Get weather in a city.", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]}}}
 
 
@@ -206,6 +212,69 @@ def runtime_turn(server, prompt="Reply with exactly OK."):
     assert any(e.get("type") == "text" and e.get("part", {}).get("text", "").strip() for e in events), "bundled runtime returned no text"
 
 
+# Real agent work through the shipped client, for every coding model: the model has to decide on its own to use a
+# tool (nothing in the prompt names one), with LocalCode's full system prompt and tool list. A single forced
+# "use get_weather" call passed for North-Mini-Code while, in real use, its thinking-off reasoning swallowed the call
+# and no tool ever ran. Each task's answer can only be right if a tool actually ran.
+AGENT_FILES = {
+    "README.md": "# inventory\nA small inventory service.\n",
+    "src/inventory/pricing.py": "def apply_discount(price, rate):\n    return round(price * (1 - rate), 2)\n",
+    "src/inventory/ports.py": "def resolve_listen_port(env):\n    return int(env.get('INVENTORY_PORT', 8417))\n",
+    "config/limits.toml": "[limits]\nmax_open_orders = 7391\n",
+}
+AGENT_TASKS = [
+    ("locate", "Which file defines the function that decides which port the service listens on? Reply with the path.",
+     lambda text, work: "src/inventory/ports.py" in text),
+    ("read", "What is max_open_orders set to in this project? Reply with the number only.",
+     lambda text, work: "7391" in text),
+    ("edit", "Create a file named STATUS.txt in the project root containing exactly the word ready.",
+     lambda text, work: (work / "STATUS.txt").is_file() and (work / "STATUS.txt").read_text().strip().lower() == "ready"),
+]
+
+
+def agent_turns(server):
+    """Three small real tasks through the bundled client; each must call a tool and get the result right."""
+    from localcode.ui.launch import write_config, runtime_env
+    config = server.work / "agent-runtime.json"
+    with environment({auth.KEY_ENV: server.key}):
+        ctx = int(server.command[server.command.index("--ctx-size") + 1])
+        write_config(config, port=server.port, ctx=ctx, alias=server.choice.key)
+    failures = []
+    for name, prompt, check in AGENT_TASKS:
+        work = server.work / f"agent-{name}"
+        shutil.rmtree(work, ignore_errors=True)
+        for rel, content in AGENT_FILES.items():
+            (work / rel).parent.mkdir(parents=True, exist_ok=True)
+            (work / rel).write_text(content)
+        subprocess.run(["git", "init", "-q"], cwd=work, check=True)
+        env = {**{k: v for k, v in runtime_env(config, 1).items() if k not in {"GH_TOKEN", "GITHUB_TOKEN"}},
+               "OPENCODE_CONFIG": str(config), "XDG_DATA_HOME": str(server.work / "data"),
+               "XDG_CONFIG_HOME": str(server.work / "config"), "XDG_CACHE_HOME": str(server.work / "cache"),
+               "LOCALCODE_CONTROL_PORT": "1", "LOCALCODE_AUTO_CHECK": "0",
+               # The client takes the project folder from PWD, not the process's working directory.
+               "PWD": str(work)}
+        result = subprocess.run([str(BIN / "localcode-ui"), "run", "--format", "json", "-m", f"localcode/{server.choice.key}", prompt],
+                                cwd=work, env=env, capture_output=True, text=True, timeout=600)
+        events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith("{")]
+        tools = [e for e in events if e.get("type") == "tool_use" and ((e.get("part") or {}).get("state") or {}).get("status") == "completed"]
+        text = "\n".join(str((e.get("part") or {}).get("text") or "") for e in events if e.get("type") == "text")
+        if result.returncode != 0:
+            failures.append(f"{name}: client exited {result.returncode}")
+        elif not tools:
+            # A call that ran and failed (a refused permission, a bad path) is not the same as no call.
+            failed = [((e.get("part") or {}).get("tool"), str(((e.get("part") or {}).get("state") or {}).get("error") or "")[:120])
+                      for e in events if e.get("type") == "tool_use"]
+            failures.append(f"{name}: " + (f"tool call failed: {failed[0][0]}: {failed[0][1]}" if failed else "no tool ran"))
+        elif not check(text, work):
+            failures.append(f"{name}: wrong result after {len(tools)} tool call(s): {text.strip()[:120]!r}")
+        if failures and failures[-1].startswith(name):
+            # Keep the turn for diagnosis next to the gate's other logs (no model output leaves the Mac).
+            keep = ROOT / ".localcode-gate" / f"agent-{server.choice.key}-{name}.jsonl"
+            keep.parent.mkdir(parents=True, exist_ok=True)
+            keep.write_text(result.stdout + "\n--- stderr ---\n" + result.stderr[-4000:])
+    assert not failures, "agent: " + "; ".join(failures)
+
+
 def decision_control(server, body):
     """Verify the shipped authenticated bridge, not only the model endpoint."""
     from localcode.decision import post, validate_response
@@ -284,6 +353,12 @@ def verify(server, *, runtime=False):
         final = server.request("/v1/chat/completions", body)["choices"][0]["message"]
         assert (final.get("content") or "").strip(), "empty response after tool result"
         checks.append("tool-loop")
+        # Real agent work on what users run: every model's shipped KV cache (q8_0). The turbo KV builds are opt-in
+        # through a config setting and keep their load, tool-loop and long-context checks; turbo4 measurably flips
+        # tokens on code, which is why it is not a default.
+        if server.cache_v in (None, "q8_0"):
+            agent_turns(server)
+            checks.append("agent")
     drafter = getattr(server.choice, "drafter", None)
     if drafter is not None:
         # The shipping configuration includes the vendor drafter: it must be on
@@ -316,6 +391,24 @@ def verify_long_context(server):
 def status(commit, state, description):
     # gh uses local credentials; GitHub tokens are not passed to inference subprocesses.
     subprocess.run(["gh", "api", "repos/mjwsolo/localcode/statuses/" + commit, "-f", "state=" + state, "-f", "context=local model gate", "-f", "description=" + description], check=True, stdout=subprocess.DEVNULL)
+    if state != "pending":
+        rerun_promotion(commit)
+
+
+def rerun_promotion(commit):
+    """The CI promotion check waits for this status, but if it already gave up (it ran
+    before the gate started, or timed out), rerun it now that the result is posted."""
+    try:
+        runs = json.loads(subprocess.run(
+            ["gh", "run", "list", "-R", "mjwsolo/localcode", "--workflow", "model-gate.yml", "--commit", commit,
+             "--json", "databaseId,status,conclusion", "-L", "20"],
+            check=True, capture_output=True, text=True).stdout)
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        return
+    for run in runs:
+        if run.get("status") == "completed" and run.get("conclusion") in ("failure", "timed_out", "cancelled"):
+            subprocess.run(["gh", "run", "rerun", str(run["databaseId"]), "-R", "mjwsolo/localcode", "--failed"],
+                           check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def validate_receipt(receipt, commit, hashes, keys):
@@ -325,8 +418,8 @@ def validate_receipt(receipt, commit, hashes, keys):
     normal = {r["key"]: set(r["checks"]) for r in receipt["models"] if not r.get("matrix", False) and not r["turbo4"]}
     assert set(normal) == keys and REQUIRED_KEYS <= keys, "model coverage changed"
     for key, checks in normal.items():
-        expected = {"auth", "template", "chat", "systemone" if key == "openjev" else "tool-loop"}
-        if key in {"qwen38", "openjev", "diffusiongemma", "saluki"}:
+        expected = {"auth", "template", "chat", *({"systemone"} if key == "openjev" else {"tool-loop", "agent"})}
+        if key in {"qwen38", "openjev", "diffusiongemma"}:
             expected.add("runtime")
         if key == "openjev":
             expected.add("decision-control")
@@ -348,7 +441,8 @@ def main(argv=None):
     p.add_argument("--publish-status", action="store_true", help="record strict gate status for the exact clean commit")
     p.add_argument("--publish-receipt", action="store_true", help="publish a successful strict receipt after pushing its exact commit")
     args = p.parse_args(argv)
-    choices = [c for c in catalog.CHOICES if c.local_path.is_file() and (not args.models or c.key in args.models)]
+    choices = [c for c in catalog.CHOICES if c.local_path.is_file()
+               and (c.key in args.models if args.models else c.key not in SEPARATE_KEYS)]
     expected = set(args.models or []) | (REQUIRED_KEYS if args.strict else set())
     missing = expected - {c.key for c in choices}
     if missing or not choices:
@@ -383,7 +477,7 @@ def main(argv=None):
                     if cache:
                         runtime_turn(server, "Hi")
                         assert server.proc.poll() is None, "model server exited on the first harness greeting"
-                    checks = verify(server, runtime=choice.key in {"qwen38", "openjev", "diffusiongemma", "saluki"} and cache is None)
+                    checks = verify(server, runtime=choice.key in {"qwen38", "openjev", "diffusiongemma"} and cache is None)
                     if cache:
                         verify_long_context(server)
                         checks.extend(["runtime-greeting", "long-context"])

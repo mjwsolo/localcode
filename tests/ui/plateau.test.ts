@@ -82,6 +82,17 @@ describe("checkPassed", () => {
   });
 });
 
+test("recognizes the release trial's prefixed unittest command and its actual outcome", () => {
+  const mem = newProgressMemory();
+  const command = "cd repo && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src python -m unittest discover -s tests -v";
+  progressOf(check("ModuleNotFoundError", 1, command), mem);
+  expect(mem.lastCheckPassed).toBe(false);
+  progressOf(check("Ran 2 tests. OK", 0, command), mem);
+  expect(mem.lastCheckPassed).toBe(true);
+  expect(checkPassed({ tool: "bash", args: { command }, output: "Permission denied", metadata: { error: true } })).toBe(false);
+  expect(isCheckCommand("echo PYTHONPATH=src python -m unittest")).toBe(false);
+});
+
 describe("progressOf", () => {
   test("new edit revisions are progress, repeated revisions and temp paths are not", () => {
     const mem = newProgressMemory();
@@ -288,6 +299,49 @@ describe("plugin wiring", () => {
     await expect(g.before(search)).resolves.toBeUndefined();
     expect(g.prompts).toHaveLength(0);
   });
+  test("the user's latest message wins over an open todo: told to do step 2 only, the agent stops with step 3 pending", async () => {
+    const h = await boot();
+    await h.userMessage("Go ahead with step 2 only. Do not do step 3.");
+    await h.setTodos([
+      { content: "Docstring for add()", status: "completed" },
+      { content: "Docstring for div()", status: "completed" },
+      { content: "Docstring for money()", status: "pending" },
+    ]);
+    await h.toolRound(edit("/p/app/calc.py"));
+    await h.idle();
+    await tick();
+    // One check, carrying the user's own words and permission to leave the rest pending.
+    expect(h.prompts).toHaveLength(1);
+    expect(h.prompts[0]).toContain('"Go ahead with step 2 only. Do not do step 3."');
+    expect(h.prompts[0]).toContain("leave the remaining todos pending");
+    expect(h.prompts[0]).not.toContain("do not stop");
+    // The model answers without touching anything: it chose to stop, so it is not pushed again.
+    await h.idle();
+    await tick();
+    await h.idle();
+    await tick();
+    expect(h.prompts).toHaveLength(1);
+  });
+  test("ordinary unfinished work is still pushed on: after the check the agent keeps working, and is checked again", async () => {
+    const h = await boot();
+    await h.userMessage("build the whole app");
+    await h.setTodos([{ content: "Write the API", status: "completed" }, { content: "Write the UI", status: "pending" }]);
+    await h.toolRound(edit("/p/api.ts"));
+    await h.idle();
+    await tick();
+    expect(h.prompts).toHaveLength(1);
+    expect(h.prompts[0]).toContain("continue now with: Write the UI");
+    await h.toolRound(edit("/p/ui.ts"));
+    await h.idle();
+    await tick();
+    expect(h.prompts).toHaveLength(2);
+    // A new user message starts fresh: the earlier stop does not carry over.
+    await h.userMessage("keep going");
+    await h.toolRound(edit("/p/ui.ts"));
+    await h.idle();
+    await tick();
+    expect(h.prompts).toHaveLength(3);
+  });
   test("a new session does not inherit pending todos or late events from the previous one", async () => {
     const h = await boot();
     await h.userMessage("old task");
@@ -342,6 +396,9 @@ describe("plugin wiring", () => {
     // Stopped: the session is NOT aborted (that killed running tools and showed a bare
     // "Interrupted"); the next tool calls are refused with the reason instead.
     expect(h.aborts).toHaveLength(0);
+    // The next request carries the reason and no tools, so the model can only answer in text.
+    expect(h.hooks["localcode.stopReason"](h.sid)).toContain("LocalCode stopped this task");
+    expect(h.hooks["localcode.stopReason"]("another-session")).toBe("");
     for (let i = 0; i < PLATEAU_STOP_DENIALS; i++) await expect(h.before(read("/p/app.ts"))).rejects.toThrow("LocalCode stopped this task");
     expect(h.aborts).toHaveLength(0);
     await expect(h.before(read("/p/app.ts"))).rejects.toThrow("stopped");
@@ -353,6 +410,7 @@ describe("plugin wiring", () => {
     expect(h.prompts).toHaveLength(1);
     // A new message alone must not restart the previous workspace task.
     await h.userMessage("thanks, now do X");
+    expect(h.hooks["localcode.stopReason"](h.sid)).toBe("");
     await h.idle();
     await tick();
     expect(h.prompts).toHaveLength(1);

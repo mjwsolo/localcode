@@ -1,0 +1,256 @@
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index 3eea2f5315..1e953f7f08 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -49,6 +49,8 @@ type Group = {
+   pct?: number | null
+   vision?: "none" | "ready" | "download" | "included"
+   vision_size_gb?: number
++  /** A Hugging Face repo outside the catalog (Experimental features): runs, but is not verified. */
++  community?: boolean
+ }
+ 
+ /** Picker column: what the model reads (text, or text and images), and what image support still costs to download. */
+@@ -145,7 +147,9 @@ export function DialogLocalcodeModel() {
+   const dimensions = useTerminalDimensions()
+   onMount(() => dialog.setSize("large"))
+   const [catalog, { refetch }] = createResource(() =>
+-    getJSON<{ ram_gb: number; current: string | null; groups: Group[]; models_dir?: string }>("/catalog"),
++    getJSON<{ ram_gb: number; current: string | null; groups: Group[]; models_dir?: string; experimental?: boolean }>(
++      "/catalog",
++    ),
+   )
+   pollWhileDownloading(() => void refetch())
+   // A memo, so the cursor moves only when the loaded model really changes: the list
+@@ -158,7 +162,15 @@ export function DialogLocalcodeModel() {
+   // What is true of the model right now: loaded, downloading, or picked but not loaded yet.
+   // Whether it is on disk is said by its section, not per row.
+   const state = (g: Group) =>
+-    g.downloading ? `⇣ ${pctLabel(g.pct)}` : (g.loaded ?? g.current) ? "loaded" : g.current ? "selected" : ""
++    g.downloading
++      ? `⇣ ${pctLabel(g.pct)}`
++      : (g.loaded ?? g.current)
++        ? "loaded"
++        : g.current
++          ? "selected"
++          : g.community
++            ? "community"
++            : ""
+ 
+   const options = () => [
+     ...[...(catalog()?.groups ?? [])]
+@@ -177,17 +189,20 @@ export function DialogLocalcodeModel() {
+           </span>
+         ),
+         category: onDisk(g) ? "On this Mac" : "Available to download",
+-        onSelect: () => {
+-          escapeStepsBack = true
+-          dialog.replace(
+-            () => <DialogLocalcodeQuant group={g} />,
+-            () => {
+-              // The stack pops after this callback, so reopen on the next tick.
+-              if (escapeStepsBack) setTimeout(() => dialog.replace(() => <DialogLocalcodeModel />), 0)
+-            },
+-          )
+-        },
++        onSelect: () => openQuants(dialog, g, () => dialog.replace(() => <DialogLocalcodeModel />)),
+       })),
++    // Experimental: any GGUF repo on Hugging Face. Hidden until Experimental features is on in /settings.
++    ...(catalog()?.experimental
++      ? [
++          {
++            value: "__hf_search__",
++            title: "Search Hugging Face…",
++            description: "Any GGUF model. Community models are not verified.",
++            category: "Experimental",
++            onSelect: () => dialog.replace(() => <DialogHfSearch />),
++          },
++        ]
++      : []),
+     {
+       value: "__models_dir__",
+       title: "Models folder",
+@@ -231,6 +246,140 @@ export function DialogLocalcodeModel() {
+   )
+ }
+ 
++/** Open a model's size list; esc steps back to the list it was opened from. */
++function openQuants(dialog: ReturnType<typeof useDialog>, g: Group, back: () => void) {
++  hfEscapeStepsBack = false
++  escapeStepsBack = true
++  dialog.replace(
++    () => <DialogLocalcodeQuant group={g} />,
++    () => {
++      // The stack pops after this callback, so reopen on the next tick.
++      if (escapeStepsBack) setTimeout(back, 0)
++    },
++  )
++}
++
++// Esc on the Hugging Face results steps back to the search box (same flag scheme as escapeStepsBack).
++let hfEscapeStepsBack = true
++
++function openHfResults(dialog: ReturnType<typeof useDialog>, query: string) {
++  hfEscapeStepsBack = true
++  dialog.replace(
++    () => <DialogHfResults query={query} />,
++    () => {
++      if (hfEscapeStepsBack) setTimeout(() => dialog.replace(() => <DialogHfSearch query={query} />), 0)
++    },
++  )
++}
++
++type HfResult = {
++  repo: string
++  key: string
++  display_name: string
++  status: "verified" | "community" | "blocked"
++  reason: string
++  downloads: number
++  params: string
++  architecture: string
++}
++
++/** Downloads as people say them: 1.2M, 34K, 512. */
++export function countLabel(n: number) {
++  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`
++  if (n >= 1_000) return `${Math.round(n / 1_000)}K`
++  return String(n)
++}
++
++/** Section of a search result: catalog models first, then ones that should run, then the rest. */
++export function hfCategory(status: HfResult["status"]) {
++  return status === "verified" ? "In LocalCode's list" : status === "community" ? "Community, not verified" : "Will not run here"
++}
++
++/** Experimental: search Hugging Face for a GGUF repo by name. */
++export function DialogHfSearch(props: { query?: string }) {
++  const dialog = useDialog()
++  return (
++    <DialogPrompt
++      title="Search Hugging Face"
++      description={() => <text>Model name, for example: granite, qwen coder, mistral</text>}
++      value={props.query ?? ""}
++      placeholder="Model name"
++      onConfirm={(value) => {
++        const query = value.trim()
++        if (!query) return
++        openHfResults(dialog, query)
++      }}
++      onCancel={() => dialog.replace(() => <DialogLocalcodeModel />)}
++    />
++  )
++}
++
++export function DialogHfResults(props: { query: string }) {
++  const dialog = useDialog()
++  const toast = useToast()
++  const theme = useTheme()
++  const dimensions = useTerminalDimensions()
++  onMount(() => dialog.setSize("large"))
++  const [found] = createResource(() =>
++    getJSON<{ results: HfResult[]; error?: string }>(`/hf/search?q=${encodeURIComponent(props.query)}`),
++  )
++  const order = { verified: 0, community: 1, blocked: 2 }
++  // Several repos share a model name (the maker's own, bartowski's, …), so rows name the repo.
++  const rowName = (r: HfResult) => (r.status === "verified" ? r.display_name : r.repo.replace(/[-_]GGUF$/i, ""))
++  const nameWidth = () =>
++    Math.min(dimensions().width >= 110 ? 64 : 44, Math.max(28, ...(found()?.results ?? []).map((r) => rowName(r).length + 2)))
++  const options = () =>
++    [...(found()?.results ?? [])]
++      .sort((a, b) => order[a.status] - order[b.status])
++      .map((r) => ({
++        value: r.repo,
++        title: rowName(r),
++        searchText: `${r.repo} ${r.architecture}`,
++        titleView: (
++          <span>
++            {rowName(r).slice(0, nameWidth() - 1).padEnd(nameWidth())}
++            <span style={{ fg: theme.text.muted }}>
++              {r.params.padEnd(8)}
++              {`⇣ ${countLabel(r.downloads)}`}
++            </span>
++          </span>
++        ),
++        category: hfCategory(r.status),
++        onSelect: () => {
++          if (r.status === "blocked") {
++            toast.show({ variant: "error", title: r.display_name, message: r.reason })
++            return
++          }
++          const g: Group = {
++            key: r.key,
++            display_name: r.display_name,
++            maker: r.repo.split("/")[0],
++            license: "",
++            hf_repo: r.repo,
++            recommended: false,
++            current: false,
++            community: r.status === "community",
++          }
++          openQuants(dialog, g, () => openHfResults(dialog, props.query))
++        },
++      }))
++  const error = () => found.error ?? found()?.error
++  return (
++    <DialogSelect<string>
++      title={found.loading ? `Hugging Face · “${props.query}” · searching…` : `Hugging Face · “${props.query}”`}
++      placeholder="Filter results…"
++      options={options()}
++      emptyView={
++        <text fg={theme.text.muted}>
++          {found.loading ? "Searching…" : error() ? String(error()) : "No GGUF models found. Press esc to search again."}
++        </text>
++      }
++      footer={<text fg={theme.text.muted}>Community models are not verified by LocalCode.</text>}
++      footerHints={[{ title: "enter", label: "choose size" }]}
++    />
++  )
++}
++
+ /**
+  * The row the quant list opens on. Enter there must never start a large download
+  * the user did not pick: prefer what is loaded, then what is on disk (the
+@@ -300,6 +449,7 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+       largest_fit_idx?: number | null
+       listing?: boolean
+       vision_size_gb?: number
++      community?: boolean
+       error?: string
+     }>(`/quants?group=${encodeURIComponent(props.group.key)}`),
+   )
+@@ -544,6 +694,11 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+             <text fg={theme.text.muted}>
+               ★ recommended · max = largest that fits{props.group.vision && props.group.vision !== "none" ? " · sizes include image support" : ""}
+             </text>
++            <Show when={props.group.community || quants()?.community}>
++              <text fg={theme.text.muted}>
++                Community model from huggingface.co/{props.group.hf_repo}. Not verified by LocalCode: its file is checked before downloading.
++              </text>
++            </Show>
+             <Show when={quants()?.listing}>
+               <text fg={theme.text.muted}>Checking downloads…</text>
+             </Show>
+diff --git a/packages/tui/test/localcode-hf-search.test.ts b/packages/tui/test/localcode-hf-search.test.ts
+new file mode 100644
+index 0000000000..e9a73c9d9f
+--- /dev/null
++++ b/packages/tui/test/localcode-hf-search.test.ts
+@@ -0,0 +1,17 @@
++import { describe, expect, test } from "bun:test"
++import { countLabel, hfCategory } from "../src/component/dialog-localcode-model"
++
++describe("Hugging Face search rows", () => {
++  test("downloads read as people say them", () => {
++    expect(countLabel(512)).toBe("512")
++    expect(countLabel(34_400)).toBe("34K")
++    expect(countLabel(1_240_000)).toBe("1.2M")
++    expect(countLabel(18_000_000)).toBe("18M")
++  })
++
++  test("catalog models come first, then community, then ones that will not run", () => {
++    expect(hfCategory("verified")).toBe("In LocalCode's list")
++    expect(hfCategory("community")).toBe("Community, not verified")
++    expect(hfCategory("blocked")).toBe("Will not run here")
++  })
++})

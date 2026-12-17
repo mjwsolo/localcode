@@ -22,9 +22,10 @@ replay + an intervening title request).
 
 Two sessions' captures are merged to their common prefix, so the stored
 tokens converge on the part that never changes (system prompt, tool
-schemas) and drop the user's message. The environment block carries the
-date, so a capture from another day shares only the prompt before it; when
-the common prefix is under half of the new capture the new one replaces it.
+schemas) and drop the user's message. The runtime's date line is moved out
+of the system prompt by the plugin (it rides on the session's first user
+message), so a capture from another day shares the whole prefix. When the
+common prefix is under half of the new capture the new one replaces it.
 """
 from __future__ import annotations
 

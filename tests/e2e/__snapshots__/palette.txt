@@ -1,4 +1,8 @@
 
+    ▗▟█▙▖     localcode <version>
+   ▐▛███▜▌    E2e Model
+  ▝▐█████▌▘   /private/tmp/lce-ws-palette
+    ▘▘ ▝▝
 
 
 
@@ -8,28 +12,20 @@
 
 
 
-                         /btw                 One-shot answer from the session's context without
-                         /cd                  Change working directory
-                         /clear               Clear session
-                         /close-tab           Close tab
-                         /continue            Switch session
-                         /debug               View debug info
-                         /decide              Open decision mode
-                         /diff                Open diff viewer
-                         /effort              Switch model variant
-                         /exit                Exit the app
-
-                          /
-
-                        localcode · e2e-model                                           / commands
-                       /private/tmp/lce-ws-palette:main
 
 
 
 
 
+   /bench      Benchmark the loaded model's speed
+   /cd         Change working directory
+   /exit       Exit the app
+   /mcps       MCP servers
+   /models     Switch model
+   /new        New session
+   /plugins    Plugins
+   /resume     Switch session
+   /server     Model server connection and port
+   /settings   Open settings
 
-
-
-
-                                                                                                                <version>
+     /

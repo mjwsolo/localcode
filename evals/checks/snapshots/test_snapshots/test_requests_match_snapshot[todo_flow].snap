@@ -1,0 +1,117 @@
+Scenario: todo_flow
+todowrite plans three steps; the user limits the first turn to step 1, so the plugin's open-todo nudge fires once, carrying the open todos (never in the system prompt). The model keeps the user's limit, so after the verification nudge's check the open-todo nudge stays quiet for the rest of the turn. The next turn is a new process (`run --continue`): the open todos are restored from the session's state on disk and ride on its user message, and the turn finishes the plan.
+
+## Turns
+1. 'Add a docstring to add() in calc.py, add a sub(a, b) function, then run the tests. Do only the first step for now.' (exit 0; new session) -> requests 1, 2, 3, 4, 5, 6, 7
+2. 'Now do the rest.' (exit 0) -> requests 8, 9, 10, 11, 12
+workspace changes: calc.py
+
+## Prefix (request 1)
+system prompt: 2798 chars, sha=4607c34f47f2
+settings: {"max_completion_tokens": 8192, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+tools (11; sha=b687aecce8d8):
+  - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
+  - glob: Find files by name pattern, for example "**/*.js" or "src/**/*.ts".; args=[hidden, limit, path, pattern]; sha=7d6bc3f2902f
+  - grep: Search file contents with a regular expression (or exact text with literal). Returns fi...; args=[caseSensitive, include, limit, literal, path, pattern]; sha=68e70cf976f7
+  - question: Ask the user a question with options when instructions are ambiguous or a decision is t...; args=[questions]; sha=c520f318b875
+  - read: Read a file or list a directory. - Text lines come back as "N: content"; the prefix is ...; args=[limit, offset, path]; sha=13dc1ccaee94
+  - shell: Run a shell command and return its output. Commands run on macOS using zsh. Quote paths...; args=[background, command, timeout, workdir]; sha=3f76939dd43c
+  - skill: Load one of the available skills by id. Its instructions and resources are added to the...; args=[id]; sha=aa3d7d8535dc
+  - todowrite: Create and update the task list for this session. Use it for work with 3 or more distin...; args=[todos]; sha=92c396196fd5
+  - webfetch: Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html....; args=[format, timeout, url]; sha=5b4a16884575
+  - websearch: Search the web using the user's selected search integration. Use this for current infor...; args=[query]; sha=33496ae02815
+  - write: Write a whole file, overwriting any existing file at that path; missing parent director...; args=[content, path]; sha=8550b07038ce
+
+## Requests
+-- request 1 (turn 1; scripted #1) --
+[00] user:
+    Add a docstring to add() in calc.py, add a sub(a, b) function, then run the tests. Do only the first step for now.Today's date: <DATE>
+-- request 2 (turn 1; scripted #2; extends request 1 (+2)) --
+[01] assistant:
+    -> todowrite {"todos": [{"content": "Add a docstring to add()", "status": "in_progress", "priority": "medium"}, {"content": "Add sub(a, b)", "status": "pending", "priority": "medium"}, {"content": "Run the tests", "status": "pending", "priority": "medium"}]} (call_001)
+[02] tool (call_001):
+    [>] Add a docstring to add()
+    [ ] Add sub(a, b)
+    [ ] Run the tests
+
+    3 open, 0 done.
+-- request 3 (turn 1; scripted #3; extends request 2 (+2)) --
+[03] assistant:
+    -> edit {"path": "<WORKSPACE>/calc.py", "oldString": "def add(a, b):\n", "newString": "def add(a, b):\n    \"\"\"Return a + b.\"\"\"\n"} (call_002)
+[04] tool (call_002):
+    Edited calc.py (1 replacement)
+-- request 4 (turn 1; scripted #4; extends request 3 (+2)) --
+[05] assistant:
+    -> todowrite {"todos": [{"content": "Add a docstring to add()", "status": "completed", "priority": "medium"}, {"content": "Add sub(a, b)", "status": "pending", "priority": "medium"}, {"content": "Run the tests", "status": "pending", "priority": "medium"}]} (call_003)
+[06] tool (call_003):
+    [x] Add a docstring to add()
+    [ ] Add sub(a, b)
+    [ ] Run the tests
+
+    2 open, 1 done.
+-- request 5 (turn 1; scripted #5; extends request 4 (+2)) --
+[07] assistant:
+    Step 1 is done: add() has a docstring.
+[08] user:
+    SYSTEM: You still have 2 unfinished todo(s). Re-read the user's latest message: "Add a docstring to add() in calc.py, add a sub(a, b) function, then run the tests. Do only the first step for now.". If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: Add sub(a, b). Mark a todo completed via todowrite only when it is genuinely done.
+
+    YOUR OPEN TODOS (from todowrite; the task is not complete until every one is completed):
+    - [ ] Add sub(a, b)
+    - [ ] Run the tests
+-- request 6 (turn 1; scripted #6; extends request 5 (+2)) --
+[09] assistant:
+    You asked for step 1 only. Still open: add sub(a, b), run the tests.
+[10] user:
+    SYSTEM: Before finishing, run the smallest relevant existing check for your changes through the normal tools, subject to permissions. If it fails, make one focused repair and rerun that check. Do not install dependencies or broaden testing without a concrete reason. If verification is unavailable or denied, state that limitation and finish; do not claim success.
+
+    YOUR OPEN TODOS (from todowrite; the task is not complete until every one is completed):
+    - [ ] Add sub(a, b)
+    - [ ] Run the tests
+-- request 7 (turn 1; scripted #7; extends request 6 (+2)) --
+[11] assistant:
+    -> shell {"command": "python3 -m unittest -q"} (call_004)
+[12] tool (call_004):
+    ----------------------------------------------------------------------
+    Ran 1 test in <DURATION>
+
+    OK
+
+-- request 8 (turn 2; scripted #8; extends request 7 (+2)) --
+[13] assistant:
+    The tests pass. Step 1 is done; as you asked, add sub(a, b) and run the tests are still open.
+[14] user:
+    Now do the rest.YOUR OPEN TODOS (from todowrite; the task is not complete until every one is completed):
+    - [ ] Add sub(a, b)
+    - [ ] Run the tests
+-- request 9 (turn 2; scripted #9; extends request 8 (+2)) --
+[15] assistant:
+    -> edit {"path": "<WORKSPACE>/calc.py", "oldString": "    return a + b\n", "newString": "    return a + b\n\n\ndef sub(a, b):\n    return a - b\n"} (call_005)
+[16] tool (call_005):
+    Edited calc.py (1 replacement)
+-- request 10 (turn 2; scripted #10; extends request 9 (+2)) --
+[17] assistant:
+    -> todowrite {"todos": [{"content": "Add a docstring to add()", "status": "completed", "priority": "medium"}, {"content": "Add sub(a, b)", "status": "completed", "priority": "medium"}, {"content": "Run the tests", "status": "in_progress", "priority": "medium"}]} (call_006)
+[18] tool (call_006):
+    [x] Add a docstring to add()
+    [x] Add sub(a, b)
+    [>] Run the tests
+
+    1 open, 2 done.
+-- request 11 (turn 2; scripted #11; extends request 10 (+2)) --
+[19] assistant:
+    -> shell {"command": "python3 -m unittest -q"} (call_007)
+[20] tool (call_007):
+    ----------------------------------------------------------------------
+    Ran 1 test in <DURATION>
+
+    OK
+
+-- request 12 (turn 2; scripted #12; extends request 11 (+2)) --
+[21] assistant:
+    -> todowrite {"todos": [{"content": "Add a docstring to add()", "status": "completed", "priority": "medium"}, {"content": "Add sub(a, b)", "status": "completed", "priority": "medium"}, {"content": "Run the tests", "status": "completed", "priority": "medium"}]} (call_008)
+[22] tool (call_008):
+    [x] Add a docstring to add()
+    [x] Add sub(a, b)
+    [x] Run the tests
+
+    0 open, 3 done.

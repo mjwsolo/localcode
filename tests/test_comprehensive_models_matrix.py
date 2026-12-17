@@ -15,8 +15,10 @@ TurboQuant llama-server (the fork hosts the block-diffusion denoiser inside
 the server, see llama-cpp-turboquant/PATCHES.md 0005). There is no per-arch
 runner and no second binary.
 """
+
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -78,7 +80,7 @@ def test_every_choice_is_wellformed(choice):
     assert choice.size_gb and choice.size_gb > 0
     assert choice.architecture in {
         "gemma4-iswa", "qwen35moe", "qwen35", "diffusion_gemma", "cohere2_moe",
-        "muse_glimmer", "kolibri1", "flint", "deepseek4",
+        "muse_glimmer", "kolibri1", "flint", "deepseek4", "inkling2_loop", "qwen4exp",
     }, f"unknown arch {choice.architecture!r}"
     # by_filename must round-trip to a choice carrying the same architecture
     # (this is the dispatch key the runtime keys off).
@@ -186,8 +188,33 @@ def test_launcher_only_silences_reasoning_where_a_switch_exists(choice, monkeypa
     cmd = server_command(f"/models/{choice.filename}", 8081, choice.key)
     has_switch = reasoning_capabilities(choice.filename).control is ReasoningControl.CHAT_TEMPLATE
     assert ("--reasoning" in cmd) == has_switch
-    if choice.architecture == "diffusion_gemma":
+    if choice.architecture == "diffusion_gemma" or choice.reasoning_control == "reasoning_effort":
         # The thought block the model always emits is parsed out, not leaked.
         assert cmd[cmd.index("--reasoning-format") + 1] == "auto"
     else:
         assert "--reasoning-format" not in cmd
+    if choice.reasoning_control == "reasoning_effort":
+        # Inkling 2 ignores enable_thinking; off is the template's own effort "none".
+        kwargs = cmd[cmd.index("--chat-template-kwargs") + 1]
+        assert json.loads(kwargs) == {"reasoning_effort": "none"}
+        # Off also opens the turn with an empty thought (packaged template).
+        template = Path(cmd[cmd.index("--chat-template-file") + 1])
+        assert template.is_file()
+        assert "<|message_model|><|content_thinking|><|end_message|>" in template.read_text()
+    else:
+        assert "--chat-template-kwargs" not in cmd
+        assert "--chat-template-file" not in cmd
+
+
+def test_inkling_runs_an_f16_kv_cache(monkeypatch):
+    """Inkling's banded attention converts a quantized cache to f16 on every
+    chunk: f16 is 2x faster at 32K and 3.3 GB smaller at 128K. Other models
+    keep the configured q8_0 cache."""
+    from localcode.models_catalog import CHOICES
+    from localcode.ui.server_cmd import server_command
+
+    monkeypatch.delenv("LOCALCODE_INTERNAL_THINKING_MODE", raising=False)
+    for choice in CHOICES:
+        cmd = server_command(f"/models/{choice.filename}", 8081, choice.key)
+        if choice.architecture == "inkling2_loop":
+            assert "--cache-type-k" not in cmd and "--cache-type-v" not in cmd, choice.key

@@ -1,0 +1,387 @@
+diff --git a/packages/core/src/plugin/module.ts b/packages/core/src/plugin/module.ts
+index 9b6ecd1858..75bacf58ce 100644
+--- a/packages/core/src/plugin/module.ts
++++ b/packages/core/src/plugin/module.ts
+@@ -26,6 +26,10 @@ export const make = Effect.fn("PluginModule.make")(function* () {
+   const watched = new Set<string>()
+   const watch = Effect.fn("PluginModule.watch")(function* (file: string) {
+     if (watched.has(file)) return
++    // localcode: its own plugin ships inside the installed package. Hot reloading it only ever fires during an
++    // upgrade, mid-install, and loads half-written files into the running app; the update notice asks for a
++    // restart instead.
++    if (bundledLocalcode(file)) return
+     watched.add(file)
+     const ready = yield* Deferred.make<void>()
+     const target = yield* Effect.promise(() => watchTarget(file))
+@@ -64,6 +68,11 @@ export function source(target: string, version?: string): Source {
+   return { type: "package", target, ...(version ? { version } : {}) }
+ }
+ 
++/** LocalCode's own plugin, from an installed package or a source checkout: `.../localcode/ui/plugin/...`. */
++export function bundledLocalcode(file: string) {
++  return file.split(path.sep).join("/").includes("/localcode/ui/plugin")
++}
++
+ // A missing dependency may have missing parents too. Watch the nearest existing
+ // ancestor recursively so creating the rest of the path can trigger recovery.
+ function watchTarget(file: string): Promise<Watcher.WatchInput> {
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index 3c66b5714d..646f50971a 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -9,6 +9,7 @@ import { DialogProjectContext } from "./dialog-project-context"
+ import { loadProjectContext } from "../util/project-context"
+ import { useData } from "../context/data"
+ import { postJSON } from "../util/localcode"
++import { Keymap } from "../context/keymap"
+ 
+ type Setting = {
+   title: string
+@@ -32,6 +33,8 @@ type Setting = {
+     directory: string
+     fail: (message: string) => void
+     notify: (message: string) => void
++    /** Runs an app command by id (the same as its key binding). */
++    run: (command: string) => void
+   }) => void
+ }
+ 
+@@ -465,6 +468,15 @@ export const settings: Setting[] = [
+     labels: ["off", "on"],
+     keywords: ["experimental", "labs", "beta", "remote", "phone", "iphone", "preview"],
+   },
++  {
++    title: "Plugins",
++    category: "Debug",
++    path: ["localcode", "plugins"],
++    description: "What LocalCode loaded at start and whether each part is running",
++    default: "",
++    keywords: ["plugins", "extensions", "add-ons", "failed", "loaded"],
++    action: ({ run }) => run("plugins.list"),
++  },
+   {
+     title: "Developer tools",
+     category: "Debug",
+@@ -495,6 +507,14 @@ export function DialogConfig(props: { current?: string }) {
+       return undefined
+     }
+   })()
++  // Action rows can open another screen by command; outside a keymap provider (isolated tests) they do nothing.
++  const keymap = (() => {
++    try {
++      return Keymap.use()
++    } catch {
++      return undefined
++    }
++  })()
+   const current = Math.max(
+     0,
+     settings.findIndex((setting) => settingID(setting) === props.current),
+@@ -581,6 +601,7 @@ export function DialogConfig(props: { current?: string }) {
+             directory: data?.location.info()?.project.directory || data?.location.default().directory || process.cwd(),
+             fail: (message) => toast.show({ variant: "error", message }),
+             notify: (message) => toast.show({ variant: "success", message, duration: 10000 }),
++            run: (command) => keymap?.dispatch(command),
+           })
+         const open = settings[option.value].open
+         if (newDesigns() && open) return open(dialog)
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index 06eb122a48..fb8590c5be 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -67,7 +67,8 @@ type Quant = {
+   alias: string
+   label: string
+   size_gb: number
+-  fit: "fits" | "tight" | "too_big" | "too big"
++  // "split": too big for the GPU alone, so part of the model runs on the CPU (slower).
++  fit: "fits" | "tight" | "split" | "too_big" | "too big"
+   tok_s: number | null
+   recommended: boolean
+   comfortable?: boolean
+@@ -83,6 +84,7 @@ type Quant = {
+ const tooBig = (fit: string) => fit === "too_big" || fit === "too big"
+ /** Headroom note for a quant row: how much RAM stays free, or "tight" when it is under the comfort floor. */
+ export function headroomLabel(q: Pick<Quant, "fit" | "comfortable" | "free_gb">) {
++  if (q.fit === "split") return "runs slower"
+   if (tooBig(q.fit) || q.free_gb == null) return ""
+   const free = `~${q.free_gb} GB`
+   return q.comfortable === false || q.fit === "tight" ? `${free} tight` : free
+@@ -322,8 +324,12 @@ export function DialogHfResults(props: { query: string }) {
+   const theme = useTheme()
+   const dimensions = useTerminalDimensions()
+   onMount(() => dialog.setSize("large"))
++  // A failed search is a message in this list, never an error thrown into the render: reading a rejected
++  // resource throws, and that took down the whole app (0.5.50rc2, a broken HTTP library in the install).
+   const [found] = createResource(() =>
+-    getJSON<{ results: HfResult[]; error?: string }>(`/hf/search?q=${encodeURIComponent(props.query)}`),
++    getJSON<{ results: HfResult[]; error?: string }>(`/hf/search?q=${encodeURIComponent(props.query)}`).catch(
++      () => ({ results: [] as HfResult[], error: "Hugging Face search is not available right now. Try again in a moment." }),
++    ),
+   )
+   const order = { verified: 0, community: 1, blocked: 2 }
+   // Several repos share a model name (the maker's own, bartowski's, …), so rows name the repo.
+@@ -488,7 +494,7 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+         <span>
+           {`${q.label}${quantMarker(q, q.alias === maxAlias())}`.padEnd(nameWidth())}
+           {`${q.size_gb.toFixed(1)} GB`.padEnd(10)}
+-          {(showHeadroom() ? freeLabel(q) : tooBig(q.fit) ? "too big" : q.fit === "tight" || q.comfortable === false ? "tight" : "").padEnd(16)}
++          {(showHeadroom() ? freeLabel(q) : tooBig(q.fit) ? "too big" : q.fit === "split" ? "runs slower" : q.fit === "tight" || q.comfortable === false ? "tight" : "").padEnd(16)}
+           <span
+             style={{
+               fg:
+@@ -657,8 +663,19 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+           route.navigate({ type: "home", prompt: draft })
+         }
+         local.model.set({ providerID: LOCALCODE_PROVIDER_ID, modelID: q.alias }, { recent: true })
+-        toast.show({ variant: "success", title: "Model loaded", message: label })
+-        void import("./localcode-vision").then((m) => m.visionHint(toast))
++        toast.show(
++          q.fit === "split"
++            ? {
++                variant: "success",
++                title: "Model loaded",
++                // Said once it is loaded: progress toasts that follow a selection replace any earlier one.
++                message: `${label}. Too big for this Mac's GPU alone, so part of it runs on the CPU: it works, but replies are slower than a size that fits.`,
++                duration: 12_000,
++              }
++            : { variant: "success", title: "Model loaded", message: label },
++        )
++        // One toast at a time: for a split model the note above matters more than the /vision hint.
++        if (q.fit !== "split") void import("./localcode-vision").then((m) => m.visionHint(toast))
+         return
+       }
+       let st: Status
+diff --git a/packages/tui/src/feature-plugins/home/footer.tsx b/packages/tui/src/feature-plugins/home/footer.tsx
+index 28e400b8f3..cbbeb2fe15 100644
+--- a/packages/tui/src/feature-plugins/home/footer.tsx
++++ b/packages/tui/src/feature-plugins/home/footer.tsx
+@@ -3,11 +3,11 @@ import { createMemo, Show } from "solid-js"
+ import { useTerminalDimensions } from "@opentui/solid"
+ import { usePlugin } from "../../plugin/context"
+ import { Slot } from "../../plugin/render"
++import { failureLine } from "../../util/plugin-failure"
+ 
+ export function homeFooterVisibility(width: number) {
+   return {
+     mcpCommand: width >= 64,
+-    pluginCommand: width >= 80,
+     version: false,
+   }
+ }
+@@ -30,25 +30,20 @@ function Mcp(props: { context: Plugin.Context }) {
+ }
+ 
+ function Plugins(props: { context: Plugin.Context }) {
+-  const dimensions = useTerminalDimensions()
+-  const visibility = createMemo(() => homeFooterVisibility(dimensions().width))
+   const plugins = usePlugin()
+-  const failed = createMemo(
+-    () =>
+-      plugins.list().filter((item) => item.status === "failed").length +
+-      plugins.server().filter((item) => item.state.status === "failed").length,
+-  )
++  // localcode: users never manage plugins, so a failure is LocalCode's own. Say what fixes it; no paths, no plugin screen.
++  const errors = createMemo(() => [
++    ...plugins.list().flatMap((item) => (item.status === "failed" ? [item.error] : [])),
++    ...plugins.server().flatMap((item) => (item.state.status === "failed" ? [item.state.error] : [])),
++  ])
+ 
+   return (
+-    <Show when={failed()}>
+-      <box gap={1} flexDirection="row" flexShrink={0} onMouseUp={() => props.context.keymap.dispatch("plugins.list")}>
++    <Show when={errors().length}>
++      <box flexDirection="row" flexShrink={0}>
+         <text fg={props.context.theme.text.base}>
+           <span style={{ fg: props.context.theme.text.feedback.error.base }}>⊙ </span>
+-          {failed()} plugin{failed() === 1 ? "" : "s"} failed
++          {failureLine(errors())}
+         </text>
+-        <Show when={visibility().pluginCommand}>
+-          <text fg={props.context.theme.text.muted}>/plugins</text>
+-        </Show>
+       </box>
+     </Show>
+   )
+diff --git a/packages/tui/src/feature-plugins/system/plugins.tsx b/packages/tui/src/feature-plugins/system/plugins.tsx
+index 1a92bf27ed..34321f5f48 100644
+--- a/packages/tui/src/feature-plugins/system/plugins.tsx
++++ b/packages/tui/src/feature-plugins/system/plugins.tsx
+@@ -338,8 +338,8 @@ function Commands(props: { context: Plugin.Context }) {
+         id: "plugins.list",
+         title: "Plugins",
+         group: "System",
+-        slash: { name: "plugins" },
+-        palette: true,
++        // localcode: reached from Settings > Plugins only. Users never install plugins, so it is not a slash
++        // command or palette entry, and failures say what to do instead of pointing here.
+         run() {
+           props.context.ui.dialog.show(() => <PluginsDialog context={props.context} plugins={plugins} />)
+         },
+diff --git a/packages/tui/src/plugin/context.tsx b/packages/tui/src/plugin/context.tsx
+index 610d093e2c..074e20ce36 100644
+--- a/packages/tui/src/plugin/context.tsx
++++ b/packages/tui/src/plugin/context.tsx
+@@ -1,4 +1,5 @@
+ import type { PluginInfo } from "@opencode/client"
++import { failureToast } from "../util/plugin-failure"
+ import type { Plugin } from "@opencode/plugin/tui"
+ import type { MarkdownCodeBlockRenderer, MarkdownOptions } from "@opentui/core"
+ import {
+@@ -477,12 +478,7 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
+           (prev) => prev.status === "failed" && prev.target === state.target && prev.error === state.error,
+         )
+       )
+-        host.toast.show({
+-          variant: "error",
+-          title: `Plugin failed: ${state.target}`,
+-          message: "Run /plugins to view details.",
+-          action: { label: "Open plugins", run: () => host.keymap.dispatch("plugins.list") },
+-        })
++        host.toast.show({ variant: "error", ...failureToast([state.error]), duration: 30000 })
+     setStore("states", reconcileStore(states))
+     log.info("plugin reconciliation completed", { id, durationMs: Date.now() - started, plugins: desired.size })
+   }
+@@ -553,10 +549,8 @@ export function PluginProvider(props: ParentProps<{ packages: PackageSource; dir
+         if (!first) return
+         host.toast.show({
+           variant: "error",
+-          title: failed.length === 1 ? `Plugin failed: ${serverPluginName(first)}` : `${failed.length} plugins failed`,
+-          message:
+-            (failed.length > 1 ? `${failed.map(serverPluginName).join(", ")}\n` : "") + "Run /plugins to view details.",
+-          action: { label: "Open plugins", run: () => host.keymap.dispatch("plugins.list") },
++          ...failureToast(failed.map((plugin) => (plugin.state.status === "failed" ? plugin.state.error : undefined))),
++          duration: 30000,
+         })
+       })
+       .catch(() => undefined)
+diff --git a/packages/tui/src/plugin/watch.ts b/packages/tui/src/plugin/watch.ts
+index 8636466607..96d760edc1 100644
+--- a/packages/tui/src/plugin/watch.ts
++++ b/packages/tui/src/plugin/watch.ts
+@@ -80,6 +80,10 @@ export function createSourceWatcher(onChange: () => void) {
+     return result
+   }
+   const add = async (target: string, retry: boolean) => {
++    // localcode: never hot reload LocalCode's own plugin (installed package or source checkout). Its files only
++    // change during an upgrade, and reloading mid-install broke the running app; the update notice asks for a
++    // restart instead.
++    if (target.split(path.sep).join("/").includes("/localcode/ui/plugin")) return
+     await arm(target, retry)
+     // A symlinked source receives edits at its resolved target.
+     await lstat(target)
+diff --git a/packages/tui/src/util/localcode.ts b/packages/tui/src/util/localcode.ts
+index 3b4a9a4cda..1a60830085 100644
+--- a/packages/tui/src/util/localcode.ts
++++ b/packages/tui/src/util/localcode.ts
+@@ -143,7 +143,8 @@ export function modelName(id: string) {
+   if (/\s/.test(id.trim())) return id
+   const base = id.replace(/\.gguf$/i, "").split("/").pop() ?? id
+   const quant = base.match(/[-_.](?:UD-)?I?Q(\d)(?:_[A-Z0-9]+)*$/i)
+-  const rest = quant ? base.slice(0, quant.index) : base
++  // ISTA-DASLab's GSQ-RCO quants are listed as "<model> ISTA" in /models; say the same here.
++  const rest = (quant ? base.slice(0, quant.index) : base).replace(/-GSQ-RCO$/i, "-ISTA")
+   const words = rest
+     .split(/[-_ ]+/)
+     // Active-parameter counts (A3B) are a detail; the total size is enough.
+diff --git a/packages/tui/src/util/plugin-failure.ts b/packages/tui/src/util/plugin-failure.ts
+new file mode 100644
+index 0000000000..c7f9a18877
+--- /dev/null
++++ b/packages/tui/src/util/plugin-failure.ts
+@@ -0,0 +1,24 @@
++// localcode: what a failed plugin means to someone using LocalCode. Users never install plugins or type commands,
++// so a failure is LocalCode's own and the fix has to be something they can do in the app: restart it, and if it keeps
++// happening, send a support report from Settings. No paths, no plugin screen, no terminal commands.
++
++const MISSING = /ENOENT|no such file or directory|Cannot find module|Cannot find package|Module not found/i
++
++/** True when the plugin's files are gone or moved: LocalCode was updated while it was open. */
++export function filesChanged(errors: readonly (string | undefined)[]) {
++  return errors.some((error) => !!error && MISSING.test(error))
++}
++
++export function failureToast(errors: readonly (string | undefined)[]) {
++  return filesChanged(errors)
++    ? { title: "LocalCode was updated", message: "Restart LocalCode to finish the update." }
++    : {
++        title: "Part of LocalCode did not start",
++        message: "Restart LocalCode. If this keeps happening, use Settings > Create a support report.",
++      }
++}
++
++/** One short line for the home footer. */
++export function failureLine(errors: readonly (string | undefined)[]) {
++  return filesChanged(errors) ? "LocalCode was updated · restart it" : "Part of LocalCode did not start · restart it"
++}
+diff --git a/packages/tui/test/component/image-guard.test.ts b/packages/tui/test/component/image-guard.test.ts
+index b4bfdbce37..cbf3b3f47b 100644
+--- a/packages/tui/test/component/image-guard.test.ts
++++ b/packages/tui/test/component/image-guard.test.ts
+@@ -39,6 +39,7 @@ describe("quant row labels", () => {
+     const { headroomLabel, quantMarker } = await import("../../src/component/dialog-localcode-model")
+     expect(headroomLabel({ fit: "fits", comfortable: true, free_gb: 14.2 })).toBe("~14.2 GB")
+     expect(headroomLabel({ fit: "fits", comfortable: false, free_gb: 3.1 })).toBe("~3.1 GB tight")
++    expect(headroomLabel({ fit: "split", comfortable: false, free_gb: 0 })).toBe("runs slower")
+     expect(headroomLabel({ fit: "too_big", comfortable: false, free_gb: 0 })).toBe("")
+     expect(quantMarker({ recommended: true }, true)).toBe(" ★")
+     expect(quantMarker({ recommended: false }, true)).toBe(" max")
+diff --git a/packages/tui/test/feature-plugins/home-footer.test.ts b/packages/tui/test/feature-plugins/home-footer.test.ts
+index 1a5dd51f01..3795569058 100644
+--- a/packages/tui/test/feature-plugins/home-footer.test.ts
++++ b/packages/tui/test/feature-plugins/home-footer.test.ts
+@@ -1,13 +1,37 @@
+ import { describe, expect, test } from "bun:test"
+ import { homeFooterVisibility } from "../../src/feature-plugins/home/footer"
++import { failureLine, failureToast, filesChanged } from "../../src/util/plugin-failure"
+ 
+ describe("home footer visibility", () => {
+   test("keeps failure labels readable at the minimum supported width", () => {
+-    expect(homeFooterVisibility(44)).toEqual({ mcpCommand: false, pluginCommand: false, version: false })
++    expect(homeFooterVisibility(44)).toEqual({ mcpCommand: false, version: false })
+   })
+ 
+   test("adds secondary hints as space becomes available", () => {
+-    expect(homeFooterVisibility(64)).toEqual({ mcpCommand: true, pluginCommand: false, version: false })
+-    expect(homeFooterVisibility(80)).toEqual({ mcpCommand: true, pluginCommand: true, version: false })
++    expect(homeFooterVisibility(64)).toEqual({ mcpCommand: true, version: false })
++  })
++})
++
++describe("plugin failure wording", () => {
++  const missing = "ENOENT: no such file or directory, stat '/x/site-packages/localcode/ui/plugin'"
++  test("files replaced under the running app read as an update to finish with a restart", () => {
++    expect(filesChanged([undefined, missing])).toBe(true)
++    expect(failureToast([missing])).toEqual({ title: "LocalCode was updated", message: "Restart LocalCode to finish the update." })
++    expect(failureLine([missing])).toBe("LocalCode was updated · restart it")
++  })
++
++  test("any other failure asks for a restart and points at the in-app support report", () => {
++    const toast = failureToast(["TypeError: x is not a function"])
++    expect(toast.title).toBe("Part of LocalCode did not start")
++    expect(toast.message).toContain("Settings > Create a support report")
++    expect(failureLine(["boom"])).toBe("Part of LocalCode did not start · restart it")
++  })
++
++  test("never shows a path or a terminal command", () => {
++    for (const error of [missing, "boom"]) {
++      const text = JSON.stringify([failureToast([error]), failureLine([error])])
++      expect(text).not.toContain("/")
++      expect(text).not.toMatch(/localcode (doctor|update)|\/plugins/)
++    }
+   })
+ })
+diff --git a/packages/tui/test/util/model-name.test.ts b/packages/tui/test/util/model-name.test.ts
+new file mode 100644
+index 0000000000..1d2be5da5c
+--- /dev/null
++++ b/packages/tui/test/util/model-name.test.ts
+@@ -0,0 +1,8 @@
++import { expect, test } from "bun:test"
++import { modelName } from "../../src/util/localcode"
++
++test("model files read the way /models names them", () => {
++  expect(modelName("gemma-4-12b-it-UD-Q5_K_XL")).toBe("Gemma 4 12B (Q5)")
++  expect(modelName("Qwen4-35B-A3B-UD-Q4_K_XL")).toBe("Qwen 4 35B (Q4)")
++  expect(modelName("Qwen4-35B-A3B-GSQ-RCO-IQ2_S")).toBe("Qwen 4 35B ISTA (Q2)")
++})

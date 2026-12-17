@@ -46,7 +46,7 @@ class CustomBuildPy(build_py):
         # Copy the shipped binaries (llama-server, the UI runtime)
         import shutil
         dst_dir = Path(self.build_lib) / "localcode" / "bin"
-        for name in ("llama-server", "localcode-ui"):
+        for name in ("llama-server", "localcode-ui", "localcode-web.bin"):
             src = Path("src/localcode/bin") / name
             if src.exists():
                 dst_dir.mkdir(parents=True, exist_ok=True)
@@ -61,7 +61,7 @@ setup(
         "bdist_wheel": {"plat_name": "macosx_13_0_arm64"},
     },
     package_data={
-        "localcode": ["bin/llama-server", "bin/localcode-ui", "bin/*.dylib",
+        "localcode": ["bin/llama-server", "bin/localcode-ui", "bin/localcode-web.bin", "bin/*.dylib",
                       "ui/plugin/*.ts", "ui/FORK_COMMIT"],
     },
     exclude_package_data={

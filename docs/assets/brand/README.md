@@ -8,7 +8,7 @@ for, so GitHub stores it without re-cropping.
 
 | | |
 | --- | --- |
-| Upload artifact | `github-social-preview.png` — 1280×640, 59,985 bytes, PNG |
+| Upload artifact | `github-social-preview.png` — 1280×640, 57,440 bytes, PNG |
 | Editable source | `github-social-preview.svg` — 1280×640, ~4.8 KB, live `<text>` |
 | Mark source | `house-mark.svg` — 32×32, themeable |
 | Build record | `github-social-preview.manifest.json` — output hash + renderer |

@@ -3,7 +3,7 @@
 Owns the bundled llama-server and exposes a tiny localhost control API that
 the in-TUI `/model` picker talks to. The picker itself is NOT reimplemented
 here: the catalog comes from localcode's own modules (MODEL_GROUPS, recommend,
-hf_quants.fetch_quants, fit_badge, estimate_decode_tok_s) and downloads flow
+hf_quants.fetch_quants, localcode.placement, estimate_decode_tok_s) and downloads flow
 through bootstrap.download_model — the same code the Textual picker uses.
 
     GET  /catalog            level 1: every catalog model, ★ from recommend()
@@ -33,6 +33,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -45,7 +46,8 @@ import localcode
 from localcode import bootstrap
 from localcode.model_files import model_files, find_model
 from localcode.split_gguf import display_alias, is_shard, link_split, resolve_model_path, split_complete, total_bytes
-from localcode.hf_quants import fetch_quants, fit_badge
+from localcode.fit import comfortable, free_gb
+from localcode.hf_quants import fetch_quants
 from localcode.models_catalog import (
     MODEL_GROUPS,
     _system_ram_gb,
@@ -58,9 +60,14 @@ from localcode.models_catalog import (
 QUANT_COLD_WAIT_SEC = 2.5  # max wait for the first-ever quant listing
 MIN_SPEED_FRACTION = 0.5  # same rule as tui/screens/model_picker.py
 from localcode.ui import run_dir
+
+IMPORT_SOURCES = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor"}
 from localcode.ui.auth import KEY_ENV, control_token, new_secret, request_allowed, server_headers, server_key, write_auth_file
 
 HERE = run_dir()
+
+
+VOICE_OPEN_WAIT_S = 8.0   # how long the dictation worker gets to confirm the microphone is open
 
 
 def log(message: str) -> None:
@@ -89,6 +96,10 @@ class Supervisor:
     def __init__(self, server_bin: str, port: int, models_dir: Path, ctx: int) -> None:
         self.server_bin, self.port, self.models_dir, self.ctx = server_bin, port, models_dir, ctx
         self.proc: subprocess.Popen | None = None
+        from localcode.ui.turbo import Turbo
+        self.turbo = Turbo(self)
+        from localcode.addons import Manager
+        self.plugins = Manager()
         self.current: str | None = None           # alias of the loaded model
         self.lock = threading.Lock()
         self._process_lock = threading.RLock()
@@ -98,6 +109,11 @@ class Supervisor:
         self.state = {"state": "idle", "model": None, "detail": "", "pct": None}
         self.cancel = threading.Event()
         self.active: dict = {}  # {"group": key, "filename": ..} while a download/switch runs
+        # A model download runs in the background, apart from the loaded model, so the
+        # user keeps working (and can switch to another installed model) meanwhile.
+        # {"group", "filename", "model", "state": downloading|done|error|cancelled, "detail", "pct"}
+        self.download: dict | None = None
+        self.download_cancel = threading.Event()
         self.ram_gb = _system_ram_gb()
         self.bandwidth = _bandwidth()
         self.log = open(HERE / "server.log", "ab", buffering=0)  # noqa: SIM115 (lives with the server)
@@ -107,6 +123,9 @@ class Supervisor:
         self.ctx_total = ctx
         self.slots = 1
         self.pp_prior: float | None = None     # prefill tokens/s from the warm-up replay
+        self._bench: dict = {}
+        self._bench_lock = threading.Lock()
+        self._bench_token = None
         self._timing = None                    # context_budget.TimingTable for the loaded model
         self._log_offset = 0                   # server.log bytes already fed to it
         self._budget: int | None = None
@@ -217,6 +236,179 @@ class Supervisor:
         threading.Thread(target=work, daemon=True).start()
         return {"ok": True}
 
+    def bench_start(self, runs: int = 2, sizes=(1024, 8192)) -> dict:
+        """User-requested (/bench): measure the loaded model over its own server.
+        Runs on a thread; poll bench_status(). Nothing is loaded or stopped."""
+        from localcode import bench
+        if not self.current or self.state.get("state") != "ready" or self.proc is None:
+            return {"error": "no model is loaded and ready"}
+        try:
+            runs = int(runs)
+            sizes = tuple(int(x) for x in sizes)
+        except (TypeError, ValueError):
+            return {"error": "bad runs or sizes"}
+        if not 1 <= runs <= 5 or not sizes or any(x not in bench.SIZES for x in sizes):
+            return {"error": "runs must be 1-5 and sizes among 1K, 8K, 32K"}
+        with self._bench_lock:
+            if self._bench.get("state") == "running":
+                return {"error": "a benchmark is already running", "status": self.bench_status()}
+            token = bench.CancelToken()
+            self._bench_token = token
+            self._bench = {"state": "running", "progress": "starting", "model": self.current,
+                           "step": 0, "total": len(sizes) * runs, "started_at": time.time()}
+        alias, port, ctx, pid = self.current, self.port, self.ctx, self.proc.pid
+        load_s = getattr(self, "load_s", None)
+        started = self._bench["started_at"]
+
+        def on_step(done: int, total: int) -> None:
+            if self._bench_token is token:
+                self._bench.update(step=done, total=total)
+
+        def work() -> None:
+            try:
+                rep = bench.bench_running(alias, f"http://127.0.0.1:{port}/v1", server_key(), ctx, pid, runs, sizes,
+                                          progress=lambda m: self._bench.update(progress=m.strip())
+                                          if self._bench_token is token else None,
+                                          cancel=token, on_step=on_step, load_s=load_s)
+                power = bench.power_warning()
+                final = {"state": "done", "model": alias, "report": dict(rep.to_json(), label=bench.short_name(rep.name)),
+                         "power": power}
+                if rep.status == "ok" and not token.cancelled:
+                    data = bench.build_json([rep], runs, [power] if power else [])
+                    path = bench.save_results(data)
+                    cur = bench.current_row(rep, data, f"{path.name}#0")
+                    final["compare"] = bench.compare_with_history(cur, bench.load_history())
+                    final["current"] = cur
+            except Exception as exc:  # noqa: BLE001
+                final = {"state": "error", "model": alias, "error": f"{type(exc).__name__}: {exc}"}
+            with self._bench_lock:
+                if self._bench_token is token and not token.cancelled:
+                    self._bench = dict(final, started_at=started, finished_at=time.time())
+        threading.Thread(target=work, daemon=True).start()
+        return {"ok": True}
+
+    def bench_cancel(self) -> dict:
+        """User pressed esc in /bench: abort the request in flight and mark the run cancelled."""
+        with self._bench_lock:
+            if self._bench.get("state") != "running":
+                return {"error": "no benchmark is running"}
+            self._bench_token.cancel()
+            self._bench = {"state": "cancelled", "model": self._bench.get("model"),
+                           "started_at": self._bench.get("started_at"), "finished_at": time.time()}
+        return {"ok": True}
+
+    def bench_history(self) -> dict:
+        from localcode import bench
+        return {"runs": bench.load_history()}
+
+    def bench_delete(self, run_id) -> dict:
+        from localcode import bench
+        if not bench.delete_run(str(run_id)):
+            return {"error": "no such saved run"}
+        return {"ok": True}
+
+    def bench_status(self) -> dict:
+        from localcode import bench
+        st = dict(self._bench) or {"state": "idle"}
+        # The /models name of the loaded model, for the /bench dialog's text.
+        if getattr(self, "current", None):
+            st.setdefault("label", bench.short_name(self.current))
+        if st.get("state") == "running" and st.get("started_at"):
+            st["elapsed_s"] = round(time.time() - st["started_at"], 1)
+        return st
+
+    # ---------------------------------------------------------------- import from other agents
+
+    def import_detect(self) -> dict:
+        """User-requested (/import): read the user-level configs of other agents now and
+        describe what could be brought over. Secret values never leave this process."""
+        from localcode import importer
+        det = importer.detect()
+        plan = {(s.item.kind, s.item.source, s.item.name): s for s in importer.plan(det.items)}
+        items = []
+        for i, it in enumerate(det.items):
+            step = plan[(it.kind, it.source, it.name)]
+            row = {"id": str(i), "kind": it.kind, "source": it.source, "label": IMPORT_SOURCES.get(it.source, it.source),
+                   "name": it.name, "status": step.status, "final_name": step.final_name,
+                   "warnings": list(it.warnings)}
+            if step.suggestion:
+                row["suggestion"] = step.suggestion
+            if it.kind == "mcp":
+                spec = it.spec
+                row["transport"] = spec.get("type")
+                if spec.get("type") == "local":
+                    row["command"] = " ".join(importer._quote(a) for a in importer.mask_args([str(c) for c in spec.get("command", [])]))
+                    row["env_names"] = sorted(spec.get("environment") or {})
+                else:
+                    row["url"] = importer.mask_url(str(spec.get("url", "")))
+                    row["header_names"] = sorted(spec.get("headers") or {})
+            else:
+                row.update(description=it.description, size_bytes=it.size, size=importer._human(it.size),
+                           tokens=importer.description_tokens(it.description, it.name), has_scripts=it.has_scripts)
+            items.append(row)
+        return {"items": items, "notes": det.notes}
+
+    def import_apply(self, ids) -> dict:
+        from localcode import importer
+        det = importer.detect()
+        try:
+            chosen = [det.items[int(i)] for i in ids]
+        except (TypeError, ValueError, IndexError):
+            return {"error": "unknown item"}
+        if not chosen:
+            return {"error": "nothing selected"}
+        steps = importer.plan(chosen)
+        for st in steps:
+            if st.status == "clash":        # never overwrite: take the suggested free name
+                st.status, st.final_name = "new", st.suggestion
+        res = importer.apply(steps)
+        if res.get("error"):
+            return {"error": res["error"]}
+        home = str(Path.home())
+        bak = res.get("backup")
+        if bak and bak.startswith(home):
+            bak = "~" + bak[len(home):]
+        return {"ok": True, "servers": res["servers"], "skills": res["skills"], "backup": bak}
+
+    def import_hint(self) -> str | None:
+        """First-launch pointer to /import. Checks only that other agents' files exist
+        (never opens them) and answers once; the answer is remembered in the state dir."""
+        from localcode.paths import global_state_dir
+        marker = global_state_dir() / "import-hint-shown"
+        if marker.exists():
+            return None
+        home = Path.home()
+        found = []
+        for label, rels in (("Claude Code", (".claude.json", ".claude/skills")), ("Codex", (".codex/config.toml",)),
+                            ("Cursor", (".cursor/mcp.json",))):
+            if any(os.path.exists(home / r) for r in rels):
+                found.append(label)
+        if not found:
+            return None
+        try:
+            marker.write_text("1")
+        except OSError:
+            return None
+        names = found[0] if len(found) == 1 else f"{found[0]} (and {' and '.join(found[1:])})"
+        return f"Found settings from {names}. Bring over their MCP servers and skills with Import in /mcps or /skills."
+
+    def _fetch_vision(self, g, filename: str, on_progress) -> None:
+        """Image support downloads with a vision model, like its drafter: its size was part of the figure the user
+        agreed to. Missing it is not fatal: the model runs text-only and /vision can add it later."""
+        if not getattr(g, "mmproj_filename", None):
+            return
+        choice = choice_for_quant(g, filename, 0.0)
+        dest = getattr(choice, "mmproj_path", None)
+        if dest is None:
+            return
+        if not dest.is_file():
+            ok, msg = bootstrap.download_mmproj(choice, on_progress=on_progress)
+            if not ok:
+                log(f"supervisor: vision projector download failed for {filename}: {msg}")
+                return
+        if dest.is_file() and dest.parent != self.models_dir and not (self.models_dir / dest.name).exists():
+            os.symlink(dest, self.models_dir / dest.name)
+
     def ensure_mmproj(self, alias: str) -> None:
         """Fetch the model's vision projector (mmproj sidecar). Only called on an
         explicit user request (vision_install); failure only means text-only."""
@@ -269,18 +461,22 @@ class Supervisor:
         """The file (every shard, at its listed size, for a split) is in the models dir."""
         target = found or self.models_dir / filename
         if not is_shard(filename):
-            return target.is_file()
-        sizes = {p.rsplit("/", 1)[-1]: n for p, n in (getattr(quant, "shards", None) or ())}
+            try:
+                return target.is_file() and target.stat().st_size > 0   # an empty file is not a model
+            except OSError:
+                return False
+        from localcode.hf_quants import local_name
+        sizes = {local_name(p): n for p, n in (getattr(quant, "shards", None) or ())}
         return split_complete(target, sizes)
 
-    def start(self, alias: str, wait_s: int = 240) -> bool:
+    def start(self, alias: str, wait_s: int = 240, *, prepared: list[str] | None = None) -> bool:
         if self._closing.is_set():
             return False
         gguf = self._model_path(alias)
         # localcode's own per-machine server command (RAM-tier context, KV
         # compression, flash-attn, checkpoints) — nothing hardcoded here.
         from localcode.ui.server_cmd import server_command
-        cmd = server_command(str(gguf), self.port, alias)
+        cmd = prepared or server_command(str(gguf), self.port, alias)
         with self._process_lock:
             if self._closing.is_set():
                 return False
@@ -298,18 +494,24 @@ class Supervisor:
                 self._budget = None
                 self._budget_info = {}
             from localcode.ui.process_guard import spawn_owned
+            self.load_s = None
+            t_launch = time.monotonic()
             self.proc = spawn_owned(cmd, stdout=self.log, lease_fd=getattr(self, "lease_fd", None))
             process = self.proc
             log(f"supervisor: started model process guard pid {self.proc.pid} for {alias}")
-        for _ in range(wait_s):
+        for _ in range(wait_s * 4):
             if self._closing.is_set() or process.poll() is not None:
                 return False
             if self.healthy():
+                self.load_s = round(time.monotonic() - t_launch, 1)
+                # Read the model's context and thinking levels before publishing it as loaded:
+                # the UI builds the model's entry when the alias first appears in /status and
+                # does not rebuild it for a later change to the levels alone.
+                self._probe_props(alias)
                 self.current = alias
-                self._probe_props()
                 self._start_warmup(alias)
                 return True
-            time.sleep(1)
+            time.sleep(0.25)
         return False
 
     # ---- prompt warm-up (see ui/warmup.py) ----------------------------------
@@ -402,7 +604,11 @@ class Supervisor:
     def shutdown(self) -> None:
         """Permanently forbid new model workers before stopping the current one."""
         self._closing.set()
+        if hasattr(self, "turbo"):
+            self.turbo.cancel.set()
         self.cancel.set()
+        if getattr(self, "download_cancel", None) is not None:
+            self.download_cancel.set()
         self.stop()
 
     def stop(self) -> None:
@@ -421,8 +627,12 @@ class Supervisor:
             if owner_pipe is not None:
                 owner_pipe.close()
             self.proc = None
+            if hasattr(self, "turbo"):
+                self.turbo.enabled = False
+                if not self.turbo.operation[0]:
+                    self.turbo.operation = ("", "")
 
-    def _probe_props(self) -> None:
+    def _probe_props(self, alias: str | None = None) -> None:
         """The context the server really gives each request. With --parallel N the
         flag's --ctx-size is split N ways; /props reports the per-slot figure."""
         try:
@@ -432,7 +642,8 @@ class Supervisor:
             n_ctx = int((props.get("default_generation_settings") or {}).get("n_ctx") or 0)
             slots = int(props.get("total_slots") or 0)
         except Exception:  # noqa: BLE001
-            n_ctx, slots = 0, 0
+            props, n_ctx, slots = {}, 0, 0
+        self.thinking = self._thinking_from_props(props, alias or getattr(self, "current", None))
         if slots > 0:
             self.slots = slots
         if n_ctx > 0:
@@ -440,6 +651,28 @@ class Supervisor:
         elif self.slots > 1:
             self.ctx = max(1, self.ctx_total // self.slots)
         log(f"supervisor: context per slot {self.ctx} (total {self.ctx_total}, slots {self.slots})")
+
+    def _thinking_from_props(self, props: dict, alias: str | None) -> dict:
+        """The loaded model's thinking levels (ui/thinking_levels.py), for the UI's Settings > Thinking and /effort."""
+        from localcode.ui.server_cmd import catalog_choice
+        from localcode.ui.thinking_levels import thinking_levels
+        control = ""
+        try:
+            path = str(self._model_path(alias)) if alias else ""
+            choice = catalog_choice(path) if path else None
+            if choice is not None:
+                control = choice.reasoning_control or "server"
+            from localcode.reasoning_capabilities import ReasoningControl, reasoning_capabilities
+            if path and reasoning_capabilities(Path(path).name).control is ReasoningControl.NONE:
+                control = "none"
+        except Exception:  # noqa: BLE001
+            pass
+        return thinking_levels(props.get("chat_template_caps"), control, str(props.get("chat_template") or ""))
+
+    def thinking_info(self) -> dict:
+        if not self.current:
+            return {}
+        return {"thinking": getattr(self, "thinking", None) or {"control": "none", "levels": [], "off": True}}
 
     def context_info(self) -> dict:
         """ctx (per slot), the speed-derived budget, and the measurements behind it.
@@ -458,7 +691,7 @@ class Supervisor:
                 except OSError:
                     pass
             samples = table.samples if table is not None else []
-            reserve = cb.step_reserve(self.ctx, min(8192, max(1, self.ctx // 4)), 50 * 1024)
+            reserve = cb.step_reserve(self.ctx, min(8192, max(1, self.ctx // 4)), cb.TOOL_PREVIEW_BYTES)
             # LOCALCODE_CONTEXT_BUDGET=off publishes no budget (the runtime then
             # compacts at ctx - output as before); LOCALCODE_REREAD_MAX_S tunes
             # the one latency constant. Both are escape hatches, not settings.
@@ -468,7 +701,14 @@ class Supervisor:
                 reread_s = float(os.environ.get("LOCALCODE_REREAD_MAX_S") or cb.REREAD_MAX_S)
             except ValueError:
                 reread_s = cb.REREAD_MAX_S
-            new, info = cb.budget(self.ctx, reserve, samples, self.pp_prior, reread_max_s=reread_s)
+            # budget() walks every sample; recompute only when its inputs changed.
+            key = (id(table), getattr(table, "generation", 0), len(samples), self.ctx, reserve, self.pp_prior, reread_s)
+            cached = self.__dict__.get("_budget_cache")
+            if cached is not None and cached[0] == key:
+                new, info = cached[1], cached[2]
+            else:
+                new, info = cb.budget(self.ctx, reserve, samples, self.pp_prior, reread_max_s=reread_s)
+                self._budget_cache = (key, new, info)
             step = max(1, self.ctx // cb.GRID)
             if self._budget is None or abs(new - self._budget) >= step:
                 if self._budget is not None:
@@ -623,29 +863,76 @@ class Supervisor:
 
     def catalog(self) -> dict:
         from localcode.models_catalog import group_for_filename
-        installed = {}
+        installed: dict[str, int] = {}
+        dirs: dict[str, set[Path]] = {}
+        community: dict[str, object] = {}
         for file in self._installed_models().values():
             if not file.is_file() or file.name.lower().startswith("mmproj"):
                 continue
             group = group_for_filename(file.name)
             if group:
                 installed[group.key] = installed.get(group.key, 0) + 1
+                dirs.setdefault(group.key, set()).add(file.parent)
+                if getattr(group, "community", False):
+                    community[group.key] = group
         rec, cur = self._rec_repo(), self._current_repo()
         process = getattr(self, "proc", None)
         loaded = process is not None and process.poll() is None and self.state["state"] == "ready"
         groups = []
-        for g in MODEL_GROUPS:
+        from localcode import hf_community
+        from localcode.models_catalog import HIDDEN_GROUP_KEYS
+        # Three sections: official models (the makers' own, the catalog), community models (curated
+        # picks plus any community model already downloaded) and any model (Hugging Face search).
+        shown = sorted(community.values(), key=lambda g: g.display_name.lower())
+        for g in [*MODEL_GROUPS, *shown]:
+            if g.key in HIDDEN_GROUP_KEYS and g.hf_repo != cur:
+                continue
+            is_community = bool(getattr(g, "community", False))
+            chosen = hf_community.pick(g.hf_repo) if is_community else None
             groups.append({
-                "key": g.key, "display_name": g.display_name, "maker": g.maker,
+                "community": is_community,
+                "section": "community" if is_community or getattr(g, "section", "official") == "community" else "official",
+                "key": g.key, "display_name": chosen[1] if chosen else g.display_name,
+                "maker": chosen[2] if chosen else g.maker,
                 "license": g.license, "hf_repo": g.hf_repo,
                 "recommended": g.hf_repo == rec, "current": g.hf_repo == cur,
                 "loaded": loaded and g.hf_repo == cur,
                 "installed_count": installed.get(g.key, 0),
-                "downloading": self.state["state"] == "downloading" and self.active.get("group") == g.key,
-                "pct": self.state["pct"] if self.active.get("group") == g.key else None,
+                # A model not downloaded yet gets image support with it; "download" is left for one already on
+                # disk without it (added with /vision).
+                **({"vision": "included", "vision_size_gb": 0.0} if getattr(g, "mmproj_filename", None) and not installed.get(g.key)
+                   else self._group_vision(g, dirs.get(g.key, set()))),
+                "downloading": self.downloading() and self.download.get("group") == g.key,
+                "pct": self.download.get("pct") if self.downloading() and self.download.get("group") == g.key else None,
+            })
+        # Curated community picks not downloaded yet: listed from the pick alone (no network); their
+        # sizes are fetched when the user opens one.
+        listed = {g["hf_repo"].lower() for g in groups}
+        for repo, name, maker, vision in hf_community.PICKS:
+            if repo.lower() in listed:
+                continue
+            key = hf_community.KEY_PREFIX + repo
+            groups.append({
+                "community": True, "section": "community", "key": key, "display_name": name, "maker": maker,
+                "license": "", "hf_repo": repo, "recommended": False, "current": False, "loaded": False,
+                "installed_count": 0, "vision": "included" if vision else "none", "vision_size_gb": 0.0,
+                "downloading": self.downloading() and self.download.get("group") == key,
+                "pct": self.download.get("pct") if self.downloading() and self.download.get("group") == key else None,
             })
         return {"ram_gb": self.ram_gb, "current": self.current, "groups": groups,
-                "models_dir": str(self.models_dir)}
+                "models_dir": str(self.models_dir), "experimental": True}
+
+    def _group_vision(self, g, weight_dirs: set[Path]) -> dict:
+        """Picker column: can this model read images, and is its vision file
+        (the mmproj projector, separate from the weights) already on disk? The
+        server finds it in the models folder or next to the weights (mmproj_for)."""
+        if not g.mmproj_filename:
+            return {"vision": "none", "vision_size_gb": 0.0}
+        from localcode.bootstrap import _is_mmproj_complete
+        dirs = {Path(self.models_dir), *weight_dirs}
+        ready = any(_is_mmproj_complete(d / g.mmproj_filename, g) for d in dirs) or any(
+            (d / name).is_file() for d in dirs for name in getattr(g, "mmproj_previous", ()))
+        return {"vision": "ready" if ready else "download", "vision_size_gb": round(float(g.mmproj_size_gb or 0.0), 2)}
 
     def _quant_rows(self, g, refresh: bool = False):
         from localcode.hf_quants import Quant, _parse_label, _read_cache
@@ -667,7 +954,12 @@ class Supervisor:
                     self.__dict__.setdefault("_quant_done", {})[g.hf_repo] = done
                     def fetch():
                         try:
-                            memory[g.hf_repo] = (fetch_quants(g.hf_repo), time.time())
+                            listed = fetch_quants(g.hf_repo)
+                            # Stamp with the time the listing was really fetched. A failed
+                            # fetch returns the stale cache or [] and writes nothing, so it
+                            # must not look fresh (that hid variants for a day).
+                            saved = _read_cache(g.hf_repo)
+                            memory[g.hf_repo] = (listed, saved[1] if saved else fetched)
                         except Exception as exc:
                             log(f"Quant refresh failed: {type(exc).__name__}")
                         finally:
@@ -686,8 +978,34 @@ class Supervisor:
                 known.setdefault(choice.filename, Quant(choice.filename, choice.size_gb, label, False, choice.shards))
         return list(known.values())
 
-    def quants(self, key: str) -> dict:
+    def _group(self, key: str):
+        """A catalog group, or a Hugging Face community repo (``hf:owner/repo``) when
+        Experimental features is on (or it is the model already loaded)."""
         g = next((g for g in MODEL_GROUPS if g.key == key), None)
+        from localcode import hf_community
+        if g is not None or not key.startswith(hf_community.KEY_PREFIX):
+            return g
+        current = self._current_group()
+        if current is not None and current.key == key:
+            return current
+        return hf_community.group(key)
+
+    def _current_group(self):
+        if not self.current:
+            return None
+        from localcode.models_catalog import group_for_filename
+        return group_for_filename(self.current + ".gguf")
+
+    def hf_search(self, query: str) -> dict:
+        # Always an answer: an exception here closed the socket and the UI crashed (0.5.50rc2).
+        try:
+            from localcode import hf_community
+            return hf_community.search(query)
+        except Exception:  # noqa: BLE001
+            return {"query": query, "results": [], "error": "Hugging Face search is not available right now. Try again in a moment."}
+
+    def quants(self, key: str) -> dict:
+        g = self._group(key)
         if g is None:
             return {"error": f"unknown group {key}"}
         from localcode.hf_quants import _read_cache
@@ -714,6 +1032,7 @@ class Supervisor:
                     continue
         rows.sort(key=lambda q: q.size_gb)
         rec_idx = self._recommended_quant_idx(rows, g.display_name, g)
+        max_idx = self._largest_fit_idx(rows, g)
         process = getattr(self, "proc", None)
         loaded = process is not None and process.poll() is None and self.state["state"] == "ready"
         out = []
@@ -722,44 +1041,87 @@ class Supervisor:
         draft_gb = float(getattr(getattr(g, "drafter", None), "size_gb", 0.0) or 0.0)
         # The fit badge counts weights + drafter + vision projector (footprint_gb).
         for i, q in enumerate(rows):
-            spd = estimate_decode_tok_s(q.size_gb, g.display_name, self.bandwidth)
-            total_gb = q.size_gb + draft_gb
-            footprint = footprint_gb(q.size_gb, g)
+            placed = self._row_plan(q, g)
+            # The figure the user agrees to: weights, drafter and image support (all downloaded together).
+            total_gb = footprint_gb(q.size_gb, g)
+            # What loads: the same less any table the server reads from disk on demand.
+            footprint = footprint_gb(self._row_resident_gb(q), g)
+            # Speed estimates assume the whole model on the GPU; a split row has none.
+            spd = estimate_decode_tok_s(q.size_gb, g.display_name, self.bandwidth) if placed.where == "gpu" else None
             out.append({
                 "filename": q.filename, "alias": _alias(q.filename), "label": q.label,
-                "size_gb": round(total_gb, 1), "fit": fit_badge(footprint, self.ram_gb, q.filename),
+                "size_gb": round(total_gb, 1), "fit": "split" if placed.where == "split" else placed.fit,
                 "tok_s": spd, "recommended": i == rec_idx,
-                "downloaded": q.filename in installed and (not is_shard(q.filename) or self._model_ready(q.filename, q, installed.get(q.filename))),
+                "comfortable": comfortable(footprint, self.ram_gb, q.filename),
+                "free_gb": round(max(free_gb(footprint, self.ram_gb, q.filename), 0.0), 1),
+                "downloaded": q.filename in installed and self._model_ready(q.filename, q, installed.get(q.filename)),
                 "current": _alias(q.filename) == self.current,
                 "loaded": loaded and _alias(q.filename) == self.current,
-                "downloading": self.state["state"] == "downloading" and self.active.get("filename") == q.filename,
-                "pct": self.state["pct"] if self.active.get("filename") == q.filename else None,
+                "downloading": self.downloading(q.filename),
+                "pct": self.download.get("pct") if self.downloading(q.filename) else None,
             })
         return {"group": g.key, "display_name": g.display_name, "maker": g.maker,
                 "license": g.license, "ram_gb": self.ram_gb, "quants": out,
+                "community": bool(getattr(g, "community", False)),
+                "largest_fit_idx": max_idx,
                 "listing": g.hf_repo in getattr(self, "_quant_pending", set()),
                 "drafter_size_gb": round(draft_gb, 2),
                 "vision_size_gb": round(float(getattr(g, "mmproj_size_gb", 0.0) or 0.0), 2) if getattr(g, "mmproj_filename", None) else 0.0}
 
+    def _row_layout(self, q):
+        """Where a quant row's bytes can live (localcode.placement): exact once downloaded."""
+        from localcode.hf_quants import local_name
+        from localcode.placement import layout
+        name = local_name(q.filename)
+        try:
+            path = self._installed_models().get(name)
+        except Exception:  # noqa: BLE001 - no models folder yet: estimate from the listing
+            path = None
+        return layout(name, int(round(q.size_gb * 1e9)), tuple(int(b) for _, b in (getattr(q, "shards", ()) or ())), path)
+
+    def _row_resident_gb(self, q) -> float:
+        return self._row_layout(q).resident / 1e9
+
+    def _row_plan(self, q, group=None):
+        """All on the GPU, partly on the CPU, or too big: the one verdict the badge, the star and
+        the "max" marker share. The drafter and image projector come with the model."""
+        from localcode.hf_quants import local_name
+        from localcode.placement import plan
+        draft = float(getattr(getattr(group, "drafter", None), "size_gb", 0.0) or 0.0)
+        vision = float(getattr(group, "mmproj_size_gb", 0.0) or 0.0) if getattr(group, "mmproj_filename", None) else 0.0
+        return plan(self._row_layout(q), self.ram_gb, local_name(q.filename), extras_gb=vision, drafter_gb=draft)
+
+    def _fits_gpu(self, q, group=None) -> bool:
+        placed = self._row_plan(q, group)
+        return placed.where == "gpu" and placed.fit == "fits"
+
+    def _largest_fit_idx(self, rows, group=None) -> int | None:
+        fitting = [i for i, q in enumerate(rows) if self._fits_gpu(q, group)]
+        return max(fitting, key=lambda i: rows[i].size_gb) if fitting else None
+
     def _recommended_quant_idx(self, rows, name: str, group=None) -> int | None:
+        """Star the largest quant that leaves headroom (max(8 GB, 20% of RAM) free)
+        and is responsive enough. When none leaves that, fall back to the largest
+        that fits; that row is shown as tight on memory."""
         if not rows:
             return None
-        fitting = [i for i, q in enumerate(rows)
-                   if fit_badge(footprint_gb(q.size_gb, group), self.ram_gb, q.filename) == "fits"]
+        fitting = [i for i, q in enumerate(rows) if self._fits_gpu(q, group)]
         if not fitting:
-            return 0
+            return None   # nothing fits the GPU: never star a size that runs partly on the CPU
+        roomy = [i for i in fitting if comfortable(footprint_gb(self._row_resident_gb(rows[i]), group), self.ram_gb, rows[i].filename)]
+        pool = roomy or fitting
         speeds = {i: (estimate_decode_tok_s(rows[i].size_gb, name, self.bandwidth) or 0)
-                  for i in fitting}
+                  for i in pool}
         fastest = max(speeds.values()) or 0
         if fastest <= 0:
-            return max(fitting, key=lambda i: rows[i].size_gb)
+            return max(pool, key=lambda i: rows[i].size_gb)
         bar = fastest * MIN_SPEED_FRACTION
-        responsive = [i for i in fitting if speeds[i] >= bar]
-        return max(responsive or fitting, key=lambda i: rows[i].size_gb)
+        responsive = [i for i in pool if speeds[i] >= bar]
+        return max(responsive or pool, key=lambda i: rows[i].size_gb)
 
     # ---- select (download + switch), runs on its own thread ------------------
     def select(self, key: str, filename: str) -> dict:
-        g = next((g for g in MODEL_GROUPS if g.key == key), None)
+        g = self._group(key)
         if g is None:
             return {"error": f"unknown group {key}"}
         if not _safe_filename(filename):
@@ -778,8 +1140,6 @@ class Supervisor:
                     self.state = {"state": "ready", "model": alias, "detail": "", "pct": None}
                 return {"ok": True, "model": alias, "state": "ready", "already_loaded": True,
                         "detail": "Model already loaded"}
-            if process is not None and process.poll() is None and self.progress().get("phase") != "idle":
-                return {"error": "A request is active or server activity cannot be verified. Cancel it or wait before switching models."}
             existing = find_model(filename, self.models_dir)
             target = self.models_dir / filename
             quant = self._quant_for(g, filename) if is_shard(filename) else None
@@ -794,6 +1154,16 @@ class Supervisor:
                 listed = {q.filename for q in self._quant_rows(g)}
                 if filename not in listed:
                     return {"error": f"{filename} is not a file of {g.hf_repo}"}
+                if getattr(g, "community", False):
+                    problem = self._check_community_file(g, filename)
+                    if problem:
+                        return {"error": problem}
+                # Not on disk: download in the background; the loaded model keeps serving.
+                return self._start_download(g, filename, alias)
+            if self.downloading(filename):
+                return {"error": f"{alias} is still downloading. It can be loaded when it finishes."}
+            if process is not None and process.poll() is None and self.progress().get("phase") != "idle":
+                return {"error": "A request is active or server activity cannot be verified. Cancel it or wait before switching models."}
             previous = (dict(self.state), dict(self.active), self.cancel.is_set())
             self.cancel.clear()
             self.active = {"group": key, "filename": filename}
@@ -812,6 +1182,111 @@ class Supervisor:
                     if was_cancelled:
                         self.cancel.set()
                 self.lock.release()
+
+    def downloading(self, filename: str | None = None) -> bool:
+        dl = getattr(self, "download", None)
+        return bool(dl and dl.get("state") == "downloading" and (filename is None or dl.get("filename") == filename))
+
+    def _check_community_file(self, g, filename: str) -> str | None:
+        """Read the chosen file's header from Hugging Face before downloading it:
+        the architecture must load here and every weight type needs a Metal kernel.
+        Returns the reason to refuse, or None (and records the file as community)."""
+        from localcode import hf_community
+        quant = self._quant_for(g, filename)
+        shards = getattr(quant, "shards", None) or ()
+        # Listing sizes of single files are rounded, so only a shard's exact size bounds the header.
+        repo_path, size = (shards[0][0], int(shards[0][1])) if shards else (filename, None)
+        verdict = hf_community.check_file(g.hf_repo, g.revision, repo_path, size)
+        if not verdict["ok"]:
+            return f"{g.display_name} cannot run here: {verdict['reason']}."
+        if verdict["cpu_types"]:
+            return (f"{g.display_name} {filename} would run partly on the CPU ({', '.join(verdict['cpu_types'])} "
+                    "weights have no GPU kernel), which is much slower. Pick another size.")
+        hf_community.remember(g, filename)
+        return None
+
+    def _start_download(self, g, filename: str, alias: str) -> dict:
+        if self.downloading():
+            if self.downloading(filename):
+                return {"ok": True, "model": alias, "state": "downloading", "background": True}
+            return {"error": f"{self.download.get('model')} is still downloading. Cancel it in /models first, or wait for it to finish."}
+        self.download_cancel.clear()
+        self.download = {"group": g.key, "filename": filename, "model": alias, "state": "downloading", "detail": "", "pct": None}
+        threading.Thread(target=self._download_worker, args=(g, filename, alias), daemon=True).start()
+        return {"ok": True, "model": alias, "state": "downloading", "background": True}
+
+    def _download_worker(self, g, filename: str, alias: str) -> None:
+        """Fetch the model (and the drafter that ships with it) without touching the loaded one."""
+        # Time left comes from this download's own measured speed (never a separate speed
+        # test): first seen percentage and time, then the rate since. A resumed download
+        # starts above 0 %, so the rate counts only what this run fetched.
+        first: dict = {}
+
+        def progress(prefix: str):
+            def on_progress(msg: str) -> None:
+                pct = None
+                if "(" in msg and "%)" in msg:
+                    try:
+                        pct = int(msg.rsplit("(", 1)[1].split("%")[0])
+                    except ValueError:
+                        pct = None
+                eta = None
+                if pct is not None and not prefix:
+                    now = time.monotonic()
+                    first.setdefault("t", now); first.setdefault("pct", pct)
+                    done, spent = pct - first["pct"], now - first["t"]
+                    if done >= 1 and spent >= 5:
+                        eta = int(spent * (100 - pct) / done)
+                self.download = {**self.download, "detail": prefix + msg, "pct": pct, "eta_s": eta}
+            return on_progress
+
+        def finish(state: str, detail: str) -> None:
+            self.download = {**self.download, "state": state, "detail": detail, "pct": None, "eta_s": None}
+            self._model_file_cache = None
+            log(f"supervisor: download of {alias} -> {state}")
+
+        try:
+            quant = self._quant_for(g, filename)
+            if quant is not None:
+                self.download = {**self.download, "size_gb": round(footprint_gb(float(quant.size_gb), g), 1)}
+            choice = choice_for_quant(g, filename, quant.size_gb if quant else 0.0, getattr(quant, "shards", ()))
+            ok, res = bootstrap.download_model(choice, on_progress=progress(""), cancel_event=self.download_cancel)
+            if self.download_cancel.is_set():
+                return finish("cancelled", "download cancelled")
+            if not ok:
+                return finish("error", str(res))
+            got = Path(res)
+            if got.parent != self.models_dir and not (self.models_dir / filename).exists():
+                # download_model saved under localcode's model_dir(); link it here.
+                if is_shard(filename):
+                    link_split(got, self.models_dir)
+                else:
+                    os.symlink(got, self.models_dir / filename)
+            # The drafter that ships with this model (its size was part of the figure the
+            # user picked). Missing it is not fatal: the model runs without speculation.
+            drafter = getattr(g, "drafter", None)
+            if drafter is not None and not drafter.local_path.is_file():
+                ok, res = bootstrap.download_drafter(choice_for_quant(g, filename, 0.0), on_progress=progress("drafter: "),
+                                                     cancel_event=self.download_cancel)
+                if self.download_cancel.is_set():
+                    return finish("cancelled", "download cancelled")
+                if not ok:
+                    log(f"supervisor: drafter download failed for {alias}: {res}")
+                else:
+                    self._drop_retired_sidecars()
+            self._fetch_vision(g, filename, progress("image support: "))
+            if self.download_cancel.is_set():
+                return finish("cancelled", "download cancelled")
+            finish("done", "downloaded")
+            # Nothing loaded yet (first run): there is no model to keep using, so load this one.
+            if not self.current and self.state["state"] in ("idle", "stopped", "error") and not self._closing.is_set():
+                res = self.select(g.key, filename)
+                if res.get("error"):
+                    log(f"supervisor: could not load {alias} after its download: {res['error']}")
+        except Exception as e:  # noqa: BLE001
+            import traceback
+            log(traceback.format_exc())
+            finish("error", str(e))
 
     def _select_worker(self, g, filename: str, alias: str) -> None:
         previous_process = getattr(self, "proc", None)
@@ -871,6 +1346,19 @@ class Supervisor:
                     log(f"supervisor: drafter download failed for {alias}: {res}")
                 else:
                     self._drop_retired_sidecars()
+            if download_requested:
+                def on_vision_progress(msg: str) -> None:
+                    pct = None
+                    if "(" in msg and "%)" in msg:
+                        try:
+                            pct = int(msg.rsplit("(", 1)[1].split("%")[0])
+                        except ValueError:
+                            pct = None
+                    self.state = {"state": "downloading", "model": alias, "detail": f"image support: {msg}", "pct": pct}
+                self._fetch_vision(g, filename, on_vision_progress)
+                if self.cancel.is_set():
+                    self.state = {"state": "idle", "model": self.current, "detail": "download cancelled", "pct": None}
+                    return
             # Downloads may take minutes; another client can start a request
             # before the switch gets here. Never terminate that active reply.
             process = getattr(self, "proc", None)
@@ -925,7 +1413,7 @@ class Supervisor:
         if not py.exists():
             return None
         try:
-            subprocess.run([str(py), "-c", "import pywhispercpp"], check=True, capture_output=True, timeout=60)
+            subprocess.run([str(py), "-c", "from pywhispercpp.model import Model; import numpy"], check=True, capture_output=True, timeout=60)
             return py
         except Exception:  # noqa: BLE001
             return None
@@ -965,7 +1453,8 @@ class Supervisor:
                 venv = self._voice_venv()
                 try:
                     subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True, timeout=300)
-                    subprocess.run([str(venv / "bin" / "pip"), "install", "-q", "pywhispercpp", "sounddevice"], check=True, capture_output=True, timeout=900)
+                    subprocess.run([str(venv / "bin" / "pip"), "install", "-q",
+                                    "pywhispercpp>=1.2.0", "sounddevice>=0.4.6", "numpy>=1.26.0"], check=True, capture_output=True, timeout=900)
                 except Exception as e:  # noqa: BLE001
                     self.voice_detail = f"whisper install failed: {e}"
                     return False, self.voice_detail
@@ -1052,7 +1541,15 @@ class Supervisor:
             opened.set(); done.set()
 
         threading.Thread(target=read, daemon=True).start()
-        opened.wait(timeout=8)
+        confirmed = opened.wait(timeout=VOICE_OPEN_WAIT_S)
+        if confirmed and proc.poll() is None:
+            return {"ok": True, "live": True}
+        if proc.poll() is None:
+            # No "recording" message: the microphone never opened. Do not claim to record.
+            proc.kill()
+            self.voice_proc, self.voice_live = None, False
+            return {"error": "could not open the microphone: it did not start within 8 seconds "
+                             "(grant microphone access to your terminal in System Settings → Privacy)"}
         if proc.poll() is not None:
             self.voice_proc, self.voice_live = None, False
             err = (self.voice_final or {}).get("error") or "unknown error"
@@ -1117,9 +1614,7 @@ class Supervisor:
         if not out.get("ok"):
             return {"error": out.get("text") or "transcription failed"}
         # whisper labels non-speech ("[wind blowing]", "(music)", "[BLANK_AUDIO]"); drop them
-        import re
-        text = re.sub(r"\s*[\[(][^\])]{0,40}[\])]\s*", " ", out.get("text", "")).strip()
-        return {"ok": True, "text": text}
+        return {"ok": True, "text": strip_non_speech_captions(out.get("text", ""))}
 
     def voice_speak(self, text: str) -> dict:
         with self.speech_lock:
@@ -1151,6 +1646,9 @@ class Supervisor:
         return {"ok": True, "speaking": True}
 
     def cancel_download(self) -> dict:
+        if self.downloading():
+            self.download_cancel.set()
+            return {"ok": True}
         if self.state["state"] != "downloading":
             return {"error": "no download in progress"}
         self.cancel.set()
@@ -1165,24 +1663,48 @@ class Supervisor:
         return {"path": str(self.models_dir), "free_gb": free}
 
     def set_models_dir(self, raw: str) -> dict:
-        if self.state["state"] in ("downloading", "loading"):
+        if self.state["state"] in ("downloading", "loading") or self.downloading():
             return {"error": "wait for the current download/switch to finish"}
         path = Path(os.path.expanduser(raw.strip())).resolve()
         try:
             path.mkdir(parents=True, exist_ok=True)
-            (path / ".localcode-write-test").touch(); (path / ".localcode-write-test").unlink()
+            # A uniquely named probe, so an existing file is never touched.
+            fd, probe = tempfile.mkstemp(prefix=".localcode-write-test-", dir=path)
+            os.close(fd)
+            Path(probe).unlink()
         except OSError as e:
             return {"error": f"cannot use {path}: {e}"}
-        self.models_dir = path
         # localcode's own download path reads model_dir() -> config runtime.model_dir /
         # LOCALCODE_MODEL_DIR, so persist it where every front end will see it.
-        os.environ["LOCALCODE_MODEL_DIR"] = str(path)
+        # Save first: a folder that would revert on restart is not reported as set.
         try:
             from localcode.config import load_config, save_config
             cfg = load_config(); cfg.runtime.model_dir = str(path); save_config(cfg)
         except Exception as e:  # noqa: BLE001
             log(f"supervisor: could not persist model_dir: {e}")
+            return {"error": f"could not save the models folder setting: {e}"}
+        self.models_dir = path
+        os.environ["LOCALCODE_MODEL_DIR"] = str(path)
         return dict(self.models_dir_info(), ok=True)
+
+
+_CAPTION_WORDS = (
+    "music", "applause", "laughter", "laughs", "laughing", "silence", "blank_audio", "blank audio",
+    "noise", "wind", "wind blowing", "coughs", "coughing", "sighs", "sniffs", "breathing", "inaudible",
+    "static", "clicking", "typing", "keyboard", "birds chirping", "background noise", "music playing",
+    "no audio", "speaking foreign language", "foreign language",
+)
+
+
+def strip_non_speech_captions(text: str) -> str:
+    """Drop whisper's non-speech labels ("[BLANK_AUDIO]", "(music)", "[wind blowing]")
+    and nothing else: dictated code such as items[0] or reset() stays intact."""
+    import re
+    def caption(m: "re.Match[str]") -> str:
+        inner = re.sub(r"[\s_*]+", " ", m.group(2)).strip().lower()
+        return " " if inner in _CAPTION_WORDS else m.group(0)
+    cleaned = re.sub(r"(?<![\w\])])\s*([\[(])([^\])]{0,40})[\])](?!\w)", caption, text)
+    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
 
 
 def _safe_filename(name: str) -> bool:
@@ -1218,14 +1740,23 @@ def make_handler(sup: Supervisor):
             if u.path == "/quants":
                 key = parse_qs(u.query).get("group", [""])[0]
                 return self._json(sup.quants(key))
+            if u.path == "/hf/search":
+                return self._json(sup.hf_search(parse_qs(u.query).get("q", [""])[0]))
             if u.path == "/status":
                 from localcode.decision import supported
                 return self._json(dict(sup.server_status(), current=sup.current,
                                        port=sup.gateway.port if getattr(sup, "gateway", None) else sup.port,
                                        inference_port=sup.port,
                                        group=sup.active.get("group"), filename=sup.active.get("filename"),
+                                       download=sup.download,
                                        supports_systemone=supported(sup.current),
-                                       **sup.context_info(), **sup.vision_info()))
+                                       import_hint=sup.import_hint() if "hint=1" in u.query else None,
+                                       bench_running=sup.bench_status().get("state") == "running",
+                                       **sup.context_info(), **sup.vision_info(), **sup.thinking_info()))
+            if u.path == "/turbo":
+                return self._json(sup.turbo.status())
+            if u.path == "/plugins":
+                return self._json(sup.plugins.listing())
             if u.path == "/server":
                 from localcode.ui.ports import preferred_port
                 from localcode.ui.diagnostics import machine_observations, timing_summary
@@ -1249,6 +1780,12 @@ def make_handler(sup: Supervisor):
                 return self._json(sup.voice_partial())
             if u.path == "/progress":
                 return self._json(sup.progress())
+            if u.path == "/bench":
+                return self._json(sup.bench_status())
+            if u.path == "/bench/history":
+                return self._json(sup.bench_history())
+            if u.path == "/import/detect":
+                return self._json(sup.import_detect())
             self._json({"error": "not found"}, 404)
 
         def do_POST(self):
@@ -1266,6 +1803,23 @@ def make_handler(sup: Supervisor):
                 body = json.loads(self.rfile.read(n) or b"{}")
             except json.JSONDecodeError:
                 return self._json({"error": "bad json"}, 400)
+            if u.path == "/turbo":
+                result = sup.turbo.change(body)
+                return self._json(result, 409 if "error" in result else 200)
+            if u.path in ("/plugins/install", "/plugins/remove"):
+                result = sup.plugins.start(body, u.path.rsplit("/", 1)[1])
+                return self._json(result, 409 if "error" in result else 200)
+            if u.path == "/plugins/permissions":
+                from localcode.addons import open_permission_guide
+                return self._json({"ok": True} if open_permission_guide() else {"error": "Install Computer use first."})
+            if u.path == "/plugins/cancel":
+                sup.plugins.cancel.set()
+                return self._json({"ok": True})
+            if u.path == "/turbo/cancel":
+                if sup.turbo.operation[0] == "download" and isinstance(body, dict) and body.get("model") == sup.current:
+                    sup.turbo.cancel.set()
+                    return self._json({"ok": True})
+                return self._json({"error": "No matching Turbo download."}, 409)
             if u.path in ("/server/start", "/server/stop"):
                 if not isinstance(body, dict):
                     return self._json({"error": "Expected a JSON object"}, 400)
@@ -1301,8 +1855,30 @@ def make_handler(sup: Supervisor):
             if u.path == "/models_dir":
                 res = sup.set_models_dir(str(body.get("path", "")))
                 return self._json(res, 200 if "error" not in res else 400)
+            if u.path == "/support/report":
+                # Settings > Create a support report: writes the file to the Desktop and returns where.
+                from localcode.support_report import build, redact
+                try:
+                    path = build()
+                except OSError as exc:
+                    return self._json({"error": f"Could not write the report: {exc}"}, 500)
+                return self._json({"ok": True, "path": str(path), "display": redact(str(path)), "text": path.read_text()})
             if u.path == "/vision/install":
                 res = sup.vision_install()
+                return self._json(res, 200 if "error" not in res else 409)
+            if u.path == "/bench/history/delete":
+                res = sup.bench_delete(body.get("id", "") if isinstance(body, dict) else "")
+                return self._json(res, 200 if "error" not in res else 404)
+            if u.path == "/bench/cancel":
+                res = sup.bench_cancel()
+                return self._json(res, 200 if "error" not in res else 409)
+            if u.path == "/import/apply":
+                res = sup.import_apply(body.get("items", []) if isinstance(body, dict) else [])
+                return self._json(res, 200 if "error" not in res else 400)
+            if u.path == "/bench":
+                if not isinstance(body, dict):
+                    return self._json({"error": "Expected a JSON object"}, 400)
+                res = sup.bench_start(body.get("runs", 2), body.get("sizes", (1024, 8192)))
                 return self._json(res, 200 if "error" not in res else 409)
             if u.path == "/voice/setup":
                 ok, msg = sup.voice_setup()

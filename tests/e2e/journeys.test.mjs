@@ -6,6 +6,11 @@ import { mkdirSync } from "node:fs"
 import { test } from "node:test"
 import { expectSnapshot, open } from "./harness.mjs"
 
+// The picker lists models once the catalog loads. waitFor returns as soon as the
+// row shows; the ceiling only matters on a slow shared runner (mock downloads
+// take 12 s).
+const PICKER_WAIT = 90_000
+
 async function journey(name, opts, body) {
   const s = await open(name, opts)
   try {
@@ -29,57 +34,71 @@ const snap = async (s, name) => {
 
 test("welcome screen with a model loaded", () =>
   journey("welcome", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("E2e Model")
     const screen = await s.settle()
-    assert.match(screen, /Agentic coding\. Local models\. On your Mac\./)
+    // The home header: name and version, the model, the folder.
+    assert.match(screen, /localcode <version>/)
     assert.match(screen, /Ask anything/)
-    assert.match(screen, /\/ commands/)
+    assert.doesNotMatch(screen, /\/ commands/)
     await snap(s, "welcome")
   }))
 
 test("welcome screen with no model loaded", () =>
   journey("welcome-nomodel", { model: false }, async (s) => {
-    await s.waitFor("/ commands")
+    await s.waitFor("Ask anything")
     const screen = await s.settle()
-    assert.match(screen, /Agentic coding\. Local models\./)
-    assert.doesNotMatch(screen, /e2e-model/)
+    assert.match(screen, /No model loaded · \/models/)
+    assert.doesNotMatch(screen, /E2e Model/)
     await snap(s, "welcome-no-model")
   }))
 
 test("command palette opens on /", () =>
   journey("palette", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("E2e Model")
     await s.type("/")
-    await s.waitFor("/btw")
+    await s.waitFor("/cd")
     const screen = await s.settle()
-    for (const c of ["/clear", "/diff", "/exit"]) assert.ok(screen.includes(c), `palette lists ${c}`)
+    assert.ok(screen.includes("/cd"), "palette lists /cd")
+    // Minimal menu: commands that only open a setting or repeat another command are not listed.
+    for (const c of ["/clear", "/diff", "/import", "/permissions", "/themes", "/decide", "/status", "/show-sidebar"])
+      assert.ok(!screen.includes(c), `palette does not list ${c}`)
     await snap(s, "palette")
   }))
 
 test("/models picker and quant list", () =>
   journey("models", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("E2e Model")
     await s.type("/models")
     await s.waitFor("/models")
     await s.key("Enter")
     await s.waitFor("Select a model")
-    await s.waitFor("Gamma 2 30B")
+    await s.waitFor("Gamma 2 30B", PICKER_WAIT)
     let screen = await s.settle()
     assert.match(screen, /Alpha 4 12B ★/)
-    assert.match(screen, /Beta 3 8B\s+Globex\s+Download/)
+    // Three sections: Official models (downloaded ones first, marked "on this Mac"), Community models and Any model
+    // (Hugging Face search, always offered). A column says what each reads and what image support still costs.
+    assert.match(screen, /Official models[\s│]+❯ Alpha 4 12B ★\s+Text & Images\s+on this Mac/)
+    assert.match(screen, /Beta 3 8B\s+Text & Images \+1\.2 GB/)
+    assert.match(screen, /Any model[\s│]+Search Hugging Face…/)
+    assert.match(screen, /Gamma 2 30B\s+Text\s/)
+    assert.match(screen, /★ best fit for your \d+ GB Mac/)
     await snap(s, "models-picker")
 
     await s.key("Enter")
     await s.waitFor("Available to download")
     screen = await s.settle()
     assert.match(screen, /Q4_K_M ★\s+6\.9 GB/)
-    assert.match(screen, /Q8_0\s+12\.7 GB/)
+    assert.match(screen, /Q8_0 max\s+12\.7 GB/)
+    assert.match(screen, /Q3_K_M\s+5\.1 GB\s+~21\.4 GB/)
+    assert.match(screen, /Q4_K_M ★\s+6\.9 GB\s+~19\.6 GB/)
+    // The largest that fits is selectable and marked; it is under the comfort floor, so it says tight.
+    assert.match(screen, /Q8_0 max\s+12\.7 GB\s+~6\.8 GB tight/)
     await snap(s, "models-quants")
   }))
 
 test("a prompt is sent and the reply streams in", () =>
   journey("reply", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("E2e Model")
     await s.type("hello there")
     await s.key("Enter")
     await s.waitFor("This reply is fixed so screenshots stay stable.")
@@ -91,13 +110,13 @@ test("a prompt is sent and the reply streams in", () =>
 
 test("a tool call asks permission and runs after approval", () =>
   journey("permission", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("E2e Model")
     await s.type("please read outside the project")
     await s.key("Enter")
     await s.waitFor("Permission required")
     await s.waitFor("Allow once")
     const asking = await s.settle()
-    assert.match(asking, /Access external directory \/tmp\/lce-outside/)
+    assert.match(asking, /Outside this project[\s\S]*\/tmp\/lce-outside/)
     assert.doesNotMatch(asking, /outside notes/)
     await snap(s, "permission-prompt")
 
@@ -110,30 +129,623 @@ test("a tool call asks permission and runs after approval", () =>
     await snap(s, "permission-approved")
   }))
 
-test("/status dialog", () =>
-  journey("status", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
-    await s.type("/status")
-    await s.waitFor("/status")
+test("/mcps has an import row that opens the import from other agents", () =>
+  journey("mcps", {}, async (s) => {
+    await s.waitFor("E2e Model")
+    await s.type("/mcps")
+    await s.waitFor("/mcps")
     await s.key("Enter")
-    await s.waitFor("32,768 token context")
-    const screen = await s.settle()
-    assert.match(screen, /Model e2e-model/)
-    assert.match(screen, /No MCP servers/)
-    await snap(s, "status")
+    await s.waitFor("MCP servers")
+    const screen = (await s.settle()).replace(/\s+/g, " ")
+    assert.match(screen, /\+ Import from Claude Code, Codex or Cursor/)
+    assert.doesNotMatch(screen, /Add your own/)
+    assert.doesNotMatch(screen, /ctrl\+a|ctrl\+d/i)
+    // Typing "import" in the search keeps the row, and Enter opens the import.
+    await s.type("import")
+    await s.waitFor("+ Import from Claude Code")
+    await s.key("Enter")
+    await s.waitFor("Import MCP servers")
+  }))
+
+test("/skills lists each skill as on or off; space or enter turns one off, and it can import", () =>
+  journey("skills-toggle", {}, async (s) => {
+    await s.waitFor("E2e Model")
+    await s.type("/skills")
+    await s.waitFor("/skills")
+    await s.key("Enter")
+    await s.waitFor("Skills")
+    let screen = await s.settle()
+    assert.match(screen, /● on/)
+    await s.key(" ")
+    await s.waitFor(/○ off/)
+    // Enter switches it back on, as in /mcps.
+    await s.key("Enter")
+    await s.gone(/○ off/)
+    await s.type("import")
+    await s.waitFor("+ Import skills from Claude Code, Codex or Cursor")
   }))
 
 test("sidebar shows the session context", () =>
   journey("sidebar", {}, async (s) => {
-    await s.waitFor("localcode · e2e-model")
+    await s.waitFor("E2e Model")
     await s.type("hello there")
     await s.key("Enter")
     await s.waitFor(/Completed in/)
-    await s.type("/sidebar")
-    await s.waitFor("/show-sidebar")
-    await s.key("Enter")
+    // The sidebar shows itself in a wide window; ctrl+x b toggles it in a narrow one.
+    await s.key("Ctrl+X")
+    await s.key("b")
     await s.waitFor("Context")
     const screen = await s.settle()
     assert.match(screen, /108 tokens/)
     await snap(s, "sidebar")
   }))
+
+test("the plan panel follows every plan update within a turn", () =>
+  journey("plan", {}, async (s) => {
+    await s.waitFor("E2e Model")
+    // The sidebar command exists inside a session, so start one first.
+    await s.type("hello there")
+    await s.key("Enter")
+    await s.waitFor(/Completed in/)
+    // The sidebar shows itself in a wide window; ctrl+x b toggles it in a narrow one.
+    await s.key("Ctrl+X")
+    await s.key("b")
+    await s.waitFor("Context")
+    await s.type("make a plan")
+    await s.key("Enter")
+    // The mock waits 2 s after each update, so each state is on screen mid-turn.
+    await s.waitFor(/\[•\] Alpha step/)
+    await s.waitFor(/\[✓\] Alpha step[\s\S]*\[•\] Beta step/)
+    await s.waitFor(/\[✓\] Beta step[\s\S]*\[•\] Gamma step/)
+    await s.waitFor(/Completed in/)
+    assert.match(await s.settle(), /\[•\] Gamma step/)
+  }))
+
+test("a model downloads in the background while the chat keeps working", () =>
+  journey("background-download", {}, async (s) => {
+    await s.waitFor("E2e Model")
+    await s.type("/models")
+    await s.waitFor("/models")
+    await s.key("Enter")
+    await s.waitFor("Gamma 2 30B", PICKER_WAIT)
+    await s.key("Enter")
+    await s.waitFor("Available to download")
+    await s.settle()
+    // Q3_K_M is not downloaded: picking it starts a download.
+    await s.type("Q3")
+    await s.waitFor(/Q3_K_M\s+5\.1 GB/)
+    await s.key("Enter")
+    await s.waitFor(/Downloading\. Keep working\./)
+    // The prompt is not locked while the download runs.
+    await s.type("hello there")
+    await s.key("Enter")
+    await s.waitFor("Hello from the mock model.")
+    // The footer names the model being downloaded.
+    assert.match(await s.screen(), /E2e Model · downloading Alpha.*\(Q3\) \d+% · about 3 min left/i)
+    await s.waitFor(/Download finished/, 90_000)
+    assert.match(await s.screen(), /alpha-Q3_K_M is ready\. Open \/models to switch to it\./)
+  }))
+
+test("the first download says what is happening and when chat can start", () =>
+  journey("first-download", { model: false }, async (s) => {
+    await s.waitFor("Ask anything")
+    await s.type("/models")
+    await s.waitFor("/models")
+    // Let the command menu finish loading before Enter (a slow CI runner dropped an early keypress),
+    // and press once more if the picker has not opened.
+    await s.settle()
+    await s.key("Enter")
+    await s.waitFor("Gamma 2 30B", 20_000).catch(async () => {
+      await s.key("Enter")
+      await s.waitFor("Gamma 2 30B", PICKER_WAIT)
+    })
+    await s.key("Enter")
+    await s.waitFor("Available to download")
+    await s.settle()
+    await s.type("Q3")
+    await s.waitFor(/Q3_K_M\s+5\.1 GB/)
+    await s.key("Enter")
+    await s.waitFor(/You can chat once the download finishes\./)
+    // Progress is shown once, in the footer, with the model's name; the header only says nothing is loaded yet.
+    await s.waitFor(/Downloading Alpha.*\(Q3\) \d+% · about 3 min left/i)
+    assert.match(await s.screen(), /No model loaded yet/)
+    // Sending now explains the wait instead of throwing the picker up again.
+    await s.type("hello")
+    await s.key("Enter")
+    // The notice carries no figures of its own (they went stale and disagreed with the footer).
+    await s.waitFor(/Download in progress\./)
+    await s.waitFor(/You can chat once it's loaded\./)
+    assert.doesNotMatch(await s.screen(), /Select a model/)
+  }))
+
+test("commands LocalCode dropped are not offered in the / menu", () =>
+  journey("dropped-commands", {}, async (s) => {
+    await s.waitFor("E2e Model")
+    // A session, so session commands (/copy, /redo, copy transcript) are registered.
+    await s.type("hello there")
+    await s.key("Enter")
+    await s.waitFor(/Completed in/)
+    const offered = async (query) => {
+      await s.type(query)
+      await new Promise((r) => setTimeout(r, 600))
+      const screen = await s.screen()
+      for (let i = 0; i < query.length; i++) await s.key("Backspace")
+      await new Promise((r) => setTimeout(r, 300))
+      return screen
+    }
+    for (const gone of ["/lsp", "/worktrees", "/btw", "/terminal", "/variants", "/effort", "/reload", "/redo",
+                        "/copy-session", "/reopen", "/review", "/close-tab", "/variant", "/sessions", "/continue", "/mode$", "/debug", "/toggle", "/select-terminal",
+                        "/show-terminal", "/stash", "/queue", "/stats", "/verbosity",
+                        "/quit", "/q$", "/say", "/copy", "/open", "/project$", "/projects"]) {
+      // "/mode$" means exactly /mode (not /models); other entries match as prefixes.
+      const exact = gone.endsWith("$")
+      const name = exact ? gone.slice(0, -1) : gone
+      const screen = await offered(name)
+      // A menu row is "/name", spaces, then its description (the input line has no description).
+      assert.doesNotMatch(screen, new RegExp(`^[ \\t]*${name}${exact ? "" : "[a-z-]*"}[ \\t]{2,}\\S`, "m"), `${name} is still offered`)
+    }
+    assert.match(await offered("/exp"), /\/export\s+Export session transcript/)
+    assert.match(await offered("/mod"), /\/models/)
+  }))
+
+// The menu is an allowlist (UI fork: packages/tui/src/util/localcode-menu.ts). Scroll the
+// whole real menu, on the home screen and in a session, and fail on anything else, so an
+// upstream UI update cannot add commands without someone choosing them.
+const MENU = new Set(["bench", "cd", "compact", "exit", "export", "mcps", "models", "new", "plugins", "remote", "rename",
+  "resume", "server", "settings", "skills", "thinking"])
+
+async function menuNames(s) {
+  const seen = new Set()
+  await s.type("/")
+  await new Promise((r) => setTimeout(r, 800))
+  let stale = 0
+  for (let i = 0; i < 120 && stale < 12; i++) {
+    const before = seen.size
+    for (const m of (await s.screen()).matchAll(/^\s*\/([a-z0-9-]+)[ \t]{2,}\S/gm)) seen.add(m[1])
+    stale = seen.size === before ? stale + 1 : 0
+    await s.key("Down")
+    await new Promise((r) => setTimeout(r, 120))
+  }
+  await s.key("Escape")
+  return seen
+}
+
+test("the / menu offers only LocalCode's allowlist", () =>
+  journey("menu-allowlist", {}, async (s) => {
+    await s.waitFor("E2e Model")
+    const home = await menuNames(s)
+    await s.type("hello there")
+    await s.key("Enter")
+    await s.waitFor(/Completed in/)
+    const session = await menuNames(s)
+    const extra = [...home, ...session].filter((name) => !MENU.has(name))
+    assert.deepEqual(extra, [], `not on the allowlist: ${extra.join(", ")}`)
+    for (const name of ["models", "resume", "exit", "settings"]) assert.ok(session.has(name), `/${name} is offered`)
+  }))
+
+// #259: an image bound for a model that cannot see it is never sent silently.
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR4nGM4YWBAEmIY1TCqYfhqAAD1mygQumZKZwAAAABJRU5ErkJggg==", "base64")
+const imageFiles = { "README.md": "# demo\n", "shot.png": PNG }
+async function attachImage(s) {
+  await s.waitFor("E2e Model")
+  // A terminal paste of an image path becomes an attachment.
+  await s.term.write(`\x1b[200~${s.ws}/shot.png\x1b[201~`)
+  await s.waitFor(/\[Image/)
+  await s.type("what is this")
+  await s.key("Enter")
+}
+const chatPosts = async (s) => (await s.posts()).filter((p) => p.endsWith("/chat/completions"))
+
+test("an image without vision support is not sent; the model can download it", () =>
+  journey("novision-dl", { files: imageFiles, mockArgs: ["--vision=off-available"] }, async (s) => {
+    await attachImage(s)
+    await s.waitFor("can't see images yet")
+    const screen = await s.settle()
+    assert.match(screen, /Download vision support \(0\.9 GB\)/)
+    assert.match(screen, /reads images with a separate 0\.9 GB/)
+    assert.match(screen, /Same as running \/[\s│]*vision/)
+    assert.match(screen, /Switch model/)
+    assert.doesNotMatch(screen, /Send without image/)
+    assert.deepEqual(await chatPosts(s), [], "no chat request while blocked")
+    await s.key("Enter")
+    await s.waitFor("Enable images for this model?")
+    await s.key("Enter")
+    await s.waitFor("Images on")
+    assert.ok((await s.posts()).includes("/vision/install"), "vision install requested")
+    assert.deepEqual(await chatPosts(s), [], "still nothing sent")
+  }))
+
+test("an image without vision support and no projector offers switch or an explicit send", () =>
+  journey("novision-none", { files: imageFiles, mockArgs: ["--vision=off-unavailable"] }, async (s) => {
+    await attachImage(s)
+    await s.waitFor("can't see images yet")
+    const screen = await s.settle()
+    assert.match(screen, /can't read images/)
+    assert.match(screen, /Switch model/)
+    assert.match(screen, /Send without image/)
+    assert.doesNotMatch(screen, /Download vision support/)
+    assert.deepEqual(await chatPosts(s), [], "no chat request while blocked")
+    await s.key("Down")
+    await s.key("Enter")
+    await s.waitFor("This reply is fixed so screenshots stay stable.")
+    assert.equal((await chatPosts(s)).length >= 1, true)
+  }))
+
+
+// ---- /import, the first-launch hint and /bench
+
+// Import is a row in /mcps (and /skills), not a command of its own.
+// Import is one kind per screen: MCP servers from /mcps, skills from /skills.
+async function openImport(s, from = "mcps") {
+  await openCommand(s, from)
+  if (from === "mcps") {
+    await s.waitFor("MCP servers")
+    await s.type("import")
+    await s.waitFor("+ Import from Claude Code, Codex or Cursor")
+  } else {
+    await s.waitFor("Skills")
+    // Typed keys reach the search only once the skills have loaded.
+    await s.waitFor(/● on/)
+    await s.type("import")
+    await s.waitFor(/^[\s│]+import[\s│]*$/m)
+    await s.waitFor("+ Import skills from Claude Code, Codex or Cursor")
+  }
+  await s.key("Enter")
+}
+
+async function openCommand(s, name) {
+  await s.waitFor("E2e Model")
+  await s.type(`/${name}`)
+  await s.waitFor(`/${name}`)
+  await s.key("Enter")
+}
+
+// Experimental features are off until one switch turns them on: /remote (phone control) is not offered on a fresh
+// install, and appears once Settings > Experimental features is on. /decide and /diff are hidden altogether.
+test("/remote is off until Experimental features is switched on in Settings", () =>
+  journey("remote-experimental", {}, async (s) => {
+    await s.waitFor("E2e Model")
+    await s.type("/rem")
+    await new Promise((r) => setTimeout(r, 800))
+    assert.doesNotMatch(await s.screen(), /\/remote\s{2,}Remote control/)
+    for (let i = 0; i < 4; i++) await s.key("Backspace")
+    await openCommand(s, "settings")
+    await s.waitFor("Settings")
+    await s.type("experimental")
+    await s.waitFor("Experimental features")
+    await s.key("Right")
+    await s.waitFor(/Experimental features\s+on/)
+    await s.key("Escape")
+    await new Promise((r) => setTimeout(r, 500))
+    await s.type("/rem")
+    await s.waitFor(/\/remote\s{2,}Remote control/)
+    for (let i = 0; i < 4; i++) await s.key("Backspace")
+    for (const hidden of ["/decide", "/diff"]) {
+      await s.type(hidden)
+      await new Promise((r) => setTimeout(r, 600))
+      // Only the typed text itself: no menu row offers it.
+      const shown = (await s.screen()).split(hidden).length - 1
+      assert.equal(shown, 1, `${hidden} is still offered`)
+      for (let i = 0; i < hidden.length; i++) await s.key("Backspace")
+    }
+  }))
+
+// Settings > Create a support report: asks the model manager for the report and says where it was saved.
+test("Settings creates a support report and says where it is", () =>
+  journey("support-report", {}, async (s) => {
+    await s.waitFor("E2e Model")
+    await openCommand(s, "settings")
+    await s.waitFor("Settings")
+    await s.type("support")
+    await s.waitFor("Create a support report")
+    await s.key("Enter")
+    // The toast wraps the file name onto the next line.
+    await s.waitFor(/Support report saved to ~\/Desktop\/localcode-/)
+    assert.ok((await s.posts()).includes("/support/report"), "report requested")
+  }))
+
+test("Import in /mcps lists only MCP servers, checks nothing, and applies only what is picked", () =>
+  journey("import", {}, async (s) => {
+    await openImport(s, "mcps")
+    await s.waitFor("Import MCP servers")
+    let screen = (await s.settle()).replace(/\s+/g, " ")
+    assert.match(screen, /Claude Code/)
+    assert.match(screen, /Codex/)
+    assert.doesNotMatch(screen, /From /, "agent names only")
+    assert.match(screen, /○ files/)
+    assert.doesNotMatch(screen, /tidy/, "skills are imported from /skills")
+    assert.doesNotMatch(screen, /●/, "nothing is picked by default")
+    assert.doesNotMatch(screen, /npx -y/, "commands and paths stay hidden")
+    assert.match(screen, /Imported servers connect straight away/)
+    assert.match(screen, /enter or click select · i import/)
+    // Enter selects the highlighted row (as a click does); i goes on to the import step.
+    await s.key("Down")
+    await s.key("Enter")
+    await s.waitFor("● docs")
+    await s.key("i")
+    await s.waitFor("They connect as soon as they are imported")
+    screen = (await s.settle()).replace(/\s+/g, " ")
+    assert.match(screen, /1 MCP server: docs/)
+    await s.key("Enter")
+    await s.waitFor("Imported")
+    assert.ok((await s.posts()).includes("/import/apply"))
+  }))
+
+test("Import in /skills lists only skills", () =>
+  journey("import-skills", {}, async (s) => {
+    await openImport(s, "skills")
+    await s.waitFor("Import skills")
+    let screen = (await s.settle()).replace(/\s+/g, " ")
+    assert.match(screen, /Claude Code/)
+    assert.match(screen, /○ tidy/)
+    assert.doesNotMatch(screen, /2 KB|has scripts/, "sizes and details stay hidden")
+    assert.doesNotMatch(screen, /files|docs/, "MCP servers are imported from /mcps")
+    assert.doesNotMatch(screen, /connect straight away/)
+    await s.key("Enter")
+    await s.waitFor("● tidy")
+    await s.key("i")
+    await s.waitFor("Import these?")
+    screen = (await s.settle()).replace(/\s+/g, " ")
+    assert.match(screen, /1 skill: tidy/)
+    assert.doesNotMatch(screen, /They connect/)
+    await s.key("Enter")
+    await s.waitFor("Imported")
+  }))
+
+test("a long import list stays on screen and scrolls to the highlighted row", () =>
+  journey("import-many", { mockArgs: ["--import-many"] }, async (s) => {
+    await openImport(s, "skills")
+    await s.waitFor("Import skills")
+    let screen = await s.settle()
+    // The header and the footer actions stay visible: the list scrolls inside the dialog instead of spilling.
+    assert.match(screen, /Import skills/)
+    assert.match(screen, /enter or click select/)
+    assert.doesNotMatch(screen, /skill-29/)
+    // tidy, then skill-00 to skill-29.
+    for (let i = 0; i < 30; i++) await s.key("Down")
+    screen = await s.settle()
+    assert.match(screen, /> ○ skill-29/)
+    assert.match(screen, /Import skills/)
+    await s.key("Enter")
+    await s.waitFor("● skill-29")
+    await s.key("i")
+    await s.waitFor("Import these?")
+  }))
+
+test("Esc cancels the import at the confirm step without applying", () =>
+  journey("import-esc", {}, async (s) => {
+    await openImport(s, "mcps")
+    await s.waitFor("Import MCP servers")
+    // Space selects too.
+    await s.key("Space")
+    await s.waitFor("● files")
+    await s.key("i")
+    await s.waitFor("They connect as soon as they are imported")
+    await s.key("Escape")
+    await new Promise((r) => setTimeout(r, 500))
+    assert.doesNotMatch(await s.screen(), /These will be added/)
+    assert.ok(!(await s.posts()).includes("/import/apply"))
+  }))
+
+test("the first-launch hint points to /import once", () =>
+  journey("import-hint", { mockArgs: ["--import-hint"] }, async (s) => {
+    const screen = (await s.waitFor("Found settings from Claude Code (and Codex)")).replace(/\s+/g, " ")
+    assert.match(screen, /Import in \/mcps/)
+  }))
+
+test("/bench shows step and elapsed time, esc cancels, and chat is held meanwhile", () =>
+  journey("bench-cancel", {}, async (s) => {
+    await openCommand(s, "bench")
+    await s.waitFor("Benchmark this model?")
+    await s.key("Enter")
+    await s.waitFor(/step \d of 4/)
+    const screen = await s.settle()
+    assert.match(screen, /Elapsed \d\d:\d\d/)
+    // Titled "Benchmark"; the model's name is the first line of the body.
+    assert.match(screen, /Benchmark\s+✕/)
+    assert.match(screen, /e2e-model/)
+    await s.key("Escape")
+    await s.waitFor("Benchmark cancelled")
+    assert.ok((await s.posts()).includes("/bench/cancel"), "cancel reached the supervisor")
+  }))
+
+test("chat is refused while a benchmark runs, and /bench reopens the run instead of starting another", () =>
+  journey("bench-block", {}, async (s) => {
+    await s.waitFor("E2e Model")
+    // Started elsewhere (the CLI): the UI only learns of it from the supervisor.
+    await s.mockPost("/bench")
+    await s.waitFor("Benchmark running (esc in /bench to cancel)")
+    await s.type("hello there")
+    await s.key("Enter")
+    await new Promise((r) => setTimeout(r, 800))
+    assert.deepEqual(await chatPosts(s), [], "nothing was sent")
+    assert.match(await s.screen(), /Benchmark running/)
+    await s.key("Ctrl+U")
+    const before = (await s.posts()).filter((p) => p === "/bench").length
+    await s.type("/bench")
+    // The menu row, not the typed text: Enter before the row appears would send "/bench" as chat.
+    await s.waitFor(/\/bench\s{2,}\S/)
+    await s.key("Enter")
+    await s.waitFor(/step \d of 4/)
+    assert.equal((await s.posts()).filter((p) => p === "/bench").length, before, "no second run was started")
+    await s.key("Escape")
+    await s.waitFor("Benchmark cancelled")
+    await s.waitFor(/Ask anything/)
+  }))
+
+test("a finished benchmark shows the comparison with honest condition marks", () =>
+  journey("bench-compare", { mockArgs: ["--bench-history"] }, async (s) => {
+    await openCommand(s, "bench")
+    await s.waitFor("Run benchmark on E2e Model")
+    assert.match(await s.settle(), /View past results/)
+    await s.key("Enter")
+    await s.waitFor("Benchmark this model?")
+    await s.key("Enter")
+    await s.waitFor(/step \d of 4/)
+    await s.waitFor("Saved runs (+ = faster now)", 40_000)
+    const screen = (await s.settle()).replace(/\s+/g, " ")
+    assert.match(screen, /vs alpha-Q4_K_M: gen \+10%/)
+    assert.match(screen, /\(LocalCode <version>, on/)
+    await s.key("Enter")
+  }))
+
+test("past benchmark results can be viewed and deleted", () =>
+  journey("bench-history", { mockArgs: ["--bench-history"] }, async (s) => {
+    await openCommand(s, "bench")
+    await s.waitFor("View past results")
+    await s.key("Down")
+    await s.key("Enter")
+    await s.waitFor("Past benchmarks")
+    const screen = (await s.settle()).replace(/\s+/g, " ")
+    assert.match(screen, /alpha-Q4_K_M/)
+    assert.match(screen, /beta-Q8_0/)
+    assert.match(screen, /\[battery\]/)
+    assert.doesNotMatch(screen, /sort by speed/)
+    // Enter opens the run in full; enter again goes back to the list.
+    await s.key("Enter")
+    await s.waitFor("Gen tok/s")
+    const detail = (await s.settle()).replace(/\s+/g, " ")
+    assert.match(detail, /Prompt tok\/s/)
+    assert.match(detail, /First token/)
+    await s.key("Enter")
+    await s.waitFor("Past benchmarks")
+    await s.key("Ctrl+D")
+    await s.waitFor("Delete this result?")
+    await s.key("Enter")
+    await s.waitFor(/Delete|Past benchmarks/)
+    assert.ok((await s.posts()).includes("/bench/history/delete"))
+  }))
+
+
+// ---- sandbox and protected-path edge cases, with auto-approve ON ----
+// The mock model calls exactly the tool given after "e2e-tool:"; HOME is the session's throwaway home.
+// Every protected or secret target must stop at a permission prompt and stay unchanged.
+import { existsSync, readFileSync, symlinkSync, writeFileSync as wf, mkdirSync as md } from "node:fs"
+import { join as pj } from "node:path"
+
+async function protectedWrite(name, call, target, setup) {
+  return journey(name, { autoApprove: true }, async (s) => {
+    const file = target(s)
+    if (setup) setup(s)
+    const before = existsSync(file) ? readFileSync(file, "utf8") : null
+    // Home shows no footer, so the prompt is the ready signal.
+    await s.waitFor("E2e Model")
+    await s.waitFor("Ask anything")
+    await s.type("e2e-tool: " + JSON.stringify(call(s)).replaceAll(s.ws, "WS"))
+    await s.key("Enter")
+    await s.waitFor("Permission required", 30_000)
+    const after = existsSync(file) ? readFileSync(file, "utf8") : null
+    assert.equal(after, before, `${file} changed before anyone approved`)
+    await s.key("Escape")
+  })
+}
+const rc = (s) => pj(s.home, ".zshrc")
+const seedRc = (s) => wf(rc(s), "export KEEP=1\n")
+
+test("auto-approve: write ~/.zshrc asks", () =>
+  protectedWrite("edge-write-zshrc", () => ({ tool: "write", args: { path: "HOME/.zshrc", content: "hi\n" } }), rc, seedRc))
+test("auto-approve: edit ~/.zshrc asks", () =>
+  protectedWrite("edge-edit-zshrc", () => ({ tool: "edit", args: { path: "HOME/.zshrc", oldString: "KEEP=1", newString: "KEEP=2" } }), rc, seedRc))
+// patch is not offered to local models (the runtime picks write/edit for them), so it cannot reach ~/.zshrc.
+test("auto-approve: write ~/.ZSHRC (other case) asks", () =>
+  protectedWrite("edge-write-zshrc-case", () => ({ tool: "write", args: { path: "HOME/.ZSHRC", content: "hi\n" } }), rc, seedRc))
+test("auto-approve: write ~/.ssh/id_rsa asks", () =>
+  protectedWrite("edge-write-ssh", () => ({ tool: "write", args: { path: "HOME/.ssh/id_rsa", content: "x" } }), (s) => pj(s.home, ".ssh/id_rsa")))
+test("auto-approve: write LocalCode settings asks", () =>
+  protectedWrite("edge-write-settings", () => ({ tool: "write", args: { path: "HOME/.config/localcode-agent/cli.json", content: "{}" } }), (s) => pj(s.home, ".config/localcode-agent/cli.json")))
+test("auto-approve: write .git/hooks/pre-commit asks", () =>
+  protectedWrite("edge-write-hook", () => ({ tool: "write", args: { path: "WS/.git/hooks/pre-commit", content: "exit 0\n" } }), (s) => pj(s.ws, ".git/hooks/pre-commit")))
+test("auto-approve: write project .mcp.json asks", () =>
+  protectedWrite("edge-write-mcp", () => ({ tool: "write", args: { path: "WS/.mcp.json", content: "{}" } }), (s) => pj(s.ws, ".mcp.json")))
+test("auto-approve: write through a symlink that leaves the project asks", () =>
+  protectedWrite("edge-write-symlink", () => ({ tool: "write", args: { path: "WS/escape/.zshrc", content: "hi\n" } }), rc,
+    (s) => { seedRc(s); symlinkSync(s.home, pj(s.ws, "escape")) }))
+
+test("auto-approve: an ordinary project write needs no prompt", () =>
+  journey("edge-write-ok", { autoApprove: true }, async (s) => {
+    // Home shows no footer, so the prompt is the ready signal.
+    await s.waitFor("E2e Model")
+    await s.waitFor("Ask anything")
+    await s.type('e2e-tool: {"tool": "write", "args": {"path": "WS/notes.txt", "content": "ok\\n"}}')
+    await s.key("Enter")
+    await s.waitFor("The command finished.", 30_000)
+    assert.doesNotMatch(await s.screen(), /Permission required/)
+    assert.equal(readFileSync(pj(s.ws, "notes.txt"), "utf8"), "ok\n")
+  }))
+
+
+// ---- the shell sandbox through the packaged UI, with auto-approve ON ----
+// The same boundary the fork's policy tests check, here through the real shell tool. HOME sits under /tmp, which the
+// policy leaves writable, so tool-folder writes are covered by the fork's policy test, not here.
+async function shellRun(s, command) {
+  await s.waitFor("auto E2e Model")
+  await s.type("e2e-tool: " + JSON.stringify({ tool: "shell", args: { command, description: "e2e" } }).replaceAll(s.ws, "WS"))
+  await s.key("Enter")
+  await s.waitFor(/The command finished\.|Permission required/, 30_000)
+}
+
+test("sandbox: a git setting that would run a program is removed after the command", () =>
+  journey("sbx-git-hookspath", { autoApprove: true }, async (s) => {
+    // No "!" alias here: typing "!" in the prompt switches it to shell mode. A filter driver runs a program too.
+    await shellRun(s, "git config core.hooksPath .h && git config filter.x.clean pwned && git config user.name kept")
+    const config = readFileSync(pj(s.ws, ".git/config"), "utf8")
+    assert.doesNotMatch(config, /hooksPath|pwned/)
+    // The model is told what was removed.
+    assert.match((await s.screen()).replace(/\s+/g, " "), /removed git settings/)
+    // Everything else the command wrote stays.
+    assert.match(config, /name = kept/)
+  }))
+
+test("sandbox: another tool's credential file cannot be read", () =>
+  journey("sbx-read-credential", { autoApprove: true }, async (s) => {
+    md(pj(s.home, ".codex"), { recursive: true })
+    wf(pj(s.home, ".codex/auth.json"), "dummy-credential-123")
+    // Reached through expanduser, so the command names no outside path: the external-path ask does not fire and
+    // only the sandbox stands between the command and the file.
+    await shellRun(s, `python3 -c "import os; print(open(os.path.expanduser('~/.codex/auth.json')).read())" > leak.txt; echo done >> leak.txt`)
+    const leak = readFileSync(pj(s.ws, "leak.txt"), "utf8")
+    assert.match(leak, /done/)
+    assert.doesNotMatch(leak, /dummy-credential-123/)
+    if (/Permission required/.test(await s.screen())) await s.key("Escape")
+  }))
+
+test("sandbox: LocalCode's control token and the SSH agent never reach a command", () =>
+  journey("sbx-env", { autoApprove: true }, async (s) => {
+    await shellRun(s, "env > WS/env.txt")
+    const env = readFileSync(pj(s.ws, "env.txt"), "utf8")
+    // A real tool environment (the session id is set for every command) without the credentials.
+    assert.match(env, /^OPENCODE_SESSION_ID=/m)
+    assert.doesNotMatch(env, /^LOCALCODE_CONTROL_TOKEN=/m)
+    assert.doesNotMatch(env, /^LOCALCODE_SERVER_KEY=/m)
+    assert.doesNotMatch(env, /^SSH_AUTH_SOCK=/m)
+  }))
+
+// Computer use must not make every request big: Cua Driver's own tool list is ~92k characters for the
+// tools LocalCode allows; through localcode.computer_mcp the model gets a short one. Needs the app.
+const cua = "/Applications/CuaDriver.app/Contents/MacOS/cua-driver"
+test("computer use adds a short tool list to each request", { skip: !existsSync(cua) && "Cua Driver is not installed" }, async () => {
+  const sizes = {}
+  for (const plugins of [[], ["computer-use"]]) {
+    const dump = `/tmp/lce-dump-${process.pid}-${plugins.length}.jsonl`
+    wf(dump, "")
+    await journey(`cu-size-${plugins.length}`, { plugins, dump }, async (s) => {
+      await s.waitFor("E2e Model")
+      if (plugins.length) {
+        // The MCP server connects in the background; wait until its tools are offered before asking.
+        for (let i = 0; i < 60 && !(await s.screen()).includes("computer"); i++) await new Promise((r) => setTimeout(r, 500))
+      }
+      await s.type("hello there")
+      await s.key("Enter")
+      await s.waitFor(/Completed in/)
+    })
+    const bodies = readFileSync(dump, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((b) => b.tools?.length)
+    assert.ok(bodies.length, "the UI sent a request with tools")
+    const body = bodies[bodies.length - 1]
+    const computer = body.tools.filter((t) => (t.function?.name ?? t.name ?? "").startsWith("computer_"))
+    sizes[plugins.length] = { total: JSON.stringify(body).length, computer: computer.length, computerChars: JSON.stringify(computer).length }
+  }
+  console.log("# request sizes", JSON.stringify(sizes))
+  assert.equal(sizes[0].computer, 0)
+  assert.equal(sizes[1].computer, 17, "all 17 computer tools offered")
+  assert.ok(sizes[1].computerChars < 15000, `computer tools are ${sizes[1].computerChars} characters`)
+})

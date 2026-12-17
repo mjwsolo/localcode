@@ -12,11 +12,115 @@ The machine-readable form of this inventory lives at the repo root:
 | `patches/PINNED_UPSTREAM` | the upstream commit the series applies to |
 | `patches/000N-*.patch` | numbered patches, applied in order with `git apply` |
 
-**Pinned upstream:** `338fce6511c744893cc0d3d958b275f40552c7a4` (2026-10-27,
-master, `HIP/CUDA: remove pragma unroll from loops in conv2d ... (#31255)`,
-310 commits after `62df1815b`, the previous pin).
+**Pinned upstream:** `74e7f44650e264c311e777cd894e24f9847dc050` (2026-12-03,
+master `b12969`, `model: qwen4 (#33626)`, 366 commits after `6792507b7`; brings
+the `qwen4exp` architecture with the `qwen4` pre-tokenizer). Rebased with the
+3-way recipe below. Resolutions:
 
-**Previous pins:** `62df1815bc053066761f4eac58e288f23778e164` (2026-10-14),
+- 0001: `llama-bench` KV-type parsing moved to `common_parse_kv_cache_type` in
+  `common/arg.cpp` (#32831), whose list already carries `turbo2/3/4`, so the
+  bench hunk is dropped. TQ3_1S/TQ4_1S sit in the relocated
+  `llama_ftype_get_default_type`. Metal: the TurboQuant tables follow
+  upstream's new `value_type_4/value_type_2` templates in `common.h`, the TQ
+  `mul_mm`/`mul_mm_id` instances use the new 7-argument template (after the
+  BF16 `#endif`), and `fa_turbo.metal`/`fa_vec_turbo.metal` take upstream's new
+  `FA_TYPES` lists (#32677 changed their arity; with the old lists the whole
+  Metal library failed to compile, which `--version` and the script's asserts
+  do not notice, so load a model after every bump). The ISWA Q pre-rotation
+  calls the new `build_attn_mha(..., kq_b, nullptr, sinks, ...)`. CUDA: the
+  mmvq fuse guard moved to `fusion.cu`, the TQ fused path returns false, the
+  turbo D%64 guard sits next to upstream's indexed-bias block in `fattn.cu`,
+  and the D=640 template instances are gone with upstream's. HIP keeps
+  upstream `CU_CHECK` plus the shuffle macros. **`GGML_OP_COUNT` is 102**
+  (upstream reached 101 on its own, so the TurboQuant bump to 101 merged as a
+  no-op; the two static_asserts in `ggml.c` were fixed by hand).
+- 0005: `no_forced_thinking` follows upstream's new `tokenize` and
+  `json_schema` fields; `gemma4-common.h` drops the per-tensor `*_s` scales
+  and DiffusionGemma's `build_attn` calls drop the `wo_s` argument, mirroring
+  upstream's gemma4 (#28898).
+  Two more found by the model gate on this pin: the router weight
+  `ffn_gate_inp` is loaded with `TENSOR_NO_SCALE` like upstream's gemma4 (its
+  `.scale` is the router's input scale, which the new automatic weight-scale
+  check rejected, so the model did not load); and `process_token` tokenizes a
+  committed diffusion block (`common_chat_input_tokenize`) instead of tagging
+  the whole block with one token id. Upstream's chat parser now finds
+  `<|tool_call>` and `<|channel>` by token id, so without it no tool call or
+  thought was parsed from a DiffusionGemma reply.
+- 0016: upstream now has its own `test_situ` (a fused-chain test), so ours is
+  `test_situ_glu`.
+- `0013-inkling2-loop-scales.patch` **deleted**: upstream #32704 is in the pin.
+- `0014-metal-nvfp4-kernels.patch` **deleted**: upstream #32825 adds Metal
+  NVFP4 for mul_mv, mul_mm, mul_mm_id, get_rows and cpy and enables it in
+  `supports_op`.
+- `0015-inkling-banded-attention.patch` **rewritten**, see below.
+
+`0015-inkling-banded-attention.patch` is now a Metal port of upstream's
+indexed flash-attention bias (#33063, CUDA/HIP only): `ggml_flash_attn_ext_set_bias`
+puts the bias in `src[6]` and the bin indices in `src[7]`, and the score gets
+`bias[bias_idxs[kv, q], head, q]` after scale and softcap. Upstream's Inkling 2
+graph (#32948, #33186) already builds exactly that bias from the relative
+positions, so the Unsloth stack (Inkling 1, the `FLASH_ATTN_EXT_BANDED` op, its
+CUDA kernels and graph slimming) is no longer needed and is not carried. Without
+this patch Metal rejects the biased op, so attention either leaves the GPU or
+runs without flash attention: at 128K that is a 19.2 GB Metal compute buffer.
+The patch adds the bias to the half8x8 kernel (`fa_common.metal`, function
+constant `FC_FLASH_ATTN_EXT + 5`) and the M5 tensor kernel (`fa_tensor.metal`,
+`FC_FLASH_ATTN_EXT_TENSOR + 4`), keeps biased attention off the vec and sparse
+paths, and allows it in `supports_op` only for an indexed F32 bias with I32
+indices, no K/V row lists and no turbo K/V. test-backend-ops: all 38 indexed-bias
+cases Metal supports pass (row lists and F8 K/V report not supported), and the
+bias adds no error over plain FA (NMSE about 4.5e-8 against 4.8e-8 without it at
+the Inkling shape). Inkling 2 Mini UD-Q4_K_XL at 128K, `-ub 512`, f16 KV: Metal
+compute buffer 1086 MiB (the previous 0015 on `6792507b7`: 892 MiB; the bin
+indices are an I32 input of n_kv x n_ubatch, about 256 MiB at 128K), 2 graph
+splits, no CPU-resident weights beyond the usual 469 MiB, flash attention on.
+Greedy output is token-identical to the previous build on a short prompt; on a
+5K-token prompt the paths drift apart within a few tokens, as do CPU flash
+attention and non-flash attention on the same build, because this model is
+sensitive to f16 rounding. **Delete it** once upstream Metal supports the
+indexed bias.
+
+`0016-situ-glu-op.patch` takes the SiTU GLU op from unslothai #403
+(`GGML_GLU_OP_SITU`, CPU/CUDA/Vulkan) and adds the Metal kernel it lacked
+(`kernel_situ_f32/f16`), so the MoE SiTU chain is one op: 384 fewer graph
+nodes per Inkling step. #403's graph rewrite is not taken; upstream's own
+slimming (#32948) covers the same code. The DSpark drafter (ggml-org
+#32218/#32773) is not taken either: it changed greedy output on Inkling
+(longer hidden reasoning, different answers).
+
+The upstream test `test_flash_attn_ext_kv_rows(..., kv=257, ...)` asserts on
+Metal (`ne11_attn % OP_FLASH_ATTN_EXT_NCPSG == 0`): upstream's `supports_op`
+accepts row lists that are not a multiple of the chunk size. The KV cache pads
+row lists to 256, so inference never hits it; it is upstream's, not ours.
+
+**Pin before that:** `6792507b7f611a6fc68bfae3eeae85e88017fc60` (2026-11-21,
+master, 244 commits after `v1.0.0`; brings `inkling2_loop`, #32694), with
+0013 (upstream #32704), 0014 (Metal NVFP4 from unslothai #348) and the Unsloth
+version of 0015 (unslothai #378/#385/#386/#404).
+**Pin before that:** `b1b770d90d94cad9e9ea5b993bdbc383a522fb28` (2026-11-13,
+tag `v1.0.0`, 148 commits after `7d7f02875`). Rebased with the 3-way recipe below:
+0001 kept upstream's new `GGML_TYPE_F8_E4M3` CUDA paths beside the TurboQuant
+ones (convert, fattn vec/common/mma, mul_mat and mul_mat_id dispatch),
+`GGML_OP_COUNT` is 100 (upstream removed three ops), and the KV cache layer
+keeps upstream's per-layer `k_cache_s`/`v_cache_s` scales beside the
+TurboQuant rotation tensors; 0005 adds `no_forced_thinking` after upstream's
+new `media_allow_private_urls` server parameter. The other patches replayed
+unchanged.
+
+**Pin before that:** `7d7f0287530bc8981690f361d8c1627dbae1c99a` (2026-11-08,
+master, `mtmd: refactoring: remove clip.h, consolidate code into mtmd (#31865)`,
+269 commits after `338fce651`, the previous pin). Rebased with the 3-way recipe
+below: 0001 needed upstream's new `GGML_TYPE_F8_E4M3` (43), `FC_GROUP_NORM`
+(TurboQuant's Metal constant moved to 2600), the `kv_rows` argument to
+`build_attn_mha` and per-layer `self_v_rot[il]`; 0005 needed the new
+`llm_attn_mask` struct (`self_attn_mask.raw`), keeps its own `encode()` output
+handling, and its diffusion reply cleanup gained a third case: with this upstream's
+flash attention the model can answer a tool result as ONE closed thought block with
+nothing after it (`<|channel>thought. answer<channel|>`), which the parser filed
+entirely as reasoning (the model gate's tool-loop check caught the empty reply).
+0004 no longer ships raw benchmark logs.
+
+**Previous pins:** `338fce6511c744893cc0d3d958b275f40552c7a4` (2026-10-27), `62df1815bc053066761f4eac58e288f23778e164` (2026-10-14),
 `5c8854fd88319125125dc4b836c98b1b215b0f23` (2026-10-11),
 `62a6f74bab748b1755f4cd8dfc0871caf865c6c8` (2026-10-11), `836d57176dc699a726c55418e4f96b8ca628e1bf` (2026-10-03),
 `3f545beccee69d9975f466ec7e45fd9aacd8ba90` (2026-08-22), and before it `c08d28d08871715fd68accffaeeb76ddcaede658` (2026-04-05). That
@@ -583,6 +687,66 @@ chat and an OpenCode runtime turn on it). Found by the gate at this bump.
 as it did before #30980. `/v1/models` still reports upstream's output
 modalities. **Delete this patch** if upstream narrows the check to head-less
 checkpoints, or if OpenJev chat is dropped from the product.
+
+### `0017-north-untagged-reasoning.patch` - North tool calls with thinking off
+
+`common/parsers/cohere2moe.cpp` (and a `tests/test-chat.cpp` case block).
+LocalCode serves North-Mini-Code with `--reasoning off --reasoning-budget 0`.
+The template forces `<|START_THINKING|>` and the budget closes it at once (with
+the template's `reasoning=false` it renders an empty block instead). North
+reasons anyway: it opens `<|START_TEXT|>` (sometimes nothing, sometimes a new
+`<|START_THINKING|>`), writes its reasoning, closes it with `<|END_THINKING|>`
+and then emits `<|START_ACTION|>[...]<|END_ACTION|>`. Upstream's parser read
+`<|START_TEXT|>` to the end of the turn as the answer, so the reply was text
+with the raw action markers in it and no tool call ran (9 of 12 tasks of a
+locate eval). The parser now accepts a second reasoning block after the first,
+opened by `<|START_TEXT|>`, `<|START_THINKING|>` or nothing, but only once its
+`<|END_THINKING|>` has arrived (`atomic`). A text that ends in `<|END_TEXT|>`,
+or has no closing tag at all, parses exactly as before, and an answer is never
+streamed as reasoning; the cost is that a North text answer reaches the client
+when it is complete instead of token by token. Both the extracted-reasoning and
+the `reasoning_format=none` branches. **Delete it** if upstream handles the
+misplaced block itself.
+
+### `0018-qwen4exp-mtp-hnorm.patch` - Qwen4 MTP drafts accepted more often
+
+`src/models/qwen4exp.cpp`. A backport of upstream `0a069810e6` (#33778), which
+landed two days after the pinned commit. The MTP head's hidden-input norm was
+applied per hyper-connection stream; the reference (vLLM, SGLang) applies one
+RMSNorm over the whole `hc*n_embd` residual and splits afterwards. The target's
+output is unchanged (MTP drafts are always verified); only draft acceptance
+changes. **Delete it** at the next upstream bump: it is in upstream master.
+
+### `0024-server-keep-first-checkpoint.patch` - the checkpoint after the instructions survives
+
+On hybrid and sliding-window models a rewrite can require a checkpoint before
+the first differing token. The earliest checkpoint often covers the instructions
+and tool schemas. Preserve it at capacity when at least two checkpoints fit,
+both during generation and on slot restore. Refresh an existing position before
+evicting anything for capacity. A four-entry cache then retains four positions
+when the latest one is refreshed. A new position displaces the second oldest.
+
+This trades one recent position for an earlier one. A change inside the saved
+prefix can still force a full reread. Revisit when upstream handles both cases.
+
+### `0037-server-keep-prefix-end-checkpoint.patch` - a new chat resumes after the instructions
+
+The first request of a chat takes checkpoints at the start of the user message
+(the end of the system prompt and tools), at n - (4 + n_ubatch) and at n - 4.
+When the first user message is shorter than 4 + n_ubatch tokens, the
+n - (4 + n_ubatch) checkpoint falls inside the shared prefix. At the next
+request thinning keeps the earliest checkpoint of a min-step window and 0024
+keeps the earliest at capacity, so the prefix-end checkpoint was dropped and
+every new chat restored the earlier one and re-read 4 + n_ubatch tokens
+(516 at ubatch 512).
+
+The checkpoint at the current prompt's first user message is now exempt from
+thinning and is the one kept at capacity (0024's earliest-checkpoint rule
+still applies when there is none). Batching and the checkpoints created are
+unchanged, so replies are identical; only the eviction choice differs. The
+position comes from the request's message spans, so nothing extra is stored.
+Measured with Qwen 3.8 27B IQ2_S, 4 checkpoints, min step 2048: new chats
+re-read 95-101 tokens instead of 509-515, follow-ups unchanged.
 
 ## Retired at the 2026-10-27 bump
 

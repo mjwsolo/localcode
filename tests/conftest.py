@@ -59,6 +59,49 @@ def tmp_repo(tmp_path: Path) -> Path:
     return repo
 
 
+_DOWNLOAD_TARGETS = {"_download_worker", "_select_worker", "_run_download", "_warmup_worker"}
+
+
+@pytest.fixture(autouse=True)
+def _no_real_projector_downloads(monkeypatch, request):
+    """Image support now downloads with a vision model: no test may fetch a real projector from Hugging Face. A test
+    of download_mmproj itself (with its own fake transport) opts out with @pytest.mark.projector_download."""
+    if request.node.get_closest_marker("projector_download"):
+        return
+    from localcode import bootstrap
+    monkeypatch.setattr(bootstrap, "download_mmproj", lambda choice, on_progress=None: (False, "no downloads in tests"))
+
+
+@pytest.fixture(autouse=True)
+def _no_installed_plugins(monkeypatch, tmp_path_factory):
+    """Plugins (/plugins) are per machine: a Mac with computer use installed must not change what
+    the agent config tests see. Tests start with none installed; tests/test_addons.py installs its own."""
+    from localcode import addons
+    empty = tmp_path_factory.mktemp("plugins")
+    monkeypatch.setattr(addons, "addons_dir", lambda: empty)
+
+
+@pytest.fixture(autouse=True)
+def _join_download_threads():
+    """Wait for download/select worker threads a test started.
+
+    Those workers are daemon threads that call bootstrap download helpers. One
+    that outlives its test can reach a later test's monkeypatched
+    ``bootstrap._download_parallel`` and record a download that test never
+    asked for. Joining them at teardown keeps every test's patches its own.
+    """
+    import threading
+
+    before = set(threading.enumerate())
+    yield
+    for t in threading.enumerate():
+        target = getattr(t, "_target", None)
+        if t in before or t is threading.current_thread() or target is None:
+            continue
+        if getattr(target, "__name__", "") in _DOWNLOAD_TARGETS:
+            t.join(timeout=15)
+
+
 @pytest.fixture
 def mock_config(tmp_path: Path) -> AppConfig:
     """Return an AppConfig with sensible test defaults, using a temp LOCALCODE_HOME."""

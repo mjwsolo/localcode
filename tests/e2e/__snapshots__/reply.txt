@@ -8,7 +8,7 @@
      This reply is fixed so screenshots stay stable.
 
 
-     Completed in <time>
+     Completed in <time> · 108 tokens
 
 
 
@@ -31,5 +31,5 @@
 
 
 
-   localcode · e2e-model                                                                          108 (0%)  / commands
-  /private/tmp/lce-ws-reply:main
+
+   E2e Model                                                                                                  108 (0%)

@@ -23,6 +23,7 @@ from urllib.parse import quote
 
 from localcode.ui import plugin_path, run_dir, ui_binary_path
 from localcode.ui.auth import KEY_ENV, TOKEN_ENV, control_headers, new_secret, read_auth_file, server_key
+from localcode.ui.context_budget import TOOL_PREVIEW_BYTES
 from localcode.ui.ports import choose_ports, find_running
 
 WAIT_S = 240
@@ -38,6 +39,13 @@ def _shutdown_supervisor(process) -> None:
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait(timeout=5)
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return a.samefile(b)
+    except OSError:
+        return False
 
 
 def _model_alias(model: str | None, directory: Path) -> str | None:
@@ -60,6 +68,9 @@ def _model_alias(model: str | None, directory: Path) -> str | None:
     if existing is None:
         return None
     target = directory / existing.name
+    if explicit.is_file() and target.exists() and not _same_file(target, existing):
+        raise OSError(f"{existing} has the same file name as {target}, a different model in the models folder; "
+                      "rename one of them")
     directory.mkdir(parents=True, exist_ok=True)
     if is_shard(existing.name):
         link_split(existing, directory)
@@ -137,14 +148,30 @@ def _external_directory_rules() -> list[dict]:
 
     home = Path.home()
     data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local" / "share") / "localcode-agent"
-    config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "localcode-agent"
     tmp = Path(tempfile.gettempdir()) / "localcode-agent"
-    allowed = [data / "shell" / "*" / "*", data / "tool-output" / "*", tmp / "*", config / "*"]
+    # Not LocalCode's own settings folder: a file tool allowed there could switch the shell
+    # sandbox off in cli.json, and the next command would run without it.
+    allowed = [data / "shell" / "*" / "*", data / "tool-output" / "*", tmp / "*"]
     # The runtime compares canonical paths (/var -> /private/var on macOS).
     allowed += [Path(os.path.realpath(p.parent)) / p.name for p in allowed]
     return [{"action": "external_directory", "resource": "*", "effect": "ask"}] + [
         {"action": "external_directory", "resource": str(p), "effect": "allow"} for p in dict.fromkeys(allowed)
     ]
+
+
+# Package installs download and run code from the internet: they always ask first,
+# whatever the prompt says (a model ran `python3 -m pip install` despite an
+# "ask before installing" rule). Project dependency commands (npm install, uv sync)
+# are ordinary coding and stay as they are.
+INSTALL_COMMANDS = (
+    "pip install *", "pip3 install *", "* -m pip install *", "uv pip install *", "uv tool install *",
+    "pipx install *", "brew install *", "brew reinstall *", "npm install -g *", "npm i -g *",
+    "npm install --global *", "cargo install *", "gem install *", "go install *",
+)
+
+
+def _install_rules() -> list[dict]:
+    return [{"action": "shell", "resource": cmd, "effect": "ask"} for cmd in INSTALL_COMMANDS]
 
 
 def write_config(path: Path, *, port: int, ctx: int, alias: str | None) -> None:
@@ -184,7 +211,7 @@ def write_config(path: Path, *, port: int, ctx: int, alias: str | None) -> None:
         "compaction": {"buffer": 0},
         # The runtime saves the complete result to disk and exposes its path.
         # Keep the preview affordable, including on small context windows.
-        "tool_output": {"max_bytes": max(4096, min(16384, ctx)), "max_lines": 400},
+        "tool_output": {"max_bytes": max(4096, min(TOOL_PREVIEW_BYTES, ctx)), "max_lines": 400},
         # No subagents, and no code mode: the model calls each tool directly
         # (code mode's catalog and execute tool would cost every request).
         "permissions": [
@@ -192,9 +219,21 @@ def write_config(path: Path, *, port: int, ctx: int, alias: str | None) -> None:
             {"action": "execute", "resource": "*", "effect": "deny"},
             # A third identical tool call in one step asks first, as opencode v1 did.
             {"action": "doom_loop", "resource": "*", "effect": "ask"},
+            # A command the shell sandbox blocked runs outside it only with a person's yes.
+            {"action": "shell.unsandboxed", "resource": "*", "effect": "ask"},
             *_external_directory_rules(),
+            *_install_rules(),
+            # Protected and secret paths (shell startup files, LocalCode's settings, .git,
+            # .mcp.json, localcode.json, credentials) always ask a person. Without this rule
+            # the agent's default allow answered the runtime's edit.protected request, so a
+            # write to .git/hooks inside the project went through. Last, so it wins.
+            {"action": "edit.protected", "resource": "*", "effect": "ask"},
         ],
         "agents": {"plan": {"disabled": True}},
+        # The runtime would run the project's own formatter (prettier, biome, ruff) after
+        # every edit, outside the shell sandbox; a sandboxed command could plant one.
+        # The model formats through the shell, inside the sandbox.
+        "formatter": False,
         # Language servers stay off: with them on, coding evals scored lower
         # and edits failed more often, while startup and memory cost rose.
         "lsp": False,
@@ -205,10 +244,27 @@ def write_config(path: Path, *, port: int, ctx: int, alias: str | None) -> None:
     }
     if alias:
         cfg["model"] = {"providerID": "localcode", "model": alias}
+    _add_plugins(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(cfg, indent=2))
     os.replace(tmp, path)
+
+
+def _add_plugins(cfg: dict) -> None:
+    """Installed LocalCode plugins (Settings > Plugins) join the agent: computer use is an
+    MCP server whose actions each ask first. Its rules go before edit.protected so that
+    rule stays last."""
+    from localcode import addons
+    try:
+        server = addons.mcp_server()
+    except Exception:  # noqa: BLE001 - a broken plugin must never stop LocalCode starting
+        server = None
+    if server is None:
+        return
+    cfg.setdefault("mcp", {}).setdefault("servers", {})[addons.SERVER] = server
+    rules = cfg["permissions"]
+    rules[-1:-1] = addons.permission_rules()
 
 
 def _resume_args(resume: str | None) -> list[str]:
@@ -248,6 +304,10 @@ def runtime_env(config_path: Path, ctrl: int, *, trust_project: bool = False) ->
     bypass_local_proxies(env)
     env["LOCALCODE_CONTROL_URL"] = f"http://127.0.0.1:{ctrl}"
     env["LOCALCODE_CONFIG"] = str(config_path)
+    # The footer shows the installed version, rc included; the UI binary only carries the base version.
+    from localcode import __version__
+
+    env["LOCALCODE_VERSION"] = __version__
     # The branded alias takes precedence in the fork. Set both explicitly so
     # an inherited alias cannot accidentally reopen project code loading.
     disabled = "0" if trust_project else "1"
@@ -265,16 +325,19 @@ def runtime_env(config_path: Path, ctrl: int, *, trust_project: bool = False) ->
     return env
 
 
-MCP_HELP = """usage: localcode mcp <add|list|auth|logout> [args] [--trust-project]
+MCP_HELP = """usage: localcode mcp <add|remove|list|auth|logout|import> [args] [--trust-project]
 
 Manage the MCP servers the agent can use. The commands are the runtime's own:
   add       localcode mcp add <name> -- <command> [args...]   (a local server)
             localcode mcp add <name> --url <url>              (a remote server)
             writes the server into this project's localcode.json; add --global
             to write it into your user config so it loads in every project
+  remove    localcode mcp remove <name> [--global]   delete a server from the config
   list      servers and their status (OAuth state for remote servers)
   auth      sign in to a remote server that uses OAuth: localcode mcp auth <name>
   logout    forget a remote server's OAuth tokens
+  import    copy MCP servers and skills from Claude Code, Codex or Cursor; asks
+            first, servers start disabled: localcode mcp import --help
 
 Servers declared in the project's localcode.json load only when you launch
 with --trust-project (project configuration can run code). Pass the same flag
@@ -298,6 +361,35 @@ def _mcp_server_names(mcp: object) -> list[str]:
     return sorted(names)
 
 
+def _strip_jsonc_comments(text: str) -> str:
+    """Drop // and /* */ comments outside strings; a "//" inside a URL stays."""
+    out: list[str] = []
+    i, n, in_str = 0, len(text), False
+    while i < n:
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 1
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+            out.append(c)
+        elif text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 1
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def _project_mcp_names(project_dir: Path) -> list[str]:
     """Server names declared in the project's own config files, if any."""
     names: set[str] = set()
@@ -306,14 +398,61 @@ def _project_mcp_names(project_dir: Path) -> list[str]:
         if not f.is_file():
             continue
         try:
-            # .jsonc: drop whole-line // comments only; a "//" inside a URL stays.
-            text = "\n".join(line for line in f.read_text().splitlines() if not line.lstrip().startswith("//"))
-            data = json.loads(text)
+            data = json.loads(_strip_jsonc_comments(f.read_text()))
         except (OSError, ValueError):
             continue
         if isinstance(data, dict):
             names.update(_mcp_server_names(data.get("mcp")))
     return sorted(names)
+
+
+def _remove_from_config(file: Path, name: str) -> bool:
+    """Delete server `name` from one config file (flat or mcp.servers layout).
+    Only that entry changes; the rest of the file is rewritten as JSON, so a
+    .jsonc file loses its comments."""
+    try:
+        data = json.loads(_strip_jsonc_comments(file.read_text()))
+    except (OSError, ValueError):
+        return False
+    mcp = data.get("mcp") if isinstance(data, dict) else None
+    if not isinstance(mcp, dict):
+        return False
+    holder = None
+    if name not in {"servers", "timeout"} and isinstance(mcp.get(name), dict):
+        holder = mcp
+    elif isinstance(mcp.get("servers"), dict) and isinstance(mcp["servers"].get(name), dict):
+        holder = mcp["servers"]
+    if holder is None:
+        return False
+    del holder[name]
+    tmp = file.with_name(f".{file.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, file)
+    return True
+
+
+def mcp_remove(args: list[str]) -> int:
+    """`localcode mcp remove <name> [--global]`: the runtime has no remove command."""
+    glob = "--global" in args
+    names = [a for a in args if not a.startswith("-")]
+    if len(names) != 1:
+        print("usage: localcode mcp remove <name> [--global]", file=sys.stderr)
+        return 2
+    name = names[0]
+    if glob:
+        base = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "localcode-agent"
+        files = [base / "localcode.json", base / "localcode.jsonc"]
+    else:
+        files = [Path.cwd() / n for n in PROJECT_CONFIGS]
+    for f in files:
+        if f.is_file() and _remove_from_config(f, name):
+            print(f"Removed {name} from {f.name}.")
+            return 0
+    where = "your user config" if glob else "this project's config"
+    hint = "" if glob else " Use --global for a server in your user config."
+    print(f"localcode: no MCP server named {name} in {where}.{hint}", file=sys.stderr)
+    return 1
 
 
 def mcp_main(argv: list[str]) -> int:
@@ -326,6 +465,11 @@ def mcp_main(argv: list[str]) -> int:
     if not args or args[0] in {"-h", "--help", "help"}:
         print(MCP_HELP, end="")
         return 0
+    if args[0] == "import":
+        from ..importer import cli_main
+        return cli_main(args[1:])
+    if args[0] in {"remove", "rm"}:
+        return mcp_remove(args[1:])
     ui_bin = ui_binary_path()
     if ui_bin is None:
         print("localcode: the UI binary is missing from this install. Reinstall with `pip install -U localcode`.", file=sys.stderr)
@@ -377,6 +521,9 @@ def attach(ctrl: int, status: dict, ui_bin: Path, project_dir: Path, alias: str 
     if alias and current and alias != current:
         print(f"localcode: attaching to the running session's model {current}; use /models there to switch.",
               file=sys.stderr)
+    elif alias and not current:
+        print(f"localcode: the running session has no model loaded, so --model {alias} was not applied; "
+              "pick one with /models.", file=sys.stderr)
     rd = run_dir()
     rd.mkdir(parents=True, exist_ok=True)
     config_path = rd / f"session-{os.getpid()}.json"
@@ -472,6 +619,8 @@ def main(model: str | None = None, project: str | None = None,
     try:
         ready_url = f"http://127.0.0.1:{port}/health" if alias else f"http://127.0.0.1:{ctrl}/status"
         deadline = time.monotonic() + WAIT_S
+        if alias:
+            print(f"localcode: loading {alias}; this can take a minute on the first start...", file=sys.stderr)
         while not _ok(ready_url):
             if sup.poll() is not None:
                 print(f"localcode: the model server failed to start (see {rd / 'supervisor.log'})", file=sys.stderr)

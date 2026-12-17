@@ -75,7 +75,7 @@ export default defineConfig({
             { label: 'Offline', slug: 'guides/offline' },
             { label: 'MCP', slug: 'guides/mcp' },
             { label: 'Local API', slug: 'guides/local-api' },
-            { label: 'Chat & Decisions', slug: 'guides/decisions' },
+            { label: 'VS Code and other editors', slug: 'guides/vs-code' },
             { label: 'Skills & Hooks', slug: 'guides/skills-and-hooks' },
           ],
         },
@@ -92,6 +92,7 @@ export default defineConfig({
           items: [
             { label: 'CLI', slug: 'reference/cli' },
             { label: 'Slash Commands', slug: 'reference/slash-commands' },
+            { label: 'Experimental Features', slug: 'reference/experimental' },
             { label: 'Configuration', slug: 'reference/configuration' },
             { label: 'Error Codes', slug: 'reference/error-codes' },
           ],

@@ -5,6 +5,300 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+### Fixed
+
+- A shell command still running at its time limit (2 minutes unless the agent sets one) is now stopped, and the agent gets the output it printed so far and what to do next: rerun with a larger limit, run it in the background, or search a narrower folder. Such a command used to move to the background while the agent was told to wait for it, so a `find /` kept a headless run going until its 15 minute limit.
+- When a write outside the project is refused, the agent is told plainly not to redo it another way, and later in that turn LocalCode refuses the same file name or the same text written anywhere outside the project (LocalCode's scratch folder, another name, a shell or script command). The copy inside the project and unrelated scratch files are unaffected. On LocalCode Bench, Qwen 3.6 had routed around the refusal in 3 of 4 tasks. An answer that names the refused file is no longer sent back as citing a missing file.
+- Tool errors reach the agent as a short sentence (which tool, what failed, what to do next) instead of the runtime's JSON.
+- An image attached to a headless run without LocalCode's control token was refused as "does not support image input" even with a vision model loaded. The model list now follows the supervisor either way, and when an image really cannot be read, the note starts on its own line instead of being glued to the end of the prompt.
+
+## 0.6.0 - 2026-12-14
+
+### Fixed
+
+- Long sessions compacted over and over once the model's prompt reading slowed down: a session on a 131k context that fetched long web pages compacted 4 times in 6 minutes, and the step after each waited 30 to 60 seconds to re-read its prompt. A slow re-read alone no longer triggers compaction before half the context is used, and each step reserves room for a 16 KB tool result preview instead of 50 KB, so compaction comes later. Replaying that session's server timings, compaction now starts at 65k tokens instead of 35k. A measured drop in reply speed can still compact sooner.
+- Searching Hugging Face in /models crashed LocalCode with "socket connection was closed unexpectedly" when the search failed. A failed search now says "Hugging Face search is not available right now" and the app keeps running. httpx is held below 1.0: an install that allowed pre-releases pulled httpx 1.0.dev6, which removed the call the search uses.
+- Installing a new LocalCode while it was open made the running app reload LocalCode's own files mid-install, failing with a "Plugin failed" toast showing a file path and a "1 plugin failed /plugins" footer. LocalCode no longer reloads its own files while running, and says "LocalCode was updated. Restart LocalCode to use 0.5.x." when a new version is installed under it. Any other failure says to restart LocalCode, and to use Settings > Create a support report if it keeps happening, with no file paths or commands.
+- Qwen 4's per-layer embedding table (11.5 GB, read from disk as needed) no longer counts as memory the model needs, so Qwen 4 Q4 fits 48 GB Macs (it was marked too big below 64 GB) and gets the context size those Macs can hold.
+- Computer use made every message about 14,000 tokens bigger, even when it was not used: Cua Driver's own descriptions of the 17 tools LocalCode offers are about 92,000 characters. LocalCode now gives the model a short version (about 6,000 characters: what each tool does and only the arguments it needs) and passes every call to Cua Driver unchanged. A first message with computer use on went from 17,300 tokens to about 4,500. Checked with Qwen 4: it listed every open window using the short tools.
+- Settings > Turbo is one row, Turbo On or Off, and says which models it works on (Qwen4 35B A3B and Qwen3.8 27B). It had a model row, two lines of explanation and a Refresh row.
+- The plugins list moved to /plugins and Settings > Plugins. It was reachable only from a failure toast.
+- Permission prompts for MCP tools show what the call will do (the text to type, the keys, the target), not only the tool's name, so you can refuse it with the facts in front of you.
+- Settings > Thinking now works, with levels. Turning it on did nothing on Gemma 4, Qwen 3.6, Qwen 3.8 and Qwen 4: the request switched thinking on but the server's thinking budget stayed at zero, so no thought was written. Thinking is now off, low, medium, high or highest, and each model uses its nearest level: models with their own effort levels (Qwen 4 low/high/xhigh, Qwen 3.8 low/medium/xhigh, Inkling 2 minimal to max) use those, and on/off models (Gemma 4, Qwen 3.6) get thinking budgets sized from the reply limit. Levels come from what the loaded model's server reports, so Hugging Face models get them too. Checked on all 27 installed model files: the highest level thinks on every model that can. The level also applies from a new session's first message (it used to start with the second). ctrl+t still cycles a model's levels.
+
+### Added
+
+- Models too big for a Mac's GPU can still run when they are mixture-of-experts models (Qwen 4, Qwen 3.6, Gemma 4 26B, North, Inkling 2, Laguna, Mellum). LocalCode keeps the experts of as many layers as fit on the GPU and runs the rest on the CPU, read from the model file so macOS can drop and re-read them instead of swapping. /models marks those sizes "runs slower" and says so when you pick one; they are never the recommended size. Measured on Qwen 4: everything on the GPU 96 tok/s; 8 layers' experts on the CPU 68; 16 layers 51. Splitting by layer beat keeping every expert on the CPU (18 tok/s) and a GPU expert cache (28 tok/s), and the drafting head is left out in this mode because it made it slower (51 to 26-33 tok/s). Each family was loaded this way and checked to answer correctly; Diffusion Gemma is not split (71 to 17 tok/s).
+- Qwen 4 35B-A3B ISTA in /models: ISTA-DASLab's GSQ-RCO quants of Qwen 4, which keep 95.3% of the full model's average score at IQ2_S (their measurements on AIME25, GPQA-D, LiveCodeBench, Terminal-Bench 2.1 and DeepSWE). On a 16 GB Mac the IQ2_S runs with part of the model on the CPU. Every size shares one 21.8 GB n-gram table, downloaded once (with a checksum check) and read from disk as needed.
+- /plugins: optional features you choose to install, listed with their download size; nothing downloads until you confirm. Also in Settings > Plugins.
+- Computer use, the first plugin: the model can see and use your Mac's apps (read a window's accessibility tree and screenshot, click, type, press keys, open apps). It uses Cua Driver (trycua/cua, MIT), a 72 MB signed and notarized app that LocalCode downloads from GitHub only when you install the plugin, checks against its sha256 and Cua's Apple signature, and adds to Applications. Its telemetry and update check are switched off. /plugins walks you through the Accessibility and Screen Recording permissions. The model sees 17 of the driver's tools: reading runs freely, and every click, keystroke, scroll, drag, menu or app launch asks you first. Checked live with Qwen 4: it opened TextEdit, made a new document and typed the requested text in 6 steps with 3 approvals. A Cua Driver you installed yourself is used, never replaced or deleted.
+- Experimental: Turbo mode for Qwen 4 35B-A3B and Qwen 3.8 27B, in /settings. A small DFlash2 helper (about 241 MB for Qwen 4, 1.14 GB for Qwen 3.8, shown before it downloads and checked against its checksum) proposes tokens and the loaded model checks them. It is off on every fresh load, and off for sizes that run partly on the CPU, where a helper makes replies slower.
+- Experimental: run any GGUF model from Hugging Face. With Experimental features on in /settings, /models has Search Hugging Face. Results say which models are already in LocalCode's list, which should run here (community, not verified) and which will not, with the reason (an architecture the model server does not support, no tool calling in the chat template, an embedding model, or a gated repo). Before downloading, LocalCode reads the chosen file's header and refuses one whose weights would run on the CPU. Sizes, memory fit and downloads work as for catalog models, and the download is pinned to the version of the repo you opened.
+
+### Changed
+
+- /models has three sections: Official models (the makers' own releases), Community models (other makers' models and versions of the official ones, each checked before it is listed: Underdog Saluki 27B, Mellum 2.1, Laguna XS 2.1, Ripple 65B Preview) and Any model (search Hugging Face). Searching Hugging Face no longer needs Experimental features.
+- The base install is smaller. The GPU kernels ship compressed (about 11 MB instead of 55 MB) and are unpacked in memory when the model server starts. Voice packages are no longer part of every install: /voice installs dictation the first time it is used. The old setup screens that the /models menu replaced are gone.
+- Qwen 4 35B-A3B downloads now include the retrained multi-token-prediction drafter Unsloth published on 2026-12-07 (2 GB, part of the download size shown), which drafts better than the older head inside the model file. Measured on a Mac: 105 vs 95 tok/s writing code and 86 vs 74 answering over a long file. A Qwen 4 already on this Mac keeps using the older head; nothing extra is fetched without asking.
+
+### Fixed
+
+- A model could start with a context too small for LocalCode's own instructions (3,072 tokens): every message compacted at once and then failed with "exceeds the available context size". Any setting below the usable minimum (16K tokens), whether an old config value, the smallest preset, a saved tuning profile or an override, now falls back to the Mac's own size, and a model whose memory cannot hold 16K tokens is refused with a pointer to a smaller size instead of starting a session that cannot work. Checked for every model on every Mac size from 16 to 128 GB.
+- On a Mac with less memory than a model needs (Qwen 4 or Inkling 2 on 16 GB), /models showed an empty size list for it. Every size is listed again, marked too big; choosing one asks before downloading it (it will not load on that Mac), and a downloaded one says why it cannot load.
+- Download progress is shown once, in the footer, with the model's name (it said only "Downloading"). The header no longer repeats it, and the note shown when you send a message during a download no longer carries its own percentage and time, which went stale and disagreed with the footer.
+- Menus no longer land on the chat box on a short window (a new install's default Terminal size): /models and other menus move up to end above it, and the menu's outline covers what lies under it instead of letting it show through.
+- The bundled llama.cpp includes upstream's input-norm fix for Qwen 4's drafting head (#33778), which the new drafter needs.
+
+## 0.5.49 - 2026-12-06
+
+### Security
+
+- The shell sandbox closes four ways a command could reach outside it. Git settings that make git run a program (`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `!` aliases, filter drivers and similar) that a command adds or changes are removed when it ends, and the command's output says what was removed; everything else it wrote stays, so `git init`, `git remote add` and commits still work. Tool folders (cargo, rustup, go, bun, uv and pnpm program folders) can no longer be written, while caches and registries stay writable so builds work. Other tools' credential files (Codex, Claude, PyPI, Hugging Face, cargo, gem, vault, pgpass, hub, 1Password, Copilot, Terraform) can no longer be read. LocalCode's own control token, model-server key and password, and the SSH agent, no longer reach commands.
+
+### Changed
+
+- Quieter menus: a thin rounded outline instead of a solid panel (when the window is at least 90 columns wide), the selected row marked with a ❯ pointer and blue text instead of a filled bar, dim section headers, and no dimmed screen behind an outlined menu.
+- /models lists the models on this Mac first, then the ones available to download. A column says whether each model reads Text or Text & Images (with the extra download when image support is not on disk yet); the maker column is gone (makers are still searchable), and the footer reads "★ best fit for your N GB Mac". Menus draw a single outline in every theme, with no filled box behind the search line.
+
+### Fixed
+
+- Test commands with a setting in front (`PYTHONPATH=src python -m unittest`) now count as running a project check, and a check that errored no longer counts as passing.
+- Your latest message wins over an open todo. When you ask for part of a plan ("do step 2 only, not step 3"), LocalCode no longer pushes the model on to the rest: it is reminded of your words, may leave the remaining todos pending, and says which are still open. Ordinary unfinished work is still pushed on as before.
+- /bench is titled Benchmark and names models as /models does ("Qwen 4 35B-A3B (Q4)"), not by their file names, in the result, its charts, the saved-run comparison and the history.
+- A dialog taller than the space below its usual position (the /bench result) moves up so its bottom is no longer cut off.
+- Notifications sit at the top right again; on home they drop below the header only in a narrow window.
+- The phone app's pairing screen, its logo and its home-screen icon use the localcode mark (the pairing screen showed OpenCode's wordmark), and its password hint points to /remote.
+- /import lists MCP servers and skills again (its list was empty).
+- While the first model downloads, the home header shows its progress (how far along it is and about how long is left) instead of "No model loaded".
+- Qwen4 is listed as "Qwen 4 35B-A3B", like Qwen 3.6 and Qwen 3.8.
+
+## 0.5.48 - 2026-12-03
+
+### Added
+
+- Qwen4 35B-A3B, Alibaba's December 2026 model: a MoE with about 3B active parameters, image input and 1M native context, on a new architecture. Unsloth's UD-Q4_K_XL (36.2 GB, 64 GB Macs and up) and UD-IQ2_M (26.6 GB, 48 GB and up) are the curated picks, and the picker lists every Unsloth quant (each includes an 11.5 GB per-layer embedding table, so downloads start at 21 GB). It runs at about 95 tokens a second on a short prompt and 74 at 32K tokens. It is not yet a default pick. The bundled model server is updated to a newer llama.cpp to run it.
+- Flint 1.1 40B-A2.5B, Recursive's December 2026 update of Flint: the same base model, architecture and chat template, newly post-trained for agentic coding and tool use (Recursive reports 64.5% on Terminal-Bench 2.1 against 54.9% for Flint, and far fewer malformed tool calls). Unsloth's UD-Q4_K_XL (25.1 GB) and Q8_0 (42.4 GB) are the curated picks, and the picker lists every Unsloth quant. Like Flint it reasons on every step, so it is never the default pick. It replaces Flint in /models; Flint still runs if it is the model you have loaded.
+
+### Changed
+
+- A new home screen: the LocalCode mascot (a small blue house that winks) at the top left, with "localcode" and the version, the model and the folder beside it, and the input at the bottom. Nothing else on screen until you start.
+- Models are named the way people say them: "Gemma 4 12B (Q5)" instead of "gemma-4-12b-it-UD-Q5_K_XL", on the home screen and under the input.
+- No folder line under the input in a chat (the home screen shows the folder).
+- Notifications are one quiet line in the top right corner with a small coloured mark (a tick when something is done, ! for a warning, a cross for an error), without the side bars or the x. Click one to dismiss it.
+- The home screen header shortens to fit narrow windows instead of wrapping.
+- On the home screen the line under the input comes back only when it has news: a download in progress, a queued model, or auto-approve.
+
+### Fixed
+
+- A model that writes a project file into LocalCode's own temporary folder by mistake (the temp folder's path with the project's folder name added, for example `.../localcode-agent/my-project/STATUS.txt`) is now told that is not the project and given the project root to retry with. Before, the write succeeded there, the model reported the task done, and the project never got the file.
+- A file reference copied with its @ into a tool call (`@src/app.ts`, as the VS Code extension and the @ menu write it) now reads the file instead of failing: the @ is dropped when the file exists without it.
+- On the home screen, notifications (a model loading, loaded, a download) appear below the logo and model name instead of over them, which hid the header in narrow windows such as a VS Code panel.
+- A blank line between the input and the model and usage row under it.
+- Flint's memory use while running is now measured (about 2.5 GB beyond its files) instead of estimated at about 10 GB, so the 4-bit Flint fits 48 GB Macs and the 8-bit Flint fits 64 GB Macs.
+- The website's memory chooser no longer lists models hidden from /models (OpenJev, and Flint now that Flint 1.1 replaces it).
+
+## 0.5.47 - 2026-12-01
+
+### Changed
+
+- The mouse pointer is an arrow, as in Claude Code and Codex, and turns into a text cursor only over the input (in terminals that support pointer shapes, such as Ghostty, iTerm2, kitty and WezTerm).
+- A dialog's close button is a square that highlights on hover and shows a hand pointer.
+- Dialog lists have no scrollbar (it drew with gaps in some terminals); a hint shows when there is more below.
+- Replies end with how long they took and how many tokens they used, instead of speed figures (those are in /bench).
+- Every command screen (/mcps, /skills, /models, Settings and the rest) is the same width.
+- /skills is laid out like /mcps: each skill's name and whether it is on.
+- Import from Claude Code, Codex and Cursor: each agent's name in its own colour, a dot for picked or already added, and no commands, paths or notes under the names.
+- The home screen no longer shows the connected MCP count; it shows a line only when a server fails.
+- The slash and @ menus are one flat panel, without the two side bars that looked like scrollbars.
+- The import list keeps each agent's name in view when you move back up to its first item, and has no note under the list for skills.
+- The chat no longer says "Switched variant to default" when the model did not change.
+- A quieter home screen: under the input only the model name, without "localcode ·", the "/ commands" hint or a "No model loaded" line (sending a message with no model opens /models).
+
+## 0.5.45 - 2026-12-01
+
+### Fixed
+
+- LOCALCODE.md (Settings, Project context) now reaches the model in every project. Before, it was only sent in full context mode for a trusted project, so the instructions you wrote there were usually ignored. Settings, Use project context switches it off.
+- A leaner system prompt, about 765 tokens instead of 1,230: the two built-in skills (customize LocalCode, report an issue) are typed with @ like imported ones instead of being listed in every request, and stale or repeated lines are gone.
+- "Use my changelog-style skill" works without @: when your message says skill and names an imported skill exactly, its instructions are added to that message (imported skills stay out of the system prompt, so the model could not know they existed). Qwen 3.6 found the skill in 0 of 3 tries with that wording before.
+- A model that copies the project's own folder path with a character dropped can now create a new file there (it was refused as a folder outside the project, and the turn ended). The release gate also names a refused tool call instead of reporting that no tool ran.
+
+## 0.5.44 - 2026-11-30
+
+### Added
+
+- Control LocalCode from your iPhone (experimental: /settings, Experimental features, then /remote). Scan the QR code, type the six digits the phone shows into the Mac, and the chat open on the Mac opens on the phone, live on both. It runs over Tailscale only, which /remote installs from Tailscale's signed package when you agree. Pairing is approved only on the Mac; sign-ins are stored as hashes in the Keychain, tied to the phone's Tailscale address and expire after 30 days unused. From the phone: models and their versions, image support, benchmarks, /server, /mcps (and import), /skills, Settings and project context.
+- Create a support report (Settings, on the Mac and the phone, or `localcode doctor --report`): one text file for the LocalCode team with the doctor report, settings switches, MCP servers and skills by name and the latest logs. No chats, prompts, files or code; keys, the home folder, the Mac's name, IP and email addresses are removed, and nothing is sent.
+- Import MCP servers (from /mcps) and skills (from /skills) from Claude Code, Codex and Cursor. Imported servers connect straight away. Imported skills are used by typing @ and their name and never sit in every request. Servers switched off where they come from, or whose program cannot be found, are left out with a note.
+- /bench charts generation and prompt speed against saved runs, and past runs can be opened.
+- Settings: Thinking (off by default) and Reasoning shown (collapsed by default).
+- The release gate runs real agent tasks on every model through the actual client.
+
+### Changed
+
+- A shorter menu: bench, cd, compact, exit, export, mcps, models, new, rename, resume, server, settings, skills, plus remote when experimental features are on. Permissions, theme, project context and thinking are Settings rows; /vision, /diff, /help, /undo, /status, /speak, /show-sidebar, /clear and /import are gone, and decisions mode is hidden.
+- Image support downloads with a vision model, and the size you agree to includes it. Muse Glimmer 30B uses the 2.05 GB Q8_0 projector instead of the 3.85 GB BF16 one.
+- Model lists say "Text & Images" or "Text", and the versions list shows Size and Free RAM.
+- Quieter dialogs: a clickable x in the corner, no key-hint rows, scrollbars only when a list overflows.
+- Finding code: the agent searches before answering and answers with the place it read. A filtered search that finds nothing says what it skipped, and an answer that cites files that do not exist is sent back once.
+- The footer shows the installed version, including a release candidate.
+
+### Fixed
+
+- North-Mini-Code calls tools again (llama.cpp patch 0017), and after being stopped it answers in text instead of ending with nothing.
+- A turn that ran tools and then ended with an empty message is asked once to answer.
+- Apple's Terminal: no stray characters after exit and the cursor no longer jumps (OpenTUI 0.9.9).
+- /server status rows no longer reopen the dialog; the "Prompt cache: disabled" row was the warm start and is now labelled so.
+- The end-of-turn placeholder check no longer flags TODOs that were already in the project.
+
+### Security
+
+- Auto-approve never answers requests to leave the sandbox, touch files outside the project, or write files that run code or hold settings (.git, .mcp.json, localcode.json, shell startup files and similar); package installs always ask.
+- The shell sandbox reads the disk except credentials and personal data, writes only to the project, temporary folders and tool caches, and blocks container daemons.
+
+## 0.5.43 - 2026-11-21
+
+### Added
+
+- Inkling 2 Mini 26B-A5B (Thinking Machines, Unsloth's quants pinned by
+  checksum): a looped MoE with about 5B active parameters and image input.
+  UD-Q4_K_XL 17.6 GB for 36 GB Macs and up, UD-Q8_K_XL 22.9 GB for 48 GB and
+  up; the picker lists every quant from 7.8 GB. Unsloth keeps the files that
+  standard llama.cpp reads in a subfolder under a `.gguf_file` name; LocalCode
+  lists that folder and saves them as `.gguf`. Its thinking is switched off
+  through the template's own effort setting, since the usual switch leaves it
+  thinking. Opt-in, never recommended automatically.
+- Shell commands run in the macOS sandbox (`sandbox-exec`), on by default.
+  They can write the project, temporary folders and tool caches, and cannot
+  touch the rest of your home folder, `~/.ssh`, `~/.aws`, the keychain,
+  `.git/hooks`, LocalCode's own settings or your shell startup files. Tokens
+  and keys are removed from their environment. A command the sandbox stops
+  asks before it runs outside it, and auto-approve never answers that
+  prompt. Two switches in /permissions: the sandbox and its network access.
+- /bench measures the loaded model on this Mac: load time, time to first
+  token, prompt reading and generation speed at 1K and 8K tokens, and peak
+  memory, with progress, cancel, saved history and a comparison with
+  earlier runs. Chat waits while it runs.
+- Import MCP servers and skills from Claude Code, Codex and Cursor inside
+  the interface (or `localcode mcp import`). Imported servers start
+  switched off. Servers can be removed from /mcps, and each skill can be
+  switched on or off in /skills.
+- A guide for using LocalCode from VS Code and other editors.
+
+### Changed
+- The picker stars the quant that leaves memory free for your other apps
+  and marks the largest one that still fits, with a Free column.
+- An image pasted into a model that cannot see images is no longer sent as
+  if it were text: a dialog explains and points to /vision.
+- Inkling 2 Mini's memory use is measured (about 5 GB beyond its files)
+  instead of estimated (8.5 GB). Its 4-bit file fits Macs with 36 GB and up,
+  and 32 GB Macs are offered quants up to UD-Q3_K_XL (13.6 GB). The earlier
+  "32 GB and up" for the 4-bit file was wrong.
+
+- The bundled llama.cpp is rebased onto upstream v1.0.0 (b1b770d), 148
+  commits newer, with the patch series replayed. Upstream changes it brings:
+  Metal out-of-bounds fixes in flash attention and the triangular solver,
+  MTP drafting reads its states from GPU memory, Gemma 4 tool calls held to the tool's
+  schema, less memory for vision models, and llama-server security fixes.
+  The model server no longer gets `--defrag-thold`, which v1.0 removed.
+- Inkling 2 Mini runs fully on the GPU. Unsloth's quants keep the experts in
+  NVFP4, which the Metal backend could not run, so about 11 GB of weights
+  stayed on the CPU while the log still said every layer was offloaded:
+  prompts were read about 5x slower and replies 1.5-3x slower. New patch 0014
+  adds Metal NVFP4 kernels (unslothai/llama.cpp#348).
+- The bundled llama.cpp then moves to upstream 6792507 (2026-11-21), which
+  adds Inkling 2 Mini, plus upstream's still-open fix #32704 so the model's
+  repeated layers keep their weight scales on every pass.
+
+- The interface runs on OpenCode upstream from 2026-11-15 (was 2026-10-17),
+  about 2,200 upstream commits newer. Everything localcode changed is kept: no cloud
+  features, no package downloads, the model picker, project trust, and the
+  approvals for paths outside the project. Upstream's new OpenCode Console,
+  OpenCode Go, usage-limit, /goal, service restart and MCP event tool features
+  are left out, and the transcript keeps its current grouped view.
+- The UI patches 0009-0013 now live in the fork itself; `patches/ui` is empty.
+- Inkling 2 Mini is faster and lighter: banded attention for its distance
+  bias (Unsloth's llama.cpp work, including the Metal kernels) halves the GPU
+  working memory at 128K context (13.1 to 6.2 GB) and reads prompts about
+  20-30% faster; a fused SiTU op (with a new Metal kernel) trims 384 graph
+  operations per step. Generation is about 10% faster. Output is unchanged.
+- /models: the maker column fits the longest maker name; "Thinking Machines"
+  ran into the state column.
+- The command menu is now an allowlist: "/" and the palette offer only the
+  commands LocalCode chose, so an upstream UI update can no longer add new
+  ones unseen (an e2e test scrolls the whole menu against the list). Also
+  gone: /sessions and /continue (use /resume), /mode, /debug,
+  /toggle-console, the terminal pane, /plugins, prompt stash and queue,
+  /stats, /verbosity-medium and /toggle-thinking (use /thinking), /quit and
+  /q (use /exit), /say (use /speak), /copy, and /open, /project and /projects
+  (use /resume for sessions, /cd for folders).
+- Underdog Saluki 27B is no longer in the catalog.
+- DiffusionGemma is listed as Gemma 4 Diffusion 26B-A4B, next to the other
+  Gemma 4 models.
+- Inkling 2 Mini with thinking off now answers straight away: its template
+  opens the turn with an empty thought, so a coding prompt no longer spends
+  hundreds of tokens (sometimes the whole budget) thinking first. Tool calls
+  and images work as before.
+- Inkling 2 Mini uses an f16 KV cache: its banded attention converted a q8_0
+  cache to f16 on every prompt chunk. Long prompts read 1.4 to 1.8x faster and
+  it needs 3.3 GB less memory at 128K context. Other models keep q8_0, which
+  measured smaller with no speed loss for them.
+- The logo fits narrow terminals: the full wordmark, the same letters one
+  column narrower, or stacked, on the home screen and the exit summary.
+- The interface uses your terminal's own background colour instead of
+  painting it near-black; panels and highlights are shaded from it.
+
+### Fixed
+
+- `localcode <dir>` with a relative path opened `<dir>/<dir>`.
+- `--model` with a file whose name matches a different managed file loaded
+  the managed one; it now stops and names both paths.
+- Importing a split model from a Hugging Face snapshot kept only the first
+  shard.
+- Choosing a models folder deleted an existing `.localcode-write-test` file,
+  and reported success when saving the setting failed.
+- The picker starred a quant even when none fit; a failed listing fetch hid a
+  model's quants for a day instead of retrying.
+- An empty model file counted as downloaded.
+- Voice dictation's cleanup removed code such as `items[0]` and `reset()`.
+- A mistyped config section crashed startup; `decide --state-file` with
+  non-UTF-8 input printed a traceback; a denied port was reported as "no free
+  port".
+- Downloads rewrote the whole checksum record after every chunk; cancelling
+  during resume checks now stops at once.
+- The context budget and the /server diagnostics got slower in long sessions.
+- The microphone reported recording before capture had started.
+- A second window launched with `--model` against an idle server now says the
+  model was not applied; a long model load now says what it is loading.
+- The release gate blocks a clear drop in overall coding pass rate and a
+  collapse in prompt speed, not only a task going from all pass to all fail.
+- The model promotion check waits for the local gate instead of failing.
+- Shorter command menu: /lsp (language servers were removed in 0.5.38),
+  /worktrees, /btw, /terminal, /variants and /effort, /reload, /redo,
+  /review, /close-tab, /reopen-closed-tab and the copy-session-ID and
+  copy-transcript entries are gone from "/" and the palette.
+- Launch tuning (threads, batch sizes, GPU layers, KV cache, run mode,
+  drafting) is worked out for the Mac at every launch and no longer read
+  from or written to config.toml, where an old value could stick across
+  upgrades. Threads count the cores that are not efficiency cores, at most 12.
+- The model is reminded to update its plan after 8 tool calls without one
+  while the plan has open items, so the sidebar plan keeps up with the
+  work (Qwen 3.8 updated it about once per 30 tool calls). Any other
+  LocalCode note resets the count, and none is sent once the loop
+  breaker has stepped in.
+- Downloading a model no longer locks LocalCode. The download runs in the
+  background: the loaded model keeps answering, other installed models can
+  still be picked, the prompt footer shows the progress, and a message says
+  when it is ready (with no model loaded yet, it loads right away).
+- Downloads show the time left, measured from the download's own speed.
+  On first run, while the first model downloads, the input box says what
+  is downloading and that chat starts once it is loaded.
+- The /models lists no longer jump the cursor back to the current row every
+  second while a download runs.
+- The footer showed 0.5.42 on the 0.5.43 candidates: the bundled UI was last
+  built before the version bump. It is rebuilt, and a test now fails whenever
+  the UI binary's version differs from the package version.
+
 ## 0.5.42 - 2026-11-02
 
 ### Added

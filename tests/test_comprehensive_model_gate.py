@@ -83,7 +83,7 @@ def test_dispatch_matrix_ignores_ambient_tensor_disable(monkeypatch, tmp_path, l
 
 @pytest.mark.parametrize("mutation", ["commit", "binaries", "coverage", "runtime", "decisions", "vision", "turbo"])
 def test_invalid_receipts_cannot_publish_a_promotion(mutation):
-    rows = [{"key": key, "turbo4": False, "checks": ["auth", "template", "chat", "tool-loop", "systemone", "decision-control", "runtime", "vision"]} for key in gate.REQUIRED_KEYS]
+    rows = [{"key": key, "turbo4": False, "checks": ["auth", "template", "chat", "tool-loop", "agent", "systemone", "decision-control", "runtime", "vision"]} for key in gate.REQUIRED_KEYS]
     rows.extend({"key": "qwen", "turbo4": cache == "turbo4", "cache_v": cache, "legacy_metal": legacy,
                  "matrix": True, "checks": ["tool-loop", "long-context", "runtime-greeting"]}
                 for cache in ("q8_0", "turbo2", "turbo3", "turbo4") for legacy in (False, True))

@@ -41,20 +41,20 @@ def test_no_measurements_means_the_full_context_minus_headroom():
 
 
 def test_prior_from_warmup_prefill_speed():
-    # 300 tok/s cold prefill: 0.6 * 300 * 60 s = 10800 tokens, snapped down to the n_ctx/16 grid (2048) = 10240
+    # Slow cold prefill alone should still allow half the loaded window.
     b, info = cb.budget(32768, 2048, [], prior_pp_tps=300)
-    assert info["basis"] == "prior" and b == 10240
-    b2, _ = cb.budget(131072, 8192, [], prior_pp_tps=1800)   # 64800 -> grid of 8192 -> 57344
-    assert b2 == 57344
+    assert info["basis"] == "prior" and b == 16384
+    b2, _ = cb.budget(131072, 8192, [], prior_pp_tps=1800)
+    assert b2 == 65536
 
 
-def test_reread_time_bounds_the_budget():
+def test_slow_rereads_alone_allow_half_the_window():
     n = 131072
     # prefill 2000 t/s at short prompts, 400 t/s from 40k on: 48k/400 = 120 s > 60 s; 40k/400 = 100 s; 32k/2000 ok
     samples = [sample(4000, 2000, 80)] * 5 + [sample(45000, 400, 60)] * 5 + [sample(70000, 300, 45)] * 5
     b, info = cb.budget(n, 8192, samples)
     assert info["basis"] == "measured" and info["limit"] == "reread"
-    assert b == 32768
+    assert b == 65536
 
 
 def test_decode_collapse_bounds_the_budget_even_when_prefill_is_fast():
@@ -88,7 +88,7 @@ def test_floor_never_drops_below_twice_the_prompt_prefix():
     assert info["prefix"] == 4800
     assert info["floor"] == 8192 and b == 8192        # 2 x 4800 exceeds the cap: the cap is the floor
     b1, info1 = cb.budget(32768, 8192, samples, reread_max_s=1.0)
-    assert info1["floor"] == 9600 and b1 == 9600      # 2 x prefix beats n_ctx/4 (8192); the re-read rule wanted less
+    assert info1["floor"] == 9600 and b1 == 16384
     b2, info2 = cb.budget(65536, 8192, [cb.Sample(5000, 100.0, 4800, 20.0, 100)] * 3, reread_max_s=1.0)
     assert b2 >= 2 * 4800 and info2["floor"] == max(65536 // 4, 9600)
 
@@ -126,7 +126,7 @@ def test_supervisor_status_reports_per_slot_context_and_budget(tmp_path, monkeyp
     sup._probe_props()
     assert sup.ctx == 65536 and sup.slots == 2 and sup.ctx_total == 131072
     info = sup.context_info()
-    assert info["ctx"] == 65536 and info["budget"] == 65536 - cb.step_reserve(65536, 8192, 50 * 1024)
+    assert info["ctx"] == 65536 and info["budget"] == 65536 - cb.step_reserve(65536, 8192, cb.TOOL_PREVIEW_BYTES)
     # the server logs a slow deep request: the budget comes down on the next poll
     with open(tmp_path / "server.log", "ab") as f:
         for i in range(5):

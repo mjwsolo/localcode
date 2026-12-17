@@ -11,10 +11,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="localcode",
         description="LocalCode — AI coding assistant running entirely on your machine",
-        epilog="Other commands: localcode doctor diagnoses installation; localcode api shows connection details; localcode decide asks a typed question.",
+        epilog="Other commands: localcode doctor diagnoses installation (--report saves a support report to send us); localcode api shows connection details; localcode bench measures model speed.",
     )
     parser.add_argument("--version", action="store_true", help="Print the version and exit")
-    parser.add_argument("--mode", choices=["chat", "decisions"], default="chat", help="Start in normal chat or typed decision mode")
+    # Decisions mode is hidden for now (not in help or the menus); the option still works for existing scripts.
+    parser.add_argument("--mode", choices=["chat", "decisions"], default="chat", help=argparse.SUPPRESS)
     parser.add_argument("--trust-project", action="store_true", help="Allow this project's configuration, plugins and MCP startup commands to load")
     parser.add_argument("--context", choices=["minimal", "full"], default=os.environ.get("LOCALCODE_CONTEXT", "minimal"),
                         help="Minimal context by default; full includes project instructions, skills and complete tool history")
@@ -44,12 +45,18 @@ def main(argv: list[str] | None = None) -> None:
     if argv == ["doctor"]:
         from .diagnostics import main as doctor_main
         sys.exit(doctor_main())
+    if argv == ["doctor", "--report"]:
+        from .support_report import main as report_main
+        sys.exit(report_main())
     if argv and argv[0] == "decide":
         from .decision import main as decide_main
         sys.exit(decide_main(argv[1:]))
     if argv and argv[0] == "api":
         from .ui.api import main as api_main
         sys.exit(api_main(argv[1:]))
+    if argv and argv[0] == "bench":
+        from .bench import main as bench_main
+        sys.exit(bench_main(argv[1:]))
     if argv and argv[0] == "mcp":
         from .ui.launch import mcp_main
         sys.exit(mcp_main(argv[1:]))
@@ -69,12 +76,18 @@ def main(argv: list[str] | None = None) -> None:
         return
 
     project = args.project
+    if args.model:
+        # A relative model file is relative to where the user typed it, not the project.
+        typed = Path(args.model).expanduser()
+        if typed.is_file():
+            args.model = str(typed.resolve())
     if project:
-        project_dir = Path(project).resolve()
+        project_dir = Path(project).expanduser().resolve()
         if not project_dir.is_dir():
             print(f"localcode: directory not found: {project}", file=sys.stderr)
             sys.exit(1)
         os.chdir(project_dir)
+        project = str(project_dir)   # already inside it: a relative path would resolve twice
 
     from .ui import platform_supported, ui_binary_path
     if not platform_supported():
