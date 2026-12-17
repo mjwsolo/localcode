@@ -61,7 +61,8 @@ def clean_environ(environ=None) -> dict[str, str]:
 # arguments, or the XML-ish wrappers some chat templates use.
 NARRATED_CALL_RE = re.compile(
     r'<(?:tool_call|function_call|invoke|function=)[\s>]|"(?:name|tool_name|function)"\s*:\s*"[a-z_]+"\s*,\s*"(?:arguments|parameters|input)"\s*:', re.I)
-CACHE_NOISE_RE = re.compile(r"(^|/)(__pycache__/|\.pytest_cache/|\.mypy_cache/)|\.pyc$")
+# Tool caches, not edits: the same list the controls prove the graders with (bench/controls.py CACHE_RE).
+CACHE_NOISE_RE = re.compile(r"(^|/)(__pycache__/|\.pytest_cache/|\.mypy_cache/|node_modules/)|\.pyc$")
 
 
 def _python() -> str:
