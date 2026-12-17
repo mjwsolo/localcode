@@ -10,14 +10,16 @@
  *
  * The retrieval is lexical and cheap: the question's words (identifiers split at camelCase and
  * snake_case) are matched with BM25 against 12-line windows (8-line stride) of the project's text
- * files, the file path counting as part of each window, as in the study. No model, no index on
- * disk. It is bounded by a share of the session's context budget, and it is skipped when the
- * question names nothing the project contains.
+ * files, the file path counting as part of each window, as in the study. In a git checkout the files
+ * are first ranked with one `git grep` per word, so a large checkout is read best files first. Names
+ * the chosen lines use but do not define (an imported constant) get their definition, from the files
+ * read or the files beside the excerpts. No model, no index on disk. It is bounded by a share of the
+ * session's context budget, and it is skipped when the question names nothing the project contains.
  *
  * The result rides on the reopened user message (see chat.message in localcode.ts), stored with
  * it and sent identically in every later request, so the cached prefix never changes.
  */
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { closeSync, openSync, readSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 
@@ -40,6 +42,8 @@ const LOCKFILES = new Set(["package-lock.json", "yarn.lock", "pnpm-lock.yaml", "
 
 /** Limits on the scan, so a huge checkout costs a bounded, predictable amount of time. */
 const MAX_FILES = 20_000;
+/** Files read in a git checkout, best ranked first (see rankedFiles). */
+const MAX_CANDIDATES = 400;
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_SCAN_BYTES = 32 * 1024 * 1024;
 const MAX_LINE_CHARS = 240;
@@ -48,6 +52,18 @@ const WINDOW = 12;
 const STRIDE = 8;
 /** The study's top five windows; overlapping ones in a file are merged. */
 const TOP_WINDOWS = 5;
+/** Definitions added for names the excerpts use but do not define. */
+const MAX_NAMES = 40;
+const DEFINITION_LINES = 8;
+const MAX_NEIGHBOURS = 200;
+/** The name a line defines: a declaration keyword and a name, or an assignment at the start of the line. */
+const DECLARATION = /^\s*(?:export\s+)?(?:default\s+)?(?:pub(?:\([a-z]+\))?\s+)?(?:async\s+)?(?:const|let|var|def|function|func|class|type|interface|enum|struct|val|fn)\s+([A-Za-z_][A-Za-z0-9_]*)/;
+const ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=]*)?=(?![=>])/;
+const defName = (line: string): string | undefined => (DECLARATION.exec(line) ?? ASSIGNMENT.exec(line))?.[1];
+const KEYWORDS = new Set(("and as assert async await break case catch class const continue def default del do elif else enum " +
+  "except export extends false final finally for from func function go if import in interface is lambda let new nil none " +
+  "not null or pass package private protected public raise return self static struct super switch this throw true try " +
+  "type typeof undefined var void while with yield True False None Math JSON Object Array String Number Error console").split(" "));
 /** Share of the session's context budget the excerpts may use. */
 export const BUDGET_SHARE = 16;
 
@@ -71,10 +87,11 @@ export function queryTerms(question: string): string[] {
   return [...new Set(tokens(question))].filter((term) => term.length >= 2 && !STOP.has(term) && !/^\d+$/.test(term)).sort();
 }
 
-function listFiles(root: string): string[] {
+function listFiles(root: string): { files: string[]; git: boolean } {
   const git = spawnSync("git", ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
     { encoding: "utf8", timeout: 5_000, maxBuffer: 64 * 1024 * 1024 });
   let files: string[];
+  const isGit = git.status === 0 && typeof git.stdout === "string";
   if (git.status === 0 && typeof git.stdout === "string") {
     files = git.stdout.split("\0").filter(Boolean);
   } else {
@@ -91,11 +108,42 @@ function listFiles(root: string): string[] {
       }
     }
   }
-  return files
-    .map((file) => file.split(sep).join("/"))
-    .filter((file) => !file.split("/").some((part) => SKIP_DIRS.has(part)) && !BINARY.test(file) && !LOCKFILES.has(file.split("/").pop()!))
-    .sort()
-    .slice(0, MAX_FILES);
+  return {
+    git: isGit,
+    files: files
+      .map((file) => file.split(sep).join("/"))
+      .filter((file) => !file.split("/").some((part) => SKIP_DIRS.has(part)) && !BINARY.test(file) && !LOCKFILES.has(file.split("/").pop()!))
+      .sort(),
+  };
+}
+
+/** `git grep` in the project; resolves to its output, or "" on any failure (no match exits 1). */
+function gitGrep(root: string, args: string[]): Promise<string> {
+  return new Promise((done) => {
+    execFile("git", ["-C", root, "-c", "grep.threads=4", "grep", "-I", "--untracked", "--no-color", ...args],
+      { encoding: "utf8", timeout: 5_000, maxBuffer: 32 * 1024 * 1024 }, (error, stdout) => done(error && !stdout ? "" : String(stdout ?? "")));
+  });
+}
+
+/**
+ * In a git checkout, the files to read, best first: one `git grep` per term lists the files that hold
+ * it, and a file scores the rarity (inverse file frequency) of each term it holds. Reading the whole
+ * of a large checkout in path order could stop before the files that matter.
+ */
+async function rankedFiles(root: string, files: string[], terms: string[]): Promise<string[]> {
+  const allowed = new Set(files);
+  const lists = await Promise.all(terms.map((term) => gitGrep(root, ["-l", "-i", "-F", "-e", term])));
+  const score = new Map<string, number>();
+  const pathTokens = files.map((file) => new Set(tokens(file.replace(/\.[A-Za-z0-9]+$/, ""))));
+  lists.forEach((list, i) => {
+    const hits = list.split("\n").filter((file) => allowed.has(file));
+    const pathHits = files.filter((_, n) => pathTokens[n].has(terms[i]));
+    const holding = new Set([...hits, ...pathHits]);
+    if (!holding.size) return;
+    const idf = Math.log(1 + files.length / holding.size);
+    for (const file of holding) score.set(file, (score.get(file) ?? 0) + idf);
+  });
+  return [...score.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, MAX_CANDIDATES).map(([file]) => file);
 }
 
 function readText(path: string): string | undefined {
@@ -121,22 +169,26 @@ type Window = { path: string; lo: number; hi: number; tf: Map<string, number>; l
  * enough: the best window has to contain at least two of the question's terms (one, for a question
  * with a single term).
  */
-export function retrieve(root: string, question: string, maxTokens: number): Excerpt[] {
+export async function retrieve(root: string, question: string, maxTokens: number): Promise<Excerpt[]> {
   const terms = queryTerms(question);
   if (!terms.length || !(maxTokens > 0)) return [];
   const termSet = new Set(terms);
   const windows: Window[] = [];
   const sources = new Map<string, string[]>();
+  const all = new Map<string, string[]>();   // every scanned file, for definitions
   let total = 0;      // every window scanned, matching or not (BM25's N)
   let chars = 0, counted = 0;   // window lengths, in characters, for BM25's average
   let scanned = 0;
-  for (const file of listFiles(root)) {
+  const listed = listFiles(root);
+  const scan = listed.git ? await rankedFiles(root, listed.files, terms) : listed.files.slice(0, MAX_FILES);
+  for (const file of scan) {
     const text = readText(join(root, file));
     if (text === undefined) continue;
     scanned += text.length;
     if (scanned > MAX_SCAN_BYTES) break;
     const lines = text.split("\n");
     if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    all.set(file, lines);
     const count = Math.max(1, Math.ceil(Math.max(0, lines.length - WINDOW) / STRIDE) + 1);
     total += count;
     const lowerText = text.toLowerCase();
@@ -207,9 +259,66 @@ export function retrieve(root: string, question: string, maxTokens: number): Exc
     }
   }
 
+  // Names the excerpts use but do not define (an imported constant, a helper in another file): add
+  // their definitions, so the shown code can be followed without guessing what they hold.
+  const shown = (path: string, line: number) => merged.some((r) => r.path === path && line >= r.lo && line <= r.hi);
+  const defined = new Set<string>();
+  const used0: string[] = [];
+  for (const range of merged) {
+    const source = sources.get(range.path)!;
+    for (let n = range.lo; n <= range.hi; n++) {
+      const line = source[n - 1] ?? "";
+      const def = defName(line);
+      if (def) defined.add(def);
+      for (const name of line.match(/[A-Za-z_][A-Za-z0-9_]*/g) ?? []) {
+        // Identifiers only (camelCase, snake_case, CONSTANTS): a plain word is more often prose than a name.
+        if (name.length >= 3 && /[A-Z_0-9]/.test(name.slice(1)) && !KEYWORDS.has(name) && !used0.includes(name)) used0.push(name);
+      }
+    }
+  }
+  const wanted = used0.filter((name) => !defined.has(name)).slice(0, MAX_NAMES);
+  const definitions: { path: string; lo: number; hi: number }[] = [];
+  if (wanted.length) {
+    const want = new Set(wanted);
+    const found = new Map<string, { path: string; lo: number; hi: number }>();
+    // Where to look: the files already read, and the other files in the excerpts' folders (an imported
+    // constant usually sits beside the code that uses it). Bounded, so a huge folder costs little.
+    const folders = new Set(merged.map((range) => range.path.includes("/") ? range.path.slice(0, range.path.lastIndexOf("/")) : ""));
+    const besides = listed.files.filter((file) => folders.has(file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "") && !all.has(file));
+    for (const file of besides.slice(0, MAX_NEIGHBOURS)) {
+      const text = readText(join(root, file));
+      if (text === undefined) continue;
+      const lines = text.split("\n");
+      if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+      all.set(file, lines);
+    }
+    const hits: { path: string; line: number; text: string }[] = [];
+    const mention = new RegExp(`\\b(?:${wanted.join("|")})\\b`);
+    for (const [path, lines] of all) lines.forEach((text, i) => { if (mention.test(text)) hits.push({ path, line: i + 1, text }); });
+    hits.sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line);
+    for (const hit of hits) {
+      const def = defName(hit.text);
+      if (!def || !want.has(def) || found.has(def) || shown(hit.path, hit.line)) continue;
+      const lines = all.get(hit.path)!;
+      // The definition line and what follows it, when it opens a block, up to a blank line or a few lines.
+      const i = hit.line - 1;
+      let end = i;
+      if (/[{(\[,]\s*$/.test(lines[i] ?? "")) while (end + 1 < lines.length && end - i < DEFINITION_LINES - 1 && lines[end + 1].trim()) end++;
+      found.set(def, { path: hit.path, lo: i + 1, hi: end + 1 });
+    }
+    for (const name of wanted) {
+      const range = found.get(name);
+      if (!range) continue;
+      const near = definitions.find((r) => r.path === range.path && range.lo <= r.hi + 2 && range.hi >= r.lo - 2);
+      if (near) { near.lo = Math.min(near.lo, range.lo); near.hi = Math.max(near.hi, range.hi); }
+      else definitions.push({ ...range });
+      if (!sources.has(range.path)) sources.set(range.path, all.get(range.path)!);
+    }
+  }
+
   const out: Excerpt[] = [];
   let used = 0;
-  for (const range of merged) {
+  for (const range of [...merged, ...definitions]) {
     const source = sources.get(range.path)!;
     const lines: string[] = [];
     let cost = Math.ceil((range.path.length + 24) / 4);

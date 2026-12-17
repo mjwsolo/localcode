@@ -38,19 +38,19 @@ const FILES = {
 };
 
 describe("terms", () => {
-  test("identifiers split at camelCase and snake_case, keeping the whole name", () => {
+  test("identifiers split at camelCase and snake_case, keeping the whole name", async () => {
     expect(tokens("padEnd max_width HTTPServer")).toEqual(["pad", "end", "padend", "max", "width", "max_width", "http", "server", "httpserver"]);
   });
-  test("stop words, numbers and one-letter words are not search terms", () => {
+  test("stop words, numbers and one-letter words are not search terms", async () => {
     expect(queryTerms("What is the width on a 100-column terminal? Answer with the integer.")).toEqual(["column", "terminal", "width"]);
   });
 });
 
 describe("retrieve", () => {
   for (const git of [false, true]) {
-    test(`finds the matching window, skips dependencies and binaries (${git ? "git" : "plain folder"})`, () => {
+    test(`finds the matching window, skips dependencies and binaries (${git ? "git" : "plain folder"})`, async () => {
       const dir = project(FILES, git);
-      const excerpts = retrieve(dir, "What width does nameWidth give the model name on a narrow terminal with few columns?", 4096);
+      const excerpts = await retrieve(dir, "What width does nameWidth give the model name on a narrow terminal with few columns?", 4096);
       expect(excerpts.length).toBeGreaterThan(0);
       expect(excerpts[0].path).toBe("src/picker.ts");
       expect(excerpts[0].lines.join("\n")).toContain("42:   if (columns < 80) return 32;");
@@ -58,38 +58,63 @@ describe("retrieve", () => {
     });
   }
 
-  test("nothing is returned when the question names nothing in the project", () => {
+  test("nothing is returned when the question names nothing in the project", async () => {
     const dir = project(FILES);
-    expect(retrieve(dir, "Thanks, that is all for now.", 4096)).toEqual([]);
-    expect(retrieve(dir, "continue", 4096)).toEqual([]);
+    expect(await retrieve(dir, "Thanks, that is all for now.", 4096)).toEqual([]);
+    expect(await retrieve(dir, "continue", 4096)).toEqual([]);
   });
 
-  test("overlapping windows of one file are merged into one excerpt", () => {
+  test("overlapping windows of one file are merged into one excerpt", async () => {
     const dir = project(FILES);
-    const excerpts = retrieve(dir, "nameWidth columns longest", 4096);
+    const excerpts = await retrieve(dir, "nameWidth columns longest", 4096);
     const picker = excerpts.filter((e) => e.path === "src/picker.ts");
     expect(picker).toHaveLength(1);
     expect(picker[0].lo).toBeLessThanOrEqual(41);
     expect(picker[0].hi).toBeGreaterThanOrEqual(44);
   });
 
-  test("the excerpts stay within the token allowance", () => {
+  test("the excerpts stay within the token allowance", async () => {
     const dir = project(FILES);
     for (const allowance of [40, 80, 200]) {
-      const text = renderExcerpts(retrieve(dir, "nameWidth columns longest terminal", allowance)).replace(/^[^\n]*\n\n/, "");
+      const text = renderExcerpts(await retrieve(dir, "nameWidth columns longest terminal", allowance)).replace(/^[^\n]*\n\n/, "");
       expect(Math.ceil(text.length / 4)).toBeLessThanOrEqual(allowance + 8);
     }
-    expect(retrieve(dir, "nameWidth columns", 0)).toEqual([]);
+    expect(await retrieve(dir, "nameWidth columns", 0)).toEqual([]);
   });
 
-  test("the same question on the same files gives the same bytes", () => {
+  test("the same question on the same files gives the same bytes", async () => {
     const dir = project(FILES);
     const q = "Which port does the server use by default?";
-    expect(renderExcerpts(retrieve(dir, q, 2048))).toBe(renderExcerpts(retrieve(dir, q, 2048)));
-    expect(renderExcerpts(retrieve(dir, q, 2048))).toContain("DEFAULT_PORT = 8471");
+    expect(renderExcerpts(await retrieve(dir, q, 2048))).toBe(renderExcerpts(await retrieve(dir, q, 2048)));
+    expect(renderExcerpts(await retrieve(dir, q, 2048))).toContain("DEFAULT_PORT = 8471");
   });
 
-  test("the allowance is a share of the measured budget, else of the window", () => {
+  test("a name the excerpts use but do not define gets its definition, from a file beside them", async () => {
+    for (const git of [false, true]) {
+      const dir = project({
+        "src/theme.ts": "// Layout.\nexport const HEADER_ROWS = 3;\nexport const FOOTER_ROWS = 4;\n",
+        "src/pager.ts": 'import { HEADER_ROWS, FOOTER_ROWS } from "./theme";\n\nexport function pageSize(rows: number): number {\n  return rows - HEADER_ROWS - FOOTER_ROWS;\n}\n',
+        "other/theme.ts": "export const UNRELATED_ROWS = 9;\n",
+      }, git);
+      const excerpts = await retrieve(dir, "What does pageSize(40) return?", 4096);
+      expect(excerpts[0].path).toBe("src/pager.ts");
+      const theme = excerpts.find((e) => e.path === "src/theme.ts");
+      expect(theme?.lines.join("\n")).toContain("FOOTER_ROWS = 4");
+      expect(excerpts.some((e) => e.path === "other/theme.ts")).toBe(false);
+    }
+  });
+
+  test("in a git checkout, a file is found by its rare words among many sharing a common one", async () => {
+    const files: Record<string, string> = {};
+    // Many files early in path order that share a common word; the one that matters sorts last.
+    for (let i = 0; i < 600; i++) files[`aaa/common${i}.ts`] = `export function load${i}() { return "config"; }\n`;
+    files["zzz/settings.ts"] = "export const retryLimitConfig = 7; // config\n";
+    const dir = project(files, true);
+    const excerpts = await retrieve(dir, "What is retryLimitConfig in the config?", 4096);
+    expect(excerpts[0].path).toBe("zzz/settings.ts");
+  });
+
+  test("the allowance is a share of the measured budget, else of the window", async () => {
     expect(retrievalTokens(20000, 65536)).toBe(1250);
     expect(retrievalTokens(undefined, 32768)).toBe(2048);
     expect(retrievalTokens(undefined, undefined)).toBe(0);

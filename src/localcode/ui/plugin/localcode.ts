@@ -985,7 +985,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     if (!tokens) return "";
     try {
       const started = Date.now();
-      const excerpts = retrieve(directory, question, tokens);
+      const excerpts = await retrieve(directory, question, tokens);
       log(`reopen retrieval: ${excerpts.length} excerpt(s) in ${Date.now() - started} ms, up to ${tokens} tokens`);
       return renderExcerpts(excerpts);
     } catch (e: any) {
