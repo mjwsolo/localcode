@@ -75,7 +75,7 @@ def test_fits_the_gpu_when_it_can_and_never_counts_the_on_demand_table():
 
 
 def test_16_gb_streams_qwen4_experts_into_a_pool_sized_from_the_mac(monkeypatch):
-    monkeypatch.setattr(placement, "pool_supported", lambda: True)
+    monkeypatch.setattr(placement, "pool_supported", lambda *a: True)
     lay = _qwen4()
     p = plan(lay, 16, NAME, extras_gb=0.9, drafter_gb=2.0)
     assert p.where == "split" and p.pool_mib > 0 and p.n_cpu_moe == 0
@@ -96,17 +96,30 @@ def test_16_gb_streams_qwen4_experts_into_a_pool_sized_from_the_mac(monkeypatch)
                    "--moe-stream-hot", str(profile), "--moe-stream-direct"]
 
 
-def test_expert_profile_matches_the_family():
-    text = placement.pool_profile(NAME).read_text().split("\n")
+# (layers incl. MTP, experts per layer) of each family's GGUFs, from their headers
+PROFILE_SHAPES = {"Qwen4-35B-A3B": (41, 256), "Qwen3.6-35B-A3B": (40, 256), "gemma-4-26B-A4B": (30, 128)}
+
+
+@pytest.mark.parametrize("family", placement.POOL)
+def test_expert_profile_matches_the_family(family):
+    path = placement.pool_profile(f"{family}-UD-Q4_K_XL.gguf")
+    assert path is not None and path.name == f"{family}.txt"
+    text = path.read_text().split("\n")
     assert text[0] == "localcode-expert-profile 1"
     n_layer, n_expert = map(int, text[1].split())
+    assert (n_layer, n_expert) == PROFILE_SHAPES[family]
     rows = [r.split() for r in text[2:] if r.strip()]
-    assert n_expert == 256 and rows and all(len(r) == n_expert + 1 and int(r[0]) < n_layer for r in rows)
-    assert placement.pool_profile("gemma-4-26B-A4B-it-Q4_K_M.gguf") is None
+    assert len(rows) == n_layer and all(len(r) == n_expert + 1 and int(r[0]) < n_layer for r in rows)
+    assert sum(int(x) for r in rows for x in r[1:]) > 0
+
+
+def test_families_without_a_profile_have_none():
+    assert placement.pool_profile("diffusiongemma-26B-A4B-it-Q4_K_M.gguf") is None
+    assert placement.pool_profile("North-Mini-Code-1.0-UD-Q4_K_M.gguf") is None
 
 
 def test_pool_refused_when_it_would_hold_too_few_experts(monkeypatch):
-    monkeypatch.setattr(placement, "pool_supported", lambda: True)
+    monkeypatch.setattr(placement, "pool_supported", lambda *a: True)
     # 10 GB of weights outside the experts leaves no useful pool on 16 GB.
     lay = Layout(total=30 * GB, lazy=0, experts=(GB // 2,) * 40, exact=True)
     assert plan(lay, 16, NAME).where == "too_big"
@@ -115,7 +128,7 @@ def test_pool_refused_when_it_would_hold_too_few_experts(monkeypatch):
 def test_pool_needs_a_server_built_with_it(monkeypatch, tmp_path):
     # A bundled llama-server without patch 0042 would refuse --moe-stream-hot and not start:
     # the plan keeps the CPU split until the binary has the flag.
-    monkeypatch.setattr(placement, "pool_supported", lambda: False)
+    monkeypatch.setattr(placement, "pool_supported", lambda *a: False)
     p = plan(_qwen4(), 16, NAME, extras_gb=0.9, drafter_gb=2.0)
     assert p.where == "split" and p.pool_mib == 0 and p.n_cpu_moe > 0
     old, new = tmp_path / "old-server", tmp_path / "new-server"
@@ -176,3 +189,39 @@ def test_layout_cache_follows_the_file(tmp_path):
     write_gguf(f, [("blk.0.ffn_up_exps.weight", 300), ("blk.1.ffn_up_exps.weight", 300)])
     assert placement.layout_for_file(f).experts == (300, 300)
     assert placement.layout_for_file(tmp_path / "missing.gguf") is None
+
+
+def test_pool_too_small_keeps_the_cpu_split(monkeypatch):
+    from localcode import fit
+    monkeypatch.setattr(fit, "gpu_budget_gb", lambda ram_gb: 10.0)
+    monkeypatch.setattr(placement, "pool_supported", lambda *a: True)
+    # A family with a profile whose pool would hold under POOL_MIN_SHARE of its experts still loads, split.
+    lay = Layout(total=int(17.6 * GB), lazy=0, experts=(int(15.8 * GB / 24),) * 24, exact=True)
+    name = "Qwen4-35B-A3B-test-Q4_K_XL-00001-of-00002.gguf"
+    assert placement.pool_plan(lay, 16, name, extras_gb=3.0) is None
+    p = plan(lay, 16, name, extras_gb=3.0)
+    assert p.where == "split" and p.pool_mib == 0 and p.n_cpu_moe > 0
+
+
+def test_pool_only_family_does_not_split(monkeypatch):
+    from localcode import fit
+    monkeypatch.setattr(fit, "gpu_budget_gb", lambda ram_gb: 10.0)
+    monkeypatch.setattr(placement, "pool_supported", lambda *a: True)
+    lay = Layout(total=int(17.6 * GB), lazy=0, experts=(int(15.8 * GB / 24),) * 24, exact=True)
+    name = "Qwen4-35B-A3B-test-Q4_K_XL-00001-of-00002.gguf"
+    monkeypatch.setattr(placement, "POOL_ONLY", ("Qwen4-35B-A3B",))
+    assert plan(lay, 16, name, extras_gb=3.0).where == "too_big"
+
+
+def test_scaled_families_need_a_server_that_streams_scales(monkeypatch, tmp_path):
+    # Gemma 4's experts carry per-expert scales: a server with the pool but without patch 0046 would
+    # keep them off the stream and load every expert onto the GPU.
+    import localcode.bootstrap as bootstrap
+    pool_only, both = tmp_path / "pool-server", tmp_path / "scales-server"
+    pool_only.write_bytes(b"\0--moe-stream-hot FILE\0" * 1000)
+    both.write_bytes(b"\0--moe-stream-hot FILE\0moe-stream-scales: %s\0" * 1000)
+    monkeypatch.setattr(bootstrap, "_turboquant_binary_path", lambda: pool_only)
+    assert placement.pool_supported("Qwen3.6-35B-A3B-UD-IQ2_M.gguf") is True
+    assert placement.pool_supported("gemma-4-26B-A4B-it-UD-IQ3_S.gguf") is False
+    monkeypatch.setattr(bootstrap, "_turboquant_binary_path", lambda: both)
+    assert placement.pool_supported("gemma-4-26B-A4B-it-UD-IQ3_S.gguf") is True

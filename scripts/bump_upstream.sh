@@ -284,6 +284,12 @@ if ! grep -q 'moe-stream-hot' "$SRC/common/arg.cpp" || ! grep -q 'GGML_TENSOR_FL
   af "expert pool or Metal host callbacks missing (0042) - Qwen 4 on 16 GB Macs will not start"
 fi
 
+# 0046: per-expert scale vectors stream with their experts (Gemma 4, Inkling 2) and looped layers find their
+# stream layer; without them those families' pool launches keep the weights off the stream or misroute.
+if ! grep -q 'create_scale_cache' "$SRC/src/llama-moe-stream.cpp"; then
+  af "expert pool scale streaming missing (0046) - Gemma 4 and Inkling 2 pools will not stream their experts"
+fi
+
 # 0047: Mistral 5 (NemoChonk). Without it the mistral5 GGUF does not load at all ("unknown model
 # architecture"); a half-applied patch loads it with the ds4 tokenizer reading no merges.
 if ! grep -q 'LLM_ARCH_MISTRAL5' "$SRC/src/llama-model.cpp" || ! grep -q 'bpe_ranks_from_ids' "$SRC/src/llama-vocab.cpp" \

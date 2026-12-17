@@ -188,7 +188,7 @@ ggml_tensor * llama_moe_stream::create_cache_tensor(
     }
     if (ctx == nullptr) {
         ggml_init_params params = {
-            /*.mem_size   =*/ ggml_tensor_overhead()*(layers.size()*4 + 1),
+            /*.mem_size   =*/ ggml_tensor_overhead()*(layers.size()*6 + 1),
             /*.mem_buffer =*/ NULL,
             /*.no_alloc   =*/ true,
         };
@@ -228,6 +228,34 @@ ggml_tensor * llama_moe_stream::create_cache_tensor(
     sl->weights.push_back({ cache, file_idx, offs, nb_expert });
 
     max_nb_expert = std::max(max_nb_expert, nb_expert);
+
+    return cache;
+}
+
+ggml_tensor * llama_moe_stream::create_scale_cache(
+        int32_t il, ggml_backend_buffer_type_t buft, const ggml_tensor * meta,
+        uint16_t file_idx, size_t offs) {
+    GGML_ASSERT(il >= 0 && (size_t) il < layers.size());
+    GGML_ASSERT(meta->type == GGML_TYPE_F32 && ggml_n_dims(meta) == 1);
+    auto & sl = layers[il];
+    // the layer's weights are registered first (create_cache_tensor)
+    GGML_ASSERT(sl && (uint32_t) meta->ne[0] == sl->n_expert);
+
+    ggml_context * ctx = nullptr;
+    for (auto & [cur_buft, cur_ctx] : ctxs) {
+        if (cur_buft == buft) {
+            ctx = cur_ctx.get();
+            break;
+        }
+    }
+    GGML_ASSERT(ctx != nullptr);
+
+    ggml_tensor * cache = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, sl->n_slots);
+    ggml_format_name(cache, "%s.stream_cache", meta->name);
+
+    sl->scales.push_back({ cache, file_idx, offs, sizeof(float) });
+    // LocalCode placement looks for this text in the server binary before it pools a family with scales
+    LLAMA_LOG_DEBUG("%s: moe-stream-scales: %s streams with its experts\n", __func__, meta->name);
 
     return cache;
 }
@@ -402,6 +430,17 @@ void llama_moe_stream::worker_loop() {
 
         bool ok = true;
         for (const auto & wt : sl.weights) {
+            const uint8_t * data = llama_moe_stream_pread(*files[wt.file_idx], staging, wt.nb_expert, wt.offs + (size_t) w.expert*wt.nb_expert, use_direct_io);
+            if (data == nullptr) {
+                ok = false;
+                break;
+            }
+            ggml_backend_tensor_set(wt.cache, data, (size_t) w.slot*wt.nb_expert, wt.nb_expert);
+        }
+        for (const auto & wt : sl.scales) {
+            if (!ok) {
+                break;
+            }
             const uint8_t * data = llama_moe_stream_pread(*files[wt.file_idx], staging, wt.nb_expert, wt.offs + (size_t) w.expert*wt.nb_expert, use_direct_io);
             if (data == nullptr) {
                 ok = false;

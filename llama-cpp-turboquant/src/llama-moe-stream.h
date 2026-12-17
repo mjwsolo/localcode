@@ -71,6 +71,7 @@ struct llama_moe_stream_layer {
     uint32_t n_slots  = 0;
 
     std::vector<llama_moe_stream_weight> weights; // 2 (fused gate_up + down) or 3 entries
+    std::vector<llama_moe_stream_weight> scales;  // per-expert F32 scale vectors of those weights, slot-indexed (LocalCode)
 
     // residency state, guarded by mgr->mtx
     std::vector<int32_t>                 slot_expert;   // [n_slots] expert id or -1
@@ -160,6 +161,13 @@ struct llama_moe_stream {
 
     // registers a streamed weight of layer il and returns its cache tensor
     ggml_tensor * create_cache_tensor(
+            int32_t il, ggml_backend_buffer_type_t buft, const ggml_tensor * meta,
+            uint16_t file_idx, size_t offs);
+
+    // registers the per-expert F32 scale vector (meta: [n_expert]) of a streamed weight of layer il and returns
+    // its slot-indexed copy [n_slots]: each entry is read with its expert, so ggml_mul_mat_id_ext can index the
+    // scales by cache slot like the weights (LocalCode; Gemma 4 and Inkling 2 ship such scales)
+    ggml_tensor * create_scale_cache(
             int32_t il, ggml_backend_buffer_type_t buft, const ggml_tensor * meta,
             uint16_t file_idx, size_t offs);
 
