@@ -278,10 +278,23 @@ if ! grep -q 'first_user_message_pos' "$SRC/tools/server/server-context.cpp"; th
   af "prefix-end checkpoint protection missing from tools/server/server-context.cpp - new chats re-read 4 + n_ubatch tokens"
 fi
 
+# 0043: speculative verification batches (9-64 rows; IQ4_XS from 2) run on the tensor-unit few-row
+# kernels on GPUs with Metal tensor units. Without them a 9-row check costs 1.6x an 8-row one and 17+ rows fall to the prompt kernel.
+if ! grep -q 'kernel_mul_mv_tu_' "$SRC/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal" \
+   || ! grep -q 'ggml_metal_op_mul_mat_use_tu' "$SRC/ggml/src/ggml-metal/ggml-metal-ops.cpp"; then
+  af "few-row tensor-unit mat-mul missing from ggml-metal - speculative verification is up to 2x slower on GPUs with tensor units"
+fi
+
 # 0042: the permanent + dynamic expert pool and Metal in-stream host callbacks; without them the
 # 16 GB Qwen 4 launch (--moe-stream-hot) fails to start.
 if ! grep -q 'moe-stream-hot' "$SRC/common/arg.cpp" || ! grep -q 'GGML_TENSOR_FLAG_HOST_CALLBACK' "$SRC/ggml/src/ggml-metal/ggml-metal-context.m"; then
   af "expert pool or Metal host callbacks missing (0042) - Qwen 4 on 16 GB Macs will not start"
+fi
+
+# 0046: per-expert scale vectors stream with their experts (Gemma 4, Inkling 2) and looped layers find their
+# stream layer; without them those families' pool launches keep the weights off the stream or misroute.
+if ! grep -q 'create_scale_cache' "$SRC/src/llama-moe-stream.cpp"; then
+  af "expert pool scale streaming missing (0046) - Gemma 4 and Inkling 2 pools will not stream their experts"
 fi
 
 # 0047: Mistral 5 (NemoChonk). Without it the mistral5 GGUF does not load at all ("unknown model

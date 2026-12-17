@@ -7,6 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Added
 
+- When you reopen a session (`--continue`, or picking an older session), your first question now comes with the project's current source lines that match it, read from disk at that moment. Before this, the model often answered from what the earlier conversation said, even after the files had changed. On new held-out reopen questions, exact answers went from 16 to 22 of 27 on Qwen 3.6 and from 14 of 27 to 22 of 26 on Gemma 4 12B. The lines are limited to a sixteenth of the session's context budget, nothing is added when the question names nothing in the project, and the earlier conversation is left as it was, so the cached prompt is reused.
 - NemoChonk Nano 95B-A7B, Mistral's December 2026 preview (Mistral 5 Nano): a MoE with about 7B active parameters whose 44 blocks are mostly recurrent, with 8 sparse-attention layers, so its cache stays small at long context. The bundled server now runs its architecture (it loads the community MXFP4 quant, 55.2 GB, made for ds4) with the experts on the GPU, and LocalCode supplies its chat template, which the file lacks. It drafts with its own built-in prediction head, one token ahead, for about 17% faster replies with identical output: about 66 tokens a second on Apple Silicon. It answers a needle question correctly at 11K tokens. It needs a 96 GB Mac, has no image input here, and is never the default pick yet. Its reasoning levels are low, high and max; with thinking off (the default) it answers directly.
 
 ### Fixed

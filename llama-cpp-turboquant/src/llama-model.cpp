@@ -1835,16 +1835,16 @@ static bool llama_moe_stream_is_exps(llm_tensor tensor) {
 // like select_weight_buft, but only consider each device's default buffer type: extra buffer
 //   types (e.g. CPU weight repacking) may not support the partial writes that slot-wise expert
 //   cache updates require
-static ggml_backend_buffer_type_t llama_moe_stream_select_buft(const llama_hparams & hparams, ggml_tensor * meta, const buft_list_t * buft_list) {
+static ggml_backend_buffer_type_t llama_moe_stream_select_buft(const llama_hparams & hparams, ggml_tensor * meta, const ggml_tensor * scale_meta, const buft_list_t * buft_list) {
     for (const auto & [dev, buft] : *buft_list) {
         if (buft != ggml_backend_dev_buffer_type(dev)) {
             continue;
         }
-        if (weight_buft_supported(hparams, meta, /*scale_meta =*/ nullptr, GGML_OP_MUL_MAT_ID, buft, dev)) {
+        if (weight_buft_supported(hparams, meta, scale_meta, GGML_OP_MUL_MAT_ID, buft, dev)) {
             return buft;
         }
     }
-    return select_weight_buft(hparams, meta, /*scale_meta =*/ nullptr, GGML_OP_MUL_MAT_ID, buft_list);
+    return select_weight_buft(hparams, meta, scale_meta, GGML_OP_MUL_MAT_ID, buft_list);
 }
 
 static bool llama_moe_stream_is_exps_name(const std::string & name) {
@@ -2679,26 +2679,64 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM
         }
 
         // per-expert dequantization scales (<name>.scale / .input_scale) are indexed by the GEMM ids inside
-        //   ggml_mul_mat_id_ext, which are cache slots when streamed - such weights are loaded normally
-        bool has_scale = false;
-        for (const char * suffix : { "scale", "input_scale" }) {
+        //   ggml_mul_mat_id_ext, which are cache slots when streamed. LocalCode: a per-expert F32 scale vector
+        //   streams with its experts into a slot-indexed copy and a single scale loads normally; a weight with
+        //   any other scale is loaded normally
+        const char * scale_suffixes[2] = { "scale", "input_scale" };
+        std::unordered_map<const ggml_tensor *, ggml_tensor *> * scale_maps[2] = { &w_scales.scale, &w_scales.input_scale };
+        bool scales_ok = true;
+        const ggml_tensor * scale_meta = nullptr; // types that need a scale (NVFP4, FP8) are checked with it
+        for (const char * suffix : scale_suffixes) {
             const LLM_TN_IMPL tn_s(tn.arch, tn.tensor, suffix, tn.bid, tn.xid);
             const std::string name_s = tn_s.str();
-            has_scale = has_scale || ml.get_tensor_meta(name_s.c_str()) != nullptr || gguf_find_tensor(ml.metadata, name_s.c_str()) != -1;
+            const auto * ws = ml.get_weight(name_s.c_str());
+            if (ws == nullptr) {
+                scales_ok = scales_ok && gguf_find_tensor(ml.metadata, name_s.c_str()) == -1;
+                continue;
+            }
+            const bool per_expert = ggml_n_dims(ws->tensor) == 1 && ws->tensor->ne[0] == (int64_t) hparams.n_expert;
+            scales_ok = scales_ok && ws->tensor->type == GGML_TYPE_F32 && (ggml_nelements(ws->tensor) == 1 || per_expert);
+            if (scale_meta == nullptr && strcmp(suffix, "scale") == 0) {
+                scale_meta = ws->tensor;
+            }
         }
 
-        if (dims_ok && !has_scale) {
+        if (dims_ok && scales_ok) {
             // register the skip so that the loader tensor accounting stays consistent; returns nullptr
             ml.create_tensor(
                 hparams, &pimpl->cpu_buft_list, pimpl->dev_input.buft_list, pimpl->dev_output.buft_list, buft_list_layer,
                 tn, ne, flags | TENSOR_STREAMED);
 
-            ggml_backend_buffer_type_t buft = llama_moe_stream_select_buft(hparams, w->tensor, buft_list_layer);
+            ggml_backend_buffer_type_t buft = llama_moe_stream_select_buft(hparams, w->tensor, scale_meta, buft_list_layer);
             if (buft == nullptr) {
                 throw std::runtime_error(format("failed to find a buffer type for streamed tensor %s", name.c_str()));
             }
 
-            return pimpl->moe_stream->create_cache_tensor(tn.bid, buft, w->tensor, w->idx, w->offs);
+            ggml_tensor * cache = pimpl->moe_stream->create_cache_tensor(tn.bid, buft, w->tensor, w->idx, w->offs);
+            for (int k = 0; k < 2; k++) {
+                const LLM_TN_IMPL tn_s(tn.arch, tn.tensor, scale_suffixes[k], tn.bid, tn.xid);
+                const std::string name_s = tn_s.str();
+                const auto * ws = ml.get_weight(name_s.c_str());
+                if (ws == nullptr) {
+                    continue;
+                }
+                const int64_t * ne_s = ws->tensor->ne;
+                ggml_tensor * s = nullptr;
+                if (ggml_nelements(ws->tensor) == 1) {
+                    s = ml.create_tensor(
+                        hparams, &pimpl->cpu_buft_list, pimpl->dev_input.buft_list, pimpl->dev_output.buft_list, buft_list_layer,
+                        tn_s, {ne_s[0], ne_s[1], ne_s[2], ne_s[3]}, flags & (TENSOR_SKIP | TENSOR_DUPLICATED));
+                } else {
+                    ml.create_tensor(
+                        hparams, &pimpl->cpu_buft_list, pimpl->dev_input.buft_list, pimpl->dev_output.buft_list, buft_list_layer,
+                        tn_s, {ne_s[0], ne_s[1], ne_s[2], ne_s[3]}, flags | TENSOR_STREAMED);
+                    s = pimpl->moe_stream->create_scale_cache(tn.bid, buft, ws->tensor, ws->idx, ws->offs);
+                }
+                if (s != nullptr) {
+                    (*scale_maps[k])[cache] = s;
+                }
+            }
+            return cache;
         }
     }
     ggml_tensor * t = ml.create_tensor(

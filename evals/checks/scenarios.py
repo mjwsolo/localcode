@@ -241,6 +241,32 @@ SCENARIOS_LIST = [
         BASE,
     ),
     Scenario(
+        "reopen_retrieval",
+        "A session is reopened (the next turn is a new process, as `--continue` gives): the project's "
+        "current source matching the question rides on the reopened user message, after the question, "
+        "and is sent the same way in every later request, so the cached prefix holds. A question that "
+        "names nothing in the project gets none.",
+        [
+            Turn("Read server.py and tell me the default port.", [
+                {"tool_calls": [call("read", path=W("server.py"))]},
+                {"text": "The default port is 8080 (DEFAULT_PORT in server.py)."},
+            ]),
+            Turn("How long is the request timeout, and what happens when a request exceeds it?", [
+                {"text": "REQUEST_TIMEOUT_S is 30 seconds; handle() raises TimeoutError past it (server.py lines 5-10)."},
+            ]),
+            Turn("Thanks, that is all.", [
+                {"text": "You're welcome."},
+            ]),
+        ],
+        {**BASE, "server.py": (
+            "import time\n\nDEFAULT_PORT = 8080\n\nREQUEST_TIMEOUT_S = 30\n\n\n"
+            "def handle(request, started):\n"
+            "    if time.monotonic() - started > REQUEST_TIMEOUT_S:\n"
+            "        raise TimeoutError(\"request exceeded the timeout\")\n"
+            "    return request.upper()\n"
+        )},
+    ),
+    Scenario(
         "long_output_truncated",
         "A shell command prints far more than the preview limit; the model sees a truncated result and where the rest is saved.",
         [Turn("Print the numbers 1 to 20000 and tell me the last one.", [
