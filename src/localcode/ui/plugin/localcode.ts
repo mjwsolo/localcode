@@ -28,7 +28,8 @@
  *     passed within 2 rounds the stop is replaced once by a "finish now" nudge
  *     and 3 more rounds. Repeated identical check failures are tracked separately:
  *     3 request a focused diagnosis; 8 stop further churn, even after new edits.
- *     A stopped session also disables the idle gates.
+ *     A stopped session also disables the idle gates, and after a "finish" nudge the
+ *     open-todo and verification gates stay silent for the rest of the turn.
  *
  * This module is the runtime-independent engine: it exposes the gates as named
  * handlers ("chat.message", "tool.execute.before", ...). `server.ts` is the opencode
@@ -62,6 +63,9 @@ const MAX_TODO_CONTINUATIONS = 15;
 const MAX_TODO_STUCK = 3;
 const MAX_BUILD_VERIFY = 3;
 const NUDGE_PREFIX = "SYSTEM:";
+const BROWSER_VERIFY = "These changes run in a browser, so a syntax check, grep or file read is not verification. Run it: serve the folder in the background and fetch the page and its scripts, or use a headless browser or test runner the project already has to load the page and exercise its main interaction. If you cannot run it, tell the user it is untested.";
+// The user never sees a nudge, so a reply that answers it ("You're right, ...") answers words they never wrote.
+const HIDDEN_CHECK = "This message is an automatic check by LocalCode, not from the user, who does not see it. Do not reply to it, thank it or mention it: write your answer to the user's question again, corrected, as if it were your first.";
 // Tool calls in a row without a todowrite, while the plan has open items, before
 // the model is reminded once to bring its plan up to date (the sidebar shows it).
 const PLAN_REMINDER_AFTER = 8;
@@ -190,6 +194,19 @@ function projectFiles(root: string): { files: string[]; complete: boolean } {
   return { files: out, complete: true };
 }
 
+/** Words that frame the path right after them as a file still to be made: "will create", "would write", "save to". */
+const TO_BE_CREATED = /\b(?:(?:will|would|could|can|should|shall|going to|want to|i'?ll|let me|to)\s+(?:\w+\s+){0,2}(?:create|write|save|make|generate|put|output|export|add)|(?:save|saved|saving|write|writing|output|export|exporting)\s+(?:\w+\s+){0,2}(?:to|as|into|at|in))\b[^.!?\n]*$/i;
+
+/** A path that names somewhere outside the project folder: under `~/`, or absolute and not inside `root`.
+ *  An absolute path whose tail is a project file (`/src/x.py`) is checked as a shortened project path instead. */
+function citedOutsideProject(root: string, path: string): boolean {
+  if (path.startsWith("~/")) return true;
+  if (!isAbsolute(path)) return false;
+  const rel = relative(resolve(root), path);
+  if (!rel.startsWith("..") && !isAbsolute(rel)) return false;
+  return !existsSync(join(root, path.replace(/^\/+/, "").split("/")[0]));
+}
+
 /** Files an answer cites that are not there: a path that does not exist, or a line past the end of
  *  the file. Seen on North-Mini-Code: asked where something is, it answered at once, without a tool,
  *  with paths such as /proc/pid/status:176-190 and .localcode-agent/rules.toml. Only citations are
@@ -200,7 +217,15 @@ export function missingCitations(root: string, text: string, home = process.env.
   const withLine = /(?<![\w/.~-])((?:~\/|\.{1,2}\/|\/)?[\w.~-]+(?:\/[\w.~-]+)*):(\d+)(?:-\d+)?/g;
   for (const m of body.matchAll(withLine)) if (m[1].includes("/") || /\.[A-Za-z]\w*$/.test(m[1])) found.set(m[1], Math.max(found.get(m[1]) ?? 0, Number(m[2])));
   const bare = /(?<![\w/.~-])((?:~\/|\.{1,2}\/|\/)?[\w.~-]+(?:\/[\w.~-]+)+\.[A-Za-z][\w]{0,6})(?![\w/:-])/g;
-  for (const m of body.matchAll(bare)) if (!found.has(m[1])) found.set(m[1], 0);
+  for (const m of body.matchAll(bare)) {
+    if (found.has(m[1])) continue;
+    // A file the answer offers to make ("I will create x", "save it to y") is a plan, not a citation.
+    if (TO_BE_CREATED.test(body.slice(Math.max(0, m.index! - 60), m.index!).split(/[.!?\n]\s/).pop() ?? "")) continue;
+    // A bare path outside the project (`~/Desktop/shot.png`) is somewhere to put output, not a source
+    // the answer read; such a path is checked only when it is cited with a line number.
+    if (citedOutsideProject(root, m[1])) continue;
+    found.set(m[1], 0);
+  }
   const out: string[] = [];
   let listing: { files: string[]; complete: boolean } | undefined;
   for (const [path, line] of found) {
@@ -324,8 +349,39 @@ const CHECK_CMD = new RegExp(
   "i",
 );
 function isCheckCommand(cmd: string): boolean { return CHECK_CMD.test(cmd); }
+const OUTPUT_FILTER = /(?<!\|)\|(?!\|)\s*(?:head|tail|tee|cat|grep|sed|awk|wc)\b[^|&;\n]*/g;
 function filteredCheck(cmd: string): boolean {
   return isCheckCommand(cmd) && /(?:^|[^|])\|\s*(?:head|tail|tee|cat|grep|sed|awk|wc)\b/.test(cmd);
+}
+/** The same command with its output filters taken out: `npm test 2>&1 | tail -20` -> `npm test 2>&1`. */
+function unfilteredCommand(cmd: string): string {
+  return cmd.replace(OUTPUT_FILTER, "").replace(/\s+(&&|\|\||;)/g, " $1").replace(/\s+$/, "");
+}
+/** Why a piped check is refused, with the exact command to run instead, so the next call succeeds. */
+function filteredCheckRefusal(cmd: string): string {
+  return `Refused: this runs the project check through head, tail or another output filter, which hides its exit code and errors. ` +
+    `Run exactly this instead, without piping: ${unfilteredCommand(cmd)}\nThe tool already shortens long output, so nothing is lost.`;
+}
+/** Files that run in a browser: an HTML page, or a script or stylesheet next to one. A syntax check or a
+ *  text search shows nothing about whether such a page works; only loading it does. */
+function isBrowserDeliverable(files: string[]): boolean {
+  return files.some((file) => {
+    if (/\.html?$/i.test(file)) return true;
+    if (!/\.(?:m?js|css|jsx|tsx|vue|svelte)$/i.test(file)) return false;
+    try { return readdirSync(dirname(file)).some((name) => /\.html?$/i.test(name)); } catch { return false; }
+  });
+}
+// Commands that only parse or search files: `node --check`, grep, cat, ls... None of them runs the code.
+const SHALLOW_STEP = /^(?:(?:\w+=\S*\s+)*)(?:node\s+(?:--check|-c)\b|(?:python3?|py)\s+-m\s+(?:py_compile|json\.tool)\b|(?:grep|egrep|rg|ag|ack|cat|head|tail|less|ls|wc|file|stat|find|echo|printf|test|true|cd|pwd|sed|awk|sort|uniq|diff|xmllint|tidy|jq)\b|\[)/;
+function isShallowCheck(cmd: string): boolean {
+  const steps = cmd.split(/&&|\|\||;|\||\n/).map((step) => step.trim()).filter(Boolean);
+  return steps.length > 0 && steps.every((step) => SHALLOW_STEP.test(step));
+}
+/** Shell timeouts are milliseconds. A value under 1000 is a model meaning seconds (`timeout: 120` killed a build after 0.12 s). */
+function shellTimeoutMs(value: unknown): number | undefined {
+  const n = typeof value === "string" && /^\s*\d+(\.\d+)?\s*$/.test(value) ? Number(value) : value;
+  if (typeof n !== "number" || !Number.isFinite(n) || n <= 0 || n >= 1000) return undefined;
+  return Math.round(n * 1000);
 }
 
 const TEMP_RE = /(?:^|\/)(?:tmp|private\/tmp|var\/folders|node_modules|\.localcode-agent|\.opencode|\.git)(?:\/|$)|^\/dev\//;
@@ -928,6 +984,11 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   // Placeholder lines the agent itself wrote this turn, by absolute path (see addedLines).
   let agentStubs = new Map<string, Set<string>>();
   let verificationRequested = false;
+  // What the turn did after the verification nudge: "shallow" = only syntax checks, greps and reads.
+  let verifyEvidence: "none" | "shallow" | "ran" = "none";
+  let browserVerifyNudged = false;
+  // The plateau breaker told the model to stop and finish: no other gate may then push it back to work.
+  let plateauNudged = false;
   let outputLimited = false;
   let lengthContinuations = 0;
   // A turn that ran tools and then ended without a word of answer (seen on Gemma 4 12B bf16: it found the file, then
@@ -1061,6 +1122,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       nudgeAsync(sessionID, `${NUDGE_PREFIX} ${plateau.sameCallEvidence}\nRepeating it will give the same result again. Use what it already returned: either act on it, try a different approach, or finish and say what is blocking you.`);
       return decision;
     }
+    if (decision === "nudge" || decision === "pass-nudge") plateauNudged = true;
     if (decision === "nudge") {
       plog(`round ${plateau.round}: ${PLATEAU_NUDGE_AFTER} no-progress rounds — nudging to deliver`);
       nudgeAsync(sessionID, plateauNudgeText(open));
@@ -1186,6 +1248,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         continueCount = 0; stuckCount = 0; lastRemaining = Number.MAX_SAFE_INTEGER;
         todoNudged = false; toolsSinceTodoNudge = false; todoScopeKept = false;
         buildVerifyNudges = 0; stubNudgeDone = false; verificationRequested = false;
+        verifyEvidence = "none"; browserVerifyNudged = false; plateauNudged = false;
         outputLimited = false; lengthContinuations = 0;
         answerSinceTool = true; emptyAnswerNudged = false; lastAnswer = ""; citationsNudged = false; userText = text.trim();
         firstToolAt = 0;
@@ -1234,6 +1297,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       toolsSinceTodoNudge = true;
       if (["read", "glob", "grep", "bash", "write", "edit", "multiedit", "apply_patch"].includes(input.tool)) workspaceActive = true;
       plateau.observe({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata });
+      if (verificationRequested && verifyEvidence !== "ran") {
+        if (input.tool === "bash") verifyEvidence = isShallowCheck(String(input.args?.command ?? "")) ? "shallow" : "ran";
+        else if (["read", "grep", "glob"].includes(input.tool)) verifyEvidence = "shallow";
+      }
       if (input.tool === "todowrite") callsSincePlan = 0;
       else if (++callsSincePlan >= PLAN_REMINDER_AFTER && input.sessionID && !plateauStopped && !loopSteered &&
                todos.some((t) => t.status !== "completed" && t.status !== "cancelled")) {
@@ -1300,9 +1367,12 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       }
       if (input.tool !== "bash") return;
       const cmd = String(output.args?.command ?? "");
-      if (filteredCheck(cmd)) {
-        throw new Error("Run the project check without piping it through head, tail, or other output filters. Those pipes hide the check's exit code and diagnostics. Run the check directly; the tool already limits displayed output.");
+      const seconds = shellTimeoutMs(output.args?.timeout);
+      if (seconds !== undefined) {
+        log(`shell timeout ${output.args.timeout} read as seconds: ${seconds} ms`);
+        output.args.timeout = seconds;
       }
+      if (filteredCheck(cmd)) throw new Error(filteredCheckRefusal(cmd));
       if (referenceOnlyTypecheck(cmd, directory, output.args?.workdir)) {
         throw new Error("This tsc invocation checks zero source files: the root tsconfig has an empty files list and project references. Fix the package script to use tsc -b instead of plain tsc, then rerun the same npm/pnpm/yarn/bun script. Package scripts use the project-local compiler; a missing global tsc does not mean TypeScript needs installing. For a direct command, use the existing node_modules/.bin/tsc -b or check a child project with node_modules/.bin/tsc -p. A zero-file check is not verification.");
       }
@@ -1402,7 +1472,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         if (missing.length) {
           citationsNudged = true;
           log(`answer cites ${missing.length} location(s) that are not there — sending back`);
-          await nudge(sessionID, `${NUDGE_PREFIX} Your answer cites locations that do not exist in this project:\n${missing.join("\n")}\nSearch the project and read the code, then answer again with only locations you have read. If you meant a file that does not exist yet, say so plainly.`);
+          await nudge(sessionID, `${NUDGE_PREFIX} Your answer cites locations that do not exist in this project:\n${missing.join("\n")}\nSearch the project and read the code, then answer again with only locations you have read. If you meant a file that does not exist yet, say so plainly. ${HIDDEN_CHECK}`);
           return;
         }
       }
@@ -1425,7 +1495,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         todoScopeKept = true;
         log(`${open.length} todo(s) left pending: the model stopped after re-reading the user's message`);
       }
-      if (open.length && !todoScopeKept && continueCount < MAX_TODO_CONTINUATIONS && stuckCount < MAX_TODO_STUCK) {
+      // After "stop and finish" from the plateau breaker, "continue now with ..." or "run a check" would
+      // contradict it, and a model handed both tends to tick the todo off and call the work verified.
+      if (plateauNudged && open.length) log(`${open.length} todo(s) left open: the plateau breaker already asked the model to finish`);
+      if (open.length && !plateauNudged && !todoScopeKept && continueCount < MAX_TODO_CONTINUATIONS && stuckCount < MAX_TODO_STUCK) {
         if (open.length >= lastRemaining) stuckCount += 1; else stuckCount = 0;
         lastRemaining = open.length;
         if (stuckCount < MAX_TODO_STUCK) {
@@ -1466,9 +1539,17 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
       // Ask through the normal agent/bash path: repository commands must pass
       // runtime permissions. Never execute a new check outside those permissions.
-      if (!autoCheck() && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" && plateau.mem.lastCheckPassed === null) {
+      const browser = isBrowserDeliverable(changed);
+      if (!autoCheck() && !plateauNudged && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" && plateau.mem.lastCheckPassed === null) {
         verificationRequested = true;
-        await nudge(sessionID, `${NUDGE_PREFIX} Before finishing, run the smallest relevant existing check for your changes through the normal tools, subject to permissions. If it fails, make one focused repair and rerun that check. Do not install dependencies or broaden testing without a concrete reason. If verification is unavailable or denied, state that limitation and finish; do not claim success.`);
+        await nudge(sessionID, `${NUDGE_PREFIX} Before finishing, run the smallest relevant existing check for your changes through the normal tools, subject to permissions. If it fails, make one focused repair and rerun that check. Do not install dependencies or broaden testing without a concrete reason. If verification is unavailable or denied, state that limitation and finish; do not claim success.${browser ? ` ${BROWSER_VERIFY}` : ""}`);
+        return;
+      }
+      // Asked to verify a page, the model ran only a syntax check or a search and called it verified. Once per turn.
+      if (verificationRequested && !plateauNudged && browser && verifyEvidence === "shallow" && !browserVerifyNudged) {
+        browserVerifyNudged = true;
+        log("a browser deliverable was \"verified\" with only syntax checks or searches; asking for a real run");
+        await nudge(sessionID, `${NUDGE_PREFIX} A syntax check, grep or file read does not verify a page: it does not show that it loads or that its controls work. ${BROWSER_VERIFY} Until then, do not call it verified or working.`);
         return;
       }
       if (autoCheck() && buildVerifyNudges < MAX_BUILD_VERIFY) {
@@ -1493,5 +1574,5 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
 
 // Tests read the helpers from `default`.
-Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, PLATEAU_VERIFY_ROUNDS, verifiesWork, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills, routesAroundRefusal, citesRefused });
+Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, PLATEAU_VERIFY_ROUNDS, verifiesWork, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, unfilteredCommand, filteredCheckRefusal, shellTimeoutMs, isBrowserDeliverable, isShallowCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills, routesAroundRefusal, citesRefused });
 export default LocalcodePlugin;
