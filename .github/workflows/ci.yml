@@ -47,7 +47,7 @@ jobs:
           python-version: "${{ matrix.python-version }}"
       - name: Python from the self-hosted runner's cache
         if: runner.environment != 'github-hosted'
-        run: echo "$(ls -d /Users/Shared/lc-ci/toolcache/Python/${{ matrix.python-version }}.*/arm64 | tail -1)/bin" >> "$GITHUB_PATH"
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/${{ matrix.python-version }}.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - name: Install package and test tools
         run: |
           python -m pip install --upgrade pip
@@ -83,7 +83,7 @@ jobs:
           python-version: "${{ matrix.python-version }}"
       - name: Python from the self-hosted runner's cache
         if: runner.environment != 'github-hosted'
-        run: echo "$(ls -d /Users/Shared/lc-ci/toolcache/Python/${{ matrix.python-version }}.*/arm64 | tail -1)/bin" >> "$GITHUB_PATH"
+        run: '"$(ls -d /Users/Shared/lc-ci/toolcache/Python/${{ matrix.python-version }}.*/arm64 | tail -1)/bin/python3" -m venv "$RUNNER_TEMP/py" && echo "$RUNNER_TEMP/py/bin" >> "$GITHUB_PATH"'
       - name: Install package and test tools
         run: |
           python -m pip install --upgrade pip
