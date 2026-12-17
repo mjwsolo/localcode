@@ -1,0 +1,5 @@
+# Variant ids run on every PR. Expected near 100% on a healthy build.
+loop-recovery-py-round
+loop-recovery-js-paginate
+edit-in-place-py-small
+edit-in-place-js-medium

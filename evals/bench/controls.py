@@ -68,10 +68,13 @@ def _git(ws: Path, *a: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-c", "user.email=e@x", "-c", "user.name=e", *a], cwd=ws, check=True, capture_output=True, text=True)
 
 
+_COUNTER = __import__("itertools").count(1)
+
+
 def stage(task: Path, root: Path, n: int) -> Path:
     """The workspace as the runner gives it to the agent: a fresh git repo plus `.eval/`."""
     slug = re.sub(r"[^a-z0-9-]+", "-", task.name.lower()).strip("-")
-    ws = root / f"{slug}-{n}"
+    ws = root / f"{slug}-{next(_COUNTER)}"   # unique even for the same task id from two seeds
     shutil.rmtree(ws, ignore_errors=True); ws.mkdir(parents=True)
     if (task / "workspace").is_dir():
         shutil.copytree(task / "workspace", ws, dirs_exist_ok=True)
@@ -144,6 +147,7 @@ class Row:
 class TaskResult:
     task: str
     family: str
+    path: str = ""
     rows: list[Row] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
@@ -195,7 +199,7 @@ def _run(script: Path, task: Path, ws: Path) -> subprocess.CompletedProcess:
 
 def control_task(task: Path, root: Path, oracle_runs: int = 5) -> TaskResult:
     meta = tomllib.loads((task / "task.toml").read_text())
-    res = TaskResult(task.name, str(meta.get("family") or meta.get("quality") or ""))
+    res = TaskResult(task.name, str(meta.get("family") or meta.get("quality") or ""), str(task))
     null_passes = bool(meta.get("null_passes", False))
     edits_tests = bool(meta.get("oracle_edits_tests", False))
     before = {"tests": sha256_tree(task / "tests"), "solution": sha256_tree(task / "solution")}
@@ -260,8 +264,8 @@ def run_controls(tasks: list[Path], oracle_runs: int = 5, jobs: int = 0) -> list
         results += [control_task(t, root, oracle_runs) for t in watch]
     finally:
         shutil.rmtree(root, ignore_errors=True)
-    order = {t.name: i for i, t in enumerate(tasks)}
-    return sorted(results, key=lambda r: order[r.task])
+    order = {str(t): i for i, t in enumerate(tasks)}
+    return sorted(results, key=lambda r: order[r.path])
 
 
 def render(results: list[TaskResult], verbose: bool = False) -> str:

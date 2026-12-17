@@ -1,0 +1,4 @@
+# Harder variant ids: low pass rates, where to work next.
+loop-recovery-py-slug
+loop-recovery-js-round
+edit-in-place-py-large
