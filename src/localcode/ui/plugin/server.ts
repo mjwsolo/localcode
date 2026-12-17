@@ -23,6 +23,7 @@
 import LocalcodePlugin from "./localcode";
 import { applyPruned, leanBoundary, leanMessages, pruneCandidates, pruneLimits } from "./context";
 import { LocalcodeRpc } from "./rpc";
+import { sessionDate } from "./session-state";
 
 /** Tool names the engine was written against (opencode v1) for the v2 tools that replaced them. */
 const ENGINE_TOOL: Record<string, string> = { shell: "bash", patch: "apply_patch" };
@@ -120,6 +121,22 @@ export function withTurnContext(messages: any[]): any[] {
     const content = typeof message.content === "string" ? [{ type: "text", text: message.content }] : [...(message.content ?? [])];
     return Object.assign(Object.create(Object.getPrototypeOf(message)), message, { content: [...content, ...parts] });
   });
+}
+
+/**
+ * The session's date, as a text part at the end of the first user message of every request. The
+ * runtime's date line is taken out of the system prompt (it changed the cached prefix every day);
+ * the date here is fixed when the session starts, so every request of the session sends the same
+ * bytes. After a compaction the first user message is the checkpoint, and the date rides there.
+ */
+export function withSessionDate(messages: any[], date: string): any[] {
+  const first = messages.findIndex((message) => message?.role === "user");
+  if (first < 0 || !date) return messages;
+  const message = messages[first];
+  const content = typeof message.content === "string" ? [{ type: "text", text: message.content }] : [...(message.content ?? [])];
+  const part = { type: "text", text: `Today's date: ${date}`, metadata: { localcode: true } };
+  const copy = Object.assign(Object.create(Object.getPrototypeOf(message)), message, { content: [...content, part] });
+  return messages.map((item, index) => index === first ? copy : item);
 }
 
 /** Apply the engine's system rules to the runtime's system parts: one merged system message. */
@@ -281,6 +298,7 @@ export default {
       adapter.setAgent(event.agent);
       event.system = await transformSystem(hooks, event.agent, event.system ?? []);
       let messages = withTurnContext(event.messages ?? []);
+      if (event.sessionID) messages = withSessionDate(messages, sessionDate(adapter.directory, event.sessionID));
       const pruned = await prune(event, messages, kind);
       const lean = { messages, leanBefore: await leanBefore(event, messages, kind) };
       await hooks["experimental.chat.messages.transform"]({}, lean);

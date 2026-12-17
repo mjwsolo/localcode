@@ -7,7 +7,7 @@ Two turns in one session, then a new session in the same workspace. The prefix m
 3. 'Hello again. Is the calculator tested?' (exit 0; new session) -> requests 5, 6
 
 ## Prefix (request 1)
-system prompt: 2820 chars, sha=d7f127d5d7ef
+system prompt: 2798 chars, sha=4607c34f47f2
 settings: {"max_completion_tokens": 8192, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 tools (11; sha=65ee97dfc81d):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
@@ -25,7 +25,7 @@ tools (11; sha=65ee97dfc81d):
 ## Requests
 -- request 1 (turn 1; scripted #1) --
 [00] user:
-    Read README.md and tell me what this project is.
+    Read README.md and tell me what this project is.Today's date: <DATE>
 -- request 2 (turn 1; scripted #2; extends request 1 (+2)) --
 [01] assistant:
     -> read {"path": "<WORKSPACE>/README.md"} (call_001)
@@ -49,7 +49,7 @@ tools (11; sha=65ee97dfc81d):
 
 -- request 5 (turn 3; scripted #5; new session; system prompt and tools identical to request 4) --
 [00] user:
-    Hello again. Is the calculator tested?
+    Hello again. Is the calculator tested?Today's date: <DATE>
 -- request 6 (turn 3; scripted #6; extends request 5 (+2)) --
 [01] assistant:
     -> glob {"pattern": "test_*.py"} (call_003)

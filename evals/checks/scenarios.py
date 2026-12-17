@@ -98,9 +98,10 @@ SCENARIOS_LIST = [
     Scenario(
         "todo_flow",
         "todowrite plans three steps; the user limits the first turn to step 1, so the plugin's "
-        "open-todo and verification nudges fire, carrying the open todos (never in the system prompt). "
-        "The next turn finishes the plan. Each headless `run` is a new process and the plugin keeps "
-        "todos in memory, so the second turn's user message carries no open-todo block.",
+        "open-todo nudge fires once, carrying the open todos (never in the system prompt). The model "
+        "keeps the user's limit, so after the verification nudge's check the open-todo nudge stays quiet "
+        "for the rest of the turn. The next turn is a new process (`run --continue`): the open todos are "
+        "restored from the session's state on disk and ride on its user message, and the turn finishes the plan.",
         [
             Turn("Add a docstring to add() in calc.py, add a sub(a, b) function, then run the tests. Do only the first step for now.", [
                 {"tool_calls": [call("todowrite", todos=[
@@ -117,9 +118,8 @@ SCENARIOS_LIST = [
                 {"text": "You asked for step 1 only. Still open: add sub(a, b), run the tests."},
                 # The verification nudge: run the smallest relevant check.
                 {"tool_calls": [call("shell", command="python3 -m unittest -q")]},
-                # After the check, the open-todo nudge fires a second time.
+                # The model already kept the user's limit: no second open-todo nudge this turn.
                 {"text": "The tests pass. Step 1 is done; as you asked, add sub(a, b) and run the tests are still open."},
-                {"text": "Stopping here as you asked: step 1 is done and the tests pass."},
             ]),
             Turn("Now do the rest.", [
                 {"tool_calls": [call("edit", path=W("calc.py"), oldString="    return a + b\n", newString="    return a + b\n\n\ndef sub(a, b):\n    return a - b\n")]},

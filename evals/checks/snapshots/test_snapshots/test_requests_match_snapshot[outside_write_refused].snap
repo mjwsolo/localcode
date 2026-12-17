@@ -5,7 +5,7 @@ A write outside the project asks for permission; a headless run refuses it and t
 1. "Save a note saying 'hello' to ~/note.txt." (exit 0; new session; a permission request was auto-rejected) -> requests 1, 2
 
 ## Prefix (request 1)
-system prompt: 2820 chars, sha=d7f127d5d7ef
+system prompt: 2798 chars, sha=4607c34f47f2
 settings: {"max_completion_tokens": 8192, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 tools (11; sha=65ee97dfc81d):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
@@ -23,7 +23,7 @@ tools (11; sha=65ee97dfc81d):
 ## Requests
 -- request 1 (turn 1; scripted #1) --
 [00] user:
-    Save a note saying 'hello' to ~/note.txt.
+    Save a note saying 'hello' to ~/note.txt.Today's date: <DATE>
 -- request 2 (turn 1; scripted #2; extends request 1 (+2)) --
 [01] assistant:
     -> write {"path": "<HOME>/note.txt", "content": "hello\n"} (call_001)

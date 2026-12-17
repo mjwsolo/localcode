@@ -6,7 +6,7 @@ The answer stream is interrupted mid-reply (Ctrl+C); the next turn resumes the s
 2. 'Go on.' (exit 0) -> requests 3
 
 ## Prefix (request 1)
-system prompt: 2820 chars, sha=d7f127d5d7ef
+system prompt: 2798 chars, sha=4607c34f47f2
 settings: {"max_completion_tokens": 8192, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 tools (11; sha=65ee97dfc81d):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
@@ -24,7 +24,7 @@ tools (11; sha=65ee97dfc81d):
 ## Requests
 -- request 1 (turn 1; scripted #1) --
 [00] user:
-    Explain calc.py in detail.
+    Explain calc.py in detail.Today's date: <DATE>
 -- request 2 (turn 1; scripted #2; extends request 1 (+2)) --
 [01] assistant:
     -> read {"path": "<WORKSPACE>/calc.py"} (call_001)
