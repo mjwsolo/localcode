@@ -8,14 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export type SessionTodo = { content: string; status: string; priority?: string; id?: string };
-export type SessionState = {
-  todos?: SessionTodo[];
-  date?: string;
-  /** What the user typed, word for word, oldest first (see withUserRecord). */
-  said?: string[];
-  /** The record attached to the latest checkpoint, fixed the first time that checkpoint was sent. */
-  kept?: { id: string; text: string };
-};
+export type SessionState = { todos?: SessionTodo[]; date?: string };
 
 export const stateDir = (directory: string) => join(directory, ".localcode-agent");
 const statePath = (directory: string, sessionID: string) =>
@@ -53,18 +46,57 @@ export function sessionDate(directory: string, sessionID: string): string {
   return date;
 }
 
-/** Messages kept on disk per session; the record shows at most a share of the context anyway. */
+/**
+ * The runtime's own key-value store for plugins (`ctx.storage`). It lives with the sessions in the
+ * user's data folder, not in the project, so what the user typed is never written into their repository.
+ */
+export type KeyValue = { get(key: string): Promise<unknown>; set(key: string, value: unknown): Promise<void> };
+
+const saidKey = (sessionID: string) => `said:${sessionID}`;
+const keptKey = (sessionID: string) => `said-kept:${sessionID}`;
+
+export type KeyStore = KeyValue & {
+  remove(key: string): Promise<void>;
+  scan(options: { prefix: string; after?: string; limit?: number }): Promise<{ entries: { key: string }[]; next?: string }>;
+};
+
+/** Drop a session's record: the user deleted the session, so what they typed there goes too. */
+export async function forgetUserRecord(store: KeyStore | undefined, sessionID: string): Promise<void> {
+  if (!store || !sessionID) return;
+  try { await store.remove(saidKey(sessionID)); await store.remove(keptKey(sessionID)); } catch {}
+}
+
+/** Records of sessions deleted while no LocalCode process was running. */
+export async function sweepUserRecords(store: KeyStore | undefined, exists: (sessionID: string) => Promise<boolean>): Promise<void> {
+  if (!store) return;
+  try {
+    let after: string | undefined;
+    do {
+      const page = await store.scan({ prefix: "said:", after, limit: 100 });
+      for (const entry of page.entries) {
+        const sessionID = entry.key.slice("said:".length);
+        if (!(await exists(sessionID))) await forgetUserRecord(store, sessionID);
+      }
+      after = page.next;
+    } while (after !== undefined);
+  } catch {}
+}
+
+/** Messages kept per session; the record shows at most a share of the context anyway. */
 const SAID_MAX = 200;
 
-/** Keep what the user typed, word for word. LocalCode's own nudges are not recorded. */
-export function recordUserText(directory: string, sessionID: string, text: string): void {
+/** Keep what the user typed, word for word. LocalCode's own nudges are not recorded. Failures are silent. */
+export async function recordUserText(store: KeyValue | undefined, sessionID: string, text: string): Promise<void> {
   const said = text.trim();
-  if (!said) return;
-  const list = loadSession(directory, sessionID).said ?? [];
-  if (list.at(-1) === said) return;
-  // The first message usually sets the task up; it stays when old ones are dropped.
-  const next = [...list, said];
-  saveSession(directory, sessionID, { said: next.length > SAID_MAX ? [next[0], ...next.slice(-(SAID_MAX - 1))] : next });
+  if (!store || !sessionID || !said) return;
+  try {
+    const saved = await store.get(saidKey(sessionID));
+    const list = Array.isArray(saved) ? saved.filter((item): item is string => typeof item === "string") : [];
+    if (list.at(-1) === said) return;
+    // The first message usually sets the task up; it stays when old ones are dropped.
+    const next = [...list, said];
+    await store.set(saidKey(sessionID), next.length > SAID_MAX ? [next[0], ...next.slice(-(SAID_MAX - 1))] : next);
+  } catch {}
 }
 
 const CHECKPOINT = "<conversation-checkpoint>";
@@ -117,6 +149,10 @@ export function renderUserRecord(said: readonly string[], maxChars: number): str
   return `${RECORD_HEAD}\n${kept.join("\n")}`;
 }
 
+/** Whether the request starts from a compaction checkpoint. */
+export const startsFromCheckpoint = (messages: any[]): boolean =>
+  textOf(messages.find((message) => message?.role === "user")).startsWith(CHECKPOINT);
+
 /**
  * After a compaction the conversation starts with a model-written summary, and a summary can drop
  * what the user said: weaker models left out a port or a rule the user had asked them to remember.
@@ -125,23 +161,26 @@ export function renderUserRecord(said: readonly string[], maxChars: number): str
  * and stored with the session, so every later request, and the next summary request, sends the
  * same bytes and the cached prefix holds; a new checkpoint gets a new record.
  */
-/** Whether the request starts from a compaction checkpoint. */
-export const startsFromCheckpoint = (messages: any[]): boolean =>
-  textOf(messages.find((message) => message?.role === "user")).startsWith(CHECKPOINT);
-
-export function withUserRecord(messages: any[], directory: string, sessionID: string, maxChars: number): any[] {
+export async function withUserRecord(messages: any[], store: KeyValue | undefined, sessionID: string, maxChars: number): Promise<any[]> {
   const first = messages.findIndex((message) => message?.role === "user");
-  if (first < 0) return messages;
+  if (!store || first < 0) return messages;
   const checkpoint = messages[first];
   const text = textOf(checkpoint);
   if (!text.startsWith(CHECKPOINT)) return messages;
   const id = String(checkpoint.id ?? text.slice(0, 4000));
-  const state = loadSession(directory, sessionID);
-  let record = state.kept?.id === id ? state.kept.text : undefined;
-  if (record === undefined) {
-    const carried = messages.map(textOf).join("\n");
-    record = renderUserRecord((state.said ?? []).filter((said) => !carried.includes(said)), maxChars);
-    saveSession(directory, sessionID, { kept: { id, text: record } });
+  let record: string;
+  try {
+    const kept = (await store.get(keptKey(sessionID))) as { id?: unknown; text?: unknown } | undefined;
+    if (kept && kept.id === id && typeof kept.text === "string") record = kept.text;
+    else {
+      const saved = await store.get(saidKey(sessionID));
+      const said = Array.isArray(saved) ? saved.filter((item): item is string => typeof item === "string") : [];
+      const carried = messages.map(textOf).join("\n");
+      record = renderUserRecord(said.filter((item) => !carried.includes(item)), maxChars);
+      await store.set(keptKey(sessionID), { id, text: record });
+    }
+  } catch {
+    return messages;
   }
   if (!record) return messages;
   const content = typeof checkpoint.content === "string" ? [{ type: "text", text: checkpoint.content }] : [...(checkpoint.content ?? [])];

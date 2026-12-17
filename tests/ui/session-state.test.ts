@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import LocalcodePlugin from "../../src/localcode/ui/plugin/localcode";
 import { withSessionDate } from "../../src/localcode/ui/plugin/server";
-import { loadSession, recordUserText, renderUserRecord, saveSession, sessionDate, userRecordLimit, withUserRecord } from "../../src/localcode/ui/plugin/session-state";
+import { forgetUserRecord, loadSession, recordUserText, renderUserRecord, saveSession, sessionDate, sweepUserRecords, userRecordLimit, withUserRecord } from "../../src/localcode/ui/plugin/session-state";
 
 const dirs: string[] = [];
 afterAll(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
@@ -149,22 +149,34 @@ test("compaction guidance asks for user-given facts word for word, not file poin
   expect(output.context[0]).toContain("without opening any file");
 });
 
+/** The runtime's plugin key-value store, in memory; one instance stands for the user's data folder across processes. */
+function memoryStore() {
+  const data = new Map<string, unknown>();
+  return {
+    data,
+    get: async (key: string) => structuredClone(data.get(key)),
+    set: async (key: string, value: unknown) => { data.set(key, structuredClone(value)); },
+    remove: async (key: string) => { data.delete(key); },
+    scan: async ({ prefix }: { prefix: string }) => ({ entries: [...data.keys()].filter((k) => k.startsWith(prefix)).sort().map((key) => ({ key })) }),
+  };
+}
+
 describe("the user's own words ride beside a compaction summary", () => {
   const user = (text: string, id?: string) => ({ ...(id ? { id } : {}), role: "user", content: [{ type: "text", text }] });
   const checkpoint = (id: string, summary: string) => user(`<conversation-checkpoint>\n<summary>\n${summary}\n</summary>\n</conversation-checkpoint>`, id);
 
-  test("before any compaction nothing changes", () => {
-    const dir = tempDir();
-    recordUserText(dir, "ses_r", "The deploy tag is v4.17.2.");
+  test("before any compaction nothing changes", async () => {
+    const store = memoryStore();
+    await recordUserText(store, "ses_r", "The deploy tag is v4.17.2.");
     const messages = [user("The deploy tag is v4.17.2.")];
-    expect(withUserRecord(messages, dir, "ses_r", 4000)).toBe(messages);
+    expect(await withUserRecord(messages, store, "ses_r", 4000)).toBe(messages);
   });
 
-  test("after a compaction the checkpoint carries earlier messages word for word, the same bytes every request", () => {
-    const dir = tempDir();
-    for (const t of ["Remember: the replica is db-7.internal and never edit app/compat.py.", "Add a docstring to parse().", "Now fix the tests."]) recordUserText(dir, "ses_r", t);
+  test("after a compaction the checkpoint carries earlier messages word for word, the same bytes every request", async () => {
+    const store = memoryStore();
+    for (const t of ["Remember: the replica is db-7.internal and never edit app/compat.py.", "Add a docstring to parse().", "Now fix the tests."]) await recordUserText(store, "ses_r", t);
     const sent = [checkpoint("msg_c1", "## Objective\n- Fix things"), { role: "assistant", content: [{ type: "text", text: "ok" }] }, user("Now fix the tests.")];
-    const once = withUserRecord(sent, dir, "ses_r", 4000);
+    const once = await withUserRecord(sent, store, "ses_r", 4000);
     const record = once[0].content.at(-1).text;
     expect(record).toContain("[1] Remember: the replica is db-7.internal and never edit app/compat.py.");
     expect(record).toContain("[2] Add a docstring to parse().");
@@ -173,15 +185,26 @@ describe("the user's own words ride beside a compaction summary", () => {
     expect(once[0].content.at(-1).metadata).toEqual({ localcode: true });
     expect(sent[0].content).toHaveLength(1);
     // Later messages do not change the record of this checkpoint: the cached prefix holds.
-    recordUserText(dir, "ses_r", "What is the replica host?");
-    const later = withUserRecord([...sent, user("What is the replica host?")], dir, "ses_r", 4000);
+    await recordUserText(store, "ses_r", "What is the replica host?");
+    const later = await withUserRecord([...sent, user("What is the replica host?")], store, "ses_r", 4000);
     expect(JSON.stringify(later[0])).toBe(JSON.stringify(once[0]));
-    // A new process reads the same record from disk.
-    expect(loadSession(dir, "ses_r").kept?.text).toBe(record);
     // A new checkpoint gets a new record, which now includes the newer messages.
-    const next = withUserRecord([checkpoint("msg_c2", "## Objective\n- Answer"), user("Thanks.")], dir, "ses_r", 4000);
+    const next = await withUserRecord([checkpoint("msg_c2", "## Objective\n- Answer"), user("Thanks.")], store, "ses_r", 4000);
     expect(next[0].content.at(-1).text).toContain("What is the replica host?");
     expect(next[0].content.at(-1).text).toContain("db-7.internal");
+    // Nothing of it is written into the project.
+    expect([...store.data.keys()].sort()).toEqual(["said-kept:ses_r", "said:ses_r"]);
+  });
+
+  test("a deleted session's record goes with it, also when it was deleted while LocalCode was closed", async () => {
+    const store = memoryStore();
+    await recordUserText(store, "ses_gone", "secret value 42");
+    await recordUserText(store, "ses_live", "keep me");
+    await forgetUserRecord(store, "ses_gone");
+    expect(store.data.has("said:ses_gone")).toBe(false);
+    await recordUserText(store, "ses_gone2", "also gone");
+    await sweepUserRecords(store, async (id) => id === "ses_live");
+    expect([...store.data.keys()]).toEqual(["said:ses_live"]);
   });
 
   test("the record stays within its share of the context, keeping the first message and the newest", () => {
@@ -194,5 +217,13 @@ describe("the user's own words ride beside a compaction summary", () => {
     expect(renderUserRecord(["x".repeat(5000)], 2000).length).toBeLessThanOrEqual(2000);
     expect(userRecordLimit(16_000)).toBe(6_400);
     expect(userRecordLimit(0)).toBeGreaterThan(0);
+  });
+
+  test("no store, no record, and a failing store never breaks the request", async () => {
+    const messages = [checkpoint("msg_c", "x")];
+    expect(await withUserRecord(messages, undefined, "ses_r", 4000)).toBe(messages);
+    const broken = { get: async () => { throw new Error("db locked"); }, set: async () => { throw new Error("db locked"); } };
+    await recordUserText(broken, "ses_r", "hello");
+    expect(await withUserRecord(messages, broken, "ses_r", 4000)).toBe(messages);
   });
 });
