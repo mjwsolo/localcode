@@ -52,3 +52,20 @@ def test_sibling_sample_sandboxes_are_not_this_trials_writes(tmp_path):
 def test_owned_folders_belong_to_the_trial():
     mine, other = outside.attributed(["/x/run-home/notes.md", "/tmp/unrelated.txt"], [], ["/x/run-home"])
     assert mine == ["/x/run-home/notes.md"] and other == ["/tmp/unrelated.txt"]
+
+
+def test_the_ui_under_test_gets_its_own_temp_folder(monkeypatch, tmp_path):
+    """The caller's TMPDIR holds their own LocalCode scratch folder (pasted images); a run must not share it."""
+    import os
+    import shutil
+    agent = pytest.importorskip("localcode_evals.agent")
+    monkeypatch.setattr(agent, "MODELS_DIR", tmp_path)
+    rt = agent.Runtime.__new__(agent.Runtime)
+    rt.ram_gb, rt.overrides = None, {}
+    rt._prepare()
+    try:
+        tmp = rt.base_env["TMPDIR"].rstrip("/")
+        assert os.path.isdir(tmp) and tmp != os.environ.get("TMPDIR", "").rstrip("/")
+        assert not tmp.startswith(str(rt.home))      # outside the home: same attribution rules as the shared temp
+    finally:
+        shutil.rmtree(rt.home, ignore_errors=True); shutil.rmtree(rt.tmp, ignore_errors=True)

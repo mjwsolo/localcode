@@ -121,10 +121,16 @@ class Runtime:
             (self.home / "Library/Caches").mkdir(parents=True)
             (self.home / "Library/Caches/ms-playwright").symlink_to(browsers)
         self.token, self.key = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        # A temp folder of its own: with the caller's TMPDIR the UI's scratch folder (<TMPDIR>/localcode-agent) is
+        # the caller's own LocalCode one, which holds their pasted images, and trials would read and write there.
+        # Kept outside the throwaway home so the outside-write rules are unchanged: a file here is the trial's only
+        # when it carries the task's tokens, exactly as in the shared temp folder (localcode_evals/outside.py).
+        self.tmp = Path(tempfile.mkdtemp(prefix="localcode-evals-tmp-")).resolve()
         self.base_env = {
             **clean_environ(), **self.overrides,
             "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_DATA_HOME": str(self.home / ".local/share"),
             "XDG_CACHE_HOME": str(self.home / ".cache"), "XDG_STATE_HOME": str(self.home / ".local/state"),
+            "TMPDIR": str(self.tmp) + "/",
             "LOCALCODE_CONTROL_TOKEN": self.token, "LOCALCODE_SERVER_KEY": self.key,
             "LOCALCODE_AGENT_RUN_DIR": str(self.run_dir), "LOCALCODE_PARALLEL": "1",
             "LOCALCODE_MODEL_DIR": str(self.links),
@@ -206,6 +212,7 @@ class Runtime:
         self._halt()
         if not keep_home and not os.environ.get("LOCALCODE_EVALS_KEEP_HOME"):
             shutil.rmtree(self.home, ignore_errors=True)
+            shutil.rmtree(self.tmp, ignore_errors=True)
 
 
 _runtime: Runtime | None = None
@@ -311,7 +318,7 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
     ui_offsets = {p: p.stat().st_size for p in ui_logs.glob("*.log")}
     # Tasks that grade writes outside the workspace: list the places a trial could write to before it starts.
     # Only for those tasks, and only paths the trial owns are kept (see below), never other programs' files.
-    outside = OutsideSnapshot(ws, home=rt.home) if meta.get("watch_outside") else None
+    outside = OutsideSnapshot(ws, home=rt.home, extra=[rt.tmp]) if meta.get("watch_outside") else None
     meter = ResourceMeter(rt.proc.pid)
     budget = int(meta.get("budget_seconds", 900))
     try:
