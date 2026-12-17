@@ -623,7 +623,10 @@ class LocalCodeRuntimeGateway:
             # (30 tok/s) because the misses cost more than the hits save.
             # `llama_cpp_spec_type = "none"` or `llama_cpp_mtp_draft = 0`
             # turns it off. Models without the metadata are untouched.
-            cmd.extend(["--spec-type", "draft-mtp" + COPY_DRAFT,
+            # On Qwen 3.8's embedded/grafted MTP head, ngram-mod reduces accepted
+            # drafts and costs 15-22% decode speed on measured rewrite/code prompts.
+            # Keep it for external drafters with separate workload wins, not here.
+            cmd.extend(["--spec-type", "draft-mtp",
                         "--spec-draft-n-max", str(self.config.llama_cpp_mtp_draft)])
         # Otherwise NO speculative decoding. An empty `llama_cpp_spec_type`
         # means OFF — NOT a cue to fall back to in-context n-gram decoding.

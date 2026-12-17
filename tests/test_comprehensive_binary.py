@@ -225,7 +225,7 @@ def test_mtp_head_in_gguf_enables_draft_mtp_by_default():
     """A GGUF with `nextn_predict_layers` > 0 (Qwen 3.8 27B) drafts from its
     own MTP head: lossless, no second model, ~2x decode on Apple Silicon."""
     cmd = _gateway_with_mtp_layers(1).llama_server_command("/path/model.gguf", 8081)
-    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp,ngram-mod"
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
     assert cmd[cmd.index("--spec-draft-n-max") + 1] == "4"
     assert "--draft-max" not in cmd  # removed upstream; the server rejects it
 
@@ -289,7 +289,7 @@ def test_mtp_layers_read_from_a_real_gguf_header(tmp_path):
     g = LocalCodeRuntimeGateway(RuntimeConfig())
     assert g._gguf_mtp_layers(str(p)) == 1
     cmd = g.llama_server_command(str(p), 8081)
-    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp,ngram-mod"
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
     # A re-packed file that keeps the count but dropped the head's tensors: no MTP (the server would abort).
     stripped = _gguf("stripped.gguf", ["blk.0.attn_q.weight", "blk.63.ffn_down.weight"])
     assert LocalCodeRuntimeGateway(RuntimeConfig())._gguf_mtp_layers(str(stripped)) == 0

@@ -60,7 +60,7 @@ def test_attach_only_verified_trunk_with_room_for_all_context(tmp_path, monkeypa
     assert cmd == ["--ctx-size", "131072"]
     assert head.attach(cmd, model, cfg, meta, budget)
     assert cmd[cmd.index("--shard") + 1] == str(shard)
-    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp,ngram-mod"
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
     assert not head.attach(cmd, model, cfg, meta, budget)
 
 

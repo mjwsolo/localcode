@@ -99,7 +99,6 @@ def attach(cmd: list[str], model: Path, cfg, meta: dict, spare_bytes: int) -> bo
     if spare_bytes < HEAD_SIZE + HEAD_KV_BYTES * ctx:
         return False
     from .bootstrap import _matches_pinned_sha
-    from .runtime import COPY_DRAFT
     head = model.with_name(HEAD_FILE)
     try:
         if (',' in str(head) or head.stat().st_size != HEAD_SIZE or model.stat().st_size != TARGET_SIZE
@@ -108,7 +107,7 @@ def attach(cmd: list[str], model: Path, cfg, meta: dict, spare_bytes: int) -> bo
     except OSError:
         return False
     cmd.extend(["--shard", str(head), "--override-kv", OVERRIDES,
-                "--spec-type", "draft-mtp" + COPY_DRAFT, "--spec-draft-n-max", "4"])
+                "--spec-type", "draft-mtp", "--spec-draft-n-max", "4"])
     return True
 
 
