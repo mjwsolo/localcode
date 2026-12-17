@@ -324,13 +324,15 @@ def test_drafters_are_pinned_and_attached_to_every_quant_of_their_model():
     from localcode.models_catalog import CHOICES, DRAFTERS, MODEL_GROUPS, choice_for_quant
 
     for d in DRAFTERS:
-        assert d.spec_type in {"draft-mtp", "draft-dflash"}
+        assert d.spec_type in {"draft-mtp", "draft-dflash", "draft-dspark"}
         assert len(d.sha256) == 64 and d.size_bytes > 100_000_000
         assert abs(d.size_bytes / 1e9 - d.size_gb) < 0.05
         assert "/" not in d.filename  # local name is flat and unique
     assert len({d.filename for d in DRAFTERS}) == len(DRAFTERS)
     with_drafter = {c.key: c.drafter.filename for c in CHOICES if c.drafter}
     assert with_drafter == {
+        "inkling-2-mini": "dspark-Inkling-2-Mini-Q8_0.gguf",
+        "inkling-2-mini-q8": "dspark-Inkling-2-Mini-Q8_0.gguf",
         "gemma": "mtp-gemma-4-26B-A4B-it-Q8_0.gguf", "gemma-q8": "mtp-gemma-4-26B-A4B-it-Q8_0.gguf",
         "gemma-12b": "mtp-gemma-4-12b-it-Q8_0.gguf", "gemma-12b-bf16": "mtp-gemma-4-12b-it-Q8_0.gguf",
         "qwen": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf", "qwen-q8": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf",

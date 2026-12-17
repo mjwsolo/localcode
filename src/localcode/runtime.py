@@ -605,6 +605,9 @@ class LocalCodeRuntimeGateway:
             cmd.extend(["--model-draft", str(path), "--spec-type", drafter.spec_type + COPY_DRAFT])
             if drafter.spec_type == "draft-mtp":
                 cmd.extend(["--spec-draft-n-max", str(self.config.llama_cpp_mtp_draft)])
+            elif drafter.spec_type == "draft-dspark":
+                # Keep Inkling's tested width independent of the MTP setting.
+                cmd.extend(["--spec-draft-n-max", "3"])
             elif drafter.spec_type == "draft-dflash":
                 # Qwen3.6 and Muse have 16 positions, but the server defaults to 3
                 # proposals. Seven beat 15 on both the code and prose probes.

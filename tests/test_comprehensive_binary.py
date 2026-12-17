@@ -293,3 +293,27 @@ def test_mtp_layers_read_from_a_real_gguf_header(tmp_path):
     # A re-packed file that keeps the count but dropped the head's tensors: no MTP (the server would abort).
     stripped = _gguf("stripped.gguf", ["blk.0.attn_q.weight", "blk.63.ffn_down.weight"])
     assert LocalCodeRuntimeGateway(RuntimeConfig())._gguf_mtp_layers(str(stripped)) == 0
+
+
+def test_inkling_drafts_only_with_installed_dspark(tmp_path, monkeypatch):
+    from localcode import models_catalog as mc
+    from localcode.config import RuntimeConfig
+    from localcode.runtime import LocalCodeRuntimeGateway
+
+    monkeypatch.setattr(mc, "model_dir", lambda: tmp_path)
+    model = mc.by_key("inkling-2-mini")
+    group = next(g for g in mc.MODEL_GROUPS if g.key == model.key)
+    assert model.drafter is group.drafter
+    path = model.drafter.local_path
+    target = str(tmp_path / model.filename)
+    g = LocalCodeRuntimeGateway(RuntimeConfig(llama_cpp_mtp_draft=6))
+    path.write_bytes(b"partial")
+    assert "--model-draft" not in g.llama_server_command(target)
+    with path.open("wb") as f:
+        f.truncate(model.drafter.size_bytes)
+    cmd = g.llama_server_command(target)
+    assert cmd[cmd.index("--spec-type")+1] == "draft-dspark,ngram-mod"
+    assert cmd[cmd.index("--spec-draft-n-max")+1] == "3"
+    assert cmd[cmd.index("--model-draft")+1] == str(path)
+    disabled = LocalCodeRuntimeGateway(RuntimeConfig(llama_cpp_mtp_draft=0))
+    assert "--model-draft" not in disabled.llama_server_command(target)
