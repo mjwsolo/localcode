@@ -717,6 +717,18 @@ RMSNorm over the whole `hc*n_embd` residual and splits afterwards. The target's
 output is unchanged (MTP drafts are always verified); only draft acceptance
 changes. **Delete it** at the next upstream bump: it is in upstream master.
 
+### `0024-server-keep-first-checkpoint.patch` - the checkpoint after the instructions survives
+
+On hybrid and sliding-window models a rewrite can require a checkpoint before
+the first differing token. The earliest checkpoint often covers the instructions
+and tool schemas. Preserve it at capacity when at least two checkpoints fit,
+both during generation and on slot restore. Refresh an existing position before
+evicting anything for capacity. A four-entry cache then retains four positions
+when the latest one is refreshed. A new position displaces the second oldest.
+
+This trades one recent position for an earlier one. A change inside the saved
+prefix can still force a full reread. Revisit when upstream handles both cases.
+
 ## Retired at the 2026-10-27 bump
 
 **Do not resurrect these.**

@@ -266,6 +266,12 @@ if ! grep -q 'draft cache hole for seq' "$SRC/common/speculative.cpp"; then
   af "dflash mtmd zero-fill missing from common/speculative.cpp - image requests with a DFlash drafter will return HTTP 500"
 fi
 
+# 0024: with the small checkpoint cap of 16 GB Macs, evicting the OLDEST checkpoint lost the one
+# after the system prompt and tools, so even chats with matching instructions could miss the cache.
+if ! grep -q 'keep the earliest checkpoint' "$SRC/tools/server/server-context.cpp"; then
+  af "keep-first checkpoint eviction missing from tools/server/server-context.cpp - new chats re-read the whole prompt on small Macs"
+fi
+
 if [ "$assert_fail" -ne 0 ]; then
   emit STATUS delta-missing
   die "the patch series applied but the fork delta is not in the tree - a patch is a no-op or applied to the wrong place" 40
