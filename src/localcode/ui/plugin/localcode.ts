@@ -170,11 +170,14 @@ export function filesCreatedSince(root: string, since: number): string[] {
   return out;
 }
 
-/** Every file under the project (bounded), for matching shortened citations. */
-function projectFiles(root: string): string[] {
+/** Every file under the project (bounded), for matching shortened citations. `complete` is false
+ *  when the bound stopped the walk: a big checkout (a monorepo, vendored trees) can hold more files
+ *  than the bound, and a file the walk never reached is not a missing file. */
+function projectFiles(root: string): { files: string[]; complete: boolean } {
   const out: string[] = [];
   const stack = [root];
-  while (stack.length && out.length < 20000) {
+  while (stack.length) {
+    if (out.length >= 20000) return { files: out, complete: false };
     const dir = stack.pop()!;
     let entries: string[] = [];
     try { entries = readdirSync(dir); } catch { continue; }
@@ -184,7 +187,7 @@ function projectFiles(root: string): string[] {
       if (st.isDirectory()) { if (!SKIP_DIRS.has(name)) stack.push(p); } else out.push(p);
     }
   }
-  return out;
+  return { files: out, complete: true };
 }
 
 /** Files an answer cites that are not there: a path that does not exist, or a line past the end of
@@ -199,16 +202,18 @@ export function missingCitations(root: string, text: string, home = process.env.
   const bare = /(?<![\w/.~-])((?:~\/|\.{1,2}\/|\/)?[\w.~-]+(?:\/[\w.~-]+)+\.[A-Za-z][\w]{0,6})(?![\w/:-])/g;
   for (const m of body.matchAll(bare)) if (!found.has(m[1])) found.set(m[1], 0);
   const out: string[] = [];
-  let files: string[] | undefined;
+  let listing: { files: string[]; complete: boolean } | undefined;
   for (const [path, line] of found) {
     let full = path.startsWith("~/") ? join(home, path.slice(2)) : resolve(root, path);
     let st; try { st = statSync(full); } catch {}
     if (!st && !path.startsWith("~/")) {
       // Shortened paths are not made up: `runtime.py:12`, `ui/launch.py` or `/src/x.py` for a file in the project.
       const tail = "/" + path.replace(/^(\.{1,2}\/|\/)+/, "");
-      files ??= projectFiles(root);
-      const hit = files.find((f) => (f + "/").endsWith(tail + "/") || f.endsWith(tail));
+      listing ??= projectFiles(root);
+      const hit = listing.files.find((f) => (f + "/").endsWith(tail + "/") || f.endsWith(tail));
       if (hit) { full = hit; try { st = statSync(full); } catch {} }
+      // Not every file was looked at: say nothing rather than call a real file made up.
+      else if (!listing.complete) continue;
     }
     if (!st) { out.push(path); continue; }
     // A folder with line numbers is not a location: `src/localcode:1-1` was given as an answer.
