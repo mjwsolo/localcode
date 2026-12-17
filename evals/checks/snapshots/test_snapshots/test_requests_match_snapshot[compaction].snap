@@ -100,6 +100,18 @@ settings: {"max_completion_tokens": 4096, "model": "canned-model", "stream": tru
     README.md describes a calculator; calc.py defines add().
 [02] user:
     Now tell me what test_calc.py checks.
+
+    CURRENT PROJECT SOURCE FOR THIS QUESTION (this session was reopened, so LocalCode read these lines from disk just now, matched to the question's words. Earlier messages may describe an older version of these files; where they differ, these lines are current. Other relevant code may not be shown):
+
+    test_calc.py (lines 1-8):
+    1: import unittest
+    2:
+    3: from calc import add
+    4:
+    5:
+    6: class AddTest(unittest.TestCase):
+    7:     def test_add(self):
+    8:         self.assertEqual(add(2, 3), 5)
 -- request 6 (turn 2; scripted #5; extends request 5 (+2)) --
 [03] assistant:
     -> read {"path": "<WORKSPACE>/test_calc.py"} (call_003)

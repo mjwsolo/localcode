@@ -44,6 +44,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { leanMessages } from "./context";
 import { DATE_LINE, loadSession, saveSession } from "./session-state";
 import { isImagePart, needsVision } from "./vision";
+import { renderExcerpts, retrievalTokens, retrieve } from "./retrieval";
 
 /** What the engine needs from its host: nudges, aborts and notifications. */
 export type EngineClient = {
@@ -963,6 +964,36 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     } catch {}
   }
 
+  // Sessions this process has handled a user turn of. The first user turn of a session that already has
+  // turns on disk, in a process that has not seen it, is a reopen (see retrieval.ts).
+  const seenSessions = new Set<string>();
+  async function contextBudget(): Promise<{ budget?: number; ctx?: number }> {
+    const control = process.env.LOCALCODE_CONTROL_URL;
+    if (!control) return {};
+    try {
+      const r = await fetch(`${control}/status`, { headers: controlHeaders(), signal: AbortSignal.timeout(1_000) });
+      const j = (await r.json()) as { budget?: number; ctx?: number };
+      return { budget: typeof j.budget === "number" ? j.budget : undefined, ctx: typeof j.ctx === "number" ? j.ctx : undefined };
+    } catch {
+      return {};
+    }
+  }
+  /** Current source matching a reopened session's question, as a text part (empty when nothing matches). */
+  async function reopenExcerpts(question: string): Promise<string> {
+    const { budget, ctx } = await contextBudget();
+    const tokens = retrievalTokens(budget, ctx);
+    if (!tokens) return "";
+    try {
+      const started = Date.now();
+      const excerpts = retrieve(directory, question, tokens);
+      log(`reopen retrieval: ${excerpts.length} excerpt(s) in ${Date.now() - started} ms, up to ${tokens} tokens`);
+      return renderExcerpts(excerpts);
+    } catch (e: any) {
+      log(`reopen retrieval failed: ${e?.message ?? e}`);
+      return "";
+    }
+  }
+
   async function nudge(sessionID: string, text: string) {
     if (interrupted.has(sessionID)) return;
     // Open todos travel with every turn the model reads, nudges included.
@@ -1131,6 +1162,17 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         agentStubs = new Map();
         plateau = new PlateauTracker(directory); plateauStopped = false; stopDenials = 0; stopReason = ""; seenSteps.clear();
         refusals = [];
+        // A session with earlier turns, first seen by this process: give the model the project's
+        // current source for the question, right after it (it rides with this message from now on).
+        // The session's state file is written by its first request (the session date, server.ts), so a
+        // session that has one has had a turn.
+        const reopened = !seenSessions.has(input.sessionID) && Object.keys(loadSession(directory, input.sessionID)).length > 0;
+        seenSessions.add(input.sessionID);
+        if (reopened && userText) {
+          const excerpts = await reopenExcerpts(userText);
+          // The runtime joins a user message's text parts with nothing between them: start on a new paragraph.
+          if (excerpts) output.parts.push({ type: "text", text: `\n\n${excerpts}`, synthetic: true, sessionID: input.sessionID, messageID: input.messageID } as any);
+        }
       }
       if (workspaceContext && !text.startsWith(NUDGE_PREFIX)) {
         const st = loadWs(input.sessionID);
