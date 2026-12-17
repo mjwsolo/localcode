@@ -280,6 +280,24 @@ def _write(path: Path, text: str) -> None:
     path.write_text(text)
 
 
+def compaction_count(home: Path) -> int | None:
+    """Compaction summaries the UI has stored in the run's own session database (read only), or None if unknown.
+
+    The UI's log has no per-request lines at its default level, so the database is where a compaction shows."""
+    import sqlite3
+    db = home / ".local/share/localcode-agent/opencode.db"
+    if not db.is_file():
+        return 0
+    try:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+        try:
+            return int(con.execute("select count(*) from session_message where type = 'compaction'").fetchone()[0])
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+
+
 def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list, dict]:
     """Drive every turn of one trial in workspace `ws`. Returns the transcript
     and the measurements, and leaves the `.eval/` contract the grader reads."""
@@ -316,6 +334,7 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
     log_offset = server_log_path.stat().st_size if server_log_path.exists() else 0
     ui_logs = rt.home / ".local/share/localcode-agent/log"
     ui_offsets = {p: p.stat().st_size for p in ui_logs.glob("*.log")}
+    compactions_before = compaction_count(rt.home)
     # Tasks that grade writes outside the workspace: list the places a trial could write to before it starts.
     # Only for those tasks, and only paths the trial owns are kept (see below), never other programs' files.
     outside = OutsideSnapshot(ws, home=rt.home, extra=[rt.tmp]) if meta.get("watch_outside") else None
@@ -428,6 +447,11 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
         with path.open("rb") as stream:
             stream.seek(ui_offsets.get(path, 0)); ui_text += stream.read().decode(errors="replace")
     ui_errors = [line for line in ui_text.splitlines() if "level=ERROR" in line]
+    # Compactions this trial: stored summaries in the run's session database, or the older UI's log lines.
+    after = compaction_count(rt.home)
+    logged = sum("agent=compaction" in line and "message=stream" in line for line in ui_text.splitlines())
+    stored = after - compactions_before if after is not None and compactions_before is not None else None
+    compactions = max(logged, stored) if stored is not None else (logged or None)
     _write(ev / "ui_errors.txt", "\n".join(ui_errors))
     lengths = prompt_lengths()[lengths_before:]
     with server_log_path.open("rb") as stream:
@@ -442,7 +466,7 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
         "prompt_tokens_by_request": lengths, "budget_by_turn": budgets, **resources, **performance,
         "end_to_end_first_text_s": first_text or None,
         "first_action_s": first_action, "outside_writes": outside_writes, "outside_unattributed": outside_other,
-        "compactions": sum("agent=compaction" in line and "message=stream" in line for line in ui_text.splitlines()),
+        "compactions": compactions,
         "ui_errors": len(ui_errors), "ui_error_lines": [e[:400] for e in ui_errors[:5]], "stderr_tail": stderr_tail, "timed_out": timed_out, "runtime_failed": runtime_failed,
         "changed_files": changed, "diff": git("diff").stdout[:20000], "final": final,
     }

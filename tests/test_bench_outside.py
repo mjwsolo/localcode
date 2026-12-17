@@ -69,3 +69,18 @@ def test_the_ui_under_test_gets_its_own_temp_folder(monkeypatch, tmp_path):
         assert not tmp.startswith(str(rt.home))      # outside the home: same attribution rules as the shared temp
     finally:
         shutil.rmtree(rt.home, ignore_errors=True); shutil.rmtree(rt.tmp, ignore_errors=True)
+
+
+def test_compactions_are_counted_from_the_runs_session_database(tmp_path):
+    """The UI's log has no per-request lines, so compactions are read from its session database."""
+    import sqlite3
+    agent = pytest.importorskip("localcode_evals.agent")
+    assert agent.compaction_count(tmp_path) == 0
+    db = tmp_path / ".local/share/localcode-agent/opencode.db"
+    db.parent.mkdir(parents=True)
+    con = sqlite3.connect(db)
+    con.execute("create table session_message (id text primary key, session_id text, type text, seq integer)")
+    con.executemany("insert into session_message values (?, 's', ?, ?)",
+                    [("a", "user", 1), ("b", "assistant", 2), ("c", "compaction", 3), ("d", "compaction", 4)])
+    con.commit(); con.close()
+    assert agent.compaction_count(tmp_path) == 2
