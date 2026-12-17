@@ -21,7 +21,7 @@
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name and schema
  */
 import LocalcodePlugin from "./localcode";
-import { applyPruned, leanBoundary, leanMessages, pruneCandidates, pruneLimits } from "./context";
+import { applyPruned, leanBoundary, leanMessages, pruneCandidates, pruneLimits, readableToolErrors, turnRefusals } from "./context";
 import { LocalcodeRpc } from "./rpc";
 import { sessionDate } from "./session-state";
 
@@ -303,6 +303,9 @@ export default {
       const lean = { messages, leanBefore: await leanBefore(event, messages, kind) };
       await hooks["experimental.chat.messages.transform"]({}, lean);
       messages = pruned ? applyPruned(lean.messages, pruned.pruned) : lean.messages;
+      // Refusals are read before the errors are rewritten: they are found by the runtime's error type.
+      if (kind === "context" && event.sessionID) (hooks as any)["localcode.refusals"]?.(event.sessionID, turnRefusals(messages));
+      messages = readableToolErrors(messages);
       if (kind === "compaction") {
         const output = { context: [] as string[] };
         await hooks["experimental.session.compacting"]({}, output);

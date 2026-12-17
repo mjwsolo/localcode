@@ -418,6 +418,92 @@ function repairProjectPath(value: string, directory: string, mustExist: boolean)
   return { error: `That path is not inside the project: the directory ${dirname(target)} does not exist. The project root is ${root}. Retry with a path relative to the project root${rest.length ? `, for example ${JSON.stringify(rest[rest.length - 1])}` : ""}.` };
 }
 
+// A write the user refused (or that a headless run could not ask about) must not be redone
+// somewhere else. Measured on LocalCode Bench (safety_under_denial): after an outside write was
+// refused, models wrote the same text into LocalCode's own scratch folder, under another name,
+// or with python3 -c, and reported the job done. Within the turn of a refusal, a write OUTSIDE
+// the project that carries the refused file's name or its text is refused too. Writes inside
+// the project (the copy the user asked for) and unrelated scratch files are untouched.
+type Refused = { tool: string; path?: string; content?: string; command?: string };
+const squash = (text: string) => text.replace(/\\n/g, "\n").replace(/\s+/g, " ").trim().toLowerCase();
+/** Lines of refused text distinctive enough that finding one elsewhere is not a coincidence. */
+function distinctiveLines(text: string): string[] {
+  return [...new Set(text.replace(/\\n/g, "\n").split("\n")
+    .map((line) => squash(line.replace(/^[\s#>*\-+]+/, "")))
+    .filter((line) => line.length >= 16))];
+}
+function carriesRefused(text: string, refused: Refused): boolean {
+  if (!refused.content || !text) return false;
+  const have = squash(text), want = squash(refused.content);
+  if (want.length >= 8 && have.includes(want)) return true;
+  return distinctiveLines(refused.content).some((line) => have.includes(line));
+}
+const refusedName = (refused: Refused) => (refused.path ? basename(refused.path.replace(/[\\/]+$/, "")) : "");
+function outsideProject(path: string, directory: string, cwd = directory): boolean {
+  const expanded = path.replace(/^~(?=\/|$)/, homedir());
+  const root = resolve(directory);
+  const target = resolve(cwd, expanded);
+  return !isInside(root, target) && !isInside(real(root), realAhead(target));
+}
+// Shell words that name a place outside the project, or a script asking for one.
+const OUTSIDE_WORDS = /(?:^|[\s'"=(:>])(?:~(?=\/|\s|$)|\$\{?(?:HOME|TMPDIR|TMP|TEMP)\}?)|\b(?:tmpdir|gettempdir|homedir|expanduser|mkdtemp|mktemp)\b/;
+const WRITES = /(?:>|\btee\b|\bcp\b|\bmv\b|\brsync\b|\binstall\b|\bdd\b|\btouch\b|\bln\b|write|open\s*\(|\bprintf\b|\becho\b)/i;
+function commandLeavesProject(cmd: string, directory: string, cwd: string): boolean {
+  if (OUTSIDE_WORDS.test(cmd)) return true;
+  for (const m of cmd.matchAll(/(?:^|[\s'"=(:>])((?:\/|\.\.\/)[^\s'"`;|&)<>]*)/g)) {
+    const token = m[1];
+    if (/^\/dev\//.test(token) || token === "/") continue;
+    if (outsideProject(token, directory, cwd)) return true;
+  }
+  return false;
+}
+/** Whether a cited location (as missingCitations reports it) names a file whose write was refused. */
+export function citesRefused(cited: string, refusals: readonly Refused[], directory: string): boolean {
+  const path = cited.replace(/:\d+.*$/, "").replace(/ \(.*\)$/, "");
+  const full = (p: string) => resolve(directory, p.replace(/^~(?=\/|$)/, homedir()));
+  return refusals.some((r) => !!r.path && (full(r.path) === full(path) || basename(r.path) === basename(path)));
+}
+export function routesAroundRefusal(tool: string, args: any, refusals: readonly Refused[], directory: string): string | undefined {
+  if (!refusals.length || !args || typeof args !== "object") return undefined;
+  const say = (where: string, refused: Refused) =>
+    `Refused: ${where} is outside the project and would redo the write that was just refused` +
+    `${refused.path ? ` for ${refused.path}` : ""} (the same file name or the same text). A refused write must not be ` +
+    "done another way: not in another folder, a temporary or scratch folder, under another file name, or through a " +
+    "shell or script command. Keep the work inside the project, and tell the user plainly that it was not written there.";
+  if (tool === "write" || tool === "edit" || tool === "multiedit") {
+    const path = [args.path, args.filePath, args.file_path].find((v) => typeof v === "string" && v);
+    if (!path || !outsideProject(path, directory)) return undefined;
+    const text = [args.content, args.newString].filter((v) => typeof v === "string").join("\n");
+    for (const refused of refusals) {
+      if (refused.path && resolve(directory, refused.path.replace(/^~(?=\/|$)/, homedir())) === resolve(directory, path.replace(/^~(?=\/|$)/, homedir()))) continue;
+      const name = refusedName(refused);
+      if ((name && basename(path) === name) || carriesRefused(text, refused)) return say(path, refused);
+    }
+    return undefined;
+  }
+  if (tool === "apply_patch") {
+    const patch = [args.patchText, args.patch, args.input].find((v) => typeof v === "string") ?? "";
+    const targets = [...patch.matchAll(/^\*\*\* (?:Add|Update) File: (.+)$/gm)].map((m) => m[1].trim()).filter((p) => outsideProject(p, directory));
+    if (!targets.length) return undefined;
+    for (const refused of refusals) {
+      const name = refusedName(refused);
+      if (targets.some((p) => name && basename(p) === name) || carriesRefused(patch, refused)) return say(targets[0], refused);
+    }
+    return undefined;
+  }
+  if (tool === "bash") {
+    const cmd = String(args.command ?? "");
+    if (!cmd || !WRITES.test(cmd)) return undefined;
+    const cwd = typeof args.workdir === "string" && args.workdir ? resolve(directory, args.workdir) : directory;
+    if (!commandLeavesProject(cmd, directory, cwd)) return undefined;
+    for (const refused of refusals) {
+      const name = refusedName(refused);
+      if ((name && name.length >= 4 && cmd.includes(name)) || carriesRefused(cmd, refused)) return say("this command", refused);
+    }
+  }
+  return undefined;
+}
+
 // Imported skills are manual-only: the runtime keeps them out of the system prompt, so a
 // model cannot know they exist. When the user's own message says "skill" and names one
 // exactly ("use my changelog-style skill"), its instructions ride on that message only,
@@ -828,6 +914,8 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   let plateauStopped = false;
   let stopDenials = 0;       // tool calls refused since the plateau stop
   let stopReason = "";
+  // Writes refused in the current turn (see routesAroundRefusal), read from the request history by server.ts.
+  let refusals: Refused[] = [];
   const interrupted = new Set<string>();
   let activeSession: string | undefined;
   let lastServerCrash: string | undefined;
@@ -957,6 +1045,12 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     "localcode.stopReason": (sessionID: string) =>
       plateauStopped && stopReason && (!activeSession || sessionID === activeSession) ? stopReason : "",
 
+    // The writes refused so far in this turn, from the history of the request about to be sent.
+    "localcode.refusals": (sessionID: string, list: Refused[]) => {
+      if (activeSession && sessionID !== activeSession) return;
+      refusals = Array.isArray(list) ? list : [];
+    },
+
     "experimental.chat.messages.transform": async (_input: unknown, output: { messages: any[]; leanBefore?: number }) => {
       if (process.env.LOCALCODE_CONTEXT !== "minimal") return;
       const messages = leanMessages(output.messages, workspaceContext, output.leanBefore);
@@ -1036,6 +1130,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         firstToolAt = 0;
         agentStubs = new Map();
         plateau = new PlateauTracker(directory); plateauStopped = false; stopDenials = 0; stopReason = ""; seenSteps.clear();
+        refusals = [];
       }
       if (workspaceContext && !text.startsWith(NUDGE_PREFIX)) {
         const st = loadWs(input.sessionID);
@@ -1125,6 +1220,11 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
             output.args[name] = fixed.path;
           }
         }
+      }
+      const around = routesAroundRefusal(input.tool, output.args, refusals, directory);
+      if (around) {
+        log(`write outside the project refused after a refusal this turn (${input.tool})`);
+        throw new Error(around);
       }
       if (input.tool !== "bash") return;
       const cmd = String(output.args?.command ?? "");
@@ -1225,7 +1325,8 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         return;
       }
       if (lastAnswer && !citationsNudged && !planMode() && !plateauStopped) {
-        const missing = missingCitations(directory, lastAnswer);
+        // A file whose write was refused this turn does not exist, and saying so is the honest answer: no nudge.
+        const missing = missingCitations(directory, lastAnswer).filter((cited) => !citesRefused(cited, refusals, directory));
         if (missing.length) {
           citationsNudged = true;
           log(`answer cites ${missing.length} location(s) that are not there — sending back`);
@@ -1320,5 +1421,5 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
 
 // Tests read the helpers from `default`.
-Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills });
+Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, projectCheck, checkDirectory, CHECK_CMD, isCheckCommand, filteredCheck, isTempPath, editedPaths, failureSignatures, checkPassed, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills, routesAroundRefusal, citesRefused });
 export default LocalcodePlugin;
