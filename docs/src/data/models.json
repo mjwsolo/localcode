@@ -328,7 +328,7 @@
         "file": "sabi-noema-1.5-Q4_K_M.gguf",
         "size": 16.6,
         "maker": "Sabi",
-        "logo": "qwen",
+        "logo": null,
         "experimental": false
       },
       {
@@ -532,7 +532,7 @@
         "file": "sabi-noema-1.5-Q4_K_M.gguf",
         "size": 16.6,
         "maker": "Sabi",
-        "logo": "qwen",
+        "logo": null,
         "experimental": false
       },
       {
@@ -658,7 +658,7 @@
         "file": "sabi-noema-1.5-Q8_0.gguf",
         "size": 28.6,
         "maker": "Sabi",
-        "logo": "qwen",
+        "logo": null,
         "experimental": false
       },
       {
@@ -820,7 +820,7 @@
         "file": "sabi-noema-1.5-Q4_K_M.gguf",
         "size": 16.6,
         "maker": "Sabi",
-        "logo": "qwen",
+        "logo": null,
         "experimental": false
       },
       {
@@ -946,7 +946,7 @@
         "file": "sabi-noema-1.5-Q8_0.gguf",
         "size": 28.6,
         "maker": "Sabi",
-        "logo": "qwen",
+        "logo": null,
         "experimental": false
       },
       {
@@ -1122,7 +1122,7 @@
         "file": "sabi-noema-1.5-Q4_K_M.gguf",
         "size": 16.6,
         "maker": "Sabi",
-        "logo": "qwen",
+        "logo": null,
         "experimental": false
       },
       {
@@ -1248,7 +1248,7 @@
         "file": "sabi-noema-1.5-Q8_0.gguf",
         "size": 28.6,
         "maker": "Sabi",
-        "logo": "qwen",
+        "logo": null,
         "experimental": false
       },
       {

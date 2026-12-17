@@ -81,9 +81,9 @@ def test_dispatch_matrix_ignores_ambient_tensor_disable(monkeypatch, tmp_path, l
         assert captured["GGML_METAL_TENSOR_DISABLE"] == "1"
 
 
-@pytest.mark.parametrize("mutation", ["commit", "binaries", "coverage", "runtime", "decisions", "vision", "turbo"])
+@pytest.mark.parametrize("mutation", ["commit", "binaries", "coverage", "runtime", "decisions", "vision", "loopres", "turbo"])
 def test_invalid_receipts_cannot_publish_a_promotion(mutation):
-    rows = [{"key": key, "turbo4": False, "checks": ["auth", "template", "chat", "tool-loop", "agent", "systemone", "decision-control", "runtime", "vision"]} for key in gate.REQUIRED_KEYS]
+    rows = [{"key": key, "turbo4": False, "checks": ["auth", "template", "chat", "tool-loop", "agent", "systemone", "decision-control", "runtime", "vision", "loopres"]} for key in gate.REQUIRED_KEYS]
     rows.extend({"key": "qwen", "turbo4": cache == "turbo4", "cache_v": cache, "legacy_metal": legacy,
                  "matrix": True, "checks": ["tool-loop", "long-context", "runtime-greeting"]}
                 for cache in ("q8_0", "turbo2", "turbo3", "turbo4") for legacy in (False, True))
@@ -95,6 +95,7 @@ def test_invalid_receipts_cannot_publish_a_promotion(mutation):
     elif mutation == "runtime": next(r for r in rows if r["key"] == "openjev")["checks"].remove("runtime")
     elif mutation == "decisions": next(r for r in rows if r["key"] == "openjev")["checks"].remove("decision-control")
     elif mutation == "vision": next(r for r in rows if r["key"] in gate.VISION_KEYS)["checks"].remove("vision")
+    elif mutation == "loopres": next(r for r in rows if r["key"] == "sabi-noema")["checks"].remove("loopres")
     else: receipt["models"] = rows[:-1]
     with pytest.raises(AssertionError):
         gate.validate_receipt(receipt, "candidate", {"server": "hash"}, gate.REQUIRED_KEYS)

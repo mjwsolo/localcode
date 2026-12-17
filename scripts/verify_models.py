@@ -329,9 +329,9 @@ def verify(server, *, runtime=False):
     assert (message.get("content") or "").strip(), "empty chat response"
     checks = ["auth", "template", "chat"]
     if server.choice.key.startswith("sabi-noema"):
-        # A server without the LoopRes patch (0040) loads Sabi-Noema and silently runs its middle layers once.
-        server.log.flush()
-        assert b"loopres               = R=2" in (server.work / "server.log").read_bytes(), "the server did not run Sabi-Noema's second pass"
+        # Sabi-Noema runs its middle layers twice (patch 0040). An unpatched server refuses the file's
+        # router tensors at load; this names the cause. The model info log line is below the shipped verbosity.
+        assert b".loopres.num_loops" in Path(server.command[0]).read_bytes(), "the shipped server lacks the LoopRes patch (0040)"
         checks.append("loopres")
     if "--mmproj" in server.command:
         # The shipping launch includes the vision projector: an image request
