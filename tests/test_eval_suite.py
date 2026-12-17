@@ -42,8 +42,8 @@ def test_gate_reads_inspect_logs(tmp_path):
     from inspect_ai.log import EvalConfig, EvalDataset, EvalLog, EvalSample, EvalSpec, write_eval_log
     from inspect_ai.scorer import Score
 
-    def log(path, passed):
-        samples = [EvalSample(id="fix", epoch=1, input="x", target="t", metadata={"purpose": "regression"},
+    def log(path, passed, prompt="x"):
+        samples = [EvalSample(id="fix", epoch=1, input=prompt, target="t", metadata={"purpose": "regression"},
                               scores={"hidden_tests": Score(value="C" if passed else "I"),
                                       "measurements": Score(value={"decode_tps": 50.0, "steps": 3.0, "wall_s": 9.0})})]
         write_eval_log(EvalLog(status="success", eval=EvalSpec(created="2026-01-01T00:00:00+00:00", task="regression", dataset=EvalDataset(),
@@ -52,6 +52,11 @@ def test_gate_reads_inspect_logs(tmp_path):
     run = lambda c: subprocess.run([sys.executable, str(ROOT / "evals/gate.py"), str(tmp_path / "b.eval"), str(tmp_path / c)], capture_output=True, text=True)
     assert run("ok.eval").returncode == 0
     assert run("bad.eval").returncode == 1
+    log(tmp_path / "other.eval", True, prompt="private diagnostic variation")
+    mismatch = run("other.eval")
+    assert mismatch.returncode == 1
+    assert "prompt mismatch" in mismatch.stderr
+    assert "private diagnostic variation" not in mismatch.stderr + mismatch.stdout
 
 
 def _harnessbench_task(root, tid, **extra):
