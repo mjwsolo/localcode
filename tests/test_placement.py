@@ -74,7 +74,8 @@ def test_fits_the_gpu_when_it_can_and_never_counts_the_on_demand_table():
     assert p.where == "gpu" and p.n_cpu_moe == 0
 
 
-def test_16_gb_streams_qwen4_experts_into_a_pool_sized_from_the_mac():
+def test_16_gb_streams_qwen4_experts_into_a_pool_sized_from_the_mac(monkeypatch):
+    monkeypatch.setattr(placement, "pool_supported", lambda: True)
     lay = _qwen4()
     p = plan(lay, 16, NAME, extras_gb=0.9, drafter_gb=2.0)
     assert p.where == "split" and p.pool_mib > 0 and p.n_cpu_moe == 0
@@ -104,10 +105,33 @@ def test_expert_profile_matches_the_family():
     assert placement.pool_profile("gemma-4-26B-A4B-it-Q4_K_M.gguf") is None
 
 
-def test_pool_refused_when_it_would_hold_too_few_experts():
+def test_pool_refused_when_it_would_hold_too_few_experts(monkeypatch):
+    monkeypatch.setattr(placement, "pool_supported", lambda: True)
     # 10 GB of weights outside the experts leaves no useful pool on 16 GB.
     lay = Layout(total=30 * GB, lazy=0, experts=(GB // 2,) * 40, exact=True)
     assert plan(lay, 16, NAME).where == "too_big"
+
+
+def test_pool_needs_a_server_built_with_it(monkeypatch, tmp_path):
+    # A bundled llama-server without patch 0042 would refuse --moe-stream-hot and not start:
+    # the plan keeps the CPU split until the binary has the flag.
+    monkeypatch.setattr(placement, "pool_supported", lambda: False)
+    p = plan(_qwen4(), 16, NAME, extras_gb=0.9, drafter_gb=2.0)
+    assert p.where == "split" and p.pool_mib == 0 and p.n_cpu_moe > 0
+    old, new = tmp_path / "old-server", tmp_path / "new-server"
+    old.write_bytes(b"\0usage: --moe-stream-cache N\0" * 1000)
+    new.write_bytes(b"\0usage: --moe-stream-cache N --moe-stream-hot FILE\0" * 1000)
+    for path, want in ((old, False), (new, True)):
+        st = path.stat()
+        assert placement._binary_has(str(path), st.st_size, st.st_mtime, placement.POOL_FLAG) is want
+    monkeypatch.undo()                                  # the real pool_supported() from here
+    import localcode.bootstrap as bootstrap
+    monkeypatch.setattr(bootstrap, "_turboquant_binary_path", lambda: new)
+    assert placement.pool_supported() is True
+    monkeypatch.setattr(bootstrap, "_turboquant_binary_path", lambda: old)
+    assert placement.pool_supported() is False
+    monkeypatch.setattr(bootstrap, "_turboquant_binary_path", lambda: None)
+    assert placement.pool_supported() is False
 
 
 def test_16_gb_splits_the_first_layers_experts_without_the_drafter(monkeypatch):

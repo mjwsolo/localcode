@@ -173,6 +173,35 @@ POOL: tuple[str, ...] = ("Qwen4-35B-A3B",)
 POOL_MIN_SHARE = 0.25
 
 
+# The bundled llama-server only understands the pool once it is built with patch 0042. Until then
+# a pool launch would fail to start, so the CPU split stays in use (found by the flag's own name in
+# the binary, read once per binary file).
+POOL_FLAG = b"--moe-stream-hot"
+
+
+@lru_cache(maxsize=4)
+def _binary_has(path: str, size: int, mtime: float, needle: bytes) -> bool:
+    import mmap
+    try:
+        with open(path, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as m:
+            return m.find(needle) >= 0
+    except (OSError, ValueError):
+        return False
+
+
+def pool_supported() -> bool:
+    """True when the bundled llama-server was built with the expert pool (patch 0042)."""
+    from localcode.bootstrap import _turboquant_binary_path
+    path = _turboquant_binary_path()
+    if path is None:
+        return False
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    return _binary_has(str(path), st.st_size, st.st_mtime, POOL_FLAG)
+
+
 def pool_profile(filename: str) -> Path | None:
     """The shipped expert routing profile for this quant's family, or None."""
     for family in POOL:
@@ -208,7 +237,7 @@ def plan(lay: Layout, ram_gb: float, filename: str, extras_gb: float = 0.0, draf
     if (not lay.moe or _family(filename, EXPERT_SHARE) is None
             or resident + extras_gb > SPLIT_MAX_RAM_FACTOR * ram_gb):
         return Plan("too_big")
-    if pool_profile(filename) is not None:
+    if pool_profile(filename) is not None and pool_supported():
         experts = sum(lay.experts) / 1e9
         base = resident + extras_gb - experts
         available = gpu_budget_gb(ram_gb) - FIT_MARGIN_GB - base - split_overhead_gb(filename, base)
