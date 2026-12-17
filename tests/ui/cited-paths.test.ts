@@ -45,3 +45,18 @@ test("an answer citing missing files is sent back once per turn; the user's own 
     expect(prompts).toHaveLength(1);
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
+
+test("a big checkout: a file the bounded walk never reached is not reported as made up", () => {
+  // Seen 2026-12-17: an agent built snake-full/ inside a large repo, answered with
+  // `src/game.rs` (under snake-full/backend/), and was told the file did not exist.
+  const dir = mkdtempSync(join(tmpdir(), "cites-big-"));
+  try {
+    mkdirSync(join(dir, "snake-full", "backend", "src"), { recursive: true });
+    writeFileSync(join(dir, "snake-full", "backend", "src", "game.rs"), "fn main() {}\n");
+    mkdirSync(join(dir, "zz-vendor"));
+    for (let i = 0; i < 20100; i++) writeFileSync(join(dir, "zz-vendor", `f${i}.c`), "");
+    expect(missingCitations(dir, "Backend: `src/game.rs` holds the engine.")).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60000);
