@@ -935,9 +935,11 @@ class LocalCodeRuntimeGateway:
             from pathlib import Path as _P
             from .models_catalog import by_filename, MODEL_GROUPS, choice_for_quant
             name = _P(str(model_path or "")).name
+            from .models_catalog import CHOICES
             choice = by_filename(name)
             drafter = getattr(choice, "drafter", None) if choice is not None else None
-            if drafter is None:
+            # A curated entry without a drafter drafts with its own head (or not at all): no group fallback.
+            if drafter is None and not any(c is choice for c in CHOICES):
                 # a browsed quant of a group that ships a drafter
                 for g in MODEL_GROUPS:
                     if getattr(g, "drafter", None) is not None and self._gguf_in_group(name, g):

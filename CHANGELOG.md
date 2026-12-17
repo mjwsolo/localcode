@@ -15,7 +15,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Changed
 
-- Qwen 4 35B-A3B comes from Unsloth only. The ISTA-DASLab quants added in 0.6.0 are gone from /models; the size for 16 and 24 GB Macs is now Unsloth's UD-IQ2_XS (24.5 GB with its 11.5 GB per-layer table, which is read from disk as needed). A Mac that already downloaded the ISTA files keeps them working: they show under Qwen 4 with the image support it already has, and nothing is deleted.
+- Qwen 4 35B-A3B comes from Unsloth only. The ISTA-DASLab quants added in 0.6.0 are gone from /models; the size for 16 and 24 GB Macs is now Unsloth's UD-IQ2_XS (24.5 GB with its 11.5 GB per-layer table, which is read from disk as needed). It comes without the separate 2 GB drafter: this upload has Unsloth's retrained drafting head inside the model, which accepted as many drafted tokens as the separate file (223 of 298 against 226 of 286). A Mac that already downloaded the ISTA files keeps them working: they show under Qwen 4 with the image support it already has, and nothing is deleted.
 
 ## 0.6.0 - 2026-12-14
 

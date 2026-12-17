@@ -198,3 +198,6 @@ def test_picker_rows_follow_the_plan(tmp_path, monkeypatch):
         assert not placed.drafter or placed.where != "gpu"
         loaded = sup._row_loaded_gb(next(q for q in rows if q.label == "UD-IQ2_XS"), g)
         assert loaded == pytest.approx(12.954108 + g.mmproj_size_gb, abs=0.01)
+        # UD-IQ2_XS comes without the drafter file (its own head drafts); other sizes include it.
+        assert out["UD-IQ2_XS"]["size_gb"] == round(24.474366 + g.mmproj_size_gb, 1)
+        assert out["UD-IQ2_M"]["size_gb"] == round(26.612994 + g.mmproj_size_gb + g.drafter.size_gb, 1)

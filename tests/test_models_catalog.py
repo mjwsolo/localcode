@@ -335,7 +335,6 @@ def test_drafters_are_pinned_and_attached_to_every_quant_of_their_model():
         "qwen": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf", "qwen-q8": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf",
         "muse-glimmer": "dflash2-Muse-Glimmer-30B-Q4_K_M.gguf",
         "qwen4": "mtp-Qwen4-35B-A3B-Q8_0.gguf", "qwen4-q2": "mtp-Qwen4-35B-A3B-Q8_0.gguf",
-        "qwen4-iq2xs": "mtp-Qwen4-35B-A3B-Q8_0.gguf",
     }
     # Qwen 3.8 carries its head in the GGUF; the others have no vendor drafter.
     assert all(c.drafter is None for c in CHOICES if c.key in {"qwen38", "qwen38-q8", "kolibri", "openjev", "north-mini-code", "diffusiongemma"})
@@ -434,3 +433,30 @@ def test_qwen4_is_unsloth_only() -> None:
     assert minted.architecture == "qwen4exp" and minted.drafter is not None
     assert "mmproj-Qwen4-35B-A3B-BF16.gguf" in minted.mmproj_previous
     assert all("mmproj-Qwen4-35B-A3B-BF16.gguf" in ch.mmproj_previous for ch in CHOICES if ch.architecture == "qwen4exp")
+
+
+def test_qwen4_iq2xs_drafts_with_its_own_head() -> None:
+    """Rev 3260a77d quants carry the retrained MTP head, so UD-IQ2_XS comes without the 2 GB file:
+    not downloaded with it, not counted in its size, not loaded. Other quants keep the group's drafter."""
+    from localcode.models_catalog import by_group, by_key, choice_for_quant, drafter_for
+    g = by_group("qwen-4-35b-a3b")
+    c = by_key("qwen4-iq2xs")
+    assert c.drafter is None and g.drafter is not None
+    assert drafter_for(g, c.filename) is None
+    assert choice_for_quant(g, c.filename, c.size_gb, c.shards).drafter is None
+    assert drafter_for(g, "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf") is g.drafter
+    assert drafter_for(g, "Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf") is g.drafter
+
+
+def test_runtime_uses_the_built_in_head_for_iq2xs(tmp_path, monkeypatch) -> None:
+    from localcode import models_catalog
+    from localcode.models_catalog import by_key, DRAFTER_QWEN4
+    from localcode.runtime import LocalCodeRuntimeGateway
+    monkeypatch.setattr(models_catalog, "model_dir", lambda: tmp_path)
+    (tmp_path / DRAFTER_QWEN4.filename).write_bytes(b"")
+    import os
+    os.truncate(tmp_path / DRAFTER_QWEN4.filename, DRAFTER_QWEN4.size_bytes)   # sparse, exact size
+    gw = LocalCodeRuntimeGateway.__new__(LocalCodeRuntimeGateway)
+    assert gw._catalog_drafter_path(str(tmp_path / by_key("qwen4-iq2xs").filename)) is None
+    got = gw._catalog_drafter_path(str(tmp_path / by_key("qwen4-q2").filename))
+    assert got is not None and got[0] is DRAFTER_QWEN4

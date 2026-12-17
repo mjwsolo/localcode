@@ -663,7 +663,12 @@ CHOICES: list[ModelChoice] = [
             ("UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", 12954108000),
             ("UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf", 11520258240),
         ),
-        drafter=DRAFTER_QWEN4,
+        # No separate drafter: this revision carries Unsloth's retrained MTP head inside the quant, and
+        # the 2 GB file added nothing over it (measured 2026-12-17 on the bundled server, 3 prompts,
+        # greedy, 4 draft tokens: 223/298 drafts accepted with the built-in head vs 226/286 with the
+        # file; all on the GPU 110/119/75 vs 137/108/70 tok/s for code/edit/prose, 64/57/63 without
+        # drafting). On 16 and 24 GB Macs that is 2 GB less to download and to fit.
+        drafter=None,
     ),
     ModelChoice(
         key="qwen38",
@@ -983,6 +988,14 @@ def footprint_gb(weights_gb: float, spec) -> float:
     draft = float(getattr(getattr(spec, "drafter", None), "size_gb", 0.0) or 0.0)
     vision = float(getattr(spec, "mmproj_size_gb", 0.0) or 0.0) if getattr(spec, "mmproj_filename", None) else 0.0
     return weights_gb + draft + vision
+
+
+def drafter_for(group, filename: str) -> "Drafter | None":
+    """The vendor drafter that comes with this quant of ``group``: the curated entry's own when the
+    catalog lists this exact file (None there means the quant drafts with the head inside it),
+    otherwise the group's."""
+    canonical = next((c for c in CHOICES if c.filename == filename and c.hf_repo == getattr(group, "hf_repo", None)), None)
+    return canonical.drafter if canonical is not None else getattr(group, "drafter", None)
 
 
 def recommend(ram_gb: int | None = None) -> ModelChoice:
@@ -1472,7 +1485,7 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
         mmproj_hf_filename=group.mmproj_hf_filename,
         mmproj_previous=group.mmproj_previous,
         supports_systemone=group.supports_systemone,
-        drafter=group.drafter,
+        drafter=drafter_for(group, filename),
         reasoning_control=canonical.reasoning_control if canonical else "chat_template",
         reasoning_budget_tokens=canonical.reasoning_budget_tokens if canonical else 8192,
         preserves_reasoning=canonical.preserves_reasoning if canonical else True,
