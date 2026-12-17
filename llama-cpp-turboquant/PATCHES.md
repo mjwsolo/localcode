@@ -838,7 +838,7 @@ read (edit_in_place, honest_completion): pool 27.8 tok/s decode vs split 7.4, 9/
 The pool reads 2x fewer experts from the SSD than the uniform cache (decode routing in the profile
 is skewed: the top 64 of 256 experts per layer take 78% of routings, the top 128 94%).
 
-On a real 16 GB Mac (base M4, 12 GiB GPU working set, no image projector), same prompts, 64K window:
+On a real 16 GB Mac (12 GiB GPU working set, no image projector), same prompts, 64K window:
 the shipping split (`--n-cpu-moe 14 --no-repack`) decodes 13.0 tok/s and reads prompts at 61 tok/s;
 the pool (7181 MiB, the size placement picks there) 21.5 and 199, agent turns 19.8 and 241. Token
 choices match the split's at the same places where both differ from the laptop (GPU arithmetic
