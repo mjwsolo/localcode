@@ -11,7 +11,7 @@ import shutil
 import struct
 import tempfile
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterable
 
 from .gguf_header import parse
 
@@ -56,15 +56,22 @@ def extract(fetch: Callable[[int, int], bytes], dest: Path) -> None:
         return data
 
     header = _header(read(0, DATA_START))
-    digest = hashlib.sha256(header)
     chunk = 4 << 20
+    blocks = (read(offset, min(DONOR_SIZE, offset + chunk))
+              for offset in range(HEAD_START, DONOR_SIZE, chunk))
+    _install(header, blocks, dest)
+
+
+def _install(header: bytes, blocks: Iterable[bytes], dest: Path) -> None:
+    digest = hashlib.sha256(header)
     tmp = tempfile.NamedTemporaryFile(dir=dest.parent, delete=False)
     path = Path(tmp.name)
     try:
         with tmp as f:
             f.write(header)
-            for offset in range(HEAD_START, DONOR_SIZE, chunk):
-                data = read(offset, min(DONOR_SIZE, offset + chunk))
+            for data in blocks:
+                if f.tell() + len(data) > HEAD_SIZE:
+                    raise ValueError("Oversize Qwen 3.8 MTP shard")
                 f.write(data)
                 digest.update(data)
             if f.tell() != HEAD_SIZE or digest.hexdigest() != HEAD_SHA256:
@@ -112,8 +119,39 @@ def attach(cmd: list[str], model: Path, cfg, meta: dict, spare_bytes: int) -> bo
     return True
 
 
-def prepare_local(model: Path, directory: Path, ram_gb: float, cmd: list[str], cancel) -> None:
-    """Reuse a local Q4 donor, in the background, for the next IQ2_S launch."""
+def _download_head(dest: Path, cancel) -> None:
+    """Use two strict ranges. Never fall back to downloading the entire model."""
+    import httpx
+
+    url = ("https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/"
+           "4af51b3542f775b0a8e4b310bfb3f17e01c306c9/Qwen3.8-27B-UD-Q4_K_XL.gguf")
+    with httpx.Client(follow_redirects=True, timeout=30) as client:
+        def chunks(start: int, end: int) -> Iterable[bytes]:
+            if cancel.is_set():
+                raise InterruptedError("MTP download cancelled")
+            span = f"{start}-{end - 1}"
+            headers = {"Range": f"bytes={span}", "Accept-Encoding": "identity"}
+            with client.stream("GET", url, headers=headers) as response:
+                if (response.status_code != 206 or
+                        response.headers.get("content-range") != f"bytes {span}/{DONOR_SIZE}"):
+                    raise OSError("Qwen donor range unavailable")
+                remaining = end - start
+                for block in response.iter_bytes(chunk_size=1 << 20):
+                    if cancel.is_set():
+                        raise InterruptedError("MTP download cancelled")
+                    remaining -= len(block)
+                    if remaining < 0:
+                        raise OSError("Oversize Qwen donor range")
+                    yield block
+                if remaining:
+                    raise OSError("Incomplete Qwen donor range")
+
+        header = _header(b"".join(chunks(0, DATA_START)))
+        _install(header, chunks(HEAD_START, DONOR_SIZE), dest)
+
+
+def prepare_local(model: Path, directory: Path, ram_gb: float, cmd: list[str], cancel, *, allow_fetch: Callable[[], bool] | None = None) -> None:
+    """Prefer the local donor. Only a live supervisor can authorise a network fetch."""
     from .bootstrap import _matches_pinned_sha
     from .config import load_config
     from .fit import fit
@@ -124,7 +162,7 @@ def prepare_local(model: Path, directory: Path, ram_gb: float, cmd: list[str], c
         return
     dest = directory / HEAD_FILE
     donor = directory / by_key("qwen38").filename
-    if (dest.exists() or dest.is_symlink() or not donor.is_file() or donor.stat().st_size != DONOR_SIZE
+    if (dest.exists() or dest.is_symlink()
             or shutil.disk_usage(directory).free < HEAD_SIZE + (2 << 30)):
         return
     cfg = load_config().runtime
@@ -135,6 +173,11 @@ def prepare_local(model: Path, directory: Path, ram_gb: float, cmd: list[str], c
     if fit((TARGET_SIZE + HEAD_SIZE + projector) / 1e9, ram_gb, TARGET) != "fits":
         return
     if not _matches_pinned_sha(model, TARGET_SHA256) or cancel.is_set():
+        return
+    if not donor.is_file() or donor.stat().st_size != DONOR_SIZE:
+        if (allow_fetch and not os.getenv("HF_HUB_OFFLINE") and not os.getenv("TRANSFORMERS_OFFLINE")
+                and allow_fetch()):
+            _download_head(dest, cancel)
         return
     with donor.open("rb") as f:
         def fetch(start: int, end: int) -> bytes:

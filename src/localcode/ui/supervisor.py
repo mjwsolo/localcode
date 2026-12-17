@@ -576,7 +576,15 @@ class Supervisor:
                 from localcode import qwen38_head
                 directory = self.models_dir
                 if gguf.name == qwen38_head.TARGET:
-                    qwen38_head.prepare_local(gguf, directory, self.ram_gb, cmd, self._closing)
+                    def allow_fetch():
+                        dest = directory / qwen38_head.HEAD_FILE
+                        if (self._closing.is_set() or self.downloading() or self.models_dir != directory
+                                or self._current_path != gguf.absolute() or dest in self._draft_attempts):
+                            return False
+                        self._draft_attempts.add(dest)
+                        return True
+                    qwen38_head.prepare_local(gguf, directory, self.ram_gb, cmd, self._closing,
+                                              allow_fetch=allow_fetch)
                     return
                 choice = eligible(gguf, directory, self.ram_gb)
                 if not choice or self._closing.is_set() or self.downloading() or self._current_path != gguf.absolute():
