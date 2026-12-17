@@ -952,9 +952,9 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     "localcode.stopReason": (sessionID: string) =>
       plateauStopped && stopReason && (!activeSession || sessionID === activeSession) ? stopReason : "",
 
-    "experimental.chat.messages.transform": async (_input: unknown, output: { messages: any[] }) => {
+    "experimental.chat.messages.transform": async (_input: unknown, output: { messages: any[]; leanBefore?: number }) => {
       if (process.env.LOCALCODE_CONTEXT !== "minimal") return;
-      const messages = leanMessages(output.messages, workspaceContext);
+      const messages = leanMessages(output.messages, workspaceContext, output.leanBefore);
       output.messages.splice(0, output.messages.length, ...messages);
     },
 

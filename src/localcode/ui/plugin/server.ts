@@ -21,7 +21,7 @@
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name and schema
  */
 import LocalcodePlugin from "./localcode";
-import { applyPruned, leanMessages, pruneCandidates, pruneLimits } from "./context";
+import { applyPruned, leanBoundary, leanMessages, pruneCandidates, pruneLimits } from "./context";
 import { LocalcodeRpc } from "./rpc";
 
 /** Tool names the engine was written against (opencode v1) for the v2 tools that replaced them. */
@@ -255,12 +255,34 @@ export default {
       return state;
     };
 
+    // Abbreviation of earlier turns: same rule as pruning. The boundary moves only at a new
+    // user turn and only for a worthwhile reclaim; abbreviating the previous turn on every
+    // message rewrote text the server had cached and forced a re-read of everything after it.
+    const leaning = new Map<string, { before: number; users: number; head: string }>();
+    const leanBefore = async (event: any, messages: any[], kind: string) => {
+      const sessionID: string | undefined = event.sessionID;
+      if (!sessionID) return undefined;
+      const head = JSON.stringify(messages[0] ?? null).slice(0, 2000);
+      let state = leaning.get(sessionID);
+      // Summaries and side requests reuse the conversation's prefix as last sent.
+      if (kind !== "context") return state && state.head === head ? state.before : undefined;
+      // History was replaced (compaction, revert): start over.
+      if (!state || state.head !== head || state.before > messages.length) state = { before: 0, users: -1, head };
+      leaning.set(sessionID, state);
+      const users = messages.filter((message) => message?.role === "user").length;
+      if (users !== state.users) {
+        state.users = users;
+        state.before = leanBoundary(messages, state.before, pruneLimits(await inputBudget(event.model)).minimum);
+      }
+      return state.before;
+    };
+
     const shape = async (event: any, kind: "context" | "compaction" | "generate") => {
       adapter.setAgent(event.agent);
       event.system = await transformSystem(hooks, event.agent, event.system ?? []);
       let messages = withTurnContext(event.messages ?? []);
       const pruned = await prune(event, messages, kind);
-      const lean = { messages };
+      const lean = { messages, leanBefore: await leanBefore(event, messages, kind) };
       await hooks["experimental.chat.messages.transform"]({}, lean);
       messages = pruned ? applyPruned(lean.messages, pruned.pruned) : lean.messages;
       if (kind === "compaction") {

@@ -121,3 +121,29 @@ test("old tool output outside the protected window is pruned once enough is recl
   failed[2] = { role: "tool", content: [{ type: "tool-result", id: "c1", name: "bash", resultType: "error", result: { error: { message: "x" }, content: [] } }] };
   expect(pruneCandidates(failed, { protect: 0, minimum: 0 }, new Set())).toEqual([]);
 });
+
+test("earlier turns are not re-abbreviated on every new user message", () => {
+  const { leanBoundary } = require("../../src/localcode/ui/plugin/context");
+  const turn = (n: number, chars: number) => [
+    user(`step ${n}`),
+    { role: "assistant", content: [{ type: "tool-call", id: `c${n}`, name: "read", input: { filePath: `f${n}.py` } }] },
+    { role: "tool", content: [{ type: "tool-result", id: `c${n}`, name: "read", result: { type: "text", value: "x".repeat(chars) } }] },
+  ];
+  // Small turns: the boundary stays, so turn 1 is sent exactly as before.
+  let history = [...turn(1, 2000), ...turn(2, 2000)];
+  let before = leanBoundary(history, 0, 4000);
+  expect(before).toBe(0);
+  const second = leanMessages(history, false, before);
+  history = [...history, ...turn(3, 2000)];
+  before = leanBoundary(history, before, 4000);
+  const third = leanMessages(history, false, before);
+  expect(JSON.stringify(third.slice(0, second.length))).toBe(JSON.stringify(second));
+  // A large backlog moves the boundary once, to the latest user turn.
+  history = [...history, ...turn(4, 40000)];
+  history = [...history, ...turn(5, 100)];
+  before = leanBoundary(history, before, 4000);
+  expect(before).toBe(history.findLastIndex((m: any) => m.role === "user"));
+  expect(leanMessages(history, false, before)[11].content[0].result.value.length).toBeLessThanOrEqual(800);
+  // Without a boundary the old behaviour is unchanged.
+  expect(leanMessages(history)[2].content[0].result.value.length).toBeLessThanOrEqual(800);
+});
