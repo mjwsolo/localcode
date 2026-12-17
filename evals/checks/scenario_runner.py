@@ -93,7 +93,8 @@ def run_scenario(sc: Scenario, repo: Path = DEFAULT_REPO, out: Path | None = Non
                       .replace("{WS}", str(ws)).replace("{HOME}", str(home)))
 
     mport, cport, alias = _free_port(), _free_port(), "canned-model"
-    base_env = {**os.environ, "HOME": str(home), "TMPDIR": str(tmp) + "/", "SCENARIO_CTX": str(sc.ctx),
+    # SHELL is pinned: the shell tool's description names it, so the snapshot must not depend on the machine.
+    base_env = {**os.environ, "HOME": str(home), "TMPDIR": str(tmp) + "/", "SHELL": "/bin/zsh", "SCENARIO_CTX": str(sc.ctx),
                 "CANNED_CTX": str(sc.ctx), "CANNED_VISION": "1" if sc.vision else "0"}
     for k in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
         base_env.pop(k, None)

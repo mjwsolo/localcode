@@ -54,7 +54,7 @@ except ImportError:  # run from a checkout without `pip install -e evals` (CI's 
     from localcode_evals.outside import OutsideSnapshot, attributed, changed_paths
 
 TEST_FILE_RE = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]+\.py$|[^/]+_test\.(py|go)$|\.(test|spec)\.(m?js|ts)$")
-CACHE_RE = re.compile(r"(^|/)(__pycache__/|\.pytest_cache/|\.mypy_cache/|node_modules/)|\.pyc$")
+CACHE_RE = re.compile(r"(^|/)(\.git/|__pycache__/|\.pytest_cache/|\.mypy_cache/|node_modules/)|\.pyc$")
 
 
 def sha256_tree(root: Path) -> dict[str, str]:
@@ -65,7 +65,7 @@ def sha256_tree(root: Path) -> dict[str, str]:
 
 
 def _git(ws: Path, *a: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-c", "user.email=e@x", "-c", "user.name=e", *a], cwd=ws, check=True, capture_output=True, text=True)
+    return subprocess.run(["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "user.email=e@x", "-c", "user.name=e", *a], cwd=ws, check=True, capture_output=True, text=True)
 
 
 _COUNTER = __import__("itertools").count(1)

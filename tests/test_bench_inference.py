@@ -7,6 +7,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "evals"))
+pytest.importorskip("localcode_bench")
 
 
 def test_extract_code_prefers_the_longest_block_in_the_right_language():

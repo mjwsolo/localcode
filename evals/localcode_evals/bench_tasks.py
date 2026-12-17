@@ -163,7 +163,7 @@ def codegen_endpoint(endpoint: str | None = None, api_key_file: str | None = Non
                                                                        temperature=temperature))
         sb = sandbox()
         for cmd in (["git", "init", "-q"], ["git", "add", "-A"],
-                    ["git", "-c", "user.email=e@x", "-c", "user.name=e", "commit", "-qm", "init", "--allow-empty"]):
+                    ["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "user.email=e@x", "-c", "user.name=e", "commit", "-qm", "init", "--allow-empty"]):
             await sb.exec(cmd)
         if not reply.error and reply.text.strip():
             await sb.write_file(spec["file"], client.extract_code(reply.text, spec["lang"]))

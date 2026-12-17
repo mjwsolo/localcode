@@ -302,7 +302,7 @@ def compaction_count(home: Path) -> int | None:
 def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list, dict]:
     """Drive every turn of one trial in workspace `ws`. Returns the transcript
     and the measurements, and leaves the `.eval/` contract the grader reads."""
-    git = lambda *x: subprocess.run(["git", "-c", "user.email=e@x", "-c", "user.name=e", *x], cwd=ws, capture_output=True, text=True)
+    git = lambda *x: subprocess.run(["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "user.email=e@x", "-c", "user.name=e", *x], cwd=ws, capture_output=True, text=True)
     git("init", "-q"); git("add", "-A"); git("commit", "-qm", "init", "--allow-empty")
     ev = ws / ".eval"; ev.mkdir(exist_ok=True)
     env = {**rt.base_env, "LOCALCODE_TEST_HOME": str(rt.home), "PWD": str(ws), "LOCALCODE_CONFIG": str(rt.cfg),
