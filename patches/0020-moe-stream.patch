@@ -124,7 +124,7 @@ index 4fa2602..abf5069 100644
  
 +    // large batches (prefill): the sparse path runs the vec kernel per (query, head), so its cost per
 +    //   query is flat in n_kv while the dense kernels (tiled, tensor API, fully-masked blocks skipped)
-+    //   grow with n_kv. measured on DeepSeek-V4.1 (dk = dv = 512, 64 heads, n_kv_max = 640, M5 Max):
++    //   grow with n_kv. measured on DeepSeek-V4.1 (dk = dv = 512, 64 heads, n_kv_max = 640):
 +    //   sparse ~55-60 us/query at any n_kv, dense ~3.6 us/query at n_kv 4096 and ~30 us/query at 8448,
 +    //   crossing near n_kv ~ 13-14K ~ 20*n_kv_max. below that the mask-skipping dense kernels are
 +    //   faster (same keys, same mask: only the summation order differs)
