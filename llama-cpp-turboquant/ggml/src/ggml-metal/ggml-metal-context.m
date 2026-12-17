@@ -490,11 +490,51 @@ static bool ggml_metal_is_host_callback(const struct ggml_tensor * node) {
 
 // run a host-callback node on the host: its tensors live in shared buffers, so the host reads what the GPU
 // wrote before the signal and the GPU reads what the host writes after its wait
-static void ggml_metal_run_host_callback(struct ggml_tensor * node) {
-    GGML_ASSERT(node->buffer && ggml_backend_buffer_is_host(node->buffer));
-    for (int i = 0; i < GGML_MAX_SRC && node->src[i]; ++i) {
-        GGML_ASSERT(node->src[i]->buffer && ggml_backend_buffer_is_host(node->src[i]->buffer));
+// a tensor the host can read and write in place: a host buffer, or a Metal buffer in shared storage
+// (Metal reports those as not host, so the scheduler keeps them on the GPU)
+static bool ggml_metal_host_visible(const struct ggml_tensor * t) {
+    if (t->view_src) {
+        t = t->view_src;
     }
+    if (!t->buffer || !t->data) {
+        return false;
+    }
+    return ggml_backend_buffer_is_host(t->buffer) || ggml_metal_buffer_is_shared((ggml_metal_buffer_t) t->buffer->context);
+}
+
+static void ggml_metal_host_callback_check(const struct ggml_tensor * t) {
+    if (!ggml_metal_host_visible(t)) {
+        const struct ggml_tensor * b = t->view_src ? t->view_src : t;
+        GGML_LOG_ERROR("%s: %s (op %s) not host visible: data %p buffer %p (%s) host %d view %d\n", __func__, t->name,
+                ggml_op_desc(t), b->data, (void *) b->buffer, b->buffer ? ggml_backend_buffer_name(b->buffer) : "none",
+                b->buffer ? ggml_backend_buffer_is_host(b->buffer) : -1, t->view_src != NULL);
+        GGML_ABORT("host callback tensor is not in host-visible memory");
+    }
+}
+
+// a host callback node as it was when the graph was encoded: the caller may build its next graph in the
+// same tensor structs before the GPU reaches this node (graph compute is asynchronous)
+struct ggml_metal_host_call {
+    struct ggml_tensor node;
+    struct ggml_tensor src[GGML_MAX_SRC];
+};
+
+static struct ggml_metal_host_call * ggml_metal_host_call_snapshot(const struct ggml_tensor * node) {
+    ggml_metal_host_callback_check(node);
+    struct ggml_metal_host_call * call = malloc(sizeof(*call));
+    GGML_ASSERT(call);
+    call->node = *node;
+    for (int i = 0; i < GGML_MAX_SRC; ++i) {
+        if (node->src[i]) {
+            ggml_metal_host_callback_check(node->src[i]);
+            call->src[i] = *node->src[i];
+            call->node.src[i] = &call->src[i];
+        }
+    }
+    return call;
+}
+
+static void ggml_metal_run_host_callback(struct ggml_tensor * node) {
     if (node->op == GGML_OP_MAP_CUSTOM1) {
         struct ggml_map_custom1_op_params p;
         memcpy(&p, node->op_params, sizeof(p));
@@ -547,14 +587,15 @@ static enum ggml_status ggml_metal_graph_compute_host_callbacks(ggml_metal_t ctx
         }
 
         if (i1 < gf->n_nodes && ggml_metal_is_host_callback(gf->nodes[i1])) {
-            struct ggml_tensor * node = gf->nodes[i1];
+            struct ggml_metal_host_call * call = ggml_metal_host_call_snapshot(gf->nodes[i1]);
 
             const uint64_t v = ++ctx->host_ev_value;
             ctx->host_ev_value++;
 
             [cmd_buf encodeSignalEvent:ctx->host_ev value:v];
             [ctx->host_ev notifyListener:ctx->host_listener atValue:v block:^(id<MTLSharedEvent> ev, uint64_t value) {
-                ggml_metal_run_host_callback(node);
+                ggml_metal_run_host_callback(&call->node);
+                free(call);
                 ev.signaledValue = value + 1;
             }];
             wait_value = v + 1;

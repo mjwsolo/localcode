@@ -1,3 +1,7 @@
+MoE expert pool: permanent + dynamic experts on the GPU, streamed from the SSD (on top of 0020/0021),
+and in-stream host callbacks on Metal. Idea from Betelgeuse (github.com/Betelgeuse-AI/Betelgeuse, MIT).
+See PATCHES.md.
+
 diff --git a/common/arg.cpp b/common/arg.cpp
 index 14bee661..38256aec 100644
 --- a/common/arg.cpp
@@ -77,7 +81,7 @@ index 259fdf2e..fb85562a 100644
  
      enum ggml_tri_type {
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index b3506772..28231d34 100644
+index b3506772..cc640792 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
 @@ -79,6 +79,12 @@
@@ -114,7 +118,7 @@ index b3506772..28231d34 100644
      free(ctx);
  }
  
-@@ -471,6 +484,108 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
+@@ -471,6 +484,149 @@ bool ggml_metal_cpy_tensor_async(ggml_metal_t ctx_src, ggml_metal_t ctx_dst, con
      }
  }
  
@@ -124,11 +128,51 @@ index b3506772..28231d34 100644
 +
 +// run a host-callback node on the host: its tensors live in shared buffers, so the host reads what the GPU
 +// wrote before the signal and the GPU reads what the host writes after its wait
-+static void ggml_metal_run_host_callback(struct ggml_tensor * node) {
-+    GGML_ASSERT(node->buffer && ggml_backend_buffer_is_host(node->buffer));
-+    for (int i = 0; i < GGML_MAX_SRC && node->src[i]; ++i) {
-+        GGML_ASSERT(node->src[i]->buffer && ggml_backend_buffer_is_host(node->src[i]->buffer));
++// a tensor the host can read and write in place: a host buffer, or a Metal buffer in shared storage
++// (Metal reports those as not host, so the scheduler keeps them on the GPU)
++static bool ggml_metal_host_visible(const struct ggml_tensor * t) {
++    if (t->view_src) {
++        t = t->view_src;
 +    }
++    if (!t->buffer || !t->data) {
++        return false;
++    }
++    return ggml_backend_buffer_is_host(t->buffer) || ggml_metal_buffer_is_shared((ggml_metal_buffer_t) t->buffer->context);
++}
++
++static void ggml_metal_host_callback_check(const struct ggml_tensor * t) {
++    if (!ggml_metal_host_visible(t)) {
++        const struct ggml_tensor * b = t->view_src ? t->view_src : t;
++        GGML_LOG_ERROR("%s: %s (op %s) not host visible: data %p buffer %p (%s) host %d view %d\n", __func__, t->name,
++                ggml_op_desc(t), b->data, (void *) b->buffer, b->buffer ? ggml_backend_buffer_name(b->buffer) : "none",
++                b->buffer ? ggml_backend_buffer_is_host(b->buffer) : -1, t->view_src != NULL);
++        GGML_ABORT("host callback tensor is not in host-visible memory");
++    }
++}
++
++// a host callback node as it was when the graph was encoded: the caller may build its next graph in the
++// same tensor structs before the GPU reaches this node (graph compute is asynchronous)
++struct ggml_metal_host_call {
++    struct ggml_tensor node;
++    struct ggml_tensor src[GGML_MAX_SRC];
++};
++
++static struct ggml_metal_host_call * ggml_metal_host_call_snapshot(const struct ggml_tensor * node) {
++    ggml_metal_host_callback_check(node);
++    struct ggml_metal_host_call * call = malloc(sizeof(*call));
++    GGML_ASSERT(call);
++    call->node = *node;
++    for (int i = 0; i < GGML_MAX_SRC; ++i) {
++        if (node->src[i]) {
++            ggml_metal_host_callback_check(node->src[i]);
++            call->src[i] = *node->src[i];
++            call->node.src[i] = &call->src[i];
++        }
++    }
++    return call;
++}
++
++static void ggml_metal_run_host_callback(struct ggml_tensor * node) {
 +    if (node->op == GGML_OP_MAP_CUSTOM1) {
 +        struct ggml_map_custom1_op_params p;
 +        memcpy(&p, node->op_params, sizeof(p));
@@ -181,14 +225,15 @@ index b3506772..28231d34 100644
 +        }
 +
 +        if (i1 < gf->n_nodes && ggml_metal_is_host_callback(gf->nodes[i1])) {
-+            struct ggml_tensor * node = gf->nodes[i1];
++            struct ggml_metal_host_call * call = ggml_metal_host_call_snapshot(gf->nodes[i1]);
 +
 +            const uint64_t v = ++ctx->host_ev_value;
 +            ctx->host_ev_value++;
 +
 +            [cmd_buf encodeSignalEvent:ctx->host_ev value:v];
 +            [ctx->host_ev notifyListener:ctx->host_listener atValue:v block:^(id<MTLSharedEvent> ev, uint64_t value) {
-+                ggml_metal_run_host_callback(node);
++                ggml_metal_run_host_callback(&call->node);
++                free(call);
 +                ev.signaledValue = value + 1;
 +            }];
 +            wait_value = v + 1;
@@ -223,7 +268,7 @@ index b3506772..28231d34 100644
  enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph * gf) {
      if (ctx->has_error) {
          GGML_LOG_ERROR("%s: backend is in error state from a previous command buffer failure - recreate the backend to recover\n", __func__);
-@@ -563,6 +678,14 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
+@@ -563,6 +719,14 @@ enum ggml_status ggml_metal_graph_compute(ggml_metal_t ctx, struct ggml_cgraph *
          // short-hand
          id<MTLCommandQueue> queue = ggml_metal_device_get_queue(ctx->dev);
  
@@ -339,13 +384,15 @@ index 70da9e36..f2e2635a 100644
  
              ggml_tensor * e_w = build_experts(cur, selected_experts, ids_w, false);
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 629e3d67..868b7f71 100644
+index 629e3d67..a1303614 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -2050,6 +2050,33 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2050,8 +2050,37 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                  LLAMA_LOG_WARN("%s: tensor buffer overrides (-ot/--cpu-moe) do not apply to SSD-streamed expert tensors\n", __func__);
              }
              pimpl->moe_stream = std::make_unique<llama_moe_stream>(n_layer_all, n_slots, params.moe_stream_io_threads, params.moe_stream_direct);
+-            LLAMA_LOG_INFO("%s: MoE expert SSD streaming enabled, %u of %u experts cached per layer, %d I/O threads\n",
+-                    __func__, n_slots, hparams.n_expert, pimpl->moe_stream->n_io_threads);
 +            if (params.moe_stream_hot != nullptr && params.moe_stream_slots == 0 && params.moe_stream_budget > 0) {
 +                // permanent + dynamic pool: bytes of one expert of each streamed layer (same tensors as create_tensor streams)
 +                std::vector<size_t> layer_bytes(n_layer_all, 0);
@@ -373,10 +420,14 @@ index 629e3d67..868b7f71 100644
 +                    ms.pool_pinned.clear();
 +                }
 +            }
-             LLAMA_LOG_INFO("%s: MoE expert SSD streaming enabled, %u of %u experts cached per layer, %d I/O threads\n",
-                     __func__, n_slots, hparams.n_expert, pimpl->moe_stream->n_io_threads);
++            if (pimpl->moe_stream->pool_slots.empty()) {
++                LLAMA_LOG_INFO("%s: MoE expert SSD streaming enabled, %u of %u experts cached per layer, %d I/O threads\n",
++                        __func__, n_slots, hparams.n_expert, pimpl->moe_stream->n_io_threads);
++            }
          }
-@@ -2223,6 +2250,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+     }
+ 
+@@ -2223,6 +2252,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
              pimpl->moe_stream->alloc_bufs(ml.no_alloc);
              if (!ml.no_alloc) {
                  pimpl->moe_stream->open_files(ml.file_paths);
@@ -384,7 +435,7 @@ index 629e3d67..868b7f71 100644
              }
          }
      }
-@@ -3848,6 +3876,7 @@ llama_model_params llama_model_default_params() {
+@@ -3848,6 +3878,7 @@ llama_model_params llama_model_default_params() {
          /*.moe_stream_budget           =*/ 0,
          /*.moe_stream_io_threads       =*/ 0,
          /*.moe_stream_direct           =*/ false,

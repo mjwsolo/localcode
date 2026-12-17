@@ -278,6 +278,12 @@ if ! grep -q 'first_user_message_pos' "$SRC/tools/server/server-context.cpp"; th
   af "prefix-end checkpoint protection missing from tools/server/server-context.cpp - new chats re-read 4 + n_ubatch tokens"
 fi
 
+# 0042: the permanent + dynamic expert pool and Metal in-stream host callbacks; without them the
+# 16 GB Qwen 4 launch (--moe-stream-hot) fails to start.
+if ! grep -q 'moe-stream-hot' "$SRC/common/arg.cpp" || ! grep -q 'GGML_TENSOR_FLAG_HOST_CALLBACK' "$SRC/ggml/src/ggml-metal/ggml-metal-context.m"; then
+  af "expert pool or Metal host callbacks missing (0042) - Qwen 4 on 16 GB Macs will not start"
+fi
+
 if [ "$assert_fail" -ne 0 ]; then
   emit STATUS delta-missing
   die "the patch series applied but the fork delta is not in the tree - a patch is a no-op or applied to the wrong place" 40

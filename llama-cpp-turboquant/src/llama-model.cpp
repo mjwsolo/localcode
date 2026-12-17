@@ -2077,8 +2077,10 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                     ms.pool_pinned.clear();
                 }
             }
-            LLAMA_LOG_INFO("%s: MoE expert SSD streaming enabled, %u of %u experts cached per layer, %d I/O threads\n",
-                    __func__, n_slots, hparams.n_expert, pimpl->moe_stream->n_io_threads);
+            if (pimpl->moe_stream->pool_slots.empty()) {
+                LLAMA_LOG_INFO("%s: MoE expert SSD streaming enabled, %u of %u experts cached per layer, %d I/O threads\n",
+                        __func__, n_slots, hparams.n_expert, pimpl->moe_stream->n_io_threads);
+            }
         }
     }
 

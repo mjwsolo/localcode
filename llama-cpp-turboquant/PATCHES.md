@@ -799,6 +799,45 @@ position comes from the request's message spans, so nothing extra is stored.
 Measured with Qwen 3.8 27B IQ2_S, 4 checkpoints, min step 2048: new chats
 re-read 95-101 tokens instead of 509-515, follow-ups unchanged.
 
+### `0042-moe-expert-pool.patch` - permanent + dynamic expert pool, GPU-only, on top of 0020
+
+The permanent-plus-dynamic expert bank comes from Betelgeuse
+(github.com/Betelgeuse-AI/Betelgeuse, MIT, CUDA). This is a Metal port of the idea, not of its code.
+
+`--moe-stream-hot FILE` reads a routing profile (`localcode-expert-profile 1`: per layer, how often
+each expert was routed while decoding). With `--moe-stream-cache <size>M`, the size is split into a
+dynamic part of 4 x `n_expert_used` slots per layer and a permanent part: the experts with the most
+routings per byte, ranked over all layers, until the size is used. The permanent experts are read
+once at load and never evicted; the dynamic slots keep 0020's hotness + LRU eviction. Single-pass
+ubatches only need the dynamic slots for experts outside the permanent set; multi-pass waves count
+only those too, so a prompt ubatch runs in fewer waves. Layers of the MTP block are left out when
+MTP is not loaded.
+
+Metal: a custom op flagged `GGML_TENSOR_FLAG_HOST_CALLBACK` runs inside the GPU's command stream on
+unified memory. The command buffer signals an MTLSharedEvent at the node, the host runs the
+callback on a listener thread, and the next command buffer waits for the host's signal. Before, the
+stream remap ops split the graph at every MoE layer (CPU backend round trip, about 0.5 ms per layer
+per token). The nodes are copied when encoded: llama builds the next ubatch's graph in the same
+tensor structs while the GPU is still running. Only for shared (unified memory) buffers; other
+backends and graphs without flagged nodes are unchanged.
+
+Qwen4 35B-A3B GSQ-RCO-IQ2_S, laptop with the experts capped at what a 16 GB Mac gives them
+(5712 MiB: 4931 permanent + 1280 dynamic experts), 9 held-out coding prompts x 400 tokens, greedy:
+
+| setup | decode tok/s | prompt tok/s | identical to all-GPU |
+|---|---|---|---|
+| all experts on the GPU (reference) | 55.1 | 907 | - |
+| shipping 16 GB split (`--n-cpu-moe 18 --no-repack`) | 26.6 | 574 | 0/9 (CPU math) |
+| 0020 stream cache, same size (145 slots per layer) | 25.9 | 831 | 9/9 |
+| this pool, before host callbacks | 27.5 | 523 | 9/9 |
+| this pool | 43.0 | 605 | 9/9 |
+| this pool, `-ub 2048` | 42.8 | 685 | 9/9 |
+
+Identical means every token and its top-2 log-probabilities, 3557 tokens. Agent turns with a file
+read (edit_in_place, honest_completion): pool 27.8 tok/s decode vs split 7.4, 9/9 identical.
+The pool reads 2x fewer experts from the SSD than the uniform cache (decode routing in the profile
+is skewed: the top 64 of 256 experts per layer take 78% of routings, the top 128 94%).
+
 ## Retired at the 2026-10-27 bump
 
 **Do not resurrect these.**
