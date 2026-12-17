@@ -23,7 +23,7 @@
 import LocalcodePlugin from "./localcode";
 import { applyPruned, leanBoundary, leanMessages, pruneCandidates, pruneLimits, readableToolErrors, turnRefusals } from "./context";
 import { LocalcodeRpc } from "./rpc";
-import { sessionDate } from "./session-state";
+import { forgetUserRecord, recordReplies, recordUserText, sessionDate, startsFromCheckpoint, sweepUserRecords, userRecordLimit, withUserRecord } from "./session-state";
 
 /** Tool names the engine was written against (opencode v1) for the v2 tools that replaced them. */
 const ENGINE_TOOL: Record<string, string> = { shell: "bash", patch: "apply_patch" };
@@ -298,7 +298,14 @@ export default {
       adapter.setAgent(event.agent);
       event.system = await transformSystem(hooks, event.agent, event.system ?? []);
       let messages = withTurnContext(event.messages ?? []);
-      if (event.sessionID) messages = withSessionDate(messages, sessionDate(adapter.directory, event.sessionID));
+      // The history about to be summarized: keep each finished turn's closing reply for the record.
+      if (kind === "compaction" && event.sessionID) await recordReplies(ctx.storage, event.sessionID, messages);
+      if (event.sessionID) {
+        if (startsFromCheckpoint(messages)) {
+          messages = await withUserRecord(messages, ctx.storage, event.sessionID, userRecordLimit(await inputBudget(event.model)));
+        }
+        messages = withSessionDate(messages, sessionDate(adapter.directory, event.sessionID));
+      }
       const pruned = await prune(event, messages, kind);
       const lean = { messages, leanBefore: await leanBefore(event, messages, kind) };
       await hooks["experimental.chat.messages.transform"]({}, lean);
@@ -340,6 +347,8 @@ export default {
       const agent = session?.agent ?? session?.data?.agent;
       adapter.setAgent(agent);
       const parts = [{ type: "text", text: String(event.prompt?.text ?? "") }];
+      // Kept word for word for the record that rides beside a compaction summary (withUserRecord).
+      if (!event.metadata?.[CONTEXT_KEY]?.nudge) await recordUserText(ctx.storage, event.sessionID, parts[0].text);
       await hooks["chat.message"]({ sessionID: event.sessionID, agent, messageID: event.messageID }, { parts });
       const added = parts.slice(1).map((part: any) => String(part.text ?? "")).filter(Boolean);
       if (added.length) event.metadata = { ...event.metadata, [CONTEXT_KEY]: { context: added } };
@@ -359,9 +368,17 @@ export default {
       );
     });
 
+    void sweepUserRecords(ctx.storage, async (sessionID) => {
+      // Only a definite "no such session" drops a record; any other failure keeps it.
+      try { await ctx.session.get({ sessionID }); return true; } catch (error: any) {
+        return !(error?._tag === "Session.NotFoundError" || /not ?found/i.test(`${error?.name ?? ""} ${error?._tag ?? ""}`));
+      }
+    });
+
     const controller = new AbortController();
     void (async () => {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+        if (event?.type === "session.deleted") await forgetUserRecord(ctx.storage, event.data?.sessionID);
         for (const translated of engineEvents(event, adapter.agent())) await hooks.event({ event: translated }).catch(() => {});
       }
     })().catch(() => {});

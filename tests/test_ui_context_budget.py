@@ -111,22 +111,22 @@ def test_supervisor_status_reports_per_slot_context_and_budget(tmp_path, monkeyp
     monkeypatch.setattr(sv, "HERE", tmp_path)
     (tmp_path / "server.log").write_bytes(b"")
     sup = sv.Supervisor.__new__(sv.Supervisor)
-    sup.port, sup.ctx, sup.ctx_total, sup.slots = 8123, 131072, 131072, 1
+    sup.port, sup.ctx, sup.ctx_total, sup.slots = 8123, 524288, 524288, 1
     sup.pp_prior = None
     sup._timing = cb.TimingTable(); sup._log_offset = 0; sup._budget = None; sup._budget_info = {}
     import threading
     sup._budget_lock = threading.Lock()
-    # /props says two slots of 65536 each
+    # /props says two slots of 262144 each
     class R:
         def __init__(self, body): self.body = body
         def read(self): return json.dumps(self.body).encode()
         def __enter__(self): return self
         def __exit__(self, *a): return False
-    monkeypatch.setattr(sv, "local_urlopen", lambda url, timeout=0: R({"default_generation_settings": {"n_ctx": 65536}, "total_slots": 2}))
+    monkeypatch.setattr(sv, "local_urlopen", lambda url, timeout=0: R({"default_generation_settings": {"n_ctx": 262144}, "total_slots": 2}))
     sup._probe_props()
-    assert sup.ctx == 65536 and sup.slots == 2 and sup.ctx_total == 131072
+    assert sup.ctx == 262144 and sup.slots == 2 and sup.ctx_total == 524288
     info = sup.context_info()
-    assert info["ctx"] == 65536 and info["budget"] == 65536 - cb.step_reserve(65536, 8192, cb.TOOL_PREVIEW_BYTES)
+    assert info["ctx"] == 262144 and info["budget"] == 262144 - cb.step_reserve(262144, cb.output_limit(262144), cb.TOOL_RESULT_MAX_BYTES)
     # the server logs a slow deep request: the budget comes down on the next poll
     with open(tmp_path / "server.log", "ab") as f:
         for i in range(5):
@@ -135,3 +135,20 @@ def test_supervisor_status_reports_per_slot_context_and_budget(tmp_path, monkeyp
             f.write(f"x task {i} | prompt eval time = 10000.00 ms / 2000 tokens (x)\nx task {i} |        eval time = 1000.00 ms / 100 tokens (x)\nx task {i} | stop processing: n_tokens = 40000, truncated = 0\n".encode())
     info2 = sup.context_info()
     assert info2["budget"] < info["budget"] and info2["budget_info"]["limit"] == "reread"
+
+
+def test_output_limit_is_a_quarter_of_the_context_up_to_the_ceiling():
+    from localcode.ui import context_budget as cb
+    assert cb.output_limit(16384) == 4096
+    assert cb.output_limit(65536) == 16384
+    assert cb.output_limit(131072) == 32768
+    assert cb.output_limit(262144) == cb.OUTPUT_CEILING == 32768
+    assert cb.output_limit(0) == 1
+    # A whole-file write of ~22K characters (~8K tokens escaped) fits on a 64K window.
+    assert cb.output_limit(65536) > 8192
+
+
+def test_step_reserve_covers_the_read_tool_result():
+    # The read tool returns up to 50 KiB however small the shell preview is set.
+    assert cb.TOOL_RESULT_MAX_BYTES >= 50 * 1024
+    assert cb.step_reserve(131072, 8192, cb.TOOL_RESULT_MAX_BYTES) >= 8192 + 2 * (50 * 1024 // 4)
