@@ -236,3 +236,35 @@ test("a plan with open items gets one reminder after 8 tool calls without a todo
     await dispose();
   }
 });
+
+test("a picture a tool returned this turn reaches the model request; a refused fetch reads as a dead end", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    const image = { type: "file", uri: "data:image/png;base64,iVBORw0KGgo=", mime: "image/png", name: "https://example.com/shot.png" };
+    const request: any = {
+      agent: "build",
+      sessionID: "ses-images",
+      system: [{ type: "text", text: "You are a coding agent." }],
+      messages: [
+        { role: "user", content: [{ type: "text", text: "find screenshots of the game" }] },
+        { role: "assistant", content: [
+          { type: "tool-call", id: "f1", name: "webfetch", input: { url: "https://example.com/shot.png" } },
+          { type: "tool-call", id: "f2", name: "webfetch", input: { url: "https://www.example.org/game" } },
+        ] },
+        { role: "tool", content: [
+          { type: "tool-result", id: "f1", name: "webfetch", result: { type: "content", value: [{ type: "text", text: "Fetched image https://example.com/shot.png (image/png, 1 KB)." }, image] } },
+          { type: "tool-result", id: "f2", name: "webfetch", result: { type: "error", value: { error: { type: "unknown", message: "StatusCode: non 2xx status code (403 GET https://www.example.org/game)" }, content: [] } } },
+        ] },
+      ],
+      tools: { webfetch: { description: "Fetch a URL" } },
+    };
+    await runtime.sessionHooks.get("context")!(request);
+    const results = request.messages.find((message: any) => message.role === "tool").content;
+    // The runtime lowers this file part to an image_url the vision model sees, as it does for read and screenshots.
+    expect(results[0].result.value).toContainEqual(image);
+    expect(results[1].result.value).toContain("refused this automated fetch (HTTP 403). Do not retry it; use another source");
+  } finally {
+    await dispose();
+  }
+});
