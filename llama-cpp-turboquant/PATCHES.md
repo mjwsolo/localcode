@@ -845,6 +845,59 @@ choices match the split's at the same places where both differ from the laptop (
 differs between chips); all-GPU does not fit there, so exact identity was checked on the laptop.
 `-ub 2048` read prompts 17% faster but pushed swap up with 8K-token prompts, so it stays 512.
 
+### `0047-mistral5.patch` - NemoChonk Nano (Mistral 5) loads and runs
+
+`src/models/mistral5.cpp` (new), `src/models/models.h`, `src/llama-arch.*`,
+`src/llama-model.*`, `src/llama-hparams.*`, `src/llama-graph.*`,
+`src/llama-vocab.cpp`. Mistral's NemoChonk Nano preview (Mistral 5, 95B, about
+7B active) has no llama.cpp support anywhere yet (upstream draft PR 35025 is
+empty). The only GGUF llama.cpp could read is a community quant in the layout of
+antirez/ds4 PR 1421 (`general.architecture = mistral5`), so this patch reads that
+layout as published, no reconversion:
+
+- 44 blocks from `mistral5.hybrid_layer_pattern`: 32 Gated DeltaProduct mixers
+  (recurrent), 8 NoPE MQA attention layers (1 KV head of 256) with a DSA top-k
+  indexer (4 heads of 128, top 2048, using `ggml_lightning_indexer` and
+  `build_top_k_mask` as in kimi-k31), 28 latent shortcut MoE FFNs (512 MXFP4
+  experts in a 768-wide latent, 10 used, sigmoid routing with a score-space
+  bias, scale 3.16, plus a shared expert) and 4 dense FFN blocks. Activations
+  are a tanh-clamped squared ReLU (`LLM_FFN_RELU_SQR_TANH`).
+- A 3-stream wide residual: every sublayer reads a sigmoid-weighted sum of the
+  streams and writes back with a per-stream retain gate.
+- GDP with 3 Householder steps per token runs on the existing
+  `ggml_gated_delta_net` as 3 sub-steps per token (decay on the first, query read
+  on the last); value heads (64) are zero-padded to the key size (128) so the op
+  keeps its square state. Hybrid memory with an indexer key cache
+  (`llama_memory_hybrid_idx`), no partial rollback.
+- Tokenizer: the ds4 GGUF stores the Tekken vocab in rank order with no merges
+  and `tokenizer.ggml.tekken_special_count`. BPE merge ranks are then read from
+  token ids (tiktoken semantics, ids under the special count excluded) and the
+  pre-tokenizer is `TEKKEN_NUM3`.
+- The MTP head (`mtp.*`, 30 tensors) is renamed to a trailing block at load
+  (`blk.44.*`, `nextn.*` for enorm/hnorm/eh_proj/shared_head_norm) and runs as
+  `graph_mtp` (ds4's `mistral5_ref_mtp_predict`): `eh_proj([enorm(e); hnorm(h)])`
+  with h the normed trunk output, NoPE MQA with its own indexer, the shortcut
+  latent MoE, `shared_head_norm`, the shared output. The MTP draft context keeps
+  only that block's KV and indexer cache; rejected drafts roll the recurrent
+  state back through the server's checkpoints. It drafts best one token per
+  step: 56.6 -> 66.1 tok/s on fresh code (93% accepted) and 52.1 -> 62.0 on a
+  file rewrite (99.9%), greedy output byte-identical. No chat template in
+  the GGUF; LocalCode passes `ui/templates/mistral5.jinja`, which the Ministral 3
+  parser handles ([THINK], [TOOL_CALLS]name[ARGS]json).
+
+Checked against an independent numpy forward of the same architecture on
+synthetic 7-block GGUFs (all four block kinds, DSA top-k forced at 4): F32 logits
+match to cos 1.000000 (max abs 7e-4) batched, token by token and split; MXFP4
+experts with all experts routed match to cos 0.99989 (CPU) and 1.000000 (Metal). The
+per-sequence kv-rows mask is turned off for mistral5 (`src/llama-context.cpp`): the
+indexer scores the whole cache against the dense mask. Live on the community
+MXFP4-Q8_0 GGUF: every layer and expert on Metal (only the 816 MiB embedding
+table is CPU-mapped, as on every model), 56 tok/s decode and 635 tok/s pp512,
+tool calls and an 11K-token needle answered correctly, and Qwen 3.8
+and Gemma 4 12B give byte-identical greedy output to the unpatched server. The tokenizer matches a
+pure-Python rank BPE on the real 262144-entry vocab on 8/8 test texts. **Delete
+it** when upstream supports Mistral 5, and convert the catalog to that GGUF.
+
 ## Retired at the 2026-10-27 bump
 
 **Do not resurrect these.**

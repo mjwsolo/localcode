@@ -368,6 +368,10 @@ llama_context::llama_context(
             LLAMA_LOG_INFO("%s: LLAMA_KV_ROWS_DISABLE set, disabling kv_rows\n", __func__);
             cparams.auto_fkvr = false;
         }
+        // the mistral5 DSA indexer scores the whole cache against the dense mask, not per-sequence rows
+        if (model.arch == LLM_ARCH_MISTRAL5) {
+            cparams.auto_fkvr = false;
+        }
     }
 
     if (model.moe_stream() && hparams.n_expert_used_max() > 0) {

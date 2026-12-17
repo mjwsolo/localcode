@@ -3445,6 +3445,34 @@ struct llama_model_kimi_k3 : public llama_model_base {
 };
 
 // Kimi-K3.1: Kimi-K3 with a lightning indexer and top-k sparse attention on the full-attention layers
+struct llama_model_mistral5 : public llama_model_base {
+    llama_model_mistral5(const struct llama_model_params & params) : llama_model_base(params) {}
+    void load_arch_hparams(llama_model_loader & ml) override;
+    void load_arch_tensors(llama_model_loader & ml) override;
+
+    struct graph : public llm_build_delta_net_base {
+        graph(const llm_graph_params & params);
+        graph(const llm_graph_params & params, bool build);
+
+        // wide residual: R is [n_wide, n_embd, n_tokens], the streams of a value side by side
+        ggml_tensor * wide_read(ggml_tensor * R, ggml_tensor * read_logits);
+        ggml_tensor * wide_write(ggml_tensor * R, ggml_tensor * u, ggml_tensor * write_logits, ggml_tensor * retain_logits);
+
+        ggml_tensor * build_gdp(llm_graph_input_rs * inp, ggml_tensor * cur, const llama_layer & layer, int il);
+        ggml_tensor * build_mqa_dsa(llm_graph_input_attn_kv * inp, const llama_kv_cache_context * mctx_idx,
+                                    ggml_tensor * cur, const llama_layer & layer, int il);
+        ggml_tensor * build_sqrelu_ffn(ggml_tensor * cur, ggml_tensor * up, ggml_tensor * down, int il);
+        ggml_tensor * build_latent_moe(ggml_tensor * rx, ggml_tensor * sx, const llama_layer & layer, int il);
+    };
+
+    // LLM_GRAPH_TYPE_DECODER_MTP: the built-in MTP head drafts the next token from the trunk's hidden state
+    struct graph_mtp : public graph {
+        graph_mtp(const llm_graph_params & params);
+    };
+
+    std::unique_ptr<llm_graph_context> build_arch_graph(const llm_graph_params & params) const override;
+};
+
 struct llama_model_kimi_k31 : public llama_model_base {
     llama_model_kimi_k31(const struct llama_model_params & params) : llama_model_base(params) {}
     void load_arch_hparams(llama_model_loader & ml) override;
