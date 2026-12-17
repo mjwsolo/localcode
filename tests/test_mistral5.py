@@ -1,6 +1,6 @@
 """NemoChonk Nano (Mistral 5): patch 0047 is carried and guarded, the catalog entry is pinned and never a
-default, and the runtime sizes its cache from the block pattern, supplies the chat template and leaves
-its (not yet supported) MTP head alone."""
+default, and the runtime sizes its cache from the block pattern, supplies the chat template and runs
+its native MTP head with the measured draft length."""
 import re
 import shutil
 import struct
@@ -79,11 +79,12 @@ def test_server_command_supplies_the_packaged_template_only_when_the_gguf_has_no
     assert "--chat-template-file" not in g.llama_server_command(str(with_template), 8081)
 
 
-def test_server_command_drafts_one_token_from_the_built_in_mtp_head(tmp_path):
+def test_server_command_drafts_two_tokens_from_the_built_in_mtp_head(tmp_path):
     g = LocalCodeRuntimeGateway(RuntimeConfig())
     cmd = g.llama_server_command(str(_header(tmp_path)), 8081)
-    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp,ngram-mod"
-    assert cmd[cmd.index("--spec-draft-n-max") + 1] == "1"
+    # ngram-mod lowers measured speed on both fresh code and rewrites for Nano.
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp"
+    assert cmd[cmd.index("--spec-draft-n-max") + 1] == "2"
 
 
 def test_catalog_entry_is_pinned_and_never_a_default():

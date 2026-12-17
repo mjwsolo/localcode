@@ -361,8 +361,8 @@ QWEN4_ISTA_NOTES = (
 # 44 blocks of Gated DeltaProduct mixers (recurrent) and 8 NoPE attention layers with a sparse top-k
 # indexer, a 3-stream residual, and 512 latent experts (10 used, MXFP4 in the original weights). The
 # only llama.cpp-loadable GGUF is a community quant in ds4's `mistral5` layout; the bundled server
-# runs it with patch 0047 and the packaged v15 chat template (the GGUF has none). Its MTP head is in
-# the file but not run yet.
+# runs it with patch 0047, the packaged v15 chat template (the GGUF has none), and its native two-token
+# MTP head. MTP alone beat MTP plus ngram-mod on both fresh code and file rewrites in paired Mac runs.
 NEMOCHONK_NANO_REPO = "danil-van/NemoChonk-Nano-MC-GGUF"
 NEMOCHONK_NANO_REVISION = "2adb80cace77b364a05e8b42153ca30761854108"
 NEMOCHONK_NANO_NOTES = (

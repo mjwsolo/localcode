@@ -238,8 +238,9 @@ def _log_disconnect_context(stage: str, error: Any, *, mid_stream: bool = False)
 # drafts poorly on fresh text, so it only rides with a drafter. Every drafted
 # token is verified by the target model.
 COPY_DRAFT = ",ngram-mod"
-# architectures whose in-GGUF MTP head drafts best one token per step
-_MTP_ONE_TOKEN_ARCHS = frozenset({"mistral5"})
+# Model-specific in-GGUF MTP draft lengths, selected by paired generation runs.
+_MTP_DRAFT_N_MAX = {"mistral5": 2}
+_MTP_NO_NGRAM_ARCHS = frozenset({"mistral5"})
 
 
 # Context checkpoints the server keeps for sliding-window models (--ctx-checkpoints).
@@ -605,15 +606,13 @@ class LocalCodeRuntimeGateway:
             # (30 tok/s) because the misses cost more than the hits save.
             # `llama_cpp_spec_type = "none"` or `llama_cpp_mtp_draft = 0`
             # turns it off. Models without the metadata are untouched.
-            # NemoChonk Nano's head (Mistral 5) was trained to draft one token:
-            # measured on Apple Silicon, 1 token gives 56.6 -> 66.1 tok/s on fresh
-            # code (93% accepted) and 52.1 -> 62.0 on a file rewrite; 3 tokens
-            # is slower than 1 (58.5 / 53.5).
-            n_max = self.config.llama_cpp_mtp_draft
-            if self._gguf_architecture(model_path) in _MTP_ONE_TOKEN_ARCHS:
-                n_max = 1
-            cmd.extend(["--spec-type", "draft-mtp" + COPY_DRAFT,
-                        "--spec-draft-n-max", str(n_max)])
+            # Mistral 5 Nano: paired Apple Silicon runs found two draft tokens
+            # faster than one in both fresh-code and rewrite tasks. MTP-only
+            # also beat MTP + ngram-mod; generated outputs were byte-identical.
+            architecture = self._gguf_architecture(model_path)
+            n_max = _MTP_DRAFT_N_MAX.get(architecture, self.config.llama_cpp_mtp_draft)
+            spec = "draft-mtp" + ("" if architecture in _MTP_NO_NGRAM_ARCHS else COPY_DRAFT)
+            cmd.extend(["--spec-type", spec, "--spec-draft-n-max", str(n_max)])
         # Otherwise NO speculative decoding. An empty `llama_cpp_spec_type`
         # means OFF — NOT a cue to fall back to in-context n-gram decoding.
         # The previous default here emitted `--spec-type ngram-mod`, which
