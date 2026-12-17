@@ -41,8 +41,10 @@ def watched_roots(workspace: Path, home: Path | None = None) -> list[Path]:
             r = r.resolve()
         except OSError:
             continue
-        if r.is_dir() and not any(r == o or o in r.parents for o in out):
-            out = [o for o in out if r not in o.parents] + [r]
+        # A root inside another is kept: each is walked to its own depth, so the folder around a deeply
+        # nested workspace is still listed in full (entries are keyed by path, so overlap is harmless).
+        if r.is_dir() and r not in out:
+            out.append(r)
     return out
 
 

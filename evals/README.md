@@ -35,6 +35,20 @@ user. Models are never downloaded for you.
 The checkout under test is the one this directory sits in; `LOCALCODE_EVALS_REPO`
 points at another. The supervisor runs under `LOCALCODE_PY`, else `<checkout>/.venv/bin/python`.
 
+## LocalCode Bench
+
+`bench/` holds LocalCode Bench, the model track: an inference bench (decode, prefill, time to first token and fresh
+code generation, drafter on and off) and ten families of generated agent tasks that measure what pass rates hide
+(loops, miscopied paths, rewrites, false "done" claims, writes outside the project, compaction). Same Inspect
+runner and logs as the suite here; every grader is proven by controls before it grades a model. The harness track
+(UI and plugin scenario tests) is separate. See [bench/README.md](bench/README.md).
+
+```sh
+python -m pip install -e "evals[bench]"
+python -m localcode_bench controls --existing      # prove every grader, here and in the bench
+python -m localcode_bench run --tier 16            # the 16 GB tier's models on the regression split
+```
+
 ## Harness-Bench, run locally
 
 `inspect eval localcode_evals/harnessbench --model localcode/<model>` runs

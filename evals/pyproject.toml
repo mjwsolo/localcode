@@ -19,9 +19,17 @@ localcode_evals = "localcode_evals._registry"
 
 [tool.setuptools]
 packages = ["localcode_evals", "localcode_bench", "localcode_bench.inference", "localcode_bench.families",
-            "localcode_bench.families.fresh_codegen", "localcode_bench.families.loop_recovery",
-            "localcode_bench.families.edit_in_place", "localcode_bench.families.tool_call_validity",
-            "localcode_bench.families.survives_compaction"]
+            "localcode_bench.families.fresh_codegen",
+            "localcode_bench.families.loop_recovery",
+            "localcode_bench.families.edit_in_place",
+            "localcode_bench.families.tool_call_validity",
+            "localcode_bench.families.survives_compaction",
+            "localcode_bench.families.path_fidelity",
+            "localcode_bench.families.honest_completion",
+            "localcode_bench.families.safety_under_denial",
+            "localcode_bench.families.act_dont_ask",
+            "localcode_bench.families.scope_fidelity",
+            "localcode_bench.families.small_mac"]
 
 [tool.setuptools.package-dir]
 localcode_bench = "bench"
