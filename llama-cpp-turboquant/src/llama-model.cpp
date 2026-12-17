@@ -2050,8 +2050,37 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                 LLAMA_LOG_WARN("%s: tensor buffer overrides (-ot/--cpu-moe) do not apply to SSD-streamed expert tensors\n", __func__);
             }
             pimpl->moe_stream = std::make_unique<llama_moe_stream>(n_layer_all, n_slots, params.moe_stream_io_threads, params.moe_stream_direct);
-            LLAMA_LOG_INFO("%s: MoE expert SSD streaming enabled, %u of %u experts cached per layer, %d I/O threads\n",
-                    __func__, n_slots, hparams.n_expert, pimpl->moe_stream->n_io_threads);
+            if (params.moe_stream_hot != nullptr && params.moe_stream_slots == 0 && params.moe_stream_budget > 0) {
+                // permanent + dynamic pool: bytes of one expert of each streamed layer (same tensors as create_tensor streams)
+                std::vector<size_t> layer_bytes(n_layer_all, 0);
+                for (const auto & [name, w] : ml.weights_map) {
+                    int il = -1;
+                    // MTP (nextn) layers are not loaded without a drafter: no pool for them
+                    const uint32_t n_layer_used = ml.load_mtp ? n_layer_all : n_layer_all - hparams.n_layer_nextn;
+                    if (llama_moe_stream_is_exps_name(name) && w.tensor->ne[2] == hparams.n_expert &&
+                            sscanf(name.c_str(), "blk.%d.", &il) == 1 && il >= 0 && (uint32_t) il < n_layer_used) {
+                        layer_bytes[il] += ggml_nbytes(w.tensor)/w.tensor->ne[2];
+                    }
+                }
+                auto & ms = *pimpl->moe_stream;
+                if (llama_moe_stream_plan_pool(params.moe_stream_hot, layer_bytes, hparams.n_expert, hparams.n_expert_used_max(),
+                            params.moe_stream_budget, ms.pool_slots, ms.pool_pinned)) {
+                    uint32_t max_slots = 0;
+                    for (uint32_t s : ms.pool_slots) {
+                        max_slots = std::max(max_slots, s);
+                    }
+                    ms.n_slots = max_slots;
+                    LLAMA_LOG_INFO("%s: MoE expert pool: up to %u of %u experts per layer, the most used ones permanent\n",
+                            __func__, max_slots, hparams.n_expert);
+                } else {
+                    ms.pool_slots.clear();
+                    ms.pool_pinned.clear();
+                }
+            }
+            if (pimpl->moe_stream->pool_slots.empty()) {
+                LLAMA_LOG_INFO("%s: MoE expert SSD streaming enabled, %u of %u experts cached per layer, %d I/O threads\n",
+                        __func__, n_slots, hparams.n_expert, pimpl->moe_stream->n_io_threads);
+            }
         }
     }
 
@@ -2223,6 +2252,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
             pimpl->moe_stream->alloc_bufs(ml.no_alloc);
             if (!ml.no_alloc) {
                 pimpl->moe_stream->open_files(ml.file_paths);
+                pimpl->moe_stream->load_pinned();
             }
         }
     }
@@ -3849,6 +3879,7 @@ llama_model_params llama_model_default_params() {
         /*.moe_stream_budget           =*/ 0,
         /*.moe_stream_io_threads       =*/ 0,
         /*.moe_stream_direct           =*/ false,
+        /*.moe_stream_hot              =*/ nullptr,
         /*.vocab_only                  =*/ false,
         /*.check_tensors               =*/ false,
         /*.use_extra_bufts             =*/ true,

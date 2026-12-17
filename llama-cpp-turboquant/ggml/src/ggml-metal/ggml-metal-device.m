@@ -1735,6 +1735,11 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
         }
     }
 
+    // host callbacks run between command buffers on shared (unified) memory, see ggml_metal_graph_compute
+    if ((op->flags & GGML_TENSOR_FLAG_HOST_CALLBACK) && (op->op == GGML_OP_CUSTOM || op->op == GGML_OP_MAP_CUSTOM1)) {
+        return dev->props.use_shared_buffers;
+    }
+
     switch (op->op) {
         case GGML_OP_SCALE:
             return ggml_is_contiguous_rows(op->src[0]) && (op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_F16 || op->src[0]->type == GGML_TYPE_BF16);

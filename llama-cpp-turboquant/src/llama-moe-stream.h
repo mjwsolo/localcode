@@ -4,6 +4,7 @@
 
 #include "ggml-cpp.h"
 
+#include <algorithm>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -24,7 +25,13 @@
 // selected, so streaming affects latency, not outputs.
 //
 // Missing experts are loaded by a pool of I/O threads while the remap op waits; eviction is by
-// decaying route hotness with an LRU tiebreak. Reads are buffered by default, or O_DIRECT with
+// decaying route hotness with an LRU tiebreak.
+//
+// Permanent + dynamic pool (LocalCode, idea from Betelgeuse, github.com/Betelgeuse-AI/Betelgeuse, MIT):
+// with a routing profile (--moe-stream-hot) and a byte budget, each layer's cache is split into
+// permanent slots, filled at load with the experts the profile routes to most and never evicted, and
+// a small dynamic pool that the eviction policy above manages. Permanent experts are chosen across
+// all layers by routing share per byte, so layers whose routing is concentrated keep more. Reads are buffered by default, or O_DIRECT with
 // LLAMA_MOE_STREAM_DIRECT=1 (bypasses the page cache; recommended when the model far exceeds RAM).
 //
 // note: multiple contexts decoding the same streamed model concurrently are not supported -
@@ -73,6 +80,20 @@ struct llama_moe_stream_layer {
     std::vector<uint8_t>                 slot_claimed;  // [n_slots] a worker owns the load
     std::vector<uint64_t>                slot_gen;      // [n_slots] reservation generation
     std::vector<int64_t>                 slot_last_use; // [n_slots] LRU stamps
+    std::vector<uint8_t>                 slot_pinned;   // [n_slots] permanent: loaded at start, never evicted
+    uint32_t n_pinned = 0;                              // permanent slots (the first n_pinned)
+
+    bool is_pinned(int32_t e) const {
+        const auto it = expert_slot.find(e);
+        return it != expert_slot.end() && slot_pinned[it->second];
+    }
+
+    // slots the eviction policy manages
+    uint32_t n_dynamic() const { return n_slots - n_pinned; }
+    // most experts a ubatch of n_touch_max (token, expert) pairs can need outside the permanent slots
+    uint32_t n_unpinned_max(uint64_t n_touch_max) const {
+        return (uint32_t) std::min<uint64_t>(n_touch_max, n_expert - n_pinned);
+    }
     std::unordered_map<int32_t, int32_t> expert_slot;   // RESIDENT and LOADING entries
 
     std::vector<uint32_t> route_hotness; // [n_expert] decayed selection counts, for eviction
@@ -80,14 +101,16 @@ struct llama_moe_stream_layer {
     int64_t use_counter = 0;
 
     // scratch for the remap callback
-    std::vector<int32_t> uniq;
+    std::vector<int32_t> uniq;         // distinct touched experts outside the permanent slots
     std::vector<uint8_t> touched;
     std::vector<uint8_t> keep;         // [n_slots] slots the current call must not evict
     std::vector<int32_t> demand_slots; // slots the current call waits on
 
     // wave plan for multi-pass prefill (guarded by mgr->mtx): the touched experts are split into
     // plan_n_waves passes of at most plan_capacity experts each, run one pass at a time
-    uint32_t plan_capacity  = 0;  // experts per wave, set at graph build
+    uint32_t plan_capacity  = 0;  // experts per wave outside the permanent slots, set at graph build
+    uint32_t plan_n_touched = 0;  // distinct experts of the current call, permanent ones included
+    uint32_t plan_n_pinned  = 0;  // of which permanent (they all run in wave 0)
     uint32_t plan_n_waves   = 0;  // waves of the current call
     int32_t  plan_next_wave = -1; // wave expected to run next (ordering guard)
     std::vector<int32_t> expert_wave; // -1 = untouched
@@ -124,6 +147,16 @@ struct llama_moe_stream {
     llama_moe_stream_layer * layer(int32_t il) const {
         return il >= 0 && (size_t) il < layers.size() ? layers[il].get() : nullptr;
     }
+
+    // permanent + dynamic pool plan (empty = uniform n_slots per layer, nothing pinned)
+    std::vector<uint32_t>             pool_slots;  // [n_layer] slots per layer
+    std::vector<std::vector<int32_t>> pool_pinned; // [n_layer] permanent experts, most used first
+
+    // fill the permanent slots from the GGUF (after open_files); blocks until every read committed
+    void load_pinned();
+
+    // fewest slots outside the permanent ones on any streamed layer (graph sizing)
+    uint32_t min_dynamic_slots() const;
 
     // registers a streamed weight of layer il and returns its cache tensor
     ggml_tensor * create_cache_tensor(
@@ -196,6 +229,12 @@ struct llama_moe_stream {
     void stage_wave_locked(std::unique_lock<std::mutex> & lk, llama_moe_stream_layer & sl, int32_t w); // make wave w resident + preload next
     void emit_wave_slots(llama_moe_stream_layer & sl, const int32_t * ids, int32_t * out, int32_t w, int64_t n); // write the slot ids (-1 = other wave)
 };
+
+// plan the permanent + dynamic pool from a routing profile (see llama_moe_stream_plan_pool in the .cpp).
+// layer_bytes[il] = bytes of one expert of layer il (0 = not streamed). returns false and logs when the
+// profile cannot be used (missing, wrong shape) or the budget is too small for the dynamic pools
+bool llama_moe_stream_plan_pool(const char * path, const std::vector<size_t> & layer_bytes, uint32_t n_expert,
+        uint32_t n_expert_used, uint64_t budget, std::vector<uint32_t> & slots, std::vector<std::vector<int32_t>> & pinned);
 
 // callback of the id-remapping custom op inserted by build_moe_ffn
 void llama_moe_stream_remap(ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * userdata);

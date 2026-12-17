@@ -74,7 +74,46 @@ def test_fits_the_gpu_when_it_can_and_never_counts_the_on_demand_table():
     assert p.where == "gpu" and p.n_cpu_moe == 0
 
 
-def test_16_gb_splits_the_first_layers_experts_without_the_drafter():
+def test_16_gb_streams_qwen4_experts_into_a_pool_sized_from_the_mac():
+    lay = _qwen4()
+    p = plan(lay, 16, NAME, extras_gb=0.9, drafter_gb=2.0)
+    assert p.where == "split" and p.pool_mib > 0 and p.n_cpu_moe == 0 and p.stream_gib == 0
+    from localcode.fit import FIT_MARGIN_GB, gpu_budget_gb
+    # Weights outside the experts, the projector, the split overhead and the pool fill the 16 GB budget.
+    base = lay.resident / GB + 0.9 - sum(lay.experts) / GB
+    used = base + 2.0 + p.pool_mib * (1 << 20) / GB
+    assert used <= gpu_budget_gb(16) - FIT_MARGIN_GB < used + 0.01
+    assert p.cpu_bytes == sum(lay.experts) - p.pool_mib * (1 << 20)
+    # A bigger Mac gets a bigger pool, never past the experts themselves.
+    bigger = plan(lay, 24, NAME, extras_gb=0.9)
+    assert bigger.pool_mib > p.pool_mib and bigger.pool_mib * (1 << 20) <= sum(lay.experts)
+    from localcode.ui.server_cmd import split_experts
+    profile = placement.pool_profile(NAME)
+    assert profile is not None and profile.is_file()
+    out = split_experts(["llama-server", "-b", "2048", "-ub", "512", "--spec-type", "draft-mtp"], 0, None,
+                        0, p.pool_mib, profile)
+    assert out[out.index("--moe-stream-cache") + 1] == f"{p.pool_mib}M"
+    assert out[out.index("--moe-stream-hot") + 1] == str(profile)
+    assert "--moe-stream-direct" in out and "--n-cpu-moe" not in out and "--spec-type" not in out
+
+
+def test_expert_profile_matches_the_family():
+    text = placement.pool_profile(NAME).read_text().split("\n")
+    assert text[0] == "localcode-expert-profile 1"
+    n_layer, n_expert = map(int, text[1].split())
+    rows = [r.split() for r in text[2:] if r.strip()]
+    assert n_expert == 256 and all(len(r) == n_expert + 1 for r in rows)
+    assert placement.pool_profile("gemma-4-26B-A4B-it-Q4_K_M.gguf") is None
+
+
+def test_pool_refused_when_it_would_hold_too_few_experts():
+    # 10 GB of weights outside the experts leaves no useful pool on 16 GB.
+    lay = Layout(total=30 * GB, lazy=0, experts=(GB // 2,) * 40, exact=True)
+    assert plan(lay, 16, NAME).where == "too_big"
+
+
+def test_16_gb_splits_the_first_layers_experts_without_the_drafter(monkeypatch):
+    monkeypatch.setattr(placement, "POOL", ())        # a family without a routing profile
     p = plan(_qwen4(), 16, NAME, extras_gb=0.9, drafter_gb=2.0)
     assert p.where == "split"
     lay = _qwen4()

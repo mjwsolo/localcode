@@ -53,8 +53,9 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     if placement.where == "gpu" and not getattr(placement, "drafter", True):
         cmd = _without_drafter(cmd)  # the model fits on the GPU only without its drafter
     if placement.where == "split":
-        from localcode.placement import split_ubatch
-        cmd = split_experts(cmd, placement.n_cpu_moe, split_ubatch(Path(gguf).name), placement.stream_gib)
+        from localcode.placement import pool_profile, split_ubatch
+        cmd = split_experts(cmd, placement.n_cpu_moe, split_ubatch(Path(gguf).name), placement.stream_gib,
+                            getattr(placement, "pool_mib", 0), pool_profile(Path(gguf).name))
     if "-ub" in cmd:
         g._launch_ubatch = min(int(cmd[cmd.index(flag) + 1]) for flag in ("-ub", "-b") if flag in cmd)
     validate_kv_cache_settings(cmd)
@@ -357,12 +358,15 @@ def _without_drafter(cmd: list[str]) -> list[str]:
     return out
 
 
-def split_experts(cmd: list[str], n_cpu_moe: int, ubatch: int | None = None, stream_gib: int = 0) -> list[str]:
+def split_experts(cmd: list[str], n_cpu_moe: int, ubatch: int | None = None, stream_gib: int = 0,
+                  pool_mib: int = 0, profile: Path | None = None) -> list[str]:
     """Keep the experts of the first ``n_cpu_moe`` layers on the CPU, memory-mapped from the file
     (``--no-repack``: a repacked copy is ordinary memory macOS can only swap), and leave drafting out.
     ``ubatch``: the prompt batch for this family while split (localcode.placement.SPLIT_UBATCH).
     ``stream_gib``: instead stream every expert from the SSD into a GPU cache this size, read past
-    the page cache (``--moe-stream-direct``: 79 vs 102 tok/s prompt on DeepSeek V4.1, 2026-12-15)."""
+    the page cache (``--moe-stream-direct``: 79 vs 102 tok/s prompt on DeepSeek V4.1, 2026-12-15).
+    ``pool_mib`` with ``profile``: stream every expert into a permanent + dynamic pool this size, the
+    profile's most used experts loaded at start (``--moe-stream-hot``, patch 0042)."""
     out = _without_drafter(cmd)
     if ubatch:
         for flag in ("-b", "-ub"):
@@ -371,6 +375,8 @@ def split_experts(cmd: list[str], n_cpu_moe: int, ubatch: int | None = None, str
                 out[i + 1] = str(max(ubatch, int(out[i + 1])) if flag == "-b" else ubatch)
             else:
                 out += [flag, str(ubatch)]
+    if pool_mib and profile is not None:
+        return out + ["--moe-stream-cache", f"{pool_mib}M", "--moe-stream-hot", str(profile), "--moe-stream-direct"]
     if stream_gib:
         return out + ["--moe-stream-cache", str(stream_gib), "--moe-stream-direct"]
     return out + ["--n-cpu-moe", str(n_cpu_moe), "--no-repack"]

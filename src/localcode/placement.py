@@ -179,6 +179,28 @@ STREAM: tuple[tuple[str, tuple[float, float]], ...] = (
 )
 
 
+# Families that ship an expert routing profile (localcode/expert_profiles/<family>.txt, decode routing
+# counts from synthetic coding traffic). When such a MoE does not fit the GPU, its experts stream from
+# the SSD into a fixed pool on the GPU (llama-server --moe-stream-hot, patch 0042): the most used experts
+# are loaded at start and never evicted, a small dynamic pool per layer takes the rest, and every expert
+# runs on the GPU. The pool takes the GPU room the weights outside the experts leave, so it is sized
+# from this Mac, never a literal. It replaces the CPU split, whose experts live in the page cache that a
+# small Mac does not have to spare. See PATCHES.md (0042) for the measurements.
+POOL: tuple[str, ...] = ("Qwen4-35B-A3B",)
+# The pool must hold at least this share of the expert bytes: below it nearly every token reads experts
+# from the SSD.
+POOL_MIN_SHARE = 0.25
+
+
+def pool_profile(filename: str) -> Path | None:
+    """The shipped expert routing profile for this quant's family, or None."""
+    for family in POOL:
+        if filename.startswith(family):
+            path = Path(__file__).parent / "expert_profiles" / f"{family}.txt"
+            return path if path.is_file() else None
+    return None
+
+
 def stream_cache_gib(lay: Layout, ram_gb: float, filename: str) -> int:
     """GiB of expert cache when this family streams its experts on this Mac, or 0 when it does not."""
     rule = _family(filename, STREAM)
@@ -211,6 +233,7 @@ class Plan:
     n_cpu_moe: int = 0
     cpu_bytes: int = 0
     stream_gib: int = 0              # > 0: experts stream from the SSD into a cache this size instead
+    pool_mib: int = 0                # > 0: experts stream into a permanent + dynamic pool this size (MiB)
     # False: everything is on the GPU only without the vendor drafter, so it is left out
     # (a model without its drafter beats one with half its experts on the CPU).
     drafter: bool = True
@@ -256,6 +279,16 @@ def plan(lay: Layout, ram_gb: float, filename: str, extras_gb: float = 0.0, draf
         bare = fit(resident + extras_gb, ram_gb, filename)
         if bare != "too_big":
             return Plan("gpu", fit=bare, drafter=False)
+    profile = pool_profile(filename)
+    if profile is not None and lay.moe and resident + extras_gb <= SPLIT_MAX_RAM_FACTOR * ram_in_gb(ram_gb):
+        experts = sum(lay.experts) / 1e9
+        base = resident + extras_gb - experts
+        available = gpu_budget_gb(ram_gb) - FIT_MARGIN_GB - base - split_overhead_gb(filename, base)
+        if available < POOL_MIN_SHARE * experts:
+            return Plan("too_big")
+        pool_mib = int(min(available, experts) * 1e9 / (1 << 20))
+        on_ssd = max(0, sum(lay.experts) - pool_mib * (1 << 20))
+        return Plan("split", fit="fits", cpu_bytes=on_ssd, pool_mib=pool_mib)
     cache = stream_cache_gib(lay, ram_gb, filename)
     if cache:
         # Keep runtime and OS headroom even for larger quants of the same family.

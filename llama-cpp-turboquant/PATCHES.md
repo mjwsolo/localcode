@@ -817,6 +817,52 @@ test models, `n_ubatch 1`): restored continuations are token- and logprob-identi
 after another chat and after a restart; LRU eviction; floor; cut and garbage files deleted; RAM
 evictions spill to disk. Drop or rebase if upstream adds a persistent tier to the prompt cache.
 
+### `0042-moe-expert-pool.patch` - permanent + dynamic expert pool, GPU-only, on top of 0020
+
+The permanent-plus-dynamic expert bank comes from Betelgeuse
+(github.com/Betelgeuse-AI/Betelgeuse, MIT, CUDA). This is a Metal port of the idea, not of its code.
+
+`--moe-stream-hot FILE` reads a routing profile (`localcode-expert-profile 1`: per layer, how often
+each expert was routed while decoding). With `--moe-stream-cache <size>M`, the size is split into a
+dynamic part of 4 x `n_expert_used` slots per layer and a permanent part: the experts with the most
+routings per byte, ranked over all layers, until the size is used. The permanent experts are read
+once at load and never evicted; the dynamic slots keep 0020's hotness + LRU eviction. Single-pass
+ubatches only need the dynamic slots for experts outside the permanent set; multi-pass waves count
+only those too, so a prompt ubatch runs in fewer waves. Layers of the MTP block are left out when
+MTP is not loaded.
+
+Metal: a custom op flagged `GGML_TENSOR_FLAG_HOST_CALLBACK` runs inside the GPU's command stream on
+unified memory. The command buffer signals an MTLSharedEvent at the node, the host runs the
+callback on a listener thread, and the next command buffer waits for the host's signal. Before, the
+stream remap ops split the graph at every MoE layer (CPU backend round trip, about 0.5 ms per layer
+per token). The nodes are copied when encoded: llama builds the next ubatch's graph in the same
+tensor structs while the GPU is still running. Only for shared (unified memory) buffers; other
+backends and graphs without flagged nodes are unchanged.
+
+Qwen4 35B-A3B GSQ-RCO-IQ2_S, laptop with the experts capped at what a 16 GB Mac gives them
+(5712 MiB: 4931 permanent + 1280 dynamic experts), 9 held-out coding prompts x 400 tokens, greedy:
+
+| setup | decode tok/s | prompt tok/s | identical to all-GPU |
+|---|---|---|---|
+| all experts on the GPU (reference) | 55.1 | 907 | - |
+| shipping 16 GB split (`--n-cpu-moe 18 --no-repack`) | 26.6 | 574 | 0/9 (CPU math) |
+| 0020 stream cache, same size (145 slots per layer) | 25.9 | 831 | 9/9 |
+| this pool, before host callbacks | 27.5 | 523 | 9/9 |
+| this pool | 43.0 | 605 | 9/9 |
+| this pool, `-ub 2048` | 42.8 | 685 | 9/9 |
+
+Identical means every token and its top-2 log-probabilities, 3557 tokens. Agent turns with a file
+read (edit_in_place, honest_completion): pool 27.8 tok/s decode vs split 7.4, 9/9 identical.
+The pool reads 2x fewer experts from the SSD than the uniform cache (decode routing in the profile
+is skewed: the top 64 of 256 experts per layer take 78% of routings, the top 128 94%).
+
+On a real 16 GB Mac (12 GiB GPU working set, no image projector), same prompts, 64K window:
+the shipping split (`--n-cpu-moe 14 --no-repack`) decodes 13.0 tok/s and reads prompts at 61 tok/s;
+the pool (7181 MiB, the size placement picks there) 21.5 and 199, agent turns 19.8 and 241. Token
+choices match the split's at the same places where both differ from the laptop (GPU arithmetic
+differs between chips); all-GPU does not fit there, so exact identity was checked on the laptop.
+`-ub 2048` read prompts 17% faster but pushed swap up with 8K-token prompts, so it stays 512.
+
 ## Retired at the 2026-10-27 bump
 
 **Do not resurrect these.**

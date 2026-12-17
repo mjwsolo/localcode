@@ -377,8 +377,8 @@ llama_context::llama_context(
     if (model.moe_stream() && hparams.n_expert_used_max() > 0) {
         // ubatches that touch more experts than the streaming cache holds run the expert GEMMs in
         // multiple waves, so no ubatch size restriction is needed
-        LLAMA_LOG_INFO("%s: MoE expert streaming with %u cache slots, n_ubatch = %u\n",
-                __func__, model.moe_stream()->n_slots, cparams.n_ubatch);
+        LLAMA_LOG_INFO("%s: MoE expert streaming with %u cache slots (%u dynamic), n_ubatch = %u\n",
+                __func__, model.moe_stream()->n_slots, model.moe_stream()->min_dynamic_slots(), cparams.n_ubatch);
 
         // op offload snapshots host weights to the device per graph split, which assumes they do
         // not change during the graph - streamed caches are rewritten between waves
@@ -2969,7 +2969,8 @@ uint32_t llama_context::graph_max_nodes() const {
     if (const auto * mstream = model.moe_stream()) {
         // multi-pass streamed prefill adds a bounded number of extra nodes per wave per streamed layer
         const uint32_t n_eu = model.hparams.n_expert_used_max();
-        uint32_t cap = mstream->n_slots > n_eu ? (mstream->n_slots - n_eu)/2 : 0;
+        const uint32_t n_dyn = mstream->min_dynamic_slots();
+        uint32_t cap = n_dyn > n_eu ? (n_dyn - n_eu)/2 : 0;
         cap = std::max<uint32_t>(cap, 1);
         const uint32_t n_touch_max = std::min<uint32_t>(model.hparams.n_expert, std::max<uint32_t>(cparams.n_ubatch, 1)*n_eu);
         const uint32_t n_waves = (n_touch_max + cap - 1)/cap;
