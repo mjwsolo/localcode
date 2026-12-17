@@ -241,7 +241,7 @@ export function toolErrorText(tool: string, error: { type: string; message: stri
       ? " Check the path (glob, or read the folder) and try again, or continue without it."
       : " Fix the cause and try again, or take a different approach.";
   // LocalCode's own refusals (a write routed around an earlier refusal) read as refusals, not failures.
-  if (/^Refused:\s*/.test(message)) return withOutput(`The ${tool} call was refused: ${message.replace(/^Refused:\s*/, "")}`);
+  if (/^(?:Error:\s*)?Refused:\s*/.test(message)) return withOutput(`The ${tool} call was refused: ${message.replace(/^(?:Error:\s*)?Refused:\s*/, "")}`);
   return withOutput(`The ${tool} call failed: ${message}${hint}`);
 }
 
