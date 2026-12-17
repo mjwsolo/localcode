@@ -26,6 +26,11 @@ from statistics import median
 from typing import NamedTuple
 
 TOOL_PREVIEW_BYTES = 16 * 1024
+# The largest result one tool call can add, whatever the shell preview is: the
+# runtime's read tool returns up to 50 KiB of a file (web fetch up to 20k
+# characters). The step reserve must cover it, or two reads in one step at the
+# budget push the prompt past the loaded context.
+TOOL_RESULT_MAX_BYTES = 50 * 1024
 REREAD_MAX_S = 60.0    # a cache miss (compaction, restart, model switch) may cost this long
 DECODE_FLOOR = 0.5     # keep at least half of the short-prompt decode speed
 PP_MIN_CHUNK = 256     # prefill chunks smaller than this measure overhead, not speed
