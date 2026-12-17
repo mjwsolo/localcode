@@ -144,6 +144,15 @@ test("the server plugin registers the todo tool, carries turn context, guards to
     // A newline in a file path is refused before the tool runs.
     await expect(runtime.toolHooks.get("execute.before")!({ tool: "read", sessionID: "ses", input: { path: "app.py\nx" } })).rejects.toThrow("newline");
 
+    for (const [timeout, background, expected] of [
+      [10, false, 1000], [15, false, 1000], [0, false, 0], [15, true, 15],
+      [120000, false, 120000], [undefined, false, undefined],
+    ] as const) {
+      const call = { tool: "shell", sessionID: "ses", input: { command: "ls", timeout, background } };
+      await runtime.toolHooks.get("execute.before")!(call);
+      expect(call.input.timeout).toBe(expected);
+    }
+
     // Two open todos, then a shell call and an idle session: the open-todo gate continues the turn.
     const result = await runtime.tools[0].execute({ todos: [{ content: "write app", status: "in_progress" }, { content: "test app", status: "pending" }] }, { sessionID: "ses" });
     expect(result.content).toContain("[>] write app");

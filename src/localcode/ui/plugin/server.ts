@@ -601,6 +601,14 @@ export default {
       const output = { args: event.input && typeof event.input === "object" ? event.input : {} };
       await hooks["tool.execute.before"]({ tool: engineTool(event.tool), sessionID: event.sessionID }, output);
       event.input = output.args;
+      // For foreground shells timeout controls handoff to a background job.
+      // A model often supplies seconds (10 or 15) in this millisecond field.
+      // Allow a quick result without multiplying the requested wait by 1000.
+      // Explicit background deadlines, zero and invalid values retain native semantics.
+      const wait = event.input?.timeout;
+      if (event.tool === "shell" && !event.input.background && Number.isInteger(wait) && wait > 0 && wait < 1000) {
+        event.input = { ...event.input, timeout: 1000 };
+      }
       if (event.tool === "write" && typeof event.input.content === "string") {
         const path = toolPath(event.input);
         const prior = path && writes.get(event.sessionID)?.get(path);
