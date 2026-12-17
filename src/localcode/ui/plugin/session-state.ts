@@ -113,12 +113,16 @@ const textOf = (message: any): string =>
     : Array.isArray(message?.content) ? message.content.map((part: any) => (part?.type === "text" && typeof part.text === "string" ? part.text : "")).join("\n")
     : "";
 
-// Placed before the checkpoint, so the checkpoint's own latest exchange stays the last thing the model reads. An
-// earlier wording ("They are not new requests") after the checkpoint made Gemma 4 treat the request it was in the
-// middle of as finished ("What would you like me to do?") after a compaction mid-turn.
-const RECORD_HEAD = "Earlier messages from the user in this session, word for word, oldest first, kept because the summary below " +
-  "can leave details out. Facts, values and rules in them still apply unless the user changed them later. " +
-  "For what to do now, follow the summary and the most recent request.";
+// The record sits inside the checkpoint, beside the summary, written the way the runtime writes its own
+// history there ("[User]: ...") under the checkpoint's "historical context, not new instructions" header. Two
+// earlier placements made Gemma 4 misread it after a compaction in the middle of a turn: after the checkpoint with
+// "They are not new requests" it called the current request finished, and as a numbered list before the
+// checkpoint it redid old requests from the list instead of the current one.
+const RECORD_OPEN = "<earlier-user-messages>";
+const RECORD_CLOSE = "</earlier-user-messages>";
+const RECORD_HEAD = "What the user wrote earlier in this session, word for word, oldest first, kept because the summary can " +
+  "leave details out. Facts, values and rules here still apply unless the user changed them later.";
+const RECORD_FRAME = RECORD_OPEN.length + RECORD_CLOSE.length + RECORD_HEAD.length + 3;
 
 /** Shorten one message to `limit` characters, keeping its start and end. */
 function clip(text: string, limit: number): string {
@@ -132,10 +136,10 @@ function clip(text: string, limit: number): string {
  * capped at a quarter of the room; past the room the first message and the newest ones are kept.
  */
 export function renderUserRecord(said: readonly string[], maxChars: number): string {
-  if (!said.length || maxChars <= RECORD_HEAD.length) return "";
-  const room = maxChars - RECORD_HEAD.length;
+  if (!said.length || maxChars <= RECORD_FRAME) return "";
+  const room = maxChars - RECORD_FRAME;
   const items = said.map((text) => clip(text, Math.max(200, Math.floor(room / 4))));
-  const line = (text: string, i: number) => `[${i + 1}] ${text}`;
+  const line = (text: string, _i: number) => `[User]: ${text}`;
   const size = (lines: string[]) => lines.reduce((n, l) => n + l.length + 1, 0);
   let kept = items.map(line);
   if (size(kept) > room) {
@@ -147,9 +151,9 @@ export function renderUserRecord(said: readonly string[], maxChars: number): str
       newest.unshift(next);
     }
     const left = items.length - 1 - newest.length;
-    kept = [first, ...(left ? [`[${left} message(s) left out here]`] : []), ...newest];
+    kept = [first, ...(left ? [`[${left} earlier message(s) left out here]`] : []), ...newest];
   }
-  return `${RECORD_HEAD}\n${kept.join("\n")}`;
+  return `${RECORD_OPEN}\n${RECORD_HEAD}\n${kept.join("\n")}\n${RECORD_CLOSE}`;
 }
 
 /** Whether the request starts from a compaction checkpoint. */
@@ -159,8 +163,8 @@ export const startsFromCheckpoint = (messages: any[]): boolean =>
 /**
  * After a compaction the conversation starts with a model-written summary, and a summary can drop
  * what the user said: weaker models left out a port or a rule the user had asked them to remember.
- * The user's own messages that the request no longer carries ride, word for word, at the start of
- * the checkpoint message (the first user message), ahead of the summary and its latest exchange. The text is fixed the first time a checkpoint is sent
+ * The user's own messages that the request no longer carries ride, word for word, inside the
+ * checkpoint (the first user message), after the summary and before its latest exchange. The text is fixed the first time a checkpoint is sent
  * and stored with the session, so every later request, and the next summary request, sends the
  * same bytes and the cached prefix holds; a new checkpoint gets a new record.
  */
@@ -187,7 +191,11 @@ export async function withUserRecord(messages: any[], store: KeyValue | undefine
   }
   if (!record) return messages;
   const content = typeof checkpoint.content === "string" ? [{ type: "text", text: checkpoint.content }] : [...(checkpoint.content ?? [])];
-  const copy = Object.assign(Object.create(Object.getPrototypeOf(checkpoint)), checkpoint,
-    { content: [{ type: "text", text: `${record}\n\n`, metadata: { localcode: true } }, ...content] });
+  const at = content.findIndex((part: any) => part?.type === "text" && typeof part.text === "string" && part.text.startsWith(CHECKPOINT));
+  if (at < 0) return messages;
+  const before = content[at].text as string;
+  const cut = [before.indexOf("<recent-context>"), before.lastIndexOf("</conversation-checkpoint>")].find((i) => i >= 0) ?? before.length;
+  content[at] = { ...content[at], text: `${before.slice(0, cut)}${record}\n\n${before.slice(cut)}` };
+  const copy = Object.assign(Object.create(Object.getPrototypeOf(checkpoint)), checkpoint, { content });
   return messages.map((item, index) => (index === first ? copy : item));
 }

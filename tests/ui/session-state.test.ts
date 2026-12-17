@@ -163,7 +163,8 @@ function memoryStore() {
 
 describe("the user's own words ride beside a compaction summary", () => {
   const user = (text: string, id?: string) => ({ ...(id ? { id } : {}), role: "user", content: [{ type: "text", text }] });
-  const checkpoint = (id: string, summary: string) => user(`<conversation-checkpoint>\n<summary>\n${summary}\n</summary>\n</conversation-checkpoint>`, id);
+  const checkpoint = (id: string, summary: string, recent = "") =>
+    user(`<conversation-checkpoint>\n<summary>\n${summary}\n</summary>\n${recent}</conversation-checkpoint>`, id);
 
   test("before any compaction nothing changes", async () => {
     const store = memoryStore();
@@ -175,22 +176,27 @@ describe("the user's own words ride beside a compaction summary", () => {
   test("after a compaction the checkpoint carries earlier messages word for word, the same bytes every request", async () => {
     const store = memoryStore();
     for (const t of ["Remember: the replica is db-7.internal and never edit app/compat.py.", "Add a docstring to parse().", "Now fix the tests."]) await recordUserText(store, "ses_r", t);
-    const sent = [checkpoint("msg_c1", "## Objective\n- Fix things"), { role: "assistant", content: [{ type: "text", text: "ok" }] }, user("Now fix the tests.")];
+    const recent = "<recent-context>\n[User]: Add a docstring to parse().\n</recent-context>\n";
+    const sent = [checkpoint("msg_c1", "## Objective\n- Fix things", recent), { role: "assistant", content: [{ type: "text", text: "ok" }] }, user("Now fix the tests.")];
     const once = await withUserRecord(sent, store, "ses_r", 4000);
     const record = once[0].content[0].text;
-    expect(record).toContain("[1] Remember: the replica is db-7.internal and never edit app/compat.py.");
-    expect(record).toContain("[2] Add a docstring to parse().");
-    // The current message is still in the request, so it is not repeated.
+    expect(record).toContain("[User]: Remember: the replica is db-7.internal and never edit app/compat.py.");
+    // Messages the request still carries (the checkpoint's latest exchange, the current message) are not repeated.
+    expect(record).not.toContain("[User]: Add a docstring to parse().\n</earlier");
     expect(record).not.toContain("Now fix the tests.");
-    expect(once[0].content[0].metadata).toEqual({ localcode: true });
-    expect(sent[0].content).toHaveLength(1);
+    // Inside the checkpoint, after the summary and before its latest exchange.
+    expect(record.indexOf("</summary>")).toBeLessThan(record.indexOf("<earlier-user-messages>"));
+    expect(record.indexOf("</earlier-user-messages>")).toBeLessThan(record.indexOf("<recent-context>"));
+    expect(once[0].content).toHaveLength(1);
+    expect(sent[0].content[0].text).not.toContain("earlier-user-messages");
     // Later messages do not change the record of this checkpoint: the cached prefix holds.
     await recordUserText(store, "ses_r", "What is the replica host?");
     const later = await withUserRecord([...sent, user("What is the replica host?")], store, "ses_r", 4000);
     expect(JSON.stringify(later[0])).toBe(JSON.stringify(once[0]));
     // A new checkpoint gets a new record, which now includes the newer messages.
     const next = await withUserRecord([checkpoint("msg_c2", "## Objective\n- Answer"), user("Thanks.")], store, "ses_r", 4000);
-    expect(next[0].content[0].text).toContain("What is the replica host?");
+    expect(next[0].content[0].text).toContain("[User]: What is the replica host?");
+    expect(next[0].content[0].text).toMatch(/<earlier-user-messages>[^]*<\/conversation-checkpoint>$/);
     expect(next[0].content[0].text).toContain("db-7.internal");
     // Nothing of it is written into the project.
     expect([...store.data.keys()].sort()).toEqual(["said-kept:ses_r", "said:ses_r"]);
@@ -211,7 +217,7 @@ describe("the user's own words ride beside a compaction summary", () => {
     const said = ["FIRST the port is 24680.", ...Array.from({ length: 60 }, (_, i) => `message ${i} ` + "x".repeat(80)), "LAST question"];
     const text = renderUserRecord(said, 2000);
     expect(text.length).toBeLessThanOrEqual(2000);
-    expect(text).toContain("[1] FIRST the port is 24680.");
+    expect(text).toContain("[User]: FIRST the port is 24680.");
     expect(text).toContain("LAST question");
     expect(text).toMatch(/message\(s\) left out here/);
     expect(renderUserRecord(["x".repeat(5000)], 2000).length).toBeLessThanOrEqual(2000);

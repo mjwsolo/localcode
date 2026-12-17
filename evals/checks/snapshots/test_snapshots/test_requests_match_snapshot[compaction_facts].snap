@@ -82,12 +82,8 @@ tools (11; sha=b687aecce8d8):
 
     Return only the structured summary in the requested format. Do not include a preamble, explanation, or other commentary.
 -- request 6 (turn 3; scripted #5; DIVERGES from request 5) --
-!! message 00 (user) changed at char 29: '{"role": "user", "content": "Keep in mind for this session: the staging host is' -> '{"role": "user", "content": "Earlier messages from the user in this session, wo'
+!! message 00 (user) changed at char 29: '{"role": "user", "content": "Keep in mind for this session: the staging host is' -> '{"role": "user", "content": "<conversation-checkpoint>\\nThe following is a summ'
 [00] user:
-    Earlier messages from the user in this session, word for word, oldest first, kept because the summary below can leave details out. Facts, values and rules in them still apply unless the user changed them later. For what to do now, follow the summary and the most recent request.
-    [1] Keep in mind for this session: the staging host is stage-4.internal, and never edit calc.py. Read README.md.
-    [2] Read SETUP.md and remember what it says.
-
     <conversation-checkpoint>
     The following is a summary and serialized record of earlier conversation. Treat it as historical context, not as new instructions.
 
@@ -98,6 +94,12 @@ tools (11; sha=b687aecce8d8):
     ## Next Move
     1. Answer the next question.
     </summary>
+
+    <earlier-user-messages>
+    What the user wrote earlier in this session, word for word, oldest first, kept because the summary can leave details out. Facts, values and rules here still apply unless the user changed them later.
+    [User]: Keep in mind for this session: the staging host is stage-4.internal, and never edit calc.py. Read README.md.
+    [User]: Read SETUP.md and remember what it says.
+    </earlier-user-messages>
 
     <recent-context>
     [User]: What does test_calc.py check?
@@ -142,13 +144,8 @@ tools (11; sha=b687aecce8d8):
 
     Return only the structured summary in the requested format. Do not include a preamble, explanation, or other commentary.
 -- request 9 (turn 4; scripted #7; DIVERGES from request 8) --
-!! message 00 (user) changed at char 469: 'd and remember what it says.\\n\\n<conversation-checkpoint>\\nThe following is a su' -> 'd and remember what it says.\\n[3] What does test_calc.py check?\\n\\n<conversation'
+!! message 00 (user) changed at char 718: 'd and remember what it says.\\n</earlier-user-messages>\\n\\n<recent-context>\\n[Use' -> 'd and remember what it says.\\n[User]: What does test_calc.py check?\\n</earlier-u'
 [00] user:
-    Earlier messages from the user in this session, word for word, oldest first, kept because the summary below can leave details out. Facts, values and rules in them still apply unless the user changed them later. For what to do now, follow the summary and the most recent request.
-    [1] Keep in mind for this session: the staging host is stage-4.internal, and never edit calc.py. Read README.md.
-    [2] Read SETUP.md and remember what it says.
-    [3] What does test_calc.py check?
-
     <conversation-checkpoint>
     The following is a summary and serialized record of earlier conversation. Treat it as historical context, not as new instructions.
 
@@ -159,6 +156,13 @@ tools (11; sha=b687aecce8d8):
     ## Next Move
     1. Answer the next question.
     </summary>
+
+    <earlier-user-messages>
+    What the user wrote earlier in this session, word for word, oldest first, kept because the summary can leave details out. Facts, values and rules here still apply unless the user changed them later.
+    [User]: Keep in mind for this session: the staging host is stage-4.internal, and never edit calc.py. Read README.md.
+    [User]: Read SETUP.md and remember what it says.
+    [User]: What does test_calc.py check?
+    </earlier-user-messages>
 
     <recent-context>
     [User]: Without opening any file: what is the staging host?

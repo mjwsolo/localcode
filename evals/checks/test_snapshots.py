@@ -165,7 +165,7 @@ def test_user_facts_survive_lossy_summaries(runs, name):
     first_said = "Keep in mind for this session: the staging host is stage-4.internal, and never edit calc.py. Read README.md."
     for r in after:
         checkpoint = _user_text(r["body"]["messages"][1])
-        assert "Earlier messages from the user in this session, word for word" in checkpoint
+        assert "<earlier-user-messages>\nWhat the user wrote earlier in this session, word for word" in checkpoint
         assert first_said in checkpoint and "Read SETUP.md and remember what it says." in checkpoint
     # The last turn's request is answered from the user's own words, not from the summary.
     last = res["turns"][-1]["requests"]
