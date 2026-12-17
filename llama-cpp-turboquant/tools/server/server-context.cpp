@@ -2750,15 +2750,25 @@ private:
     void create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, llama_pos pos_min, llama_pos pos_max) {
         const int id_task = slot.task->id;
 
+        // the checkpoint at the start of the first user message holds the system prompt and tools,
+        // the prefix every new chat shares (LocalCode patch 0037). The near-end checkpoint of a
+        // short first message lands inside that prefix, a little earlier, and thinning kept that
+        // one instead, so each new chat re-read 4 + n_ubatch tokens. The prefix end is never thinned
+        // and is the checkpoint kept at capacity. Earlier checkpoints remain and are evicted first.
+        const int32_t pos_prefix = slot.task->params.message_spans.first_user_message_pos();
+        const auto is_prefix_end = [pos_prefix](const common_prompt_checkpoint & c) {
+            return pos_prefix > 0 && c.n_tokens == pos_prefix;
+        };
+
         // evict checkpoints within min-step of a previous checkpoint, unless they were
-        // created by the current task
+        // created by the current task or end the shared prefix
         // only when the list is full, otherwise short prompts keep just the oldest checkpoint
         int64_t last = -1;
         for (auto it = slot.prompt.checkpoints.begin();
                 slot.prompt.checkpoints.size() + 1 >= (size_t) params_base.n_ctx_checkpoints &&
                 it != slot.prompt.checkpoints.end(); ) {
             const auto & cur = **it;
-            if (cur.id_task != id_task && last >= 0 && cur.n_tokens <= last + params_base.checkpoint_min_step) {
+            if (cur.id_task != id_task && !is_prefix_end(cur) && last >= 0 && cur.n_tokens <= last + params_base.checkpoint_min_step) {
                 SLT_TRC(slot, "erasing context checkpoint too close to an earlier one (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
                         cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
 
@@ -2787,9 +2797,17 @@ private:
             // make room for the new checkpoint, if needed
             // keep the earliest checkpoint (the end of the system prompt and tools, where every
             // new conversation and every rewrite of the history diverges) and evict the next
-            // oldest; with a small cap, evicting the oldest lost it after the first request
+            // oldest; with a small cap, evicting the oldest lost it after the first request.
+            // When the shared prefix ends at a checkpoint, that one is kept instead (patch 0037)
+            auto keep = slot.prompt.checkpoints.begin();
+            for (auto it = slot.prompt.checkpoints.begin(); it != slot.prompt.checkpoints.end(); ++it) {
+                if (is_prefix_end(**it)) {
+                    keep = it;
+                    break;
+                }
+            }
             auto victim = slot.prompt.checkpoints.begin();
-            if (slot.prompt.checkpoints.size() >= 2) {
+            if (slot.prompt.checkpoints.size() >= 2 && victim == keep) {
                 ++victim;
             }
             const auto & cur = **victim;
