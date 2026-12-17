@@ -24,3 +24,36 @@ def test_extract_reads_only_header_and_head(tmp_path, monkeypatch):
     head.extract(fetch, dest)
     assert ranges == [(0, 3), (96, 100)]
     assert dest.read_bytes() == b"okdata"
+
+
+def test_attach_only_verified_trunk_with_room_for_all_context(tmp_path, monkeypatch):
+    from localcode.config import RuntimeConfig
+    from localcode import bootstrap
+
+    model = tmp_path / head.TARGET
+    model.write_bytes(b"model")
+    shard = tmp_path / head.HEAD_FILE
+    monkeypatch.setattr(head, "HEAD_SIZE", 4)
+    monkeypatch.setattr(head, "TARGET_SIZE", 5)
+    monkeypatch.setattr(head, "HEAD_SHA256", hashlib.sha256(b"head").hexdigest())
+    monkeypatch.setattr(head, "TARGET_SHA256", hashlib.sha256(b"model").hexdigest())
+    monkeypatch.setattr(bootstrap, "_verified_cache_path", lambda: tmp_path / "hash.json")
+    cmd = ["--ctx-size", "131072"]
+    meta = dict(architecture="qwen35", n_mtp_layers=0, n_layers=64, head_dim=256,
+                value_head_dim=256, n_kv_heads=4)
+    budget = 4 + 131072 * 4096
+    cfg = RuntimeConfig()
+    assert not head.attach(cmd, model, cfg, meta, budget)
+    shard.write_bytes(b"fake")
+    assert not head.attach(cmd, model, cfg, meta, budget)
+    shard.write_bytes(b"head")
+    assert not head.attach(cmd, model, cfg, meta, budget - 1)
+    assert not head.attach(cmd, model, cfg, dict(meta, n_mtp_layers=1), budget)
+    assert not head.attach(cmd, model, RuntimeConfig(llama_cpp_spec_type="none"), meta, budget)
+    for flag in ("--shard", "--override-kv", "--spec-type", "--n-cpu-moe", "--model-draft"):
+        assert not head.attach(cmd + [flag, "1"], model, cfg, meta, budget)
+    assert cmd == ["--ctx-size", "131072"]
+    assert head.attach(cmd, model, cfg, meta, budget)
+    assert cmd[cmd.index("--shard") + 1] == str(shard)
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp,ngram-mod"
+    assert not head.attach(cmd, model, cfg, meta, budget)

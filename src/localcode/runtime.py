@@ -1099,6 +1099,11 @@ class LocalCodeRuntimeGateway:
         ctx = int(cmd[cmd.index("--ctx-size") + 1]) if "--ctx-size" in cmd else 0
         bpt = self._kv_bytes_per_token(model_path) or 0.0
         weights = self._model_file_bytes(model_path)
+        if "--shard" in cmd:
+            from .qwen38_head import HEAD_FILE, HEAD_KV_BYTES, HEAD_SIZE
+            if os.path.basename(cmd[cmd.index("--shard") + 1]) == HEAD_FILE:
+                weights += HEAD_SIZE
+                bpt += HEAD_KV_BYTES
         for flag in ("--mmproj", "--model-draft"):
             if flag in cmd:
                 try:

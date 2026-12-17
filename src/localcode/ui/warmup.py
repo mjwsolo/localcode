@@ -267,7 +267,7 @@ def launch_signature(cmd: list[str]) -> str:
     # A new file at the same path can produce different KV state for identical tokens.
     files = [Path(cmd[0])]
     for flag, value in zip(kept, kept[1:]):
-        if flag in {"--model", "-m", "--mmproj", "--model-draft"}:
+        if flag in {"--model", "-m", "--mmproj", "--model-draft", "--shard"}:
             files.extend(shard_paths(Path(value)))
     ident = list(kept)
     for path in files:

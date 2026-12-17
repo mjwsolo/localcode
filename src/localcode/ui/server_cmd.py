@@ -217,6 +217,16 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
             raise ValueError("Insufficient RAM for model weights and minimum context; choose a smaller quantization in /models.")
         ctx_index = cmd.index("--ctx-size") + 1
         cmd[ctx_index] = str(min(int(cmd[ctx_index]), fit))
+        if placement.where == "gpu" and getattr(placement, "drafter", True):
+            from localcode import qwen38_head
+            if Path(gguf).name == qwen38_head.TARGET:
+                from localcode.fit import fit as weight_fit
+                # The fit rule already budgets MTP KV. Check both its Metal limit
+                # and the actual launch context before adding the head weights.
+                files_gb = (loaded_weights + qwen38_head.HEAD_SIZE) / 1e9
+                if weight_fit(files_gb, ram_gb, Path(gguf).name) == "fits":
+                    spare = total - reserve - loaded_weights - g._kv_fixed_bytes(gguf) - int(bpt * int(cmd[ctx_index]))
+                    qwen38_head.attach(cmd, Path(gguf), cfg.runtime, g._gguf_kv_meta(gguf) or {}, spare)
     if "--ctx-checkpoints" in cmd:
         g._apply_checkpoints(cmd, gguf)
     # Prompt warm-up (ui/warmup.py) reads the first turn's token ids back out

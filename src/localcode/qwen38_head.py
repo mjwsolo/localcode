@@ -71,3 +71,41 @@ def extract(fetch: Callable[[int, int], bytes], dest: Path) -> None:
         os.replace(path, dest)
     finally:
         path.unlink(missing_ok=True)
+
+
+HEAD_FILE = "mtp-Qwen3.8-27B-Q4_K_XL.gguf"
+# Pinned backbone used in the paired probe. A filename alone cannot identify a fine-tune.
+TARGET = "Qwen3.8-27B-UD-IQ2_S.gguf"
+TARGET_SIZE = 8_371_970_048
+TARGET_SHA256 = "7897d2c5a5cee46aef50895141b2c8a0803c1185f3d03c4fda4cd137a7ad77fe"
+# One attention layer, four 256-wide K/V heads in f16.
+HEAD_KV_BYTES = 4 * 256 * 2 * 2
+
+
+def attach(cmd: list[str], model: Path, cfg, meta: dict, spare_bytes: int) -> bool:
+    """Use the optional shard only if the existing context fits without shrinking."""
+    if (model.name != TARGET or cfg.llama_cpp_spec_type or cfg.llama_cpp_mtp_draft != 4
+            or cfg.llama_cpp_lookup_cache or cfg.llama_cpp_draft_model):
+        return False
+    if any(k in cmd for k in ("--spec-type", "--model-draft", "--override-kv", "--shard",
+                              "--ple", "--n-cpu-moe", "--lookup-cache-dynamic")):
+        return False
+    if (meta.get("architecture") != "qwen35" or meta.get("n_mtp_layers") != 0
+            or meta.get("n_layers") != 64 or meta.get("head_dim") != 256
+            or meta.get("value_head_dim") != 256 or meta.get("n_kv_heads") != 4):
+        return False
+    ctx = int(cmd[cmd.index("--ctx-size") + 1])
+    if spare_bytes < HEAD_SIZE + HEAD_KV_BYTES * ctx:
+        return False
+    from .bootstrap import _matches_pinned_sha
+    from .runtime import COPY_DRAFT
+    head = model.with_name(HEAD_FILE)
+    try:
+        if (',' in str(head) or head.stat().st_size != HEAD_SIZE or model.stat().st_size != TARGET_SIZE
+                or not _matches_pinned_sha(head, HEAD_SHA256) or not _matches_pinned_sha(model, TARGET_SHA256)):
+            return False
+    except OSError:
+        return False
+    cmd.extend(["--shard", str(head), "--override-kv", OVERRIDES,
+                "--spec-type", "draft-mtp" + COPY_DRAFT, "--spec-draft-n-max", "4"])
+    return True
