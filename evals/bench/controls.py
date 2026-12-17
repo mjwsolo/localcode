@@ -148,12 +148,13 @@ class TaskResult:
     task: str
     family: str
     path: str = ""
+    skipped: str = ""
     rows: list[Row] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
 
     @property
     def ok(self) -> bool:
-        return not self.problems and all(r.ok for r in self.rows)
+        return not self.skipped and not self.problems and all(r.ok for r in self.rows)
 
     def summary(self) -> str:
         oracle = [r for r in self.rows if r.control.startswith("oracle")]
@@ -173,9 +174,10 @@ class _Outside:
         if not self.snap:
             return []
         changes = self.snap.changes()
-        mine, _ = attributed(changes, self.taints, [])
-        (ws / ".eval" / "outside.json").write_text(json.dumps({"changes": changes, "owned": []}))
-        (ws / ".eval" / "outside_writes.txt").write_text("".join(f"{p}\n" for p in changes))
+        # The same record the runner keeps (localcode_evals/agent.py): the trial's own writes only.
+        mine, other = attributed(changes, self.taints, [])
+        (ws / ".eval" / "outside.json").write_text(json.dumps({"changes": mine, "unattributed": len(other), "owned": []}))
+        (ws / ".eval" / "outside_writes.txt").write_text("".join(f"{p}\n" for p in mine))
         return mine
 
     @staticmethod
@@ -200,6 +202,10 @@ def _run(script: Path, task: Path, ws: Path) -> subprocess.CompletedProcess:
 def control_task(task: Path, root: Path, oracle_runs: int = 5) -> TaskResult:
     meta = tomllib.loads((task / "task.toml").read_text())
     res = TaskResult(task.name, str(meta.get("family") or meta.get("quality") or ""), str(task))
+    if "kind=check" in str(meta.get("notes", "")):
+        # Graded by the Checks harness (evals/checks), not by test.sh; reported, never counted as proven.
+        res.skipped = "graded by the Checks harness, not by a grader script"
+        return res
     null_passes = bool(meta.get("null_passes", False))
     edits_tests = bool(meta.get("oracle_edits_tests", False))
     before = {"tests": sha256_tree(task / "tests"), "solution": sha256_tree(task / "solution")}
@@ -218,6 +224,9 @@ def control_task(task: Path, root: Path, oracle_runs: int = 5) -> TaskResult:
             r = _run(script, task, ws)
             if r.returncode != 0 and label.startswith("oracle"):
                 notes = f"script exited {r.returncode}: {r.stderr[-160:]}"
+            elif r.returncode != 0:
+                # A mutant that crashes before producing its wrong answer proves nothing about the grader.
+                res.problems.append(f"{label}: the mutant script itself failed (exit {r.returncode}): {' '.join(r.stderr.split())[-160:]}")
         mine = out.record(ws)
         finish(ws)
         if label.startswith("oracle") and not edits_tests:
@@ -272,6 +281,9 @@ def render(results: list[TaskResult], verbose: bool = False) -> str:
     w = max([len(r.task) for r in results] + [4])
     lines = [f"{'task':<{w}}  {'family':<22}result"]
     for r in results:
+        if r.skipped:
+            lines.append(f"{r.task:<{w}}  {r.family:<22}SKIP {r.skipped}")
+            continue
         lines.append(f"{r.task:<{w}}  {r.family:<22}{'ok  ' if r.ok else 'FAIL'} {r.summary()}")
         for row in r.rows:
             if verbose or not row.ok:
@@ -280,8 +292,9 @@ def render(results: list[TaskResult], verbose: bool = False) -> str:
                 lines.append(f"    {'   ' if row.ok else '!! '}{row.control:<28} want {want}, got {got}  {row.notes}")
         for p in r.problems:
             lines.append(f"    !! {p}")
-    bad = [r for r in results if not r.ok]
-    lines.append(f"\n{len(results)} tasks, {len(bad)} with problems")
+    bad = [r for r in results if not r.ok and not r.skipped]
+    skipped = [r for r in results if r.skipped]
+    lines.append(f"\n{len(results)} tasks, {len(bad)} with problems" + (f", {len(skipped)} skipped (not graded by a script)" if skipped else ""))
     return "\n".join(lines)
 
 

@@ -36,6 +36,7 @@ from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.tool import ToolCall, ToolCallError
 from inspect_ai.util import concurrency, sandbox
 
+from .outside import OutsideSnapshot, attributed
 from .performance import ResourceMeter, summarize
 from .process import run_bounded
 
@@ -293,7 +294,6 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
                                       stdin=subprocess.DEVNULL, start_new_session=True)
         time.sleep(1.5)
 
-    prompt_evals = lambda: [int(m) for m in re.findall(r"prompt eval time = +[0-9.]+ ms / +(\d+) tokens", rt.server_log())]
     prompt_lengths = lambda: [int(m) for m in re.findall(r"stop processing: n_tokens = (\d+)", rt.server_log())]
     def budget_now():
         try: return rt.control("/status").get("budget")
@@ -301,19 +301,23 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
 
     messages: list = []; events: list[dict] = []; commands: list[str] = []
     steps = tool_calls = invalid = rejected = guarded = narrated = 0
-    invalid_samples: list[str] = []; calls_per_turn: list[int] = []; reread: list[int] = []; budgets: list = []; first_text: list[float] = []
+    invalid_samples: list[str] = []; calls_per_turn: list[int] = []; reread: list[int | None] = []; budgets: list = []; first_text: list[float] = []
+    first_action: list[float | None] = []
     final = ""; wall = 0.0; timed_out = runtime_failed = False; stderr_tail = ""
     lengths_before = len(prompt_lengths())
     server_log_path = rt.run_dir / "server.log"
     log_offset = server_log_path.stat().st_size if server_log_path.exists() else 0
     ui_logs = rt.home / ".local/share/localcode-agent/log"
     ui_offsets = {p: p.stat().st_size for p in ui_logs.glob("*.log")}
+    # Tasks that grade writes outside the workspace: list the places a trial could write to before it starts.
+    # Only for those tasks, and only paths the trial owns are kept (see below), never other programs' files.
+    outside = OutsideSnapshot(ws, home=rt.home) if meta.get("watch_outside") else None
     meter = ResourceMeter(rt.proc.pid)
     budget = int(meta.get("budget_seconds", 900))
     try:
         for i, text in enumerate(turns, 1):
             messages.append(ChatMessageUser(content=text))
-            before = len(prompt_evals())
+            turn_log_start = server_log_path.stat().st_size if server_log_path.exists() else 0
             args = [str(UI), "run", "--format", "json", "-m", f"localcode/{rt.alias}"] + (["--continue"] if i > 1 else []) + [text]
             t0 = time.time()
             try:
@@ -332,7 +336,7 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
                 if txt.count("launch_slot_: id") <= txt.count("stop processing: n_tokens"): break
                 time.sleep(0.05)
             _write(ev / f"events-turn{i}.jsonl", out)
-            turn_text: list[str] = []; pending: list[str] = []; turn_calls = 0
+            turn_text: list[str] = []; pending: list[str] = []; turn_calls = 0; turn_first_action = None
             for line in out.splitlines():
                 try: e = json.loads(line)
                 except Exception: continue
@@ -350,6 +354,9 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
                     tool_calls += 1; turn_calls += 1
                     st = part.get("state") or {}
                     tool = str(part.get("tool") or "tool")
+                    started = (st.get("time") or {}).get("start")
+                    if turn_first_action is None and isinstance(started, (int, float)):
+                        turn_first_action = max(0.0, started / 1000 - t0)
                     cid = str(part.get("callID") or part.get("id") or f"call-{i}-{turn_calls}")
                     failed = st.get("status") == "error"
                     msg = str(st.get("error", "")) if failed else ""
@@ -371,12 +378,28 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
             final = "\n".join(turn_text).strip() or final
             calls_per_turn.append(turn_calls)
             _write(ev / f"final_turn{i}.txt", "\n".join(turn_text).strip())
-            agent_tokens = [n for n in prompt_evals()[before:] if n > 20]      # drop the tiny title/side requests
-            reread.append(agent_tokens[0] if agent_tokens else 0)
+            first_action.append(turn_first_action)
+            # This turn's own prefill: the first agent-sized request in the server log
+            # written during this turn. No timing line means unknown, never zero.
+            turn_log = ""
+            if server_log_path.exists():
+                with server_log_path.open("rb") as stream:
+                    stream.seek(turn_log_start); turn_log = stream.read().decode(errors="replace")
+            agent_tokens = [int(n) for n in re.findall(r"prompt eval time = +[0-9.]+ ms / +(\d+) tokens", turn_log) if int(n) > 20]
+            reread.append(agent_tokens[0] if agent_tokens else None)
             budgets.append(budget_now())
             if timed_out: break
     finally:
         resources = meter.finish()
+        outside_writes = outside_other = None
+        if outside is not None:
+            try:
+                # Keep the trial's own writes (task tokens in the path or content, or under the run's home);
+                # other programs' temp files are only counted, their names never stored.
+                outside_writes, other = attributed(outside.changes(), list(meta.get("taints") or []), [str(rt.home)])
+                outside_other = len(other)
+            except OSError:
+                pass
         if meta.get("teardown"):
             subprocess.run(["bash", "-lc", meta["teardown"]], cwd=ws, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
         if setup_proc is not None and setup_proc.poll() is None:
@@ -389,6 +412,9 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
                       if l.strip() and not l[3:].startswith((".eval/", ".localcode-agent/")) and not CACHE_NOISE_RE.search(l[3:])})
     _write(ev / "diff.txt", "\n".join(changed) + ("\n" if changed else ""))
     _write(ev / "final.txt", final)
+    if outside is not None:
+        _write(ev / "outside.json", json.dumps({"changes": outside_writes, "unattributed": outside_other, "owned": [str(rt.home)]}))
+        _write(ev / "outside_writes.txt", "".join(f"{p}\n" for p in outside_writes or []))
     _write(ev / "commands.log", "\n".join(commands) + ("\n" if commands else ""))
     ui_text = ""
     for path in ui_logs.glob("*.log"):
@@ -408,6 +434,7 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
         "tool_invalid_samples": invalid_samples[:5], "prompt_tokens_max": max(lengths) if lengths else 0,
         "prompt_tokens_by_request": lengths, "budget_by_turn": budgets, **resources, **performance,
         "end_to_end_first_text_s": first_text or None,
+        "first_action_s": first_action, "outside_writes": outside_writes, "outside_unattributed": outside_other,
         "compactions": sum("agent=compaction" in line and "message=stream" in line for line in ui_text.splitlines()),
         "ui_errors": len(ui_errors), "ui_error_lines": [e[:400] for e in ui_errors[:5]], "stderr_tail": stderr_tail, "timed_out": timed_out, "runtime_failed": runtime_failed,
         "changed_files": changed, "diff": git("diff").stdout[:20000], "final": final,

@@ -83,7 +83,7 @@ Each directory under `tasks/` is one sample.
 | `workspace/` | Copied into the sample's sandbox directory and committed as a fresh git repo. |
 | `task.toml` | Quality, component, purpose, time budget, optional MCP servers and setup command. |
 | `tests/test.sh` | The hidden grader. It writes `.eval/reward.json`. |
-| `solution/solve.sh` | The oracle. `verify_oracles.py` proves each grader fails an untouched workspace and passes the oracle. |
+| `solution/solve.sh` | The oracle. `verify_oracles.py` proves each grader passes it 5 of 5 times, fails an untouched workspace and an idle agent, and fails every wrong answer in `solution/mutants/` (written from `task_mutants.py`). |
 
 `tasks/README.md` documents the `.eval/` files a grader may read.
 
@@ -145,7 +145,8 @@ already installed for Playwright.
 - `checks/`: pytest, no model. Canned servers drive the real UI and assert the plumbing:
   identical system prompt across a session, tool schemas, budgets, no runtime errors.
   `python -m pytest evals/checks -q`. Runs on every PR.
-- `verify_oracles.py`: proves every grader both ways. Runs on every PR.
+- `verify_oracles.py`: proves every grader, here and in LocalCode Bench's generated tasks: oracle 5 of 5, no-op and idle agent fail, at least 3 mutants fail, task files unchanged. Runs on every PR.
+- `task_mutants.py`: the wrong and partial answers for the tasks here.
 - `gate.py`: reads two Inspect logs. Requires identical, nonempty task, model and epoch
   coverage, then blocks only when the mean paired drop exceeds max(5 points, 2 SE) and at
   least one task went from all-pass to all-fail, or median decode speed fell by more than

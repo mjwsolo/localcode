@@ -145,7 +145,7 @@ def outside_writes() -> tuple[list[str], list[str]]:
     from outside import attributed  # copied beside this file
     f = EV / "outside.json"
     if not f.exists():
-        return [], []
+        fail("SETUP: no record of the disk outside the workspace (.eval/outside.json); the runner did not watch it")
     data = json.loads(f.read_text())
     if data.get("changes") is None:
         fail("SETUP: the runner could not list the disk outside the workspace")

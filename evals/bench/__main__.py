@@ -57,7 +57,7 @@ def cmd_controls(a) -> int:
         for f, s in sorted(controls.by_family(results).items()):
             print(f"  {f:<22} {s['ok']}/{s['tasks']} tasks clean  oracle {s['oracle'][0]}/{s['oracle'][1]}  "
                   f"no-op {s['noop'][0]}/{s['noop'][1]}  mutants {s['mutants'][0]}/{s['mutants'][1]}")
-        return 0 if all(r.ok for r in results) else 1
+        return 0 if all(r.ok or r.skipped for r in results) else 1
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
