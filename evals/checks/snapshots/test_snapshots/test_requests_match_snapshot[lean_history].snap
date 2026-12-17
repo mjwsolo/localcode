@@ -1,6 +1,5 @@
 Scenario: lean_history
-Lean steps: once a new user turn starts, earlier turns' tool results over 800 chars are abbreviated and their reasoning is dropped.
-KNOWN ISSUE: Each new user turn rewrites the previous turns' messages (reasoning dropped, tool results over 800 chars abbreviated), so the request diverges from the cached one at the first such message and the server re-reads the rest of the conversation.
+Lean steps: earlier turns are only abbreviated when that reclaims enough context, so a short follow-up resends the previous turn unchanged and the cached prefix holds.
 
 ## Turns
 1. 'Read NOTES.md and tell me how values are stored.' (exit 0; new session) -> requests 1, 2
@@ -54,22 +53,9 @@ tools (11; sha=65ee97dfc81d):
     58: Note 058: the calculator keeps every intermediate value as an integer.
     59: Note 059: the calculator keeps every intermediate value as an integer.
     60: Note 060: the calculator keeps every intermediate value as an integer.
--- request 3 (turn 2; scripted #3; DIVERGES from request 2) --
-!! message 02 (tool) changed at char 651: 'er.\\n8: Note 008: the calculator keeps every intermediate value as an integer.\\n' -> 'er.\\n8: Note 008: the calculat\\n[Earlier tool data abbreviated; reread the relev'
-[02] tool (call_001):
-    Read file <WORKSPACE>/NOTES.md, lines 1-60
-    1: Note 001: the calculator keeps every intermediate value as an integer.
-    2: Note 002: the calculator keeps every intermediate value as an integer.
-    3: Note 003: the calculator keeps every intermediate value as an integer.
-    4: Note 004: the calculator keeps every intermediate value as an integer.
-    5: Note 005: the calculator keeps every intermediate value as an integer.
-    6: Note 006: the calculator keeps every intermediate value as an integer.
-    7: Note 007: the calculator keeps every intermediate value as an integer.
-    8: Note 008: the calculat
-    [Earlier tool data abbreviated; reread the relevant file if needed.]
-    eger.
-    60: Note 060: the calculator keeps every intermediate value as an integer.
+-- request 3 (turn 2; scripted #3; extends request 2 (+2)) --
 [03] assistant:
+    reasoning: Every note says integers.
     Every intermediate value is kept as an integer.
 [04] user:
     And what does README.md say?

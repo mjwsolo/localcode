@@ -177,8 +177,8 @@ SCENARIOS_LIST = [
     ),
     Scenario(
         "lean_history",
-        "Lean steps: once a new user turn starts, earlier turns' tool results over 800 chars are "
-        "abbreviated and their reasoning is dropped.",
+        "Lean steps: earlier turns are only abbreviated when that reclaims enough context, so a "
+        "short follow-up resends the previous turn unchanged and the cached prefix holds.",
         [
             Turn("Read NOTES.md and tell me how values are stored.", [
                 {"tool_calls": [call("read", path=W("NOTES.md"))]},
@@ -190,9 +190,6 @@ SCENARIOS_LIST = [
             ]),
         ],
         {**BASE, "NOTES.md": NOTES},
-        known_issue=("Each new user turn rewrites the previous turns' messages (reasoning dropped, tool results "
-                     "over 800 chars abbreviated), so the request diverges from the cached one at the first such "
-                     "message and the server re-reads the rest of the conversation."),
     ),
     Scenario(
         "image_attachment",
