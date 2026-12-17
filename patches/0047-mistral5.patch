@@ -171,7 +171,7 @@ index 10f79f77..6e1c476b 100644
 +        }
      }
  
-     // initialized later
+     if (model.moe_stream() && hparams.n_expert_used_max() > 0) {
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
 index 6cdf7746..dd37e097 100644
 --- a/src/llama-graph.cpp
