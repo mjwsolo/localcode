@@ -61,7 +61,24 @@ type Todo = { content: string; status: string };
 const MAX_TODO_CONTINUATIONS = 15;
 const MAX_TODO_STUCK = 3;
 const NUDGE_PREFIX = "SYSTEM:";
-const BROWSER_VERIFY = "These changes run in a browser, so a syntax check, grep or file read is not verification. Run it: serve the folder in the background and fetch the page and its scripts, or use a headless browser or test runner the project already has to load the page and exercise its main interaction. If you cannot run it, tell the user it is untested.";
+const BROWSER_VERIFY = "These changes run in a browser, so a syntax check, grep or file read is not verification. Run it and look at the page: serve it in the background, then load it in a headless browser the project already has (Playwright, Puppeteer, or chrome-headless-shell with --no-sandbox and a --user-data-dir folder inside the project, then --dump-dom or --screenshot=page.png; the Google Chrome app itself does not run in LocalCode's sandbox), or open the page with `open <url>` and take a screenshot of its window, and check that its main interaction works. Fetching it with curl only shows that the server answers. If you cannot run it, tell the user it is untested.";
+// Asked once per turn when changed files have not been checked: before the final answer when possible (see tool.execute.after).
+const VERIFY_ASK = "run the smallest relevant existing check for your changes through the normal tools, subject to permissions. If it fails, make one focused repair and rerun that check. Do not install dependencies or broaden testing without a concrete reason. If verification is unavailable or denied, state that limitation; do not claim success.";
+/** The verification nudge. `when`: "plan-done" = the model just ticked off its last todo and has not answered yet;
+ *  "answered" = it already wrote its final answer, which the user has read; "idle" = it stopped without one. */
+export function verifyNudgeText(when: "plan-done" | "answered" | "idle", browser: boolean): string {
+  const extra = browser ? ` ${BROWSER_VERIFY}` : "";
+  if (when === "plan-done") return `${NUDGE_PREFIX} Every todo is marked done, but nothing has checked these changes since your last edit. Before you write your final answer, ${VERIFY_ASK}${extra} Then write the final answer once, including what the check showed.`;
+  if (when === "answered") return `${NUDGE_PREFIX} Your answer is already shown to the user, but nothing has checked these changes. Now ${VERIFY_ASK}${extra} Begin your reply with one short line saying you are checking the work (for example: "Checking that it actually runs."). Do not repeat your summary or announce the work as ready again: afterwards report only what the check showed, and correct your earlier answer if it was wrong.`;
+  return `${NUDGE_PREFIX} Before finishing, ${VERIFY_ASK}${extra}`;
+}
+/** A call that loads the deliverable and looks at it: a headless browser rendering a page, or a screenshot of a window. */
+const HEADLESS_LOOK = /--headless\b[\s\S]*--(?:dump-dom|screenshot|print-to-pdf)\b|--(?:dump-dom|screenshot)\b[\s\S]*--headless\b|\bchrome-headless-shell\b[\s\S]*--(?:dump-dom|screenshot)\b|\bplaywright\s+(?:test|screenshot)\b/;
+function looksAtResult(ev: ToolEvent): boolean {
+  if (ev.metadata?.error === true) return false;
+  if (ev.tool === "bash") return HEADLESS_LOOK.test(String(ev.args?.command ?? "")) && checkPassed({ ...ev, output: "" });
+  return /(?:^|[_.:-])(?:get_window_state|screenshot|zoom)$/i.test(ev.tool);
+}
 // The user never sees a nudge, so a reply that answers it ("You're right, ...") answers words they never wrote.
 const HIDDEN_CHECK = "This message is an automatic check by LocalCode, not from the user, who does not see it. Do not reply to it, thank it or mention it: write your answer to the user's question again, corrected, as if it were your first.";
 // Tool calls in a row without a todowrite, while the plan has open items, before
@@ -97,6 +114,17 @@ const SERVER_CMD = new RegExp(
   "i",
 );
 const BACKGROUNDED = /&\s*$|\bnohup\b|\bsetsid\b|\bdisown\b|\btimeout\s+\d/;
+/** Whether the shell call asked the tool itself to run the command in the background. */
+function backgroundCall(args: any): boolean {
+  return args?.background === true || args?.background === "true";
+}
+/** Why a foreground server command is refused. It points at the tool's own background option: the old
+ *  "nohup <command> &" advice put nohup in front of `cd dir && npm run dev`, which is not a working command. */
+function serverRefusal(cmd: string): string {
+  return `That command starts a server that never exits, so it would hang this call. ` +
+    `Run the same command again with "background": true (the call returns at once and the server keeps running; do not add nohup or &), ` +
+    `then check it with curl on its port: ${JSON.stringify({ command: cmd, background: true })}`;
+}
 // Unfinished-work markers. TODO/FIXME count only in capitals: a todo-list app is
 // full of the word "todo". The other phrases count only inside a comment, so an
 // HTML placeholder attribute or a function named stub_out is not flagged.
@@ -1612,6 +1640,9 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   // What the turn did after the verification nudge: "shallow" = only syntax checks, greps and reads.
   let verifyEvidence: "none" | "shallow" | "ran" = "none";
   let browserVerifyNudged = false;
+  // The number of file revisions when the model last loaded its result and looked at it (a headless page
+  // render, a window screenshot). Equal to the current count: nothing changed since it looked.
+  let observedAt = -1;
   // The plateau breaker told the model to stop and finish: no other gate may then push it back to work.
   let plateauNudged = false;
   let outputLimited = false;
@@ -1765,6 +1796,15 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   }
 
   const openTodos = () => todos.filter((t) => t.status !== "completed" && t.status !== "cancelled");
+  /** Files the turn created or changed that still exist. */
+  const changedFiles = async () => {
+    const created = preexisting ? await filesCreatedSinceAsync(directory, firstToolAt, 200, await preexisting) : [];
+    return { created, changed: [...new Set([...created, ...g.plateau.mem.changedPaths].map((file) => resolve(directory, file)))].filter((file) => existsSync(file)) };
+  };
+  /** Whether the verification nudge is due: no check passed, and nothing was looked at, since the last change.
+   *  (A pass with an unresolved earlier failure is handled at idle.) */
+  const verifyDue = () => !plateauNudged && !g.stopped && !verificationRequested && !planMode() &&
+    process.env.LOCALCODE_TARGETED_VERIFY !== "0" && g.plateau.mem.lastCheckPassed === null && observedAt !== g.plateau.mem.revisions.size;
 
   async function onRoundEnd(sessionID: string): Promise<PlateauDecision> {
     if (!toolsUsed || interrupted.has(sessionID) || (activeSession && sessionID !== activeSession)) return "none";
@@ -1854,7 +1894,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     continueCount = 0; stuckCount = 0; lastRemaining = Number.MAX_SAFE_INTEGER;
     todoNudged = false; toolsSinceTodoNudge = false; todoScopeKept = false;
     stubNudgeDone = false; verificationRequested = false;
-    verifyEvidence = "none"; browserVerifyNudged = false; plateauNudged = false;
+    verifyEvidence = "none"; browserVerifyNudged = false; plateauNudged = false; observedAt = -1;
     refusals = [];
     outputLimited = false; lengthContinuations = 0;
     answerSinceTool = true; emptyAnswerNudged = false; lastAnswer = ""; citationsNudged = false; userText = text;
@@ -2006,9 +2046,23 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           isCheckCommand(String(input.args?.command ?? "")) && !checkUnfinished({ tool: input.tool, args: input.args, ...output })) {
         output.verificationHint = `LocalCode: Earlier ${g.plateau.repeated.unresolved} failure still unresolved. Recheck the affected project if relevant, or report the gap.`;
       }
+      if (looksAtResult({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata })) observedAt = g.plateau.mem.revisions.size;
       if (verificationRequested && verifyEvidence !== "ran") {
         if (input.tool === "bash") verifyEvidence = isShallowCheck(String(input.args?.command ?? "")) ? "shallow" : "ran";
         else if (["read", "grep", "glob"].includes(input.tool)) verifyEvidence = "shallow";
+      }
+      // The plan was just ticked off: the model's next step is its final answer. Ask for the check now, so the
+      // user does not read "ready!" and then watch the agent go back to test it (seen 2026-12-17, a snake game).
+      if ((input.tool === "todowrite" || input.tool === "todoprogress") && input.sessionID && workspaceActive) {
+        const list: Todo[] = input.tool === "todowrite" && Array.isArray(input.args?.todos) ? input.args.todos : todos;
+        if (list.length && list.every((t) => t?.status === "completed" || t?.status === "cancelled") && verifyDue()) {
+          const { changed } = await changedFiles();
+          if (changed.length && (changed.some((file) => SRC_RE.test(file)) || isBrowserDeliverable(changed)) && verifyDue()) {
+            verificationRequested = true;
+            log("every todo completed with unchecked changes: asking for a check before the final answer");
+            nudgeAsync(input.sessionID, verifyNudgeText("plan-done", isBrowserDeliverable(changed)));
+          }
+        }
       }
       if (input.tool === "todowrite") callsSincePlan = 0;
       else if (++callsSincePlan >= PLAN_REMINDER_AFTER && input.sessionID && !g.stopped && !loopSteered &&
@@ -2062,6 +2116,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           if (typeof value === "string" && /[\r\n]/.test(value)) {
             throw new Error(`The ${name} contains a newline. Retry with a single-line file path: ${JSON.stringify(value.replace(/[\r\n]/g, ""))}`);
           }
+          // After a cut web page, models tried to `read` the URL as if the rest were saved locally.
+          if (typeof value === "string" && /^https?:\/\//i.test(value.trim())) {
+            throw new Error(`${input.tool} works on local files only, and a fetched page is not saved anywhere. Use webfetch for a URL; if a page was cut, fetch a more specific page or search for the part you need.`);
+          }
         }
       }
       if (["read", "write", "edit", "multiedit", "glob", "grep"].includes(input.tool)) {
@@ -2113,12 +2171,8 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       if (referenceOnlyTypecheck(cmd, directory, output.args?.workdir)) {
         throw new Error("This tsc invocation checks zero source files: the root tsconfig has an empty files list and project references. Fix the package script to use tsc -b instead of plain tsc, then rerun the same npm/pnpm/yarn/bun script. Package scripts use the project-local compiler; a missing global tsc does not mean TypeScript needs installing. For a direct command, use the existing node_modules/.bin/tsc -b or check a child project with node_modules/.bin/tsc -p. A zero-file check is not verification.");
       }
-      if (SERVER_CMD.test(cmd) && !BACKGROUNDED.test(cmd) && output.args?.background !== true) {
-        throw new Error(
-          `That command starts a server that never exits, so the bash tool would hang. ` +
-          `Run it with the tool's background: true parameter (or nohup ${cmd} > app.log 2>&1 &), then curl the port.`,
-        );
-      }
+      // A call with background: true returns at once, so it cannot hang: let it run.
+      if (SERVER_CMD.test(cmd) && !BACKGROUNDED.test(cmd) && !backgroundCall(output.args)) throw new Error(serverRefusal(cmd));
     },
 
     event: async ({ event }: { event: { type: string; properties?: any } }) => {
@@ -2306,9 +2360,8 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       }
 
       if (!workspaceActive) return;
-      const created = preexisting ? await filesCreatedSinceAsync(directory, firstToolAt, 200, await preexisting) : [];
+      const { created, changed } = await changedFiles();
       if (g !== idleGuard || interrupted.has(sessionID)) return;
-      const changed = [...new Set([...created, ...g.plateau.mem.changedPaths].map((file) => resolve(directory, file)))].filter((file) => existsSync(file));
       if (!changed.length) return;
 
       if (!stubNudgeDone) {
@@ -2334,8 +2387,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       const codeChanged = changed.some((file) => SRC_RE.test(file));
       const unresolved = g.plateau.repeated.unresolved;
       const browser = isBrowserDeliverable(changed);
-      if ((codeChanged || browser) && !plateauNudged && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" &&
-          (g.plateau.mem.lastCheckPassed === null || (g.plateau.mem.lastCheckPassed && unresolved))) {
+      // The fallback: usually asked when the plan was ticked off (tool.execute.after). Here the model has stopped,
+      // and if it already answered, the user has read that answer, so the follow-up must not be a second "ready!".
+      if ((codeChanged || browser) && (verifyDue() || (!plateauNudged && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" &&
+          g.plateau.mem.lastCheckPassed && unresolved))) {
         verificationRequested = true;
         // Obeying this (finding the tests, running them) is a fresh instruction, as for the other
         // gates: without the reset the first round spent on it could trip "no new progress".
@@ -2344,7 +2399,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           await nudge(sessionID, `${NUDGE_PREFIX} There are unresolved ${unresolved} results. A different check or project cannot verify them. If relevant and permitted, address the failure and rerun the affected check in its original project. Otherwise report the gap and finish. Do not repeat unrelated passing checks.`);
           return;
         }
-        await nudge(sessionID, `${NUDGE_PREFIX} Before finishing, run the smallest relevant existing check for your changes through the normal tools, subject to permissions. If it fails, make one focused repair and rerun that check. Do not install dependencies or broaden testing without a concrete reason. If verification is unavailable or denied, state that limitation and finish; do not claim success.${browser ? ` ${BROWSER_VERIFY}` : ""}`);
+        await nudge(sessionID, verifyNudgeText(lastAnswer ? "answered" : "idle", browser));
         return;
       }
       // Asked to verify a page, the model ran only a syntax check or a search and called it verified. Once per turn.
@@ -2360,5 +2415,5 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
 
 // Tests read the helpers from `default`.
-Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, filesCreatedSinceAsync, removedPaths, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, PLATEAU_VERIFY_ROUNDS, verifiesWork, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, checkPipeline, projectStateDir, CHECK_CMD, isCheckCommand, filteredCheck, unfilteredCommand, filteredCheckRefusal, shellTimeoutMs, isBrowserDeliverable, isShallowCheck, isTempPath, editedPaths, failureSignatures, hardFailure, checkPassed, checkUnfinished, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, dependencyFailure, repairNudgeText, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills, routesAroundRefusal, citesRefused });
+Object.assign(LocalcodePlugin, { NUDGE_PREFIX, verifyNudgeText, backgroundCall, serverRefusal, looksAtResult, renderTodos, addedLines, filesCreatedSince, filesCreatedSinceAsync, removedPaths, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, PLATEAU_VERIFY_ROUNDS, verifiesWork, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, checkPipeline, projectStateDir, CHECK_CMD, isCheckCommand, filteredCheck, unfilteredCommand, filteredCheckRefusal, shellTimeoutMs, isBrowserDeliverable, isShallowCheck, isTempPath, editedPaths, failureSignatures, hardFailure, checkPassed, checkUnfinished, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, dependencyFailure, repairNudgeText, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills, routesAroundRefusal, citesRefused });
 export default LocalcodePlugin;

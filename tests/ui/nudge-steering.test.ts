@@ -29,7 +29,8 @@ async function boot() {
   const idle = () => hooks.event({ event: { type: "session.idle", properties: { sessionID: sid } } });
   const setTodos = (todos: any[]) => hooks.event({ event: { type: "todo.updated", properties: { todos } } });
   const before = async (tool: string, args: any) => { const output = { args }; await hooks["tool.execute.before"]({ tool, sessionID: sid }, output); return output.args; };
-  return { dir, prompts, toolRound, userMessage, idle, setTodos, before };
+  const event = (e: any) => hooks.event({ event: e });
+  return { dir, prompts, toolRound, userMessage, idle, setTodos, before, event };
 }
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const edit = (filePath: string): ToolEvent => ({ tool: "edit", args: { filePath, oldString: "a", newString: "b" } });
@@ -164,4 +165,85 @@ test("a refused piped check names the exact unpiped command to run", async () =>
   expect(text).toContain("npm run build 2>&1");
   expect(text).not.toContain("—");
   expect(toolErrorText("shell", { type: "unknown", message: `Error: ${message}` })).toStartWith("The shell call was refused:");
+});
+
+test("a server started with background: true is let through; a foreground one is steered to background: true", async () => {
+  const h = await boot();
+  await h.userMessage("run the app");
+  const args = await h.before("bash", { command: "cd /p/frontend && npm run dev", background: true });
+  expect(args.background).toBe(true);
+  let message = "";
+  try { await h.before("bash", { command: "cd /p/frontend && npm run dev" }); } catch (e: any) { message = e.message; }
+  expect(message).toContain("starts a server that never exits");
+  expect(message).toContain('"background":true');
+  expect(message).toContain('{"command":"cd /p/frontend && npm run dev","background":true}');
+  expect(message).not.toContain("nohup cd");
+});
+
+test("ticking off the last todo with unchecked changes asks for the check before the final answer, once", async () => {
+  const h = await boot();
+  await h.userMessage("build a snake game");
+  const file = join(h.dir, "game.py");
+  writeFileSync(file, "print('snake')\n");
+  await h.toolRound(edit(file));
+  await h.toolRound({ tool: "todowrite", args: { todos: [{ content: "Write game", status: "in_progress" }, { content: "Test", status: "pending" }] } });
+  await tick();
+  expect(h.prompts).toHaveLength(0);
+  await h.toolRound({ tool: "todowrite", args: { todos: [{ content: "Write game", status: "completed" }, { content: "Test", status: "completed" }] } });
+  await tick();
+  expect(h.prompts).toHaveLength(1);
+  expect(h.prompts[0]).toContain("Before you write your final answer");
+  expect(h.prompts[0]).toContain("smallest relevant existing check");
+  // The model checks and answers: the idle path does not ask again.
+  await h.toolRound(bash("python3 game.py"));
+  await h.idle();
+  expect(h.prompts).toHaveLength(1);
+});
+
+test("a plan ticked off after a passing check, or after looking at the page, is not sent back", async () => {
+  const h = await boot();
+  await h.userMessage("fix it");
+  const file = join(h.dir, "calc.py");
+  writeFileSync(file, "x = 1\n");
+  await h.toolRound(edit(file));
+  await h.toolRound(bash("python3 -m pytest -q"));
+  await h.toolRound({ tool: "todowrite", args: { todos: [{ content: "Fix", status: "completed" }] } });
+  await h.idle();
+  expect(h.prompts).toHaveLength(0);
+
+  const g = await boot();
+  await g.userMessage("make a page");
+  const page = join(g.dir, "index.html");
+  writeFileSync(page, "<html></html>\n");
+  await g.toolRound({ tool: "write", args: { filePath: page, content: "<html></html>" } });
+  await g.toolRound(bash("chrome-headless-shell --no-sandbox --user-data-dir=.hp --screenshot=page.png http://localhost:5173"));
+  await g.toolRound({ tool: "todowrite", args: { todos: [{ content: "Page", status: "completed" }] } });
+  await g.idle();
+  expect(g.prompts).toHaveLength(0);
+  // A window screenshot counts too, but only until the next change.
+  const k = await boot();
+  await k.userMessage("make a page");
+  const kpage = join(k.dir, "index.html");
+  writeFileSync(kpage, "<html></html>\n");
+  await k.toolRound({ tool: "write", args: { filePath: kpage, content: "<html></html>" } });
+  await k.toolRound({ tool: "computer_get_window_state", args: { pid: 1, window_id: 2 }, output: "image" });
+  await k.toolRound({ tool: "write", args: { filePath: kpage, content: "<html><body></body></html>" } });
+  await k.toolRound({ tool: "todowrite", args: { todos: [{ content: "Page", status: "completed" }] } });
+  await tick();
+  expect(k.prompts).toHaveLength(1);
+  expect(k.prompts[0]).toContain("open the page with `open <url>` and take a screenshot");
+});
+
+test("a check asked for after the answer is shown says to start by saying it is checking, not a second summary", async () => {
+  const h = await boot();
+  await h.userMessage("build a snake game");
+  const file = join(h.dir, "game.py");
+  writeFileSync(file, "print('snake')\n");
+  await h.toolRound(edit(file));
+  await h.event({ type: "message.part.updated", properties: { part: { type: "text", sessionID: "ses_1", text: "Your Snake game is ready!" } } });
+  await h.idle();
+  expect(h.prompts).toHaveLength(1);
+  expect(h.prompts[0]).toContain("Your answer is already shown to the user");
+  expect(h.prompts[0]).toContain("Begin your reply with one short line saying you are checking the work");
+  expect(h.prompts[0]).toContain("Do not repeat your summary");
 });

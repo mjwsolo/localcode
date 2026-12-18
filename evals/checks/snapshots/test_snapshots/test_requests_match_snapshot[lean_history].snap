@@ -7,8 +7,8 @@ Lean steps: earlier turns are only abbreviated when that reclaims enough context
 
 ## Prefix (request 1)
 system prompt: 3352 chars, sha=f7aa25e7c638
-settings: {"max_completion_tokens": 28576, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
-tools (12; sha=005fd418b939):
+settings: {"max_completion_tokens": 28581, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+tools (12; sha=2be51563f6cf):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
   - glob: Find files by name pattern, for example "**/*.js" or "src/**/*.ts".; args=[hidden, limit, path, pattern]; sha=7d6bc3f2902f
   - grep: Search file contents with a regular expression (or exact text with literal). Returns fi...; args=[caseSensitive, include, limit, literal, path, pattern]; sha=68e70cf976f7
@@ -18,7 +18,7 @@ tools (12; sha=005fd418b939):
   - skill: Load one of the available skills by id. Its instructions and resources are added to the...; args=[id]; sha=aa3d7d8535dc
   - todoprogress: Update by item number after verification. Omit the list.; args=[done, start]; sha=1df42c1c5dcb
   - todowrite: Plan once for 3+ steps or multiple tasks. Include each deliverable and keep user comman...; args=[todos]; sha=589a989a5105
-  - webfetch: Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html....; args=[format, timeout, url]; sha=3fb420c8a5e5
+  - webfetch: Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html....; args=[format, timeout, url]; sha=2527a0e9bf4f
   - websearch: Search the web using the user's selected search integration. Use this for current infor...; args=[query]; sha=33496ae02815
   - write: Write a whole file, overwriting any existing file at that path; missing parent director...; args=[content, path]; sha=8550b07038ce
 
