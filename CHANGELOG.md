@@ -5,6 +5,8 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+## 0.6.0rc5 - 2026-12-18
+
 ### Added
 
 - /models shows how each model speeds up its replies: "Auto draft" (a drafter that comes with the model), "Built-in MTP" (the model's own prediction head), "Block decoding" (DiffusionGemma) or "No drafter". It appears on each row and under the list of a model's files. Takes effect with the next UI build.
