@@ -5,6 +5,8 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+## 0.6.0rc6 - 2026-12-18
+
 ### Changed
 
 - NemoChonk Nano now downloads the official llama.cpp GGUFs (ggml-org): IQ2_M (37 GB, fits 64 GB Macs) and MXFP4 (60 GB, Mistral's original experts, 96 GB Macs and up), both with image input through the 3.4 GB BF16 projector. The chat template and the built-in prediction head come inside the files, and the head drafts one token ahead. The community MXFP4 quant is gone from the catalog, and LocalCode no longer ships the chat template it needed.
