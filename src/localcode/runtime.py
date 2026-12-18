@@ -1431,7 +1431,39 @@ class LocalCodeRuntimeGateway:
         return min(
             raw, self._ram_ctx_ceiling(ram_gb),
             self._kv_aware_ctx_ceiling(model_path, ram_gb),
+            self._measured_ctx_ceiling(model_path, ram_gb),
         )
+
+    def _measured_ctx_ceiling(self, model_path: str | None, ram_gb: int) -> int:
+        """Largest window this model's own fit-params measurement (localcode.mem_profile) says fits
+        the GPU beside its image projector and drafter. It only ever lowers the window: the RAM
+        tiers stay the ceiling, since a larger small-Mac window needs a footprint measurement,
+        not an estimate. No clamp when the model was never measured."""
+        from .model_config import CTX_NO_CLAMP_SENTINEL, KV_FIT_CTX_MULTIPLE, MIN_USABLE_CTX
+        # Experts on the CPU or streamed (localcode.placement) are counted by fit-params as GPU
+        # weights; the measurement does not describe such a launch.
+        if not model_path or self._offloaded_bytes:
+            return CTX_NO_CLAMP_SENTINEL
+        try:
+            from pathlib import Path as _P
+            from .fit import FIT_MARGIN_GB, SIDECAR_RUNTIME_GB, gpu_budget_gb
+            from .mem_profile import latest
+            profile = latest(_P(model_path).name)
+            if profile is None or profile.per_token <= 0:
+                return CTX_NO_CLAMP_SENTINEL
+            # Tables read from disk on demand (--lazy-mode) count as weights in fit-params too.
+            from .placement import layout_for_file
+            lay = layout_for_file(_P(model_path))
+            if lay is not None and lay.lazy:
+                return CTX_NO_CLAMP_SENTINEL
+            from .ui.server_cmd import _drafter_file, mmproj_for
+            sidecars = sum(p.stat().st_size for p in (mmproj_for(model_path), _drafter_file(model_path)) if p and p.is_file())
+            room = (gpu_budget_gb(ram_gb) - FIT_MARGIN_GB - SIDECAR_RUNTIME_GB) * 1e9 - sidecars - profile.resident
+        except Exception:  # noqa: BLE001 - never block a launch on the estimate
+            return CTX_NO_CLAMP_SENTINEL
+        ctx = int(room / profile.per_token) // KV_FIT_CTX_MULTIPLE * KV_FIT_CTX_MULTIPLE
+        # Below a usable window the load check (validate_model_memory) speaks; do not shrink past it here.
+        return max(MIN_USABLE_CTX, ctx)
 
     def _target_num_ctx_uncapped(
         self,

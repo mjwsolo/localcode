@@ -126,6 +126,14 @@ BALANCED_RAM_LIFT_MIN_GB = 16
 # state, and 16 of them cost Gemma 4 12B 0.7 GB more than 4 at 16 GB.
 SMALL_MAC_MAX_RAM_GB = 36
 SMALL_MAC_MAX_CHECKPOINTS = 4
+# Idle unload (ui/server_cmd.idle_unload_seconds): on Macs up to this size the model's memory is
+# freed after IDLE_UNLOAD_SECONDS with no request, and loaded again on the next one. A model there
+# takes 60-75% of the memory (it is sized to the GPU's working set), so a browser or an IDE opened
+# while LocalCode waits otherwise pushes the Mac into swap. 15 minutes keeps it loaded through a
+# normal pause (reading a diff, a meeting reply); the reload costs the load time once (the weights
+# usually come back from the page cache). Larger Macs keep the model loaded.
+IDLE_UNLOAD_MAX_RAM_GB = SMALL_MAC_MAX_RAM_GB
+IDLE_UNLOAD_SECONDS = 900
 
 
 # ─────────────────────────────────────────────────────────────────────

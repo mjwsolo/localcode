@@ -48,6 +48,8 @@ research/
 release-staging/
 wheelhouse/
 *.c
+# Upstream llama.cpp's own C sources (wuffs image decoding) are part of the vendored tree.
+!llama-cpp-turboquant/vendor/wuffs/*.c
 *.so
 *.pyd
 *.pkg

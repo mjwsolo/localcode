@@ -11,7 +11,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="localcode",
         description="LocalCode — AI coding assistant running entirely on your machine",
-        epilog="Other commands: localcode doctor diagnoses installation (--report saves a support report to send us); localcode api shows connection details; localcode bench measures model speed; localcode serve serves this Mac to your phone or another computer (--install keeps it running); localcode remote pairs and manages those devices. Use localcode monitor to watch a log.",
+        epilog="Other commands: localcode doctor diagnoses installation (--report saves a support report to send us); localcode api shows connection details; localcode run TASK --dir FOLDER runs one task with the agent and prints the answer; localcode mcp serve lets other agents call LocalCode over MCP; localcode bench measures model speed; localcode serve serves this Mac to your phone or another computer (--install keeps it running); localcode remote pairs and manages those devices. Use localcode monitor to watch a log.",
     )
     parser.add_argument("--version", action="store_true", help="Print the version and exit")
     # Decisions mode is hidden for now (not in help or the menus); the option still works for existing scripts.
@@ -60,6 +60,12 @@ def main(argv: list[str] | None = None) -> None:
     if argv and argv[0] == "bench":
         from .bench import main as bench_main
         sys.exit(bench_main(argv[1:]))
+    if argv and argv[0] == "run":
+        from .ui.headless import run_main
+        sys.exit(run_main(argv[1:]))
+    if argv[:2] == ["mcp", "serve"]:
+        from .ui.headless import mcp_serve
+        sys.exit(mcp_serve())
     if argv and argv[0] == "mcp":
         from .ui.launch import mcp_main
         sys.exit(mcp_main(argv[1:]))

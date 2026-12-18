@@ -99,5 +99,36 @@ Start LocalCode and load a model before using the API. The first LocalCode windo
 
 To use it from VS Code extensions such as Continue or Cline, see [VS Code and other editors](/localcode/guides/vs-code).
 
-This is the model inference API. LocalCode currently consumes MCP servers as a client; it does not expose its coding actions as an MCP server.
+This is the model inference API. Open `/connect` in a session for the base URL, model ID, API key
+and ready-to-copy curl examples in one place.
+
+### Call LocalCode itself (the agent)
+
+The API above is the bare model. To give another program the whole agent (LocalCode's tools,
+instructions, plugin and sandbox), run one task without the terminal UI:
+
+```bash
+localcode run "add a test for parse_date" --dir ~/code/myproject
+```
+
+It prints the agent's answer when the task is done (`--json` prints its events as JSON lines). With
+LocalCode open, the task uses the model it has loaded; otherwise it loads the model named with
+`--model`, or the one LocalCode would load by itself, and frees it when the task ends. Steps that would ask for permission (a command outside the sandbox, a protected file, a
+package install) are refused, since no one is there to answer.
+
+For an agent that speaks MCP, `localcode mcp serve` is a stdio MCP server with two tools:
+`localcode_task` (run a task in a folder, as above) and `ask_local_model` (ask the loaded model a
+question). For Claude Code:
+
+```bash
+claude mcp add localcode -- localcode mcp serve
+```
+
+Other MCP clients take the same command in their config:
+
+```json
+{ "mcpServers": { "localcode": { "command": "localcode", "args": ["mcp", "serve"] } } }
+```
+
+Nothing listens on the network for either: the client starts `localcode` as a child process.
 

@@ -1061,6 +1061,18 @@ pure-Python rank BPE on the real 262144-entry vocab on 8/8 test texts. **Delete
 it** once the catalog points at a `nemochonk` GGUF (upstream supports the
 architecture under that name since PR 35028, in the pin since the 2026-12-18 bump).
 
+### `0049-server-fit-params-subcommand.patch` - `llama-server fit-params` measures a model's memory
+
+Links upstream's `llama-fit-params` tool into the one shipped binary: `llama-server fit-params -m <model>
+-c <ctx> -fitp on` prints the memory each device needs (model, context and compute, MiB) without loading
+the weights. LocalCode probes at 4K and 128K, fits `mem(ctx) = a + b * ctx` and caches it per model file
+(`src/localcode/mem_profile.py`), the method of ggml-org's Llama macOS app. Two files: `tools/server/main.cpp`
+dispatches `argv[1] == "fit-params"`, `tools/server/CMakeLists.txt` links `llama-fit-params-impl`. Adds
+about 16 KB. Drop it if upstream ships a `llama` multi-tool that LocalCode bundles instead.
+
+The same change adds `vendor/wuffs/*.c` to the tree: the 2026-12-18 bump left them out (the repo's
+`.gitignore` ignores `*.c`), so `vendor-wuffs` had no sources and the TurboQuant CI build failed.
+
 ## Retired at the 2026-12-18 bump
 
 **Do not resurrect these.** `0018` (upstream #33778), `0027` (upstream #33695,

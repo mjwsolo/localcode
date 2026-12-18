@@ -370,6 +370,7 @@ PRINT_ALLOWLIST = {
     "diagnostics.py",  # Offline `localcode doctor` CLI emits its JSON report.
     "support_report.py",  # `localcode doctor --report` says where it saved the report.
     "launch.py",  # UI launcher: prints to the terminal BEFORE the UI runtime starts (no event bus yet)
+    "headless.py",  # `localcode run` / `mcp serve` CLI: errors go to stderr; the agent runs in a child process
     "ports.py",  # UI launcher: prints to the terminal BEFORE the UI runtime starts (no event bus yet)
     "server_cmd.py",  # UI launcher: prints to the terminal BEFORE the UI runtime starts (no event bus yet)
     # CLI entry point: `python -m localcode.errors` emits the

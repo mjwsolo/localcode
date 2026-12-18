@@ -158,6 +158,11 @@ def _sha256_file(path: Path) -> str:
 def _matches_pinned_sha(path: Path, sha256: str) -> bool:
     """True when ``path`` hashes to ``sha256``. Hashed once per (path, size, mtime); later calls
     read the recorded answer."""
+    from .model_files import hf_blob_sha
+    blob = hf_blob_sha(path)
+    if blob is not None:
+        # A Hugging Face cache blob is named by its hash: no need to read 10 GB to know it.
+        return blob == str(sha256).lower()
     seen = verified_receipt(path, sha256)
     if seen is not None:
         return seen
@@ -348,7 +353,8 @@ def get_model_path(preferred_filename: str | None = None) -> Path | None:
 
     # 4. Common locations (only if no filename preference)
     if preferred_filename is None:
-        for search_dir in [Path.home() / "models", Path.home() / ".cache" / "huggingface"]:
+        from .model_files import hf_hub_cache
+        for search_dir in [Path.home() / "models", hf_hub_cache()]:
             if search_dir.is_dir():
                 for f in search_dir.rglob("*.gguf"):
                     # Match against any catalog filename
