@@ -11,6 +11,7 @@ through bootstrap.download_model — the same code the Textual picker uses.
     POST /select {"group","filename"}   download if needed, then restart the
                                         server on the SAME port with that gguf
     GET  /status             {"state": idle|downloading|loading|ready|error, ..., "downloads": [unfinished]}
+    POST /update {"group","filename"}   download the re-uploaded copy of a community file
     POST /cancel             pause the download in progress (what is downloaded is kept; it does not
                              resume by itself). {"filename", "remove": true} deletes an unfinished one.
     POST /warmup/cancel      stop the prompt warm-up prefill (the user just sent a turn)
@@ -69,11 +70,53 @@ def _drafting_label(group) -> str:
     model's own MTP head, diffusion block decoding, or nothing."""
     if getattr(group, "drafter", None) is not None:
         return "Auto draft"
+    if getattr(group, "community", False) and getattr(group, "sidecars", ()):
+        from localcode.hf_community import draft_head_gb
+        head = draft_head_gb(group)
+        if head:
+            # Published in the model's own repo. Each row's size counts the head that goes with it.
+            return f"Auto draft (+{head:.1f} GB, from this repo)"
     if getattr(group, "architecture", "") == "diffusion_gemma":
         return "Block decoding"
     if getattr(group, "key", "") in _BUILT_IN_MTP_GROUPS:
         return "Built-in MTP"
     return "No drafter"
+
+class _CombinedProgress:
+    """One percentage over every file of a download: the weights (all parts of a split), then the
+    drafter, then the image projector. Each file's own 0-100 % is placed after the files before
+    it, weighted by size, and the figure never goes backwards (it used to reach 100 % for the
+    weights and start again at 0 % for the next file, which read as a restarted download)."""
+
+    def __init__(self, parts: dict[str, float]):
+        self.parts = {k: max(float(v or 0.0), 0.0) for k, v in parts.items()}
+        self.best = 0
+
+    def pct(self, part: str, own: int | None) -> int | None:
+        total = sum(self.parts.values())
+        if own is None:
+            return self.best if self.best else None
+        if total <= 0 or part not in self.parts:
+            self.best = max(self.best, min(100, own))
+            return self.best
+        before = 0.0
+        for key, size in self.parts.items():
+            if key == part:
+                break
+            before += size
+        value = int((before + self.parts[part] * min(100, own) / 100) * 100 / total)
+        self.best = max(self.best, min(100, value))
+        return self.best
+
+
+def _msg_pct(msg: str) -> int | None:
+    if "(" in msg and "%)" in msg:
+        try:
+            return int(msg.rsplit("(", 1)[1].split("%")[0])
+        except ValueError:
+            return None
+    return None
+
 
 QUANT_COLD_WAIT_SEC = 2.5  # max wait for the first-ever quant listing
 MIN_SPEED_FRACTION = 0.5  # same rule as tui/screens/model_picker.py
@@ -1523,12 +1566,11 @@ class Supervisor:
         # A vendor-trained drafter ships with the model (downloaded with it,
         # loaded with it), so the size the user sees and the RAM fit include it.
         draft_gb = float(getattr(getattr(g, "drafter", None), "size_gb", 0.0) or 0.0)
-        vision_gb = round(float(getattr(g, "mmproj_size_gb", 0.0) or 0.0), 2) if getattr(g, "mmproj_filename", None) else 0.0
         # The fit badge counts weights + drafter + vision projector (footprint_gb).
         for i, q in enumerate(rows):
             placed = self._row_plan(q, g)
             # The figure the user agrees to: weights, drafter and image support (all downloaded together).
-            total_gb = footprint_gb(q.size_gb, g) - draft_gb + self._row_drafter_gb(q, g)
+            total_gb = self._row_total_gb(q, g)
             # What loads: the same less any table the server reads from disk on demand, and less the
             # drafter when this Mac leaves it out (experts split, or the model fits only without it).
             footprint = self._row_loaded_gb(q, g, placed)
@@ -1547,11 +1589,14 @@ class Supervisor:
                 "downloaded": (downloaded := q.filename in installed and self._model_ready(q.filename, q, installed.get(q.filename))),
                 # Image support a downloaded size still lacks: fetched when /select is sent with vision: true.
                 # (A size not downloaded yet already counts it in size_gb and always comes with it.)
-                "vision_download_gb": vision_gb if downloaded and vision_gb and self._vision_missing(g, _alias(q.filename), installed.get(q.filename)) else 0.0,
+                "vision_download_gb": vision_gb if downloaded and (vision_gb := round(self._row_vision_gb(q, g), 2)) and self._vision_missing(g, _alias(q.filename), installed.get(q.filename)) else 0.0,
                 "current": _alias(q.filename) == self.current,
                 "loaded": loaded and _alias(q.filename) == self.current,
                 "downloading": self.downloading(q.filename),
                 "pct": self.download.get("pct") if self.downloading(q.filename) else None,
+                # A community file re-uploaded on Hugging Face since it was downloaded: GB to fetch.
+                **({"update_gb": max(0.1, round(update["bytes"] / 1e9, 1))}
+                   if downloaded and (update := self._community_update(g, q)) else {}),
             })
         return {"group": g.key, "display_name": g.display_name, "maker": g.maker,
                 "drafting": _drafting_label(g),
@@ -1595,7 +1640,102 @@ class Supervisor:
     def _row_drafter_gb(q, group) -> float:
         """Size of the drafter file this quant comes with (0 when it drafts with its own head)."""
         from localcode.models_catalog import drafter_for
-        return float(getattr(drafter_for(group, q.filename), "size_gb", 0.0) or 0.0)
+        shards = getattr(q, "shards", ()) or ()
+        return float(getattr(drafter_for(group, q.filename, shards[0][0] if shards else None), "size_gb", 0.0) or 0.0)
+
+    def _community_update(self, g, q) -> dict | None:
+        """The re-upload of a downloaded community quant (hf_community.update_for), checked only when
+        the user opens the model in /models. Never for catalog models (pinned and hash-checked)."""
+        if not getattr(g, "community", False) or self.downloading(q.filename):
+            return None
+        from localcode import hf_community
+        from localcode.hf_quants import local_name
+        shards = getattr(q, "shards", ()) or ()
+        files = [(local_name(p), p) for p, _ in shards] or [(q.filename, q.filename)]
+        try:
+            update = hf_community.update_for(g.hf_repo, files)
+        except Exception as exc:  # noqa: BLE001 - a failed check only means no offer
+            log(f"supervisor: update check failed ({type(exc).__name__})")
+            return None
+        if update is not None:
+            self.__dict__.setdefault("_updates", {})[(g.key, q.filename)] = (update, [f for f, _ in files])
+        return update
+
+    def update_model(self, key: str, filename: str) -> dict:
+        """User-confirmed: download the new copy of a re-uploaded community file (the GB the picker
+        showed), verify it and swap it in. The installed copy keeps serving until then."""
+        g = self._group(key)
+        if g is None or not getattr(g, "community", False) or not _safe_filename(filename):
+            return {"error": "No update for this model."}
+        found = self.__dict__.get("_updates", {}).get((g.key, filename))
+        if found is None:
+            return {"error": "No update for this model. Open /models again to check."}
+        if self.downloading():
+            return {"error": f"{self.download.get('model')} is still downloading. Wait for it to finish, then update."}
+        update, files = found
+        alias = _alias(filename)
+        self.download_cancel.clear()
+        self.download = {"group": g.key, "filename": filename, "model": alias, "state": "downloading", "detail": "",
+                         "pct": None, "size_gb": round(update["bytes"] / 1e9, 1)}
+
+        def run():
+            from localcode import hf_community
+
+            def on_progress(msg: str) -> None:
+                pct = None
+                if "(" in msg and "%)" in msg:
+                    try:
+                        pct = int(msg.rsplit("(", 1)[1].split("%")[0])
+                    except ValueError:
+                        pct = None
+                self.download = {**self.download, "detail": "update: " + msg, "pct": pct}
+            try:
+                hf_community.download_update(g.hf_repo, update, self.models_dir, files, on_progress, self.download_cancel)
+                state, detail = "done", "updated"
+                self.__dict__.get("_updates", {}).pop((g.key, filename), None)
+            except Exception as exc:  # noqa: BLE001 - the installed copy stays as it was
+                cancelled = self.download_cancel.is_set()
+                state, detail = ("cancelled", "update cancelled") if cancelled else ("error", f"Update failed: {exc}")
+            self.download = {**self.download, "state": state, "detail": detail, "pct": None}
+            self._model_file_cache = None
+            log(f"supervisor: update of {alias} -> {state}")
+
+        threading.Thread(target=run, daemon=True, name="model-update").start()
+        return {"ok": True, "model": alias, "state": "downloading", "background": True}
+
+    def _download_parts(self, g, filename: str, quant) -> "_CombinedProgress":
+        """The files one download fetches, in order, with their sizes: the weights, the drafter when
+        it comes with them, and the image projector when it is not on disk yet."""
+        weights = float(getattr(quant, "size_gb", 0.0) or 0.0)
+        try:
+            from localcode.models_catalog import drafter_for
+            shards = getattr(quant, "shards", ()) or ()
+            drafter = drafter_for(g, filename, shards[0][0] if shards else None)
+            draft = (float(getattr(drafter, "size_gb", 0.0) or 0.0) if drafter is not None
+                     and installed_drafter_path(drafter) is None and self._drafter_fits(g, filename, drafter) else 0.0)
+            vision = self._row_vision_gb(quant, g) if self._vision_missing(g, _alias(filename)) else 0.0
+        except Exception:  # noqa: BLE001 - only the progress weighting depends on it
+            draft, vision = 0.0, 0.0
+        return _CombinedProgress({"": weights, "drafter: ": draft, "image support: ": vision})
+
+    def _row_total_gb(self, q, group) -> float:
+        """The figure the user agrees to: weights, the drafter and the image projector of this quant."""
+        vision = float(getattr(group, "mmproj_size_gb", 0.0) or 0.0) if getattr(group, "mmproj_filename", None) else 0.0
+        return (footprint_gb(float(q.size_gb), group) - self._group_drafter_gb(group) - vision
+                + self._row_drafter_gb(q, group) + self._row_vision_gb(q, group))
+
+    @staticmethod
+    def _row_vision_gb(q, group, filename: str = "") -> float:
+        """Size of the image projector this quant comes with: the group's, or for a community repo the
+        one picked for this quant (hf_community.mmproj_for_quant)."""
+        if not getattr(group, "mmproj_filename", None):
+            return 0.0
+        if getattr(group, "community", False) and getattr(group, "sidecars", ()):
+            from localcode.hf_community import mmproj_for_quant
+            shards = getattr(q, "shards", ()) or ()
+            picked = mmproj_for_quant(group, shards[0][0] if shards else (getattr(q, "filename", "") or filename))
+            return float(picked[2]) if picked else 0.0
+        return float(getattr(group, "mmproj_size_gb", 0.0) or 0.0)
 
     def _row_plan(self, q, group=None, ram_gb=None, layout=None):
         """All on the GPU, partly on the CPU, or too big: the one verdict the badge, the star and
@@ -1603,7 +1743,7 @@ class Supervisor:
         from localcode.hf_quants import local_name
         from localcode.placement import plan
         draft = self._row_drafter_gb(q, group)
-        vision = float(getattr(group, "mmproj_size_gb", 0.0) or 0.0) if getattr(group, "mmproj_filename", None) else 0.0
+        vision = self._row_vision_gb(q, group)
         return plan(layout or self._row_layout(q), ram_gb or self.ram_gb, local_name(q.filename),
                     extras_gb=vision, drafter_gb=draft)
 
@@ -1627,7 +1767,8 @@ class Supervisor:
             layout = layout_for_file(self.models_dir / filename)
             if layout is None:
                 return False
-            vision = float(getattr(group, "mmproj_size_gb", 0.0) or 0.0) if getattr(group, "mmproj_filename", None) else 0.0
+            quant = self._quant_for(group, filename) if getattr(group, "community", False) else None
+            vision = self._row_vision_gb(quant, group, filename)
             placed = plan(layout, self.ram_gb, filename, extras_gb=vision, drafter_gb=drafter.size_gb)
             return placed.where == "gpu" and bool(placed.drafter)
         except Exception:  # noqa: BLE001 - a bad/incomplete header must never trigger a large sidecar download
@@ -2039,24 +2180,20 @@ class Supervisor:
         # test): first seen percentage and time, then the rate since. A resumed download
         # starts above 0 %, so the rate counts only what this run fetched.
         first: dict = {}
+        combined = {"p": _CombinedProgress({"": 1.0})}
 
         def progress(prefix: str):
             def on_progress(msg: str) -> None:
-                pct = None
-                if "(" in msg and "%)" in msg:
-                    try:
-                        pct = int(msg.rsplit("(", 1)[1].split("%")[0])
-                    except ValueError:
-                        pct = None
+                pct = combined["p"].pct(prefix, _msg_pct(msg))
                 eta = None
-                if pct is not None and not prefix:
+                if pct is not None:
                     now = time.monotonic()
                     first.setdefault("t", now); first.setdefault("pct", pct)
                     done, spent = pct - first["pct"], now - first["t"]
                     if done >= 1 and spent >= 5:
                         eta = int(spent * (100 - pct) / done)
                 size = self.download.get("size_gb")
-                left = round(float(size) * (100 - pct) / 100, 1) if size and pct is not None and not prefix else None
+                left = round(float(size) * (100 - pct) / 100, 1) if size and pct is not None else None
                 self.download = {**self.download, "detail": prefix + msg, "pct": pct, "eta_s": eta, "left_gb": left,
                                  "offline": False}
             return on_progress
@@ -2099,7 +2236,8 @@ class Supervisor:
                 return finish("cancelled", "download cancelled")
             quant = got_quant[1]
             if quant is not None:
-                self.download = {**self.download, "size_gb": round(footprint_gb(float(quant.size_gb), g) - self._group_drafter_gb(g) + self._row_drafter_gb(quant, g), 1)}
+                self.download = {**self.download, "size_gb": round(self._row_total_gb(quant, g), 1)}
+                combined["p"] = self._download_parts(g, filename, quant)
             choice = choice_for_quant(g, filename, quant.size_gb if quant else 0.0, getattr(quant, "shards", ()),
                                       getattr(quant, "sha256", "") or None)
             result = fetch(lambda: bootstrap.download_model(choice, on_progress=progress(""), cancel_event=self.download_cancel))
@@ -2157,6 +2295,7 @@ class Supervisor:
     def _select_worker(self, g, filename: str, alias: str, *, force: bool = False, vision: bool = False) -> None:
         previous_process = getattr(self, "proc", None)
         load_started = False
+        combined = _CombinedProgress({"": 1.0})
         try:
             quant = self._quant_for(g, filename) if is_shard(filename) else None
             download_requested = not self._model_ready(filename, quant)
@@ -2166,15 +2305,11 @@ class Supervisor:
                 size = quant.size_gb if quant else 0.0
                 choice = choice_for_quant(g, filename, size, getattr(quant, "shards", ()),
                                           getattr(quant, "sha256", "") or None)
+                if quant is not None:
+                    combined = self._download_parts(g, filename, quant)
 
                 def on_progress(msg: str) -> None:
-                    pct = None
-                    if "(" in msg and "%)" in msg:
-                        try:
-                            pct = int(msg.rsplit("(", 1)[1].split("%")[0])
-                        except ValueError:
-                            pct = None
-                    self.state = {"state": "downloading", "model": alias, "detail": msg, "pct": pct}
+                    self.state = {"state": "downloading", "model": alias, "detail": msg, "pct": combined.pct("", _msg_pct(msg))}
 
                 ok, res = bootstrap.download_model(choice, on_progress=on_progress, cancel_event=self.cancel)
                 if self.cancel.is_set():
@@ -2202,13 +2337,8 @@ class Supervisor:
                     and (download_requested or os.environ.get("LOCALCODE_DOWNLOAD_DRAFTER") == "1")
                     and installed_drafter_path(drafter) is None):
                 def on_draft_progress(msg: str) -> None:
-                    pct = None
-                    if "(" in msg and "%)" in msg:
-                        try:
-                            pct = int(msg.rsplit("(", 1)[1].split("%")[0])
-                        except ValueError:
-                            pct = None
-                    self.state = {"state": "downloading", "model": alias, "detail": f"drafter: {msg}", "pct": pct}
+                    self.state = {"state": "downloading", "model": alias, "detail": f"drafter: {msg}",
+                                  "pct": combined.pct("drafter: ", _msg_pct(msg))}
                 ok, res = bootstrap.download_drafter(choice_for_quant(g, filename, 0.0), on_progress=on_draft_progress, cancel_event=self.cancel)
                 if self.cancel.is_set():
                     self.state = {"state": "idle", "model": self.current, "detail": "download cancelled", "pct": None}
@@ -2219,13 +2349,8 @@ class Supervisor:
                     self._drop_retired_sidecars()
             if download_requested or (vision and self._vision_missing(g, alias)):
                 def on_vision_progress(msg: str) -> None:
-                    pct = None
-                    if "(" in msg and "%)" in msg:
-                        try:
-                            pct = int(msg.rsplit("(", 1)[1].split("%")[0])
-                        except ValueError:
-                            pct = None
-                    self.state = {"state": "downloading", "model": alias, "detail": f"image support: {msg}", "pct": pct}
+                    self.state = {"state": "downloading", "model": alias, "detail": f"image support: {msg}",
+                                  "pct": combined.pct("image support: ", _msg_pct(msg))}
                 self._fetch_vision(g, filename, on_vision_progress)
                 if self.cancel.is_set():
                     self.state = {"state": "idle", "model": self.current, "detail": "download cancelled", "pct": None}
@@ -2903,6 +3028,11 @@ def make_handler(sup: Supervisor):
                 if type(force) is not bool or type(vision) is not bool:
                     return self._json({"error": "force and vision must be booleans"}, 400)
                 res = sup.select(str(body.get("group", "")), str(body.get("filename", "")), force=force, vision=vision)
+                return self._json(res, 200 if "error" not in res else 409)
+            if u.path == "/update":
+                if not isinstance(body, dict):
+                    return self._json({"error": "Expected a JSON object"}, 400)
+                res = sup.update_model(str(body.get("group", "")), str(body.get("filename", "")))
                 return self._json(res, 200 if "error" not in res else 409)
             if u.path == "/warmup/cancel":
                 return self._json(sup.cancel_warmup())

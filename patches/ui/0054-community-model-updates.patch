@@ -1,0 +1,58 @@
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index 04a3ab7eef..d78718c6bd 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -85,6 +85,8 @@ type Quant = {
+   needs_ram_gb?: number | null
+   /** The size a pasted Hugging Face reference named (org/repo:Q4_K_M): the list opens on it. */
+   wanted?: boolean
++  /** A community file re-uploaded on Hugging Face since it was downloaded: GB the update fetches. */
++  update_gb?: number
+ }
+ 
+ /** The supervisor sends "too_big"; the row shows "too big". */
+@@ -517,7 +519,43 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+       // downloading weights that cannot load.
+       category: q.downloaded || q.current ? "Downloaded" : "Available to download",
+       onSelect: () => void (q.downloading ? cancel(q) : tooBig(q.fit) ? explainTooBig(q) : select(q)),
+-    }))
++    })).concat(
++      // Its own row, so the downloaded size still loads with one keypress; this one asks first.
++      ordered().filter((q) => q.update_gb && q.downloaded && !q.downloading).map((q) => ({
++        value: "update:" + q.alias,
++        title: `${q.label} update`,
++        titleView: (
++          <span>
++            {q.label.padEnd(nameWidth())}
++            {`${q.update_gb!.toFixed(1)} GB`.padEnd(10)}
++            {"".padEnd(16)}
++            <span style={{ fg: theme.text.muted }}>Update available</span>
++          </span>
++        ),
++        category: "Updates on Hugging Face",
++        onSelect: () => void confirmUpdate(q),
++      })),
++    )
++
++  // A re-upload under the same name (a fixed template, a new quantization). Nothing downloads until confirmed.
++  function confirmUpdate(q: Quant) {
++    dialog.replace(() => (
++      <DialogConfirm
++        title={`Update ${props.group.display_name} · ${q.label}?`}
++        message={`This size was re-uploaded on Hugging Face. Download the new copy (${q.update_gb!.toFixed(1)} GB)? The current copy keeps working until the download finishes.`}
++        label={{ confirm: "Download", cancel: "Not now" }}
++        onConfirm={async () => {
++          try {
++            await postJSON("/update", { group: props.group.key, filename: q.filename })
++            void refreshSupervisor()
++            toast.show({ variant: "info", title: `${props.group.display_name} · ${q.label}`, message: "Update downloading" })
++          } catch (e) {
++            toast.show({ variant: "error", title: "Update failed", message: String(e) })
++          }
++        }}
++      />
++    ))
++  }
+ 
+   // Too big to run here: still the user's call to download it (for another Mac, or more memory later).
+   function explainTooBig(q: Quant) {

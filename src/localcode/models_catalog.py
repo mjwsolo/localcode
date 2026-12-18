@@ -1146,11 +1146,15 @@ def footprint_gb(weights_gb: float, spec) -> float:
     return weights_gb + draft + vision
 
 
-def drafter_for(group, filename: str) -> "Drafter | None":
+def drafter_for(group, filename: str, repo_path: str | None = None) -> "Drafter | None":
     """The vendor drafter that comes with this quant of ``group``: the curated entry's own when the
     catalog lists this exact file (None there means the quant drafts with the head inside it),
-    otherwise the group's."""
+    for a community repo the draft head it ships beside that quant (``repo_path``, default the
+    file name, is where the quant sits in the repo), otherwise the group's."""
     canonical = next((c for c in CHOICES if c.filename == filename and c.hf_repo == getattr(group, "hf_repo", None)), None)
+    if canonical is None and getattr(group, "community", False) and getattr(group, "sidecars", ()):
+        from .hf_community import draft_head_for
+        return draft_head_for(group, repo_path or filename)
     return canonical.drafter if canonical is not None else getattr(group, "drafter", None)
 
 
@@ -1398,6 +1402,9 @@ class ModelGroup:
     # seen when the repo was opened, and the picker labels the model as not verified.
     revision: str = "main"
     community: bool = False
+    # Community repos only: every vision projector and draft head the repo ships, as
+    # (repo path, bytes, sha256). Each quant takes its own (hf_community.mmproj_for_quant/draft_head_for).
+    sidecars: tuple[tuple[str, int, str], ...] = ()
     # /models section: "official" (the maker's own release) or "community" (someone else's version
     # of it, verified here like any catalog model).
     section: str = "official"
@@ -1732,6 +1739,16 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
         # The pinned file's own size, not a listing of `main` (or the 0.0 callers pass when unknown).
         size_gb = round(exact.size_bytes / 1e9, 3) if exact.size_bytes else (size_gb or exact.size_gb)
         canonical = exact
+    repo_path = str(shards[0][0]) if shards else filename
+    mmproj = (group.mmproj_filename, group.mmproj_size_gb, group.mmproj_hf_filename, group.mmproj_previous,
+              getattr(group, "mmproj_sha256", None))
+    if getattr(group, "community", False) and getattr(group, "sidecars", ()):
+        # The projector beside this quant, nearest in bits (llama.cpp's -hf rule); any other one of
+        # the repo's projectors already on disk still serves.
+        from .hf_community import mmproj_for_quant, other_mmprojs
+        picked = mmproj_for_quant(group, repo_path)
+        mmproj = ((picked[0], picked[2], picked[1], other_mmprojs(group, picked[0]), picked[3] or None) if picked
+                  else (None, 0.0, None, (), None))
     return ModelChoice(
         key=f"{group.key}:{label}",
         revision=exact.revision if exact else group.revision,
@@ -1749,13 +1766,13 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
         license=group.license,
         humaneval_pass_at_1=None,  # browsed quants are unmeasured on this stack
         notes=group.notes,
-        mmproj_filename=group.mmproj_filename,
-        mmproj_size_gb=group.mmproj_size_gb,
-        mmproj_hf_filename=group.mmproj_hf_filename,
-        mmproj_previous=group.mmproj_previous,
-        mmproj_sha256=getattr(group, "mmproj_sha256", None),
+        mmproj_filename=mmproj[0],
+        mmproj_size_gb=mmproj[1],
+        mmproj_hf_filename=mmproj[2],
+        mmproj_previous=mmproj[3],
+        mmproj_sha256=mmproj[4],
         supports_systemone=group.supports_systemone,
-        drafter=drafter_for(group, filename),
+        drafter=drafter_for(group, filename, repo_path),
         reasoning_control=canonical.reasoning_control if canonical else "chat_template",
         reasoning_budget_tokens=canonical.reasoning_budget_tokens if canonical else 8192,
         preserves_reasoning=canonical.preserves_reasoning if canonical else True,
