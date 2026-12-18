@@ -326,7 +326,7 @@ def test_drafters_are_pinned_and_attached_to_every_quant_of_their_model():
     from localcode.models_catalog import CHOICES, DRAFTERS, MODEL_GROUPS, choice_for_quant
 
     for d in DRAFTERS:
-        assert d.spec_type in {"draft-mtp", "draft-dflash", "draft-dspark"}
+        assert d.spec_type in {"draft-mtp", "draft-dflash", "draft-dflash2", "draft-dspark"}
         assert len(d.sha256) == 64 and d.size_bytes > 100_000_000
         assert abs(d.size_bytes / 1e9 - d.size_gb) < 0.05
         assert "/" not in d.filename  # local name is flat and unique

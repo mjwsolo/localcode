@@ -1,0 +1,115 @@
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -55,6 +55,7 @@
+   community?: boolean
+   /** "official" (the makers' own models) or "community"; sent by the supervisor. */
+   section?: "official" | "community"
++  drafting?: string
+ }
+ 
+ /** Picker column: what the model reads (text, or text and images), and what image support still costs to download. */
+@@ -170,6 +171,7 @@
+   const onDisk = (g: Group) => !!(g.installed_count || g.current)
+   const state = (g: Group) => [
+     g.downloading ? "↓ " + pctLabel(g.pct) : g.current ? "(current)" : "",
++    g.drafting ?? "",
+     g.vision === "download" ? "Images +" + (g.vision_size_gb ?? 0).toFixed(1) + " GB" :
+       g.vision === "included" || g.vision === "ready" ? "Images" : "",
+     g.recommended ? "Recommended" : "",
+@@ -415,6 +417,7 @@
+       listing?: boolean
+       vision_size_gb?: number
+       community?: boolean
++      drafting?: string
+       error?: string
+     }>(`/quants?group=${encodeURIComponent(props.group.key)}`).catch((e) => ({
+       group: props.group.key,
+@@ -694,7 +697,11 @@
+         categoryLabel={(category) => `${category.padEnd(nameWidth())}${"Size".padEnd(10)}${showHeadroom() ? "Free RAM" : ""}`}
+         onFilter={() => setSelected(undefined)}
+         emptyView={<box paddingLeft={2}><text fg={theme.text.muted}>{quants.loading || quants()?.listing ? "Reading model files…" : "No compatible GGUF files."}</text></box>}
+-        footer={props.group.community || quants()?.community ? <text fg={theme.text.muted}>Community · Unverified</text> : undefined}
++        footer={
++          <text fg={theme.text.muted}>
++            {[quants()?.drafting, props.group.community || quants()?.community ? "Community · Unverified" : ""].filter(Boolean).join(" · ")}
++          </text>
++        }
+         options={options()}
+         current={openingQuant()}
+       />
+diff --git a/packages/app/src/localcode/sheet.tsx b/packages/app/src/localcode/sheet.tsx
+--- a/packages/app/src/localcode/sheet.tsx
++++ b/packages/app/src/localcode/sheet.tsx
+@@ -49,6 +49,7 @@
+   community?: boolean
+   /** "official" (LocalCode's supported list) or "community" (curated picks and community files on disk). */
+   section?: string
++  drafting?: string
+ }
+ type Quant = {
+   filename: string
+@@ -540,7 +541,7 @@
+   const [quants] = load(
+     () => props.group.key,
+     (key) =>
+-      get<{ quants: Quant[]; largest_fit_idx?: number | null; community?: boolean; listing?: boolean; error?: string }>(
++      get<{ quants: Quant[]; largest_fit_idx?: number | null; community?: boolean; drafting?: string; listing?: boolean; error?: string }>(
+         `/quants?group=${encodeURIComponent(key)}`,
+       ),
+   )
+@@ -606,6 +607,11 @@
+           <Show when={!quants()?.quants.length}>
+             <span class="px-1 text-v2-text-text-muted">
+               {quants()?.listing ? "Reading model files…" : "No compatible GGUF files."}
++            </span>
++          </Show>
++          <Show when={quants()?.drafting}>
++            <span data-slot="localcode-drafting-status" class="px-1 pt-2 text-[13px] text-v2-text-text-muted">
++              {quants()?.drafting}
+             </span>
+           </Show>
+           <Show when={community()}>
+diff --git a/packages/app/src/localcode/picker.ts b/packages/app/src/localcode/picker.ts
+--- a/packages/app/src/localcode/picker.ts
++++ b/packages/app/src/localcode/picker.ts
+@@ -15,6 +15,7 @@
+   community?: boolean
+   /** From /catalog: "official" (LocalCode's supported list) or "community" (curated picks and local community files). */
+   section?: "official" | "community" | string
++  drafting?: string
+ }
+ 
+ export const SECTIONS = ["On this Mac", "Available", "Community"] as const
+@@ -33,6 +34,7 @@
+ export function groupState(g: PickerGroup) {
+   return [
+     g.downloading ? "↓ " + pctLabel(g.pct) : g.current ? "(current)" : "",
++    g.drafting ?? "",
+     g.vision === "download"
+       ? "Images +" + (g.vision_size_gb ?? 0).toFixed(1) + " GB"
+       : g.vision === "included" || g.vision === "ready"
+diff --git a/packages/app/src/localcode/picker.test.ts b/packages/app/src/localcode/picker.test.ts
+--- a/packages/app/src/localcode/picker.test.ts
++++ b/packages/app/src/localcode/picker.test.ts
+@@ -32,7 +32,9 @@
+   })
+ 
+   test("row wording as on the Mac", () => {
+-    expect(groupState(g("a", { current: true, vision: "ready", recommended: true }))).toBe("(current) · Images · Recommended")
++    expect(groupState(g("a", { current: true, vision: "ready", recommended: true, drafting: "Auto draft" }))).toBe(
++      "(current) · Auto draft · Images · Recommended",
++    )
+     expect(groupState(g("b", { downloading: true, pct: 41.6, vision: "download", vision_size_gb: 0.86 }))).toBe(
+       "↓ 42% · Images +0.9 GB",
+     )
+@@ -40,4 +42,9 @@
+     expect(groupState(g("d", { community: true, installed_count: 2 }))).toBe("Installed")
+     expect(groupState(g("e", { community: true }))).toBe("")
+   })
++
++  test("shows whether a supported model has a drafter", () => {
++    expect(groupState(g("diffusion", { drafting: "Block decoding" }))).toBe("Block decoding")
++    expect(groupState(g("unsupported", { drafting: "No drafter" }))).toBe("No drafter")
++  })
+ })

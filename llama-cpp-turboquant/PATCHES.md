@@ -839,6 +839,25 @@ file and retains only the verified pre-user prefix. Ordinary saves still write
 the KV cache, checkpoints and draft state for restoration. Older servers ignore
 the option and the UI can still read their slot header.
 
+### `0027-qwen4-dflash2-mixed-attention.patch` - Qwen 4 DFlash drafters that read the mixed stream
+
+`common/speculative.cpp`, `include/llama.h`, `src/llama-context.*`,
+`src/llama-cparams.h`, `src/llama-graph.h`, `src/models/qwen4exp.cpp`. Qwen 4
+keeps several hyper-connection streams per layer. The stock DFlash feature
+capture hands the drafter the mean of those streams; a DFlash/DFlash2 drafter
+trained on the attention input after the hyper-connection mix needs that tensor
+instead. This patch adds `llama_set_embeddings_hc_mixed()` (a context flag that
+forces a graph re-reserve and is part of the graph-reuse key) and, in
+`qwen4exp.cpp`, captures a contiguous copy of the mixed attention input for the
+requested layers when the flag is on. The DFlash setup turns the flag on only
+when the drafter GGUF says `dflash.target_feature = "hc_mixed"`; every other
+drafter and model is unchanged (the flag defaults to off and no other
+architecture reads it). No catalog drafter uses it yet: a Qwen 4 DFlash2 drafter
+on this path won a small single-turn code set over the MTP sidecar but lost an
+end-to-end LocalCode agent run (same 8/8 pass rate, 231 s vs 177 s), so Qwen 4
+keeps MTP. Fork-local; **delete it** if no catalog drafter has adopted it by the
+next bump, or when upstream grows an equivalent feature selector.
+
 ### `0037-server-keep-prefix-end-checkpoint.patch` - a new chat resumes after the instructions
 
 The first request of a chat takes checkpoints at the start of the user message

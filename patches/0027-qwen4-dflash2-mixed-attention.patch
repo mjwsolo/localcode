@@ -1,0 +1,117 @@
+diff --git a/src/llama-cparams.h b/src/llama-cparams.h
+--- a/src/llama-cparams.h
++++ b/src/llama-cparams.h
+@@ -60,6 +60,7 @@
+     float  moe_cache_cpu_share;
+ 
+     std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
++    bool embeddings_hc_mixed = false; // capture attention input after the hyper-connection mix
+     bool embeddings_layer_inp_dev; // write enabled layer inputs to a device buffer instead of host
+     bool embeddings_nextn_dev;     // write the unmasked h_nextn rows to a device buffer instead of host, see llama_set_embeddings_nextn_dev()
+ 
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -993,6 +993,7 @@
+         return
+             cparams.embeddings              == other.cparams.embeddings              &&
+             cparams.embeddings_nextn        == other.cparams.embeddings_nextn        &&
++            cparams.embeddings_hc_mixed    == other.cparams.embeddings_hc_mixed    &&
+             cparams.embeddings_nextn_masked == other.cparams.embeddings_nextn_masked &&
+             cparams.causal_attn             == other.cparams.causal_attn             &&
+             layer_inp_dev == other.layer_inp_dev &&
+diff --git a/include/llama.h b/include/llama.h
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -1260,6 +1260,9 @@
+     // Get the nextn embeddings for the ith token, mirroring llama_get_embeddings_ith()
+     LLAMA_API float * llama_get_embeddings_nextn_ith(struct llama_context * ctx, int32_t i);
+ 
++    // Only for drafters trained on mixed hyper-connection features.
++    LLAMA_API void llama_set_embeddings_hc_mixed(struct llama_context * ctx, bool value);
++
+     // Set whether the context outputs the input embeddings of a specific layer
+     LLAMA_API void llama_set_embeddings_layer_inp(struct llama_context * ctx, uint32_t lid, bool value);
+ 
+diff --git a/src/llama-context.h b/src/llama-context.h
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -123,6 +123,7 @@
+ 
+     void set_embeddings (bool value);
+     void set_embeddings_nextn(bool value, bool masked);
++    void set_embeddings_hc_mixed(bool value);
+     void set_embeddings_layer_inp(uint32_t lid, bool enable);
+     void set_embeddings_layer_inp_dev(bool value);
+ 
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1457,6 +1457,13 @@
+     if (cparams.embeddings_nextn_dev && (!value || masked)) {
+         cparams.embeddings_nextn_dev = false;
+         h_nextn_dev_alloc();
++    }
++}
++
++void llama_context::set_embeddings_hc_mixed(bool value) {
++    if (cparams.embeddings_hc_mixed != value) {
++        cparams.embeddings_hc_mixed = value;
++        sched_need_reserve = true;
+     }
+ }
+ 
+@@ -4857,6 +4864,10 @@
+     return ctx->supports_embd_row();
+ }
+ 
++void llama_set_embeddings_hc_mixed(llama_context * ctx, bool value) {
++    ctx->set_embeddings_hc_mixed(value);
++}
++
+ void llama_set_embeddings_layer_inp(llama_context * ctx, uint32_t lid, bool value) {
+     ctx->set_embeddings_layer_inp(lid, value);
+ }
+diff --git a/common/speculative.cpp b/common/speculative.cpp
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1114,6 +1114,12 @@
+             }
+         }
+ 
++        // The GGUF layer ids already point to the next layer's input.
++        // Only opt in for drafters that specify the post-mix representation.
++        char feature[32] = {};
++        const int32_t feature_len = llama_model_meta_val_str(model_dft, "dflash.target_feature", feature, sizeof(feature));
++        llama_set_embeddings_hc_mixed(ctx_tgt, feature_len == 8 && std::string(feature) == "hc_mixed");
++
+         // turn on extraction of the target layers' input embeddings
+         for (uint32_t k = 0; k < target_layer_ids_n; ++k) {
+             llama_set_embeddings_layer_inp(ctx_tgt, (uint32_t) target_layer_ids[k], true);
+diff --git a/src/models/qwen4exp.cpp b/src/models/qwen4exp.cpp
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -505,7 +505,8 @@
+     ggml_build_forward_expand(gf, res_hc);
+ 
+     for (int il = 0; il < n_layer; ++il) {
+-        if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
++        const bool capture = (size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il];
++        if (capture && !cparams.embeddings_hc_mixed) {
+             res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
+             cb(res->t_layer_inp[il], "layer_inp", il);
+             ggml_build_forward_expand(gf, res->t_layer_inp[il]);
+@@ -523,6 +524,13 @@
+                 model.layers[il].hc_attn_down_inject,
+                 il);
+         ggml_tensor * cur = attn_mix.cur;
++
++        if (capture && cparams.embeddings_hc_mixed) {
++            // Snapshot before attention can reuse the mixed tensor in place.
++            res->t_layer_inp[il] = ggml_cont(ctx0, cur);
++            cb(res->t_layer_inp[il], "layer_inp", il);
++            ggml_build_forward_expand(gf, res->t_layer_inp[il]);
++        }
+ 
+         ggml_build_forward_expand(gf, cur);
+ 

@@ -202,11 +202,22 @@ def test_catalog_drafter_is_launched_only_when_its_file_is_complete(tmp_path, mo
     assert cmd[cmd.index("--model-draft") + 1] == str(f)
     assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp,ngram-mod"
     assert cmd[cmd.index("--spec-draft-n-max") + 1] == "4"
+    assert "--spec-ngram-mod-n-max" not in cmd  # keep the verified 64-token copy-draft default
     f = tmp_path / qwen.drafter.filename
     f.write_bytes(b"\0"); os.truncate(f, qwen.drafter.size_bytes)
     cmd = g.llama_server_command(str(tmp_path / qwen.filename), 8081)
     assert cmd[cmd.index("--spec-type") + 1] == "draft-dflash,ngram-mod"
     assert cmd[cmd.index("--spec-draft-n-max") + 1] == "7"
+    assert "--spec-ngram-mod-n-max" not in cmd
+    qwen4 = mc.by_key("qwen4")
+    f = tmp_path / qwen4.drafter.filename
+    with f.open("wb") as out:
+        out.truncate(qwen4.drafter.size_bytes)
+    cmd = g.llama_server_command(str(tmp_path / qwen4.filename), 8081)
+    assert cmd[cmd.index("--model-draft") + 1] == str(f)
+    assert cmd[cmd.index("--spec-type") + 1] == "draft-mtp,ngram-mod"
+    assert cmd[cmd.index("--spec-draft-n-max") + 1] == "4"
+    assert "--spec-ngram-mod-n-max" not in cmd
     # opt-out switches both kinds off
     g0 = LocalCodeRuntimeGateway(RuntimeConfig(llama_cpp_mtp_draft=0))
     assert "--model-draft" not in g0.llama_server_command(str(tmp_path / qwen.filename), 8081)
@@ -314,6 +325,7 @@ def test_inkling_drafts_only_with_installed_dspark(tmp_path, monkeypatch):
     cmd = g.llama_server_command(target)
     assert cmd[cmd.index("--spec-type")+1] == "draft-dspark,ngram-mod"
     assert cmd[cmd.index("--spec-draft-n-max")+1] == "3"
+    assert "--spec-ngram-mod-n-max" not in cmd
     assert cmd[cmd.index("--model-draft")+1] == str(path)
     disabled = LocalCodeRuntimeGateway(RuntimeConfig(llama_cpp_mtp_draft=0))
     assert "--model-draft" not in disabled.llama_server_command(target)

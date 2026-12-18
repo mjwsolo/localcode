@@ -282,7 +282,8 @@ def test_link_split_replaces_a_dangling_link_and_keeps_good_ones(tmp_path):
 
 def test_server_command_leaves_the_drafter_out_when_the_plan_drops_it():
     from localcode.ui.server_cmd import _without_drafter
-    cmd = ["llama-server", "-m", "x.gguf", "--model-draft", "d.gguf", "--spec-type", "dflash", "--ctx-size", "8192"]
+    cmd = ["llama-server", "-m", "x.gguf", "--model-draft", "d.gguf", "--spec-type", "dflash",
+           "--spec-draft-n-max", "7", "--spec-ngram-mod-n-max", "7", "--ctx-size", "8192"]
     assert _without_drafter(cmd) == ["llama-server", "-m", "x.gguf", "--ctx-size", "8192"]
 
 

@@ -282,6 +282,12 @@ if ! grep -q 'slot_action.tokens_only' "$SRC/tools/server/server-context.cpp"; t
   af "token-only warm-up capture missing from tools/server/server-context.cpp"
 fi
 
+# 0027: Qwen 4 DFlash drafters trained on the post-mix attention input (`dflash.target_feature = hc_mixed`).
+# Without it such a drafter silently reads the stream mean, a feature it was not trained on.
+if ! grep -q 'embeddings_hc_mixed' "$SRC/src/models/qwen4exp.cpp" || ! grep -q 'llama_set_embeddings_hc_mixed' "$SRC/common/speculative.cpp"; then
+  af "Qwen 4 hc_mixed DFlash capture missing (0027) - hc_mixed drafters get the wrong target features"
+fi
+
 # 0037: a short first user message put the near-end checkpoint inside the system prompt and tools;
 # thinning then dropped the prefix-end checkpoint and every new chat re-read 4 + n_ubatch tokens.
 if ! grep -q 'first_user_message_pos' "$SRC/tools/server/server-context.cpp"; then

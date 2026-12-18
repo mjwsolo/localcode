@@ -59,6 +59,22 @@ from localcode.models_catalog import (
     recommend,
 )
 
+
+# Families whose own GGUF carries the multi-token-prediction head LocalCode drafts with.
+_BUILT_IN_MTP_GROUPS = frozenset({"qwen-3.8-27b", "nemochonk-nano"})
+
+
+def _drafting_label(group) -> str:
+    """How a family speeds up decoding, shown in /models: a drafter that comes with it, the
+    model's own MTP head, diffusion block decoding, or nothing."""
+    if getattr(group, "drafter", None) is not None:
+        return "Auto draft"
+    if getattr(group, "architecture", "") == "diffusion_gemma":
+        return "Block decoding"
+    if getattr(group, "key", "") in _BUILT_IN_MTP_GROUPS:
+        return "Built-in MTP"
+    return "No drafter"
+
 QUANT_COLD_WAIT_SEC = 2.5  # max wait for the first-ever quant listing
 MIN_SPEED_FRACTION = 0.5  # same rule as tui/screens/model_picker.py
 from localcode.ui import run_dir
@@ -1138,6 +1154,7 @@ class Supervisor:
                 "community": is_community,
                 "section": "community" if is_community or getattr(g, "section", "official") == "community" else "official",
                 "key": g.key, "display_name": chosen[1] if chosen else g.display_name,
+                "drafting": _drafting_label(g),
                 "maker": chosen[2] if chosen else g.maker,
                 "license": g.license, "hf_repo": g.hf_repo,
                 "recommended": g.hf_repo == rec, "current": g.hf_repo == cur,
@@ -1394,6 +1411,7 @@ class Supervisor:
                 "pct": self.download.get("pct") if self.downloading(q.filename) else None,
             })
         return {"group": g.key, "display_name": g.display_name, "maker": g.maker,
+                "drafting": _drafting_label(g),
                 "license": g.license, "ram_gb": self.ram_gb, "quants": out,
                 "community": bool(getattr(g, "community", False)),
                 "largest_fit_idx": max_idx,
@@ -1444,6 +1462,22 @@ class Supervisor:
         draft = self._row_drafter_gb(q, group)
         vision = float(getattr(group, "mmproj_size_gb", 0.0) or 0.0) if getattr(group, "mmproj_filename", None) else 0.0
         return plan(self._row_layout(q), self.ram_gb, local_name(q.filename), extras_gb=vision, drafter_gb=draft)
+
+    def _drafter_fits(self, group, filename: str, drafter) -> bool:
+        """Fetch a drafter sidecar only when the launch would use it: the model and the drafter
+        together on the GPU (placement leaves the drafter out of split or streamed setups)."""
+        if drafter is None:
+            return False
+        try:
+            from localcode.placement import layout_for_file, plan
+            layout = layout_for_file(self.models_dir / filename)
+            if layout is None:
+                return False
+            vision = float(getattr(group, "mmproj_size_gb", 0.0) or 0.0) if getattr(group, "mmproj_filename", None) else 0.0
+            placed = plan(layout, self.ram_gb, filename, extras_gb=vision, drafter_gb=drafter.size_gb)
+            return placed.where == "gpu" and bool(placed.drafter)
+        except Exception:  # noqa: BLE001 - a bad/incomplete header must never trigger a large sidecar download
+            return False
 
     def _fits_gpu(self, q, group=None) -> bool:
         placed = self._row_plan(q, group)
@@ -1936,7 +1970,8 @@ class Supervisor:
             # user picked). Missing it is not fatal: the model runs without speculation.
             from localcode.models_catalog import drafter_for
             drafter = drafter_for(g, filename)
-            if drafter is not None and installed_drafter_path(drafter) is None:
+            if (drafter is not None and self._drafter_fits(g, filename, drafter)
+                    and installed_drafter_path(drafter) is None):
                 ok, res = bootstrap.download_drafter(choice_for_quant(g, filename, 0.0), on_progress=progress("drafter: "),
                                                      cancel_event=self.download_cancel)
                 if self.download_cancel.is_set():
@@ -2007,7 +2042,8 @@ class Supervisor:
             # without speculation. Opening existing weights alone never downloads it.
             from localcode.models_catalog import drafter_for
             drafter = drafter_for(g, filename)
-            if (drafter is not None and (download_requested or os.environ.get("LOCALCODE_DOWNLOAD_DRAFTER") == "1")
+            if (drafter is not None and self._drafter_fits(g, filename, drafter)
+                    and (download_requested or os.environ.get("LOCALCODE_DOWNLOAD_DRAFTER") == "1")
                     and installed_drafter_path(drafter) is None):
                 def on_draft_progress(msg: str) -> None:
                     pct = None

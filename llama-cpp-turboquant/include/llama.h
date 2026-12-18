@@ -1262,6 +1262,9 @@ extern "C" {
     // Get the nextn embeddings for the ith token, mirroring llama_get_embeddings_ith()
     LLAMA_API float * llama_get_embeddings_nextn_ith(struct llama_context * ctx, int32_t i);
 
+    // Only for drafters trained on mixed hyper-connection features.
+    LLAMA_API void llama_set_embeddings_hc_mixed(struct llama_context * ctx, bool value);
+
     // Set whether the context outputs the input embeddings of a specific layer
     LLAMA_API void llama_set_embeddings_layer_inp(struct llama_context * ctx, uint32_t lid, bool value);
 

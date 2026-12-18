@@ -623,7 +623,7 @@ class LocalCodeRuntimeGateway:
         elif (not spec_type and self.config.llama_cpp_mtp_draft > 0
               and (installed := self._catalog_drafter_path(model_path)) is not None):
             # A vendor-trained drafter shipped with the model (catalog
-            # `Drafter`: Gemma 4 MTP heads, Qwen 3.6 / Muse DFlash). Downloaded
+            # `Drafter`: Gemma MTP and Qwen/Muse DFlash variants). Downloaded
             # with the model; only used when the file is present and complete.
             drafter, path = installed
             architecture = self._gguf_architecture(model_path)
@@ -639,6 +639,11 @@ class LocalCodeRuntimeGateway:
             elif drafter.spec_type == "draft-dflash":
                 # Qwen3.6 and Muse have 16 positions, but the server defaults to 3
                 # proposals. Seven beat 15 on both the code and prose probes.
+                cmd.extend(["--spec-draft-n-max", "7"])
+            elif drafter.spec_type == "draft-dflash2":
+                # No catalog drafter uses this yet. Qwen 4's DFlash2 block drafter
+                # (patches/0027) beat MTP at width 7 on single-turn code but lost an
+                # end-to-end agent run, so Qwen 4 keeps its MTP sidecar.
                 cmd.extend(["--spec-draft-n-max", "7"])
         elif (not spec_type and self.config.llama_cpp_mtp_draft > 0
               and self._gguf_mtp_layers(model_path) > 0):
