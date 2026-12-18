@@ -1,8 +1,8 @@
 diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
-index a0f94d6426..ae6a753072 100644
+index 04a3ab7eef..cfd6dfd1d7 100644
 --- a/packages/tui/src/component/dialog-localcode-model.tsx
 +++ b/packages/tui/src/component/dialog-localcode-model.tsx
-@@ -274,21 +274,131 @@ export function hfCategory(status: HfResult["status"]) {
+@@ -290,21 +290,131 @@ export function hfCategory(status: HfResult["status"]) {
    return status === "verified" ? "In LocalCode's list" : status === "community" ? "Community, not verified" : "Will not run here"
  }
  
@@ -143,25 +143,6 @@ index a0f94d6426..ae6a753072 100644
      />
    )
  }
-@@ -320,17 +430,7 @@ export function DialogHfResults(props: { query: string }) {
-             toast.show({ variant: "error", title: r.display_name, message: r.reason })
-             return
-           }
--          const g: Group = {
--            key: r.key,
--            display_name: r.display_name,
--            maker: r.repo.split("/")[0],
--            license: "",
--            hf_repo: r.repo,
--            recommended: false,
--            current: false,
--            community: r.status === "community",
--          }
--          openQuants(dialog, g, () => openHfResults(dialog, props.query))
-+          openQuants(dialog, hfGroup(r, r.status === "community"), () => openHfResults(dialog, props.query))
-         },
-       }))
-   const error = () => found.error ?? found()?.error
 diff --git a/packages/tui/test/localcode-hf-search.test.ts b/packages/tui/test/localcode-hf-search.test.ts
 index e9a73c9d9f..dfd06a66b6 100644
 --- a/packages/tui/test/localcode-hf-search.test.ts

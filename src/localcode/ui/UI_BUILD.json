@@ -1,6 +1,6 @@
 {
   "binaries": {
-    "localcode-ui": "0bfeeb232371cae7b2b98ba15e6d31a16c564b3df6fdad55dfd7e2f9f91905cb",
+    "localcode-ui": "d3cbaf30a9ef9231e3eea0b6e3117b895d72a09a9f93d28bf2062d8b2fde0f14",
     "localcode-web.bin": "75bacf48f9e30ef1535624da9eafeb743a81d6eb6d131decb4a111ecf1e30e1b"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
@@ -53,6 +53,8 @@
     "0048-headless-browser-in-sandbox.patch": "2129d7dae6879d0b73964fa7ec830db3d133e2e2a9fca9db6a6d98bf6de086d8",
     "0049-webfetch-cut-page-wording.patch": "b0727a6d537567a21baeb5ce4bd93c2a4e261bc0277f3611af6d2488ce75f5c7",
     "0050-drafter-status.patch": "bbe38bb93027c90036b825a210b3e696936d7f31d9d95348811520495bd3095b",
-    "0051-picker-references-needs-mac-verifying.patch": "cffe40b09ecf20f77cc49bf378548dd11c891d5a630a3d81b3c93fb88979e8cf"
+    "0051-picker-references-needs-mac-verifying.patch": "cffe40b09ecf20f77cc49bf378548dd11c891d5a630a3d81b3c93fb88979e8cf",
+    "0052-hf-recommended.patch": "32850d42d76107d8e786613d59cefcfc44ad93f89ecb1184d511c5b647322ab8",
+    "0053-idle-reload-progress.patch": "1a0f08c68892ec94c5b560a449d9a9368dd46d09ec34bb6f7ccc0bdcd36593da"
   }
 }
