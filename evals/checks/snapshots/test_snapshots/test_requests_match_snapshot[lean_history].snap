@@ -6,7 +6,7 @@ Lean steps: earlier turns are only abbreviated when that reclaims enough context
 2. 'And what does README.md say?' (exit 0) -> requests 3, 4
 
 ## Prefix (request 1)
-system prompt: 2906 chars, sha=4e487430943d
+system prompt: 3352 chars, sha=f7aa25e7c638
 settings: {"max_completion_tokens": 28576, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 tools (12; sha=005fd418b939):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
