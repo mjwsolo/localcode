@@ -329,3 +329,19 @@ def test_inkling_drafts_only_with_installed_dspark(tmp_path, monkeypatch):
     assert cmd[cmd.index("--model-draft")+1] == str(path)
     disabled = LocalCodeRuntimeGateway(RuntimeConfig(llama_cpp_mtp_draft=0))
     assert "--model-draft" not in disabled.llama_server_command(target)
+
+
+# CPU instructions the oldest supported chip (M1, ARMv8.5) lacks: int8 matrix
+# multiply (smmla/ummla/usmmla) and BF16 (bfmmla/bfdot/bfcvt) arrived with M2,
+# SME (smstart) with M4. A server built with GGML_NATIVE=ON on a newer Mac bakes
+# them into the CPU kernels, and an M1 then dies with SIGILL whenever a layer or
+# an expert runs on the CPU (0.6.0rc5/rc6 shipped 284 smmla).
+_POST_M1_INSTRUCTIONS = ("smmla", "ummla", "usmmla", "bfmmla", "bfdot", "bfcvt", "smstart")
+
+
+def test_llama_server_runs_on_m1():
+    binary = BIN_DIR / "llama-server"
+    out = subprocess.run(["otool", "-tv", str(binary)], capture_output=True, text=True, check=True).stdout
+    found = {op: len(re.findall(rf"\t{op}(?:\t|$)", out, re.M)) for op in _POST_M1_INSTRUCTIONS}
+    found = {op: n for op, n in found.items() if n}
+    assert not found, f"llama-server uses instructions an M1 lacks: {found} (build with -DGGML_NATIVE=OFF)"
