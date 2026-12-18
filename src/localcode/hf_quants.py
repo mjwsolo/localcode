@@ -98,6 +98,9 @@ class Quant:
     # flat in the models dir) and ``size_gb`` is the sum of all shards.
     shards: tuple[tuple[str, int], ...] = ()
     unsupported: str = ""
+    # sha256 Hugging Face records for the file (the first shard of a split), from the tree
+    # listing's LFS pointer. Downloads are checked against it; "" when the listing had none.
+    sha256: str = ""
 
 
 # Vision projectors and speculative drafters (MTP heads, DFlash and DeepSeek's
@@ -132,7 +135,7 @@ def _mainline_quants(entries: list[dict], folder: str) -> list[Quant]:
             continue
         n = _entry_bytes(entry)
         out.append(Quant(filename=name, size_gb=round(n / 1e9, 3), label=label,
-                         is_mmproj=False, shards=((path, n),)))
+                         is_mmproj=False, shards=((path, n),), sha256=entry_sha256(entry)))
     return out
 
 
@@ -181,7 +184,16 @@ def _quant_from_entry(entry: dict) -> Quant | None:
         size_gb=round(size_bytes / 1e9, 3),
         label=label,
         is_mmproj=is_mmproj,
+        sha256=entry_sha256(entry),
     )
+
+
+def entry_sha256(entry: dict | None) -> str:
+    """The sha256 Hugging Face's tree listing records for an LFS file ("" when absent)."""
+    if not isinstance(entry, dict):
+        return ""
+    oid = str((entry.get("lfs") or {}).get("oid") or entry.get("sha256") or "").lower()
+    return oid if re.fullmatch(r"[0-9a-f]{64}", oid) else ""
 
 
 def _entry_bytes(entry: dict) -> int:
@@ -222,6 +234,7 @@ def _split_quants(entries: list[dict]) -> list[Quant]:
             label=label,
             is_mmproj=False,
             shards=shards,
+            sha256=entry_sha256(found[1]),
         ))
     return out
 
@@ -239,7 +252,8 @@ def _read_cache(hf_repo: str, revision: str | None = None) -> tuple[list[Quant],
             return None
         quants = [Quant(**{**q, "shards": tuple((str(a), int(b)) for a, b in q.get("shards") or ())})
                   for q in raw["quants"]]
-        return quants, float(raw.get("fetched_at", 0.0))
+        # A listing saved before hashes were kept is still a fallback, but never fresh.
+        return quants, float(raw.get("fetched_at", 0.0)) if raw.get("hashes") else 0.0
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -248,7 +262,7 @@ def _write_cache(hf_repo: str, quants: list[Quant], revision: str = "main") -> N
     p = _cache_path(hf_repo, revision)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        payload = {"header_labels": 4, "fetched_at": time.time(), "quants": [asdict(q) for q in quants]}
+        payload = {"header_labels": 4, "hashes": 1, "fetched_at": time.time(), "quants": [asdict(q) for q in quants]}
         p.write_text(json.dumps(payload, indent=2))
     except OSError:
         pass  # caching is best-effort; never fail the caller over it
@@ -296,7 +310,7 @@ def _header_quant(repo: str, revision: str, entry: dict) -> Quant | None:
         return None
     check = hf.judge_header(h)
     reason = check["reason"] if not check["ok"] or check["cpu_types"] else ""
-    return Quant(path, round(size / 1e9, 3), label, False, unsupported=reason)
+    return Quant(path, round(size / 1e9, 3), label, False, unsupported=reason, sha256=entry_sha256(entry))
 
 
 def fetch_quants(hf_repo: str, revision: str | None = None) -> list[Quant]:
@@ -311,7 +325,7 @@ def fetch_quants(hf_repo: str, revision: str | None = None) -> list[Quant]:
     revision = revision or pinned_revision(hf_repo)
     cached = _read_cache(hf_repo, revision)
     # Fresh cache wins outright — no network call needed.
-    if cached and (revision != "main" or (time.time() - cached[1]) < _CACHE_TTL_SEC):
+    if cached and cached[1] and (revision != "main" or (time.time() - cached[1]) < _CACHE_TTL_SEC):
         return cached[0]
 
     try:
@@ -346,7 +360,7 @@ def fetch_quants(hf_repo: str, revision: str | None = None) -> list[Quant]:
             nested = _quant_from_entry({**entry, "path": name})
             if nested and _entry_bytes(entry) > 0:
                 quants.append(Quant(name, nested.size_gb, nested.label, False,
-                                    shards=((path, _entry_bytes(entry)),)))
+                                    shards=((path, _entry_bytes(entry)),), sha256=entry_sha256(entry)))
                 taken.add(name.casefold())
         # Bound network work for repos containing many unnamed artifacts.
         if not quants and revision != "main":
@@ -364,6 +378,36 @@ def fetch_quants(hf_repo: str, revision: str | None = None) -> list[Quant]:
     return quants
 
 
+def match_quant(labels: list[str], wanted: str) -> int | None:
+    """Index of the label a reference's quant tag names (``Q4_K_M``, ``ud-q4_k_xl``): the same
+    label first, then one that differs only by Unsloth's ``UD-`` prefix. Case is ignored."""
+    def norm(s: str) -> str:
+        return (s or "").strip().upper()
+
+    def bare(s: str) -> str:
+        return norm(s)[3:] if norm(s).startswith("UD-") else norm(s)
+    w = norm(wanted)
+    if not w:
+        return None
+    for test in (lambda l: norm(l) == w, lambda l: bare(l) == bare(w)):
+        hit = next((i for i, l in enumerate(labels) if test(l)), None)
+        if hit is not None:
+            return hit
+    return None
+
+
+def forget_listing(hf_repo: str) -> None:
+    """Drop the saved listing of ``hf_repo`` (every revision), so the next one is fetched
+    fresh: a download that failed its hash check may have used a listing the repo moved past."""
+    slug = hf_repo.replace("/", "__")
+    folder = _home_dir() / "cache" / "hf_quants"
+    for p in (folder / f"{slug}.json", *folder.glob(f"{slug}@*.json")):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
 def fit_badge(size_gb: float, ram_gb: int, filename: str | None = None) -> str:
     """Fit badge for a quant whose files total ``size_gb`` on a Mac with ``ram_gb``.
 
@@ -373,6 +417,28 @@ def fit_badge(size_gb: float, ram_gb: int, filename: str | None = None) -> str:
     """
     from .fit import fit
     return fit(size_gb, ram_gb, filename)
+
+
+# Memory sizes Apple has sold Apple Silicon Macs with, smallest first.
+MAC_RAM_TIERS = (16, 24, 32, 36, 48, 64, 96, 128, 192, 256, 512)
+
+
+def smallest_mac_gb(runs, above: int = 0) -> int | None:
+    """The smallest Mac memory size over ``above`` GB for which ``runs(ram_gb)`` is true,
+    or None when not even the largest Mac would do."""
+    return next((t for t in MAC_RAM_TIERS if t > above and runs(t)), None)
+
+
+def needs_mac_gb(size_gb: float, ram_gb: int, filename: str | None = None) -> int | None:
+    """For a quant too big for this Mac (fit_badge "too_big"): the smallest Mac it fits,
+    e.g. 48 for "Needs a Mac with 48 GB or more". None when it fits here or nowhere."""
+    if fit_badge(size_gb, ram_gb, filename) != "too_big":
+        return None
+    return smallest_mac_gb(lambda ram: fit_badge(size_gb, ram, filename) != "too_big", ram_gb)
+
+
+def needs_mac_label(gb: int | None) -> str:
+    return f"Needs a Mac with {gb} GB or more" if gb else "Too big for any Mac"
 
 
 if __name__ == "__main__":  # pragma: no cover - tiny self-test

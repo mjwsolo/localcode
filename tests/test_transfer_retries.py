@@ -18,7 +18,8 @@ def cdn(monkeypatch, loopback_listener):
     monkeypatch.setattr('localcode.transfer.CHECKPOINT_SECONDS', 0)
     monkeypatch.setattr('localcode.transfer.CHUNK_BACKOFF_SECONDS', (0,))
     state = {'resolve_hits': 0, 'full_gets': 0, 'connections': set(), 'fail': {}, 'etag_flip': {},
-             'forbid_once': False, 'forbidden': 0, 'lock': threading.Lock()}
+             'forbid_once': False, 'forbidden': 0, 'limit': {}, 'limit_probe': 0, 'limited': 0,
+             'lock': threading.Lock()}
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
@@ -45,6 +46,18 @@ def cdn(monkeypatch, loopback_listener):
                 return
             start, end = map(int, raw[6:].split('-'))
             with state['lock']:
+                probe = start == 0 and end == 0
+                if (probe and state['limit_probe']) or (not probe and state['limit'].get(start, 0)):
+                    if probe:
+                        state['limit_probe'] -= 1
+                    else:
+                        state['limit'][start] -= 1
+                    state['limited'] += 1
+                    self.send_response(429)
+                    self.send_header('Retry-After', '0')
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
                 if state['forbid_once'] and start > 0 and 'sig=1' in self.path:
                     state['forbidden'] += 1
                     self._send(403, b'expired', '"v1"')
@@ -138,3 +151,36 @@ def test_a_chunk_that_keeps_failing_keeps_verified_chunks(cdn, tmp_path):
     download(url, dest, workers=2)
     assert dest.read_bytes() == DATA
     assert state['full_gets'] == 0
+
+
+def test_rate_limits_wait_as_asked_then_continue(cdn, tmp_path, monkeypatch):
+    monkeypatch.setattr('localcode.transfer.RATE_LIMIT_MIN_WAIT', 0)
+    url, state = cdn
+    state['limit_probe'] = 2
+    state['limit'] = {2 * CHUNK: 3, 7 * CHUNK: 1}
+    dest = tmp_path / 'm.gguf'
+    download(url, dest, workers=2)
+    assert dest.read_bytes() == DATA
+    assert state['limited'] == 6
+
+
+def test_a_rate_limit_that_never_lifts_says_so(cdn, tmp_path, monkeypatch):
+    from localcode import bootstrap
+    from localcode.transfer import RateLimited
+    monkeypatch.setattr('localcode.transfer.RATE_LIMIT_MIN_WAIT', 0)
+    url, state = cdn
+    state['limit'] = {CHUNK: 99}
+    with pytest.raises(RateLimited) as err:
+        download(url, tmp_path / 'm.gguf', workers=2)
+    assert bootstrap._classify_download_error(err.value) == 'rate_limited'
+    assert bootstrap._format_download_error('rate_limited', err.value) == (
+        'Hugging Face is limiting downloads right now, try again in a few minutes.')
+
+
+def test_retry_after_is_bounded():
+    from localcode.transfer import RATE_LIMIT_MAX_WAIT, retry_after_seconds
+    assert retry_after_seconds('5') == 5
+    assert retry_after_seconds('86400') == RATE_LIMIT_MAX_WAIT
+    assert retry_after_seconds(None, 3) == 8
+    assert retry_after_seconds('Wed, 21 Oct 2015 07:28:00 GMT') == 1.0   # a date in the past
+    assert retry_after_seconds('nonsense', 1) == 2

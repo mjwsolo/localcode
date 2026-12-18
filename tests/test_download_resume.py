@@ -48,7 +48,7 @@ def _sup(tmp_path, monkeypatch, current=None):
     s.select = lambda key, filename, **kw: s.loads.append((key, filename)) or {"ok": True}
     g = SimpleNamespace(**{**MODEL_GROUPS[0].__dict__, "drafter": None})
     monkeypatch.setattr(module, "MODEL_GROUPS", [g])
-    monkeypatch.setattr(module, "choice_for_quant", lambda g, f, size, shards=(): SimpleNamespace(filename=f))
+    monkeypatch.setattr(module, "choice_for_quant", lambda g, f, size, shards=(), sha256=None: SimpleNamespace(filename=f))
     return s, g
 
 

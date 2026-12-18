@@ -80,6 +80,16 @@ def _no_real_projector_downloads(monkeypatch, request):
 
 
 @pytest.fixture(autouse=True)
+def _plain_disk_space(monkeypatch, request):
+    """Free-space checks read macOS's purgeable-inclusive figure; tests that fake
+    shutil.disk_usage must see exactly the number they set."""
+    if request.node.get_closest_marker("real_disk_space"):
+        return
+    from localcode import disk_space
+    monkeypatch.setattr(disk_space, "_important_usage", lambda path: None)
+
+
+@pytest.fixture(autouse=True)
 def _no_installed_plugins(monkeypatch, tmp_path_factory):
     """Plugins (/plugins) are per machine: a Mac with computer use installed must not change what
     the agent config tests see. Tests start with none installed; tests/test_addons.py installs its own."""

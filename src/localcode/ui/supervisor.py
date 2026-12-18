@@ -190,6 +190,8 @@ class Supervisor:
         self._draft_attempts: set[Path] = set()
         self.ram_gb = _system_ram_gb()
         self.bandwidth = _bandwidth()
+        from localcode.ui.log_rotation import rotate
+        rotate(HERE / "server.log")   # supervisor.log is rotated by launch.py before it opens it
         self.log = open(HERE / "server.log", "ab", buffering=0)  # noqa: SIM115 (lives with the server)
         self._drop_retired_sidecars()
         # Context budget (ui/context_budget.py): the per-slot context the server
@@ -644,6 +646,7 @@ class Supervisor:
             self.ctx = self.ctx_total = int(cmd[cmd.index("--ctx-size") + 1])
             self.slots = int(cmd[cmd.index("--parallel") + 1]) if "--parallel" in cmd else 1
             from localcode.ui.auth import redact_command
+            self._rotate_server_log()
             self.log.write(f"\n=== {time.ctime()} {' '.join(redact_command(cmd))}\n".encode())
             launch_offset = self.log.tell()
             with self._budget_lock:
@@ -689,6 +692,26 @@ class Supervisor:
                     self.stop()
             self.load_failure = self._explain_load_failure(alias, gguf, launch_offset, stalled=True)
         return False
+
+    def _rotate_server_log(self) -> None:
+        """A long session restarts the server many times: start a fresh server.log once the
+        current one passes the limit. Called before a launch, so the offsets taken next
+        (the context budget's and the load failure's) count from the new file's start."""
+        from localcode.ui.log_rotation import LIMIT, rotate
+        try:
+            if self.log.tell() <= LIMIT:
+                return
+        except (OSError, ValueError):
+            return
+        if rotate(HERE / "server.log", LIMIT):
+            old = self.log
+            self.log = open(HERE / "server.log", "ab", buffering=0)  # noqa: SIM115 (lives with the server)
+            with self._budget_lock:
+                self._log_offset = 0
+            try:
+                old.close()
+            except OSError:
+                pass
 
     def _explain_load_failure(self, alias: str, gguf: Path, offset: int, *, stalled: bool) -> str:
         """Plain words for a failed load (ui/load_failure.py), from this launch's part of server.log."""
@@ -960,6 +983,29 @@ class Supervisor:
                 return r.status == 200
         except Exception:  # noqa: BLE001
             return False
+
+    def working(self) -> bool:
+        """A model download, or an agent turn on the model server (not the warm-up replay)."""
+        if self.downloading() or self.state.get("state") == "downloading":
+            return True
+        process = getattr(self, "proc", None)
+        if process is None or process.poll() is not None:
+            return False
+        p = self.progress()
+        return p.get("phase") in ("reading", "generating") and not p.get("warmup")
+
+    def keep_awake_loop(self) -> None:
+        """Hold the Mac awake while working() (ui/keep_awake.py); never while idle."""
+        from localcode.ui.keep_awake import POLL_S, KeepAwake
+        awake = KeepAwake()
+        try:
+            while not self._closing.wait(POLL_S):
+                try:
+                    awake.update(self.working())
+                except Exception:  # noqa: BLE001 - never let this thread die holding the Mac awake
+                    awake.release()
+        finally:
+            awake.release()
 
     def crash_watchdog(self, interval: float = 1.0, cooldown: float = 120.0) -> None:
         """Restart the loaded model once after an unexpected exit.
@@ -1341,9 +1387,14 @@ class Supervisor:
         except Exception:  # noqa: BLE001
             return {"query": query, "results": [], "error": "Hugging Face search is not available right now. Try again in a moment."}
 
-    def quants(self, key: str) -> dict:
+    def quants(self, key: str, want: str = "") -> dict:
+        """``want``: a quant named in a Hugging Face reference (``org/repo:Q4_K_M``); its row is
+        marked ``wanted`` so the picker opens on it. Choosing it is still the user's step."""
         g = self._group(key)
         if g is None:
+            from localcode import hf_community
+            if key.startswith(hf_community.KEY_PREFIX) and hf_community.recently_rate_limited():
+                return {"error": hf_community.RATE_LIMITED}
             return {"error": f"unknown group {key}"}
         from localcode import local_models
         from localcode.hf_quants import _read_cache
@@ -1375,6 +1426,8 @@ class Supervisor:
                 except OSError:
                     continue
         rows.sort(key=lambda q: q.size_gb)
+        from localcode.hf_quants import match_quant
+        wanted = match_quant([q.label for q in rows], want) if want else None
         rec_idx = self._recommended_quant_idx(rows, g.display_name, g)
         max_idx = self._largest_fit_idx(rows, g)
         process = getattr(self, "proc", None)
@@ -1398,7 +1451,10 @@ class Supervisor:
                 "filename": q.filename, "alias": _alias(q.filename), "label": q.label,
                 **({"unsupported": q.unsupported} if getattr(q, "unsupported", "") else {}),
                 "size_gb": round(total_gb, 1), "fit": "split" if placed.where == "split" else placed.fit,
+                **({"needs_ram_gb": self._row_needs_gb(q, g)}
+                   if placed.where != "split" and placed.fit == "too_big" else {}),
                 "tok_s": spd, "recommended": i == rec_idx,
+                **({"wanted": True} if i == wanted else {}),
                 "comfortable": comfortable(footprint, self.ram_gb, q.filename),
                 "free_gb": round(max(free_gb(footprint, self.ram_gb, q.filename), 0.0), 1),
                 "downloaded": (downloaded := q.filename in installed and self._model_ready(q.filename, q, installed.get(q.filename))),
@@ -1454,14 +1510,25 @@ class Supervisor:
         from localcode.models_catalog import drafter_for
         return float(getattr(drafter_for(group, q.filename), "size_gb", 0.0) or 0.0)
 
-    def _row_plan(self, q, group=None):
+    def _row_plan(self, q, group=None, ram_gb=None, layout=None):
         """All on the GPU, partly on the CPU, or too big: the one verdict the badge, the star and
         the "max" marker share. The drafter and image projector come with the model."""
         from localcode.hf_quants import local_name
         from localcode.placement import plan
         draft = self._row_drafter_gb(q, group)
         vision = float(getattr(group, "mmproj_size_gb", 0.0) or 0.0) if getattr(group, "mmproj_filename", None) else 0.0
-        return plan(self._row_layout(q), self.ram_gb, local_name(q.filename), extras_gb=vision, drafter_gb=draft)
+        return plan(layout or self._row_layout(q), ram_gb or self.ram_gb, local_name(q.filename),
+                    extras_gb=vision, drafter_gb=draft)
+
+    def _row_needs_gb(self, q, group=None) -> int | None:
+        """For a row too big for this Mac: the smallest Mac size it would run on (the same plan)."""
+        from localcode.hf_quants import smallest_mac_gb
+        layout = self._row_layout(q)
+
+        def runs(ram: int) -> bool:
+            placed = self._row_plan(q, group, ram, layout)
+            return placed.where == "split" or placed.fit != "too_big"
+        return smallest_mac_gb(runs, int(self.ram_gb or 0))
 
     def _drafter_fits(self, group, filename: str, drafter) -> bool:
         """Fetch a drafter sidecar only when the launch would use it: the model and the drafter
@@ -1946,7 +2013,8 @@ class Supervisor:
             quant = got_quant[1]
             if quant is not None:
                 self.download = {**self.download, "size_gb": round(footprint_gb(float(quant.size_gb), g) - self._group_drafter_gb(g) + self._row_drafter_gb(quant, g), 1)}
-            choice = choice_for_quant(g, filename, quant.size_gb if quant else 0.0, getattr(quant, "shards", ()))
+            choice = choice_for_quant(g, filename, quant.size_gb if quant else 0.0, getattr(quant, "shards", ()),
+                                      getattr(quant, "sha256", "") or None)
             result = fetch(lambda: bootstrap.download_model(choice, on_progress=progress(""), cancel_event=self.download_cancel))
             if result is None or self.download_cancel.is_set():
                 return finish("cancelled", "download cancelled")
@@ -2009,7 +2077,8 @@ class Supervisor:
                 if quant is None:
                     quant = self._quant_for(g, filename)
                 size = quant.size_gb if quant else 0.0
-                choice = choice_for_quant(g, filename, size, getattr(quant, "shards", ()))
+                choice = choice_for_quant(g, filename, size, getattr(quant, "shards", ()),
+                                          getattr(quant, "sha256", "") or None)
 
                 def on_progress(msg: str) -> None:
                     pct = None
@@ -2606,8 +2675,8 @@ def make_handler(sup: Supervisor):
             if u.path == "/catalog":
                 return self._json(sup.catalog())
             if u.path == "/quants":
-                key = parse_qs(u.query).get("group", [""])[0]
-                return self._json(sup.quants(key))
+                query = parse_qs(u.query)
+                return self._json(sup.quants(query.get("group", [""])[0], want=query.get("want", [""])[0]))
             if u.path == "/hf/search":
                 return self._json(sup.hf_search(parse_qs(u.query).get("q", [""])[0]))
             if u.path == "/status":
@@ -2919,6 +2988,7 @@ def main() -> int:
         sup.state = {"state": "idle", "model": None, "detail": "no model loaded", "pct": None}
     log("ready")
     threading.Thread(target=sup.crash_watchdog, daemon=True).start()
+    threading.Thread(target=sup.keep_awake_loop, daemon=True, name="keep-awake").start()
     # A download the user started before a restart picks up where it stopped (and loads if that was the request).
     sup.resume_interrupted()
     # NOT signal.pause(): it returns on ANY signal, including the SIGCHLD from

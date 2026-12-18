@@ -30,7 +30,7 @@ def sup(tmp_path, monkeypatch):
     s._quant_for = lambda g, f: next((q for q in listed if q.filename == f), None)
     s._model_ready = lambda f, q=None, size=None: (tmp_path / f).is_file()
     s._drop_retired_sidecars = lambda: None
-    monkeypatch.setattr(module, 'choice_for_quant', lambda g, f, size, shards=(): SimpleNamespace(filename=f))
+    monkeypatch.setattr(module, 'choice_for_quant', lambda g, f, size, shards=(), sha256=None: SimpleNamespace(filename=f))
     return s
 
 

@@ -179,6 +179,8 @@ class ModelChoice:
     # Projectors an earlier release downloaded for this model: still used when present, so an existing install keeps
     # image support without downloading the current file again.
     mmproj_previous: tuple[str, ...] = ()
+    # sha256 of the projector when Hugging Face's listing gave one (community repos).
+    mmproj_sha256: str | None = None
     # Integrity pinning (both optional, default = unpinned = current behavior).
     # `revision` pins the download to a specific git revision (commit SHA or
     # tag) instead of the mutable `main` branch tip — upstream silently swaps
@@ -1279,6 +1281,7 @@ def _choice_with_cached_size(g, filename: str) -> ModelChoice:
     # treat partial downloads correctly.
     size_gb = 0.0
     shards: tuple = ()
+    sha256 = ""
     try:
         from .hf_quants import _read_cache
         cached = _read_cache(g.hf_repo)
@@ -1287,10 +1290,11 @@ def _choice_with_cached_size(g, filename: str) -> ModelChoice:
                 if q.filename == filename and not q.is_mmproj:
                     size_gb = q.size_gb
                     shards = q.shards
+                    sha256 = q.sha256
                     break
     except Exception:
         size_gb = 0.0
-    return choice_for_quant(g, filename, size_gb, shards)
+    return choice_for_quant(g, filename, size_gb, shards, sha256 or None)
 
 
 _LEGACY_STEMS = {"qwen4-35b-a3b-gsq-rco": "Qwen4-35B-A3B"}
@@ -1385,6 +1389,7 @@ class ModelGroup:
     mmproj_size_gb: float = 0.0
     mmproj_hf_filename: str | None = None
     mmproj_previous: tuple[str, ...] = ()
+    mmproj_sha256: str | None = None   # from the repo listing (community repos)
 
     supports_systemone: bool = False
     # Vendor-trained speculative drafter, same file for every quant of the model.
@@ -1705,11 +1710,12 @@ def _quant_label(filename: str) -> str:
 
 
 def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
-                     shards: tuple[tuple[str, int], ...] | list = ()) -> ModelChoice:
+                     shards: tuple[tuple[str, int], ...] | list = (), sha256: str | None = None) -> ModelChoice:
     """Mint a ModelChoice for a specific quant of `group` so the EXISTING
     download/runtime path (download_model / get_model_path / launch) just
     works. Copies repo / arch / license / mmproj from the group; the quant's
-    filename + size come from the (live-fetched) repo listing.
+    filename + size come from the (live-fetched) repo listing. ``sha256`` is the digest that
+    listing records for the file: an unpinned download is checked against it.
     """
     label = _quant_label(filename)
     # Reasoning policy is a property of the MODEL, not the quant: copy it from
@@ -1729,7 +1735,10 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
     return ModelChoice(
         key=f"{group.key}:{label}",
         revision=exact.revision if exact else group.revision,
-        sha256=exact.sha256 if exact else None,
+        # The listing's digest describes the revision that was listed: the pinned commit of a
+        # community repo, else `main`. A group pinned elsewhere downloads another revision.
+        sha256=exact.sha256 if exact else (
+            (sha256 or None) if getattr(group, "community", False) or group.revision == "main" else None),
         size_bytes=exact.size_bytes if exact else None,
         name=f"{group.display_name} ({label})",
         hf_repo=group.hf_repo,
@@ -1744,6 +1753,7 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
         mmproj_size_gb=group.mmproj_size_gb,
         mmproj_hf_filename=group.mmproj_hf_filename,
         mmproj_previous=group.mmproj_previous,
+        mmproj_sha256=getattr(group, "mmproj_sha256", None),
         supports_systemone=group.supports_systemone,
         drafter=drafter_for(group, filename),
         reasoning_control=canonical.reasoning_control if canonical else "chat_template",
