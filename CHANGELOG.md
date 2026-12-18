@@ -5,6 +5,8 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+## 0.6.0rc7 - 2026-12-18
+
 ### Added
 
 - Hugging Face search in /models accepts what a model page's "Use this model" menu gives: `org/repo:Q4_K_M`, `hf.co/org/repo:Q4_K_M`, a huggingface.co link, `llama-server -hf org/repo:Q4_K_M`, `llama serve -hf ...` and `ollama run hf.co/org/repo:Q4_K_M`. It opens that model's sizes on the one named (with or without Unsloth's UD- prefix, any case). The size is shown and nothing downloads until you pick it.
