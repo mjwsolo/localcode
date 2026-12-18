@@ -209,16 +209,21 @@ def _ud_plans(ram):
     return out
 
 
+@pytest.mark.parametrize("pool", [False, True])
 @pytest.mark.parametrize("ram", [16, 18, 24, 32, 36, 48, 64])
-def test_qwen4_verdicts_never_get_better_as_the_quant_grows(ram):
+def test_qwen4_verdicts_never_get_better_as_the_quant_grows(ram, pool, monkeypatch):
     """The table read from disk on demand and the drafter left out of a split never count against the
     GPU, and a smaller quant is never rated worse than a larger one (it was: "tight" for one size,
-    "fits" for the next, because the drafter was kept at "tight" but dropped at "split")."""
+    "fits" for the next, because the drafter was kept at "tight" but dropped at "split").
+    Checked with and without the expert pool, not with whatever server happens to be bundled."""
+    monkeypatch.setattr(placement, "pool_supported", lambda *a: pool)
     ranks = [RANK["split" if p.where == "split" else p.fit] for _, p in _ud_plans(ram)]
     assert ranks == sorted(ranks), ranks
     for label, p in _ud_plans(ram):
         # Never a "split" that moves nothing: such a quant runs whole on the GPU without the drafter.
-        assert p.where != "split" or p.n_cpu_moe > 0, label
+        # A pool split moves the experts it cannot hold to the SSD; a CPU split moves whole layers.
+        moved = p.cpu_bytes > 0 if p.pool_mib else p.n_cpu_moe > 0
+        assert p.where != "split" or moved, label
 
 
 def test_16_gb_runs_every_small_ud_quant_split_never_too_big():
