@@ -1,0 +1,65 @@
+diff --git a/packages/core/src/plugin/provider/localcode-tools.ts b/packages/core/src/plugin/provider/localcode-tools.ts
+index 2eb2982..375e268 100644
+--- a/packages/core/src/plugin/provider/localcode-tools.ts
++++ b/packages/core/src/plugin/provider/localcode-tools.ts
+@@ -96,7 +96,7 @@ const LEAN: Readonly<Record<string, Lean>> = {
+     // One line on pictures, chosen by the loaded model: a vision model can look at a fetched image.
+     description: (_upstream, options) =>
+       [
+-        "Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html. Read-only. Very large pages are replaced with a preview.",
++        "Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html. Read-only. Long pages are cut; the rest is not saved.",
+         options.vision === false
+           ? "This model cannot see images, so fetching an image URL shows nothing."
+           : "An image URL returns the picture for you to look at; pages end with a list of their image URLs.",
+diff --git a/packages/core/src/tool/plugin/webfetch.ts b/packages/core/src/tool/plugin/webfetch.ts
+index d6373e4..a4d3897 100644
+--- a/packages/core/src/tool/plugin/webfetch.ts
++++ b/packages/core/src/tool/plugin/webfetch.ts
+@@ -17,7 +17,7 @@ export const MAX_TIMEOUT_SECONDS = 120
+ 
+ export const description = `Fetch content from an HTTP or HTTPS URL and return it as text, markdown, or HTML. Markdown is the default.
+ 
+-Use a more targeted tool when one is available. This tool is read-only. Large text results may be replaced with a preview while the complete output is retained in managed storage.`
++Use a more targeted tool when one is available. This tool is read-only. Long pages are cut; the rest is not saved, so fetch a more specific page to see more.`
+ 
+ const Timeout = Schema.Finite.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(MAX_TIMEOUT_SECONDS))
+ 
+@@ -245,8 +245,11 @@ export const clipLimit = () =>
+ export function clip(text: string, reserve = 0) {
+   const cap = clipLimit() - Math.max(0, reserve)
+   if (text.length <= cap) return text
+-  const suffix = `\n…[truncated from ${text.length} characters]`
+-  return text.slice(0, cap - suffix.length) + suffix
++  // Say plainly that the rest is gone: "truncated" alone sent models to `read` the URL as if it were a saved file.
++  const suffix = (shown: number) =>
++    `\n…[page cut: first ${shown} of ${text.length} characters shown. The rest was not saved anywhere and \`read\` cannot open a URL; to see more, fetch a more specific page or search for the part you need.]`
++  const room = Math.max(0, cap - suffix(text.length).length)
++  return text.slice(0, room) + suffix(room)
+ }
+ 
+ export const Plugin = {
+diff --git a/packages/core/test/tool-webfetch.test.ts b/packages/core/test/tool-webfetch.test.ts
+index 0bd01b3..a8bebfe 100644
+--- a/packages/core/test/tool-webfetch.test.ts
++++ b/packages/core/test/tool-webfetch.test.ts
+@@ -853,3 +853,20 @@ describe("WebFetchTool registration", () => {
+     }),
+   )
+ })
++
++describe("tool.webfetch clip", () => {
++  test("a cut page says the rest is not saved and stays within the limit", () => {
++    const page = "x".repeat(30_000)
++    const out = WebFetchTool.clip(page)
++    expect(out.length).toBeLessThanOrEqual(WebFetchTool.clipLimit())
++    expect(out).toContain(`of ${page.length} characters shown`)
++    expect(out).toContain("not saved")
++    expect(out).toContain("cannot open a URL")
++    const shown = Number(/first (\d+) of/.exec(out)?.[1])
++    expect(out.startsWith("x".repeat(shown) + "\n…[")).toBe(true)
++  })
++
++  test("a short page is returned whole", () => {
++    expect(WebFetchTool.clip("short")).toBe("short")
++  })
++})

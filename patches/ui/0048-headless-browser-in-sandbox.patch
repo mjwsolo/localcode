@@ -1,0 +1,128 @@
+diff --git a/packages/core/src/shell/sandbox.ts b/packages/core/src/shell/sandbox.ts
+index 89efabae11..4964a6cb86 100644
+--- a/packages/core/src/shell/sandbox.ts
++++ b/packages/core/src/shell/sandbox.ts
+@@ -230,6 +230,12 @@ export function profile(network: boolean): string {
+     // The hooks directory and inert `*.sample` files may still be created, so `git init` works. A real hook may not.
+     '(allow file-write* (literal (string-append (param "PROJECT") "/.git/hooks")))',
+     '(allow file-write* (require-all (subpath (string-append (param "PROJECT") "/.git/hooks")) (regex #"[.]sample$")))',
++    // A headless Chromium (chrome-headless-shell, Playwright's and Puppeteer's default) hands Mach ports to its own
++    // child processes through a service it registers under its pid; without it the browser aborts at start, so no
++    // agent could load a page it built. Only these exact names: the Google Chrome app's (com.google.Chrome...) stay
++    // out of reach, and the rendezvous server answers only the processes it started itself.
++    "(allow mach-register mach-lookup",
++    '  (global-name-regex #"^(org[.]chromium[.]Chromium|com[.]google[.]chrome[.]for[.]testing)[.]MachPortRendezvousServer[.][0-9]+$"))',
+     "(allow mach-lookup",
+     '  (global-name "com.apple.system.opendirectoryd.libinfo")',
+     '  (global-name "com.apple.system.opendirectoryd.membership")',
+@@ -552,6 +558,14 @@ export function unresolved(found: readonly Denial[], relayed: Relayed): Denial[]
+   })
+ }
+ 
++// The Google Chrome app (or another full browser) started by a sandboxed command.
++const BROWSER_DENIAL = /Google Chrome|Chromium|MachPortRendezvousServer|Application Support\/Google\/Chrome/i
++const BROWSER_HINT =
++  "The Google Chrome app cannot run inside LocalCode's sandbox: it needs the window server, and the user's browser profile stays out of reach. " +
++  "To load a page headlessly, use a headless Chromium (chrome-headless-shell, or the browser of the project's Playwright or Puppeteer) with " +
++  "--no-sandbox and a profile folder inside the project, for example: chrome-headless-shell --no-sandbox --user-data-dir=.headless-profile " +
++  "--dump-dom http://localhost:5173 (or --screenshot=page.png). Or open the page with `open <url>` and take a screenshot of its window. " +
++  "A curl of the page only shows that the server answers."
+ const LAUNCH_SERVICES = /^com\.apple\.(lsd\.|CoreServices\.coreservicesd|coreservices\.)/
+ 
+ /** The model-facing text for a command the sandbox stopped. `home` lets it name tool folders the profile keeps read-only. */
+@@ -563,6 +577,7 @@ export function describe(found: readonly Denial[], home?: string): string {
+     : undefined
+   const launch = found.some((item) => item.operation === "mach-lookup" && LAUNCH_SERVICES.test(item.target))
+   const signals = found.some((item) => item.operation === "signal")
++  const browser = found.some((item) => BROWSER_DENIAL.test(item.process) || BROWSER_DENIAL.test(item.target))
+   return [
+     "Blocked by LocalCode's sandbox (LocalCode's shell sandbox did this, not macOS or the program). It denied:",
+     ...found.slice(0, 20).map((item) => `- ${item.process}: ${item.operation}${item.target ? ` ${item.target}` : ""}`),
+@@ -578,6 +593,7 @@ export function describe(found: readonly Denial[], home?: string): string {
+         ]
+       : []),
+     ...(signals ? ["Sandboxed commands can only signal processes that LocalCode's own commands started."] : []),
++    ...(browser ? [BROWSER_HINT] : []),
+     "What the user can do: allow this one command to run outside the sandbox when LocalCode asks, run it in their own terminal, or turn off Sandbox shell commands in /permissions. Do not retry the same command or blame macOS.",
+   ].join("\n")
+ }
+diff --git a/packages/core/test/shell-sandbox-policy.test.ts b/packages/core/test/shell-sandbox-policy.test.ts
+index 45d2430fd4..b75fc470bf 100644
+--- a/packages/core/test/shell-sandbox-policy.test.ts
++++ b/packages/core/test/shell-sandbox-policy.test.ts
+@@ -107,6 +107,31 @@ describe.skipIf(!mac)("generated sandbox policy", () => {
+     expect(run("cat ~/readme.txt").ok).toBe(true)
+   })
+ 
++  // A headless Chromium registers its child-process rendezvous service under its pid; bootstrap_check_in is
++  // what it calls. Python's ctypes stands in for the browser, so the test needs no browser installed.
++  test.skipIf(spawnSync("/usr/bin/python3", ["-c", "1"]).status !== 0)(
++    "a headless Chromium's rendezvous service can be registered; the Chrome app's and other names cannot",
++    () => {
++      const script = path.join(project, "checkin.py")
++      fs.writeFileSync(
++        script,
++        [
++          "import ctypes, sys",
++          'lib = ctypes.CDLL("/usr/lib/libSystem.dylib")',
++          'bp = ctypes.c_uint.in_dll(lib, "bootstrap_port").value',
++          "port = ctypes.c_uint(0)",
++          "sys.exit(0 if lib.bootstrap_check_in(bp, sys.argv[1].encode(), ctypes.byref(port)) == 0 else 1)",
++        ].join("\n"),
++      )
++      const checkIn = (name: string) => run(`/usr/bin/python3 -I checkin.py ${name}`).ok
++      expect(checkIn(`org.chromium.Chromium.MachPortRendezvousServer.${process.pid}`)).toBe(true)
++      expect(checkIn(`com.google.chrome.for.testing.MachPortRendezvousServer.${process.pid}`)).toBe(true)
++      expect(checkIn(`com.google.Chrome.MachPortRendezvousServer.${process.pid}`)).toBe(false)
++      expect(checkIn("org.chromium.Chromium.MachPortRendezvousServer.x")).toBe(false)
++      expect(checkIn("com.example.localcode-test")).toBe(false)
++    },
++  )
++
+   test("the SSH agent's socket cannot be reached", () => {
+     // Outside the sandbox the stand-in answers; inside it the connection is refused by the policy.
+     const outside = spawnSync("/usr/bin/nc", ["-U", socket], { input: "", encoding: "utf8", timeout: 5000 })
+diff --git a/packages/core/test/shell-sandbox.test.ts b/packages/core/test/shell-sandbox.test.ts
+index 3324eedfa3..c6996baab2 100644
+--- a/packages/core/test/shell-sandbox.test.ts
++++ b/packages/core/test/shell-sandbox.test.ts
+@@ -96,6 +96,18 @@ describe("ShellSandbox.profile", () => {
+     }
+   })
+ 
++  test("lets a headless Chromium register its own rendezvous service, and nothing of the Chrome app's", () => {
++    for (const network of [true, false]) {
++      const rules = ShellSandbox.profile(network)
++        .split("\n")
++        .filter((line) => line.includes("mach-register"))
++      expect(rules).toEqual(["(allow mach-register mach-lookup"])
++      const text = ShellSandbox.profile(network)
++      expect(text).toContain("MachPortRendezvousServer[.][0-9]+$")
++      expect(text).not.toContain("com.google.Chrome")
++    }
++  })
++
+   test("keeps toolchain program folders read-only", () => {
+     const text = ShellSandbox.profile(true)
+     const deny = text.slice(text.indexOf("(deny file-write*"))
+@@ -232,6 +244,20 @@ describe("ShellSandbox denials", () => {
+     expect(text).toContain("needs to run outside the sandbox")
+   })
+ 
++  test("says how to load a page headlessly when the Chrome app was blocked", () => {
++    const text = ShellSandbox.describe(
++      ShellSandbox.parseDenials(
++        "Sandbox: Google Chrome(9) deny(1) file-read-metadata /Users/x/Library/Application Support/Google/Chrome/Crashpad",
++      ),
++    )
++    expect(text).toContain("The Google Chrome app cannot run inside LocalCode's sandbox")
++    expect(text).toContain("--no-sandbox --user-data-dir=.headless-profile")
++    expect(text).toContain("take a screenshot of its window")
++    expect(ShellSandbox.describe(ShellSandbox.parseDenials("Sandbox: cat(9) deny(1) file-read-data /Users/x/.ssh/id_rsa"))).not.toContain(
++      "Chrome",
++    )
++  })
++
+   test("explains that sandboxed commands cannot launch apps", () => {
+     const text = ShellSandbox.describe(
+       ShellSandbox.parseDenials("Sandbox: open(9) deny(1) mach-lookup com.apple.lsd.mapdb"),

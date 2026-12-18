@@ -21,7 +21,13 @@ async function turn(dir: string, ask: string) {
 test("a dev server started with the shell tool's background parameter is allowed", async () => {
   const { h } = await turn(mkdtempSync(join(tmpdir(), "lc-")), "start the app");
   await h["tool.execute.before"]({ tool: "bash", sessionID: "A" }, { args: { command: "npm run dev", background: true } });
-  await expect(h["tool.execute.before"]({ tool: "bash", sessionID: "A" }, { args: { command: "npm run dev" } })).rejects.toThrow(/background: true/);
+  await expect(h["tool.execute.before"]({ tool: "bash", sessionID: "A" }, { args: { command: "npm run dev" } })).rejects.toThrow(/"background": true/);
+});
+
+test("read refuses a URL and points at webfetch", async () => {
+  const { h } = await turn(mkdtempSync(join(tmpdir(), "lc-")), "look up the docs");
+  await expect(h["tool.execute.before"]({ tool: "read", sessionID: "A" }, { args: { filePath: "https://example.com/docs/page" } }))
+    .rejects.toThrow(/local files only[\s\S]*webfetch/);
 });
 
 test("a documentation-only edit is not asked to run a check", async () => {

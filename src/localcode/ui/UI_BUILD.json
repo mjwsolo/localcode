@@ -1,6 +1,6 @@
 {
   "binaries": {
-    "localcode-ui": "47c739b85aa1b6060009c11812a25dda14519a92d4a058056060ff279a8f6475",
+    "localcode-ui": "443f9019ea003f6fd791e0f7355d3374901fdc1029d0d88377c848f5025e2a6e",
     "localcode-web.bin": "b6050c2b74a74a77cb45baf78aa7f7264c4053f4a0802f19e912f42dc38a0a89"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
@@ -49,6 +49,8 @@
     "0044-compaction-keeps-user-facts.patch": "f18c1591c4ea1d54f024a47212033345a7c6552cd7263257d2b8152a6a8ca855",
     "0045-web-images-and-refusals.patch": "5ff4756eebeb296143a657ec3a02b79e2947f6e0a1346d04ecf86a0464a7a309",
     "0046-picker-section-names.patch": "96b725b49c31c794a45a88a559b129621fafa549b06d12194c6cf803f8853401",
-    "0047-sandbox-friction.patch": "74c1d9d0b98f2d2c370322d3cc6c3cbe1d68c29c7794e0427148c6c9a67e6549"
+    "0047-sandbox-friction.patch": "74c1d9d0b98f2d2c370322d3cc6c3cbe1d68c29c7794e0427148c6c9a67e6549",
+    "0048-headless-browser-in-sandbox.patch": "2129d7dae6879d0b73964fa7ec830db3d133e2e2a9fca9db6a6d98bf6de086d8",
+    "0049-webfetch-cut-page-wording.patch": "b0727a6d537567a21baeb5ce4bd93c2a4e261bc0277f3611af6d2488ce75f5c7"
   }
 }

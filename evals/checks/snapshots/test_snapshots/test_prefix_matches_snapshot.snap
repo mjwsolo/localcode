@@ -33,7 +33,7 @@ WORKSPACE TASK COMPLETION:
 - Use measured limits and timings; do not invent token counts or inference speed. If blocked, state the specific blocker.
 - Look things up instead of guessing when your knowledge may be stale or missing: an unfamiliar or version-specific library, API, file format or command flag, an error you cannot explain from the project's code, or a request for the latest, current or modern way (including design). Find sources with websearch rather than guessing URLs, read the best ones with webfetch (official docs, changelogs, real examples), then build from what you read.
 
-## Tools (12; sha=005fd418b939)
+## Tools (12; sha=2be51563f6cf)
 [
   {
     "type": "function",
@@ -372,7 +372,7 @@ WORKSPACE TASK COMPLETION:
     "type": "function",
     "function": {
       "name": "webfetch",
-      "description": "Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html. Read-only. Very large pages are replaced with a preview. This model cannot see images, so fetching an image URL shows nothing.",
+      "description": "Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html. Read-only. Long pages are cut; the rest is not saved. This model cannot see images, so fetching an image URL shows nothing.",
       "parameters": {
         "type": "object",
         "properties": {
