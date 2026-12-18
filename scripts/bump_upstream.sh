@@ -314,6 +314,15 @@ if ! grep -q 'LLM_ARCH_MISTRAL5' "$SRC/src/llama-model.cpp" || ! grep -q 'bpe_ra
   af "Mistral 5 support missing (src/models/mistral5.cpp, llama-model.cpp or the tekken rank merges in llama-vocab.cpp) - NemoChonk Nano does not load"
 fi
 
+# 0048: upstream NemoChonk (`nemochonk`, PR 35028 + the single-file MTP loader of PR 35052). Without it
+# every standard NemoChonk GGUF fails with "unknown model architecture"; without the hybrid_idx line the
+# DSA indexer has no key cache and long prompts crash.
+if [ ! -f "$SRC/src/models/nemochonk.cpp" ] || ! grep -q 'LLM_ARCH_NEMOCHONK' "$SRC/src/llama-model.cpp" \
+   || ! grep -q 'needs_mem_idx || arch == LLM_ARCH_NEMOCHONK' "$SRC/src/llama-model.cpp" \
+   || ! grep -q 'nextn_flags(ml)' "$SRC/src/models/nemochonk.cpp"; then
+  af "NemoChonk support missing (0048: src/models/nemochonk.cpp, its llama-model.cpp registration or the single-file MTP loader) - standard nemochonk GGUFs do not load"
+fi
+
 if [ "$assert_fail" -ne 0 ]; then
   emit STATUS delta-missing
   die "the patch series applied but the fork delta is not in the tree - a patch is a no-op or applied to the wrong place" 40

@@ -396,6 +396,11 @@ llama_context::llama_context(
         }
     }
 
+    // nemochonk: the DSA indexer scores the whole cache against the dense mask, not per-sequence rows
+    if (model.arch == LLM_ARCH_NEMOCHONK) {
+        cparams.auto_fkvr = false;
+    }
+
     // initialized later
     cparams.pipeline_parallel = false;
     cparams.training = false;
