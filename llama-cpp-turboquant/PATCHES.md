@@ -1061,6 +1061,43 @@ pure-Python rank BPE on the real 262144-entry vocab on 8/8 test texts. **Delete
 it** once the catalog points at a `nemochonk` GGUF (upstream supports the
 architecture under that name since PR 35028, in the pin since the 2026-12-18 bump).
 
+### `0048-moe-stream-early-issue.patch` - NemoChonk reads its streamed experts while the mixer runs
+
+On top of 0020/0042. NemoChonk's MoE router and experts read the block input (the `hc_moe_read`
+shortcut), not the mixer's output, so a layer's experts are known before its mixer runs. With
+`--moe-stream-cache`, `build_moe_ffn` now splits 0020's remap into two host callbacks when the model
+asks for it (`llm_graph_context::moe_overlap`): `llama_moe_stream_issue` right after the router's top-k
+reserves slots and queues the reads of the missing experts, then the model's mixer (Gated DeltaProduct
+or attention) and shared expert are built, and `llama_moe_stream_wait` waits for the reads only at the
+expert GEMMs. The slot choices and the ops are the same as 0020's, so the output is the same.
+`nemochonk.cpp` uses it in the trunk and the MTP block when experts stream; without streaming the
+graph is unchanged. The next layer's experts cannot be fetched this way (its input depends on this
+layer), so the overlap window is one mixer per MoE layer.
+
+The issue callback carries a new fork flag, `GGML_TENSOR_FLAG_HOST_CALLBACK_ASYNC`: Metal signals the
+host and goes on instead of waiting for it (only the later wait callback reads what the issue did,
+and the listener queue is serial). The issue's ids are a source of the wait too, so their memory is
+not reused before the host has read them. A wait that runs before its issue does the issue's work
+itself (counted as "late"; none were seen). The teardown stats now also print bytes read, read time
+and the early-issue counts.
+
+16 GB Mac (12 GiB GPU working set), official NemoChonk Nano IQ2_M (37.0 GB; placement calls it too
+big for 16 GB), `--moe-stream-cache <size> --moe-stream-direct`, no routing profile (uniform cache),
+192-token prompt, 256 greedy tokens, each server answers it twice:
+
+| cache | stock decode tok/s | 0048 decode tok/s | I/O wait per token | hit rate | prompt tok/s |
+|---|---|---|---|---|---|
+| 5000 MiB | 4.89, 6.40 / 5.94, 4.33 | 8.07, 7.55 / 7.94, 7.34 | 65 -> 37 ms | 68% | 27-32 both |
+| 6500 MiB | 5.72, 5.58 | 7.48, 8.41 | 59 -> 32 ms | 73% | 28-33 both |
+
+Every token and its top-2 log-probabilities are identical across all runs of both builds. Reads run
+at 2.5-2.6 GB/s while any is in flight (about 2 MiB per expert, ~85 misses per token at 5000 MiB);
+most reads are still in flight when the GEMMs need them, the gain is that they start a mixer earlier.
+Prompts are unchanged (multi-wave ubatches keep 0020's path). With the built-in MTP head
+(`--spec-type draft-mtp --spec-draft-n-max 1`, 90% accepted) the output is still identical and
+decode is 6.90 / 5.36 tok/s vs 7.15 / 4.51 stock: verifying two tokens touches about twice the
+experts, so MTP does not pay off while experts stream.
+
 ## Retired at the 2026-12-18 bump
 
 **Do not resurrect these.** `0018` (upstream #33778), `0027` (upstream #33695,

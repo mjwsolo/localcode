@@ -1,0 +1,512 @@
+diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
+index 302c33af5..2536c47d0 100644
+--- a/ggml/include/ggml.h
++++ b/ggml/include/ggml.h
+@@ -523,6 +523,9 @@ extern "C" {
+         // (the GPU stops at the node, the host runs the callback, the GPU continues) instead of
+         // splitting the graph at it
+         GGML_TENSOR_FLAG_HOST_CALLBACK = 32,
++        // LocalCode: with GGML_TENSOR_FLAG_HOST_CALLBACK, the GPU need not wait for the callback: no later GPU node
++        // reads its output, only a later host callback of the same graph, which runs after it
++        GGML_TENSOR_FLAG_HOST_CALLBACK_ASYNC = 64,
+     };
+ 
+     enum ggml_tri_type {
+diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
+index cc640792f..7ced1ee9f 100644
+--- a/ggml/src/ggml-metal/ggml-metal-context.m
++++ b/ggml/src/ggml-metal/ggml-metal-context.m
+@@ -586,7 +586,24 @@ static enum ggml_status ggml_metal_graph_compute_host_callbacks(ggml_metal_t ctx
+             ggml_metal_op_free(ctx_op);
+         }
+ 
+-        if (i1 < gf->n_nodes && ggml_metal_is_host_callback(gf->nodes[i1])) {
++        if (i1 < gf->n_nodes && ggml_metal_is_host_callback(gf->nodes[i1]) &&
++                (gf->nodes[i1]->flags & GGML_TENSOR_FLAG_HOST_CALLBACK_ASYNC)) {
++            // the GPU signals and goes on; the listener queue is serial, so the callback runs before any later one.
++            // the event keeps increasing: only synchronous callbacks set it, right after the GPU signalled theirs
++            struct ggml_metal_host_call * call = ggml_metal_host_call_snapshot(gf->nodes[i1]);
++
++            const uint64_t v = ++ctx->host_ev_value;
++
++            [cmd_buf encodeSignalEvent:ctx->host_ev value:v];
++            [ctx->host_ev notifyListener:ctx->host_listener atValue:v block:^(id<MTLSharedEvent> ev, uint64_t value) {
++                GGML_UNUSED(ev);
++                GGML_UNUSED(value);
++                ggml_metal_run_host_callback(&call->node);
++                free(call);
++            }];
++
++            i1++;
++        } else if (i1 < gf->n_nodes && ggml_metal_is_host_callback(gf->nodes[i1])) {
+             struct ggml_metal_host_call * call = ggml_metal_host_call_snapshot(gf->nodes[i1]);
+ 
+             const uint64_t v = ++ctx->host_ev_value;
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 7ede01d73..49d70c52a 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2680,12 +2680,36 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+     }
+ 
+     ggml_tensor * ids_gemm = nullptr;
+-    if (msl && n_stream_waves == 1) {
++    if (msl && n_stream_waves == 1 && moe_overlap) {
++        // LocalCode: queue the reads of the missing experts now, build the caller's overlap work, and wait for the
++        //   reads only at the expert GEMMs. the issue's output is an ordering token: the wait reads the ids itself
+         ggml_tensor * ids_cont = ggml_cont(ctx0, selected_experts); // top_k output is a view
+-        ids_gemm = ggml_map_custom1(ctx0, ids_cont, llama_moe_stream_remap, 1, msl);
+-        // runs inside the GPU's command stream on unified memory (no graph split per layer)
++        ggml_tensor * issue = ggml_map_custom1(ctx0, ids_cont, llama_moe_stream_issue, 1, msl);
++        // the GPU does not wait for the host here: only the wait below reads what the issue did
++        issue->flags |= GGML_TENSOR_FLAG_HOST_CALLBACK | GGML_TENSOR_FLAG_HOST_CALLBACK_ASYNC;
++        cb(issue, "ffn_moe_topk_stream_issue", il);
++        ggml_build_forward_expand(gf, issue);
++
++        (*moe_overlap)();
++
++        // ids_cont is a source again so its memory is not reused before the issue has read it
++        ggml_tensor * args[2] = { ids_cont, issue };
++        ids_gemm = ggml_custom_4d(ctx0, GGML_TYPE_I32, ids_cont->ne[0], ids_cont->ne[1], 1, 1,
++                args, 2, llama_moe_stream_wait, 1, msl);
+         ids_gemm->flags |= GGML_TENSOR_FLAG_HOST_CALLBACK;
+         cb(ids_gemm, "ffn_moe_topk_stream", il);
++    } else {
++        if (moe_overlap) {
++            // not streamed, or a prompt ubatch that runs in waves: the overlap work runs before the experts
++            (*moe_overlap)();
++        }
++        if (msl && n_stream_waves == 1) {
++            ggml_tensor * ids_cont = ggml_cont(ctx0, selected_experts); // top_k output is a view
++            ids_gemm = ggml_map_custom1(ctx0, ids_cont, llama_moe_stream_remap, 1, msl);
++            // runs inside the GPU's command stream on unified memory (no graph split per layer)
++            ids_gemm->flags |= GGML_TENSOR_FLAG_HOST_CALLBACK;
++            cb(ids_gemm, "ffn_moe_topk_stream", il);
++        }
+     }
+ 
+     // the experts of host-resident layers may be read from the MoE cache (see llama_moe_cache::build_lookup)
+diff --git a/src/llama-graph.h b/src/llama-graph.h
+index 2d2609321..225ccf6e8 100644
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -1197,6 +1197,12 @@ struct llm_graph_context {
+ 
+     llama_moe_stream * mstream;
+ 
++    // LocalCode: set by a model whose MoE router reads an earlier tensor than its experts' consumer (Mistral 5's
++    // shortcut MoE reads the block input). build_moe_ffn calls it once, after the router's top-k and, on a
++    // streamed layer, after the reads of the missing experts were queued, and before the expert GEMMs, so what
++    // it builds (the block's mixer) runs on the GPU while those experts are read from the SSD
++    const std::function<void()> * moe_overlap = nullptr;
++
+     std::map<llama_seq_id, llama_sampler *> samplers;
+ 
+     const llm_graph_cb & cb_func;
+diff --git a/src/llama-moe-stream.cpp b/src/llama-moe-stream.cpp
+index cdc9a0162..19d8197da 100644
+--- a/src/llama-moe-stream.cpp
++++ b/src/llama-moe-stream.cpp
+@@ -426,8 +426,13 @@ void llama_moe_stream::worker_loop() {
+ 
+         const bool speculative = sl.slot_origin[w.slot] != llama_moe_stream_layer::demand;
+         stats.n_reads++;
++        const int64_t t_read0 = ggml_time_us();
++        if (n_reading++ == 0) {
++            t_reading_from = t_read0;
++        }
+         lk.unlock();
+ 
++        size_t nb_read = 0;
+         bool ok = true;
+         for (const auto & wt : sl.weights) {
+             const uint8_t * data = llama_moe_stream_pread(*files[wt.file_idx], staging, wt.nb_expert, wt.offs + (size_t) w.expert*wt.nb_expert, use_direct_io);
+@@ -436,6 +441,7 @@ void llama_moe_stream::worker_loop() {
+                 break;
+             }
+             ggml_backend_tensor_set(wt.cache, data, (size_t) w.slot*wt.nb_expert, wt.nb_expert);
++            nb_read += wt.nb_expert;
+         }
+         for (const auto & wt : sl.scales) {
+             if (!ok) {
+@@ -449,8 +455,15 @@ void llama_moe_stream::worker_loop() {
+             ggml_backend_tensor_set(wt.cache, data, (size_t) w.slot*wt.nb_expert, wt.nb_expert);
+         }
+ 
++        const int64_t t_read1 = ggml_time_us();
+         lk.lock();
+ 
++        stats.bytes_read += (int64_t) nb_read;
++        stats.t_read_us  += t_read1 - t_read0;
++        if (--n_reading == 0) {
++            stats.t_io_wall_us += t_read1 - t_reading_from;
++        }
++
+         sl.slot_claimed[w.slot] = 0;
+         if (!ok && sl.slot_origin[w.slot] != llama_moe_stream_layer::demand) {
+             // A failed speculative read can be fetched again on first use.
+@@ -689,37 +702,24 @@ void llama_moe_stream::print_stats() const {
+             __func__, stats.n_waiting, stats.n_reads);
+     LLAMA_LOG_INFO("%s: moe stream: single-pass load stall = %.2f ms total (%.3f ms per single-pass call)\n",
+             __func__, stats.t_stall_us/1000.0, stats.n_single > 0 ? stats.t_stall_us/1000.0/stats.n_single : 0.0);
++    LLAMA_LOG_INFO("%s: moe stream: read %.1f MiB, %.1f ms reading summed over %d I/O threads, %.1f ms with a read in flight (%.1f MiB/s)\n",
++            __func__, stats.bytes_read/1048576.0, stats.t_read_us/1000.0, n_io_threads, stats.t_io_wall_us/1000.0,
++            stats.t_io_wall_us > 0 ? stats.bytes_read/1048576.0/(stats.t_io_wall_us/1e6) : 0.0);
++    if (stats.n_early > 0) {
++        LLAMA_LOG_INFO("%s: moe stream: early issues = %" PRId64 " (%" PRId64 " late), loads queued early = %" PRId64 ", still loading at the expert GEMMs = %" PRId64 "\n",
++                __func__, stats.n_early, stats.n_early_late, stats.n_early_loads, stats.n_early_pending);
++    }
+     if (stats.n_wave_calls > 0) {
+         LLAMA_LOG_INFO("%s: moe stream: waves = %" PRId64 " (%" PRId64 " non-empty), preloads issued = %" PRId64 " (ready on arrival = %" PRId64 "), lookahead prefetches = %" PRId64 ", wave stall = %.2f ms\n",
+                 __func__, stats.n_wave_calls, stats.n_waves_run, stats.n_preload_issued, stats.n_preload_ready, stats.n_prefetch, stats.t_stall_wave_us/1000.0);
+     }
+ }
+ 
+-// custom-op callback (single-threaded on ith 0): given the router's expert ids, ensure every touched
+-// expert is resident - reserving cache slots and demand-loading misses, stalling until they commit -
+-// then rewrite each id to its cache slot. this only relabels ids, so the same experts are computed
+-// in the same order; the result matches a non-streamed run (bit-exact when both paths use the same
+-// kernels, as on CUDA; a CPU build that repacks the non-streamed weights can differ in the last bits).
+-void llama_moe_stream_remap(ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * userdata) {
+-    GGML_UNUSED(nth);
+-    if (ith != 0) {
+-        return;
+-    }
+-
+-    auto * sl  = (llama_moe_stream_layer *) userdata;
+-    auto * mgr = sl->mgr;
+-
+-    GGML_ASSERT(a->type == GGML_TYPE_I32);
+-    GGML_ASSERT(ggml_is_contiguous(a));
+-    GGML_ASSERT(ggml_are_same_shape(a, dst));
+-
+-    const int64_t n = ggml_nelements(a);
+-
+-    const int32_t * ids = (const int32_t *) a->data;
+-          int32_t * out = (int32_t *) dst->data;
+-
+-    std::unique_lock<std::mutex> lk(mgr->mtx);
+-
++// the first half of a single-pass remap (under mgr->mtx): reserve cache slots for the experts in ids that are not
++// resident and queue their demand loads, in deterministic order. sl->demand_slots lists the slots to wait on;
++// returns the number of them that are not resident yet
++static int64_t llama_moe_stream_reserve_locked(llama_moe_stream * mgr, llama_moe_stream_layer * sl,
++        std::unique_lock<std::mutex> & lk, const int32_t * ids, int64_t n) {
+     if (mgr->load_failed) {
+         GGML_ABORT("MoE expert streaming: expert load failed (I/O error)");
+     }
+@@ -763,7 +763,7 @@ void llama_moe_stream_remap(ggml_tensor * dst, const ggml_tensor * a, int ith, i
+         }
+     }
+ 
+-    bool waited = false;
++    int64_t n_loading = 0;
+     for (const int32_t e : sl->uniq) {
+         const auto it = sl->expert_slot.find(e);
+         if (it != sl->expert_slot.end()) {
+@@ -773,7 +773,7 @@ void llama_moe_stream_remap(ggml_tensor * dst, const ggml_tensor * a, int ith, i
+                 mgr->stats.n_waiting++;
+                 mgr->q_demand.push_back({ sl, e, s, sl->slot_gen[s] });
+                 mgr->cv_work.notify_one();
+-                waited = true;
++                n_loading++;
+             } else {
+                 mgr->stats.n_hit++;
+             }
+@@ -797,14 +797,20 @@ void llama_moe_stream_remap(ggml_tensor * dst, const ggml_tensor * a, int ith, i
+             mgr->q_demand.push_back({ sl, e, v, sl->slot_gen[v] });
+             mgr->cv_work.notify_one();
+             mgr->stats.n_miss++;
+-            waited = true;
++            n_loading++;
+             sl->keep[v] = 1;
+             sl->demand_slots.push_back(v);
+         }
+         sl->seen[e] = 1;
+     }
+ 
+-    if (waited) {
++    return n_loading;
++}
++
++// the second half: wait until every slot of sl->demand_slots is resident, then rewrite each id to its cache slot
++static void llama_moe_stream_finish_locked(llama_moe_stream * mgr, llama_moe_stream_layer * sl,
++        std::unique_lock<std::mutex> & lk, const int32_t * ids, int32_t * out, int64_t n, bool wait) {
++    if (wait) {
+         const int64_t t0 = ggml_time_us();
+         mgr->cv_done.wait(lk, [&]{
+             if (mgr->load_failed) {
+@@ -830,6 +836,100 @@ void llama_moe_stream_remap(ggml_tensor * dst, const ggml_tensor * a, int ith, i
+     }
+ }
+ 
++// custom-op callback (single-threaded on ith 0): given the router's expert ids, ensure every touched
++// expert is resident - reserving cache slots and demand-loading misses, stalling until they commit -
++// then rewrite each id to its cache slot. this only relabels ids, so the same experts are computed
++// in the same order; the result matches a non-streamed run (bit-exact when both paths use the same
++// kernels, as on CUDA; a CPU build that repacks the non-streamed weights can differ in the last bits).
++void llama_moe_stream_remap(ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * userdata) {
++    GGML_UNUSED(nth);
++    if (ith != 0) {
++        return;
++    }
++
++    auto * sl  = (llama_moe_stream_layer *) userdata;
++    auto * mgr = sl->mgr;
++
++    GGML_ASSERT(a->type == GGML_TYPE_I32);
++    GGML_ASSERT(ggml_is_contiguous(a));
++    GGML_ASSERT(ggml_are_same_shape(a, dst));
++
++    const int64_t n = ggml_nelements(a);
++
++    const int32_t * ids = (const int32_t *) a->data;
++          int32_t * out = (int32_t *) dst->data;
++
++    std::unique_lock<std::mutex> lk(mgr->mtx);
++
++    const bool waited = llama_moe_stream_reserve_locked(mgr, sl, lk, ids, n) > 0;
++    llama_moe_stream_finish_locked(mgr, sl, lk, ids, out, n, waited);
++}
++
++// early issue (LocalCode): llama_moe_stream_remap's reservation and reads, without the wait. the slots it reserves
++// are this layer's own and nothing else reserves on this layer before its llama_moe_stream_wait runs, so the slot
++// ids the wait writes are the ones a plain remap would have written at the same point
++void llama_moe_stream_issue(ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * userdata) {
++    GGML_UNUSED(nth);
++    GGML_UNUSED(dst);
++    if (ith != 0) {
++        return;
++    }
++
++    auto * sl  = (llama_moe_stream_layer *) userdata;
++    auto * mgr = sl->mgr;
++
++    GGML_ASSERT(a->type == GGML_TYPE_I32);
++    GGML_ASSERT(ggml_is_contiguous(a));
++
++    std::unique_lock<std::mutex> lk(mgr->mtx);
++
++    if (sl->n_issue_seq < sl->n_wait_seq) {
++        sl->n_issue_seq++; // its wait already ran and issued the reads itself
++        return;
++    }
++    sl->n_issue_seq++;
++
++    mgr->stats.n_early++;
++    mgr->stats.n_early_loads += llama_moe_stream_reserve_locked(mgr, sl, lk, (const int32_t *) a->data, ggml_nelements(a));
++}
++
++void llama_moe_stream_wait(ggml_tensor * dst, int ith, int nth, void * userdata) {
++    GGML_UNUSED(nth);
++    if (ith != 0) {
++        return;
++    }
++
++    auto * sl  = (llama_moe_stream_layer *) userdata;
++    auto * mgr = sl->mgr;
++
++    const ggml_tensor * a = dst->src[0]; // the router's ids, as the issue read them
++    GGML_ASSERT(a->type == GGML_TYPE_I32);
++    GGML_ASSERT(ggml_is_contiguous(a));
++    GGML_ASSERT(ggml_nelements(a) == ggml_nelements(dst));
++
++    const int64_t n = ggml_nelements(a);
++
++    const int32_t * ids = (const int32_t *) a->data;
++          int32_t * out = (int32_t *) dst->data;
++
++    std::unique_lock<std::mutex> lk(mgr->mtx);
++
++    sl->n_wait_seq++;
++    if (sl->n_issue_seq < sl->n_wait_seq) {
++        // the issue has not run yet (host callbacks out of order): do its work here, it will skip itself
++        mgr->stats.n_early_late++;
++        llama_moe_stream_reserve_locked(mgr, sl, lk, ids, n);
++    }
++
++    int64_t n_pending = 0;
++    for (const int32_t s : sl->demand_slots) {
++        n_pending += sl->slot_state[s] != LLAMA_MOE_STREAM_SLOT_RESIDENT;
++    }
++    mgr->stats.n_early_pending += n_pending;
++
++    llama_moe_stream_finish_locked(mgr, sl, lk, ids, out, n, n_pending > 0);
++}
++
+ // stable per-wave userdata; grows lazily and records the per-wave expert capacity (set at build)
+ llama_moe_stream_wave * llama_moe_stream_layer::wave_userdata(int32_t wave, uint32_t capacity) {
+     GGML_ASSERT(capacity >= 1 && capacity <= n_slots);
+diff --git a/src/llama-moe-stream.h b/src/llama-moe-stream.h
+index d857b3dba..1aba953d8 100644
+--- a/src/llama-moe-stream.h
++++ b/src/llama-moe-stream.h
+@@ -107,6 +107,13 @@ struct llama_moe_stream_layer {
+     std::vector<uint8_t> keep;         // [n_slots] slots the current call must not evict
+     std::vector<int32_t> demand_slots; // slots the current call waits on
+ 
++    // early issue (LocalCode, Mistral 5): the router of a shortcut MoE reads the block input, so the reads of
++    // its missing experts can start before the block's mixer runs. llama_moe_stream_issue reserves the slots
++    // and queues the reads, llama_moe_stream_wait waits for them where the expert GEMMs need them.
++    // counted per layer so a wait that runs before its issue (never expected) does the issue's work itself
++    uint64_t n_issue_seq = 0;
++    uint64_t n_wait_seq  = 0;
++
+     // wave plan for multi-pass prefill (guarded by mgr->mtx): the touched experts are split into
+     // plan_n_waves passes of at most plan_capacity experts each, run one pass at a time
+     uint32_t plan_capacity  = 0;  // experts per wave outside the permanent slots, set at graph build
+@@ -222,8 +229,20 @@ struct llama_moe_stream {
+         int64_t n_preload_ready  = 0; // wave experts already resident from the previous preload
+         int64_t t_stall_wave_us  = 0; // wait time in wave miss handling
+         int64_t n_prefetch       = 0; // lookahead loads into empty slots of the next layers
++
++        // LocalCode: I/O totals and the early issue (llama_moe_stream_issue / llama_moe_stream_wait)
++        int64_t bytes_read      = 0; // bytes read into cache slots
++        int64_t t_read_us       = 0; // time in reads, summed over the I/O threads
++        int64_t n_early         = 0; // early issues
++        int64_t n_early_late    = 0; // waits that ran before their issue and issued themselves
++        int64_t n_early_loads   = 0; // demand loads queued by early issues
++        int64_t n_early_pending = 0; // of which still loading when the expert GEMMs needed them
++        int64_t t_io_wall_us    = 0; // wall time with at least one read in flight
+     } stats;
+ 
++    int32_t n_reading      = 0; // reads in flight (guarded by mtx)
++    int64_t t_reading_from = 0; // when n_reading last became non-zero
++
+     // internals
+     void update_routes_locked(llama_moe_stream_layer & sl);
+     void start_workers_locked();
+@@ -247,6 +266,15 @@ bool llama_moe_stream_plan_pool(const char * path, const std::vector<size_t> & l
+ // callback of the id-remapping custom op inserted by build_moe_ffn
+ void llama_moe_stream_remap(ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * userdata);
+ 
++// early issue (LocalCode): the first half of llama_moe_stream_remap, a map_custom1 op on the router's ids that
++// reserves slots and queues the missing experts' reads without waiting for them. its output is only an ordering
++// token for llama_moe_stream_wait. flagged GGML_TENSOR_FLAG_HOST_CALLBACK_ASYNC: the GPU does not wait for it
++void llama_moe_stream_issue(ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * userdata);
++
++// the second half: a custom op with src[0] = the router's ids and src[1] = the issue's output; waits until this
++// layer's experts are resident and writes the slot ids, exactly as llama_moe_stream_remap does
++void llama_moe_stream_wait(ggml_tensor * dst, int ith, int nth, void * userdata);
++
+ // callback of the multi-pass prefill custom op inserted by build_moe_ffn when a ubatch touches more
+ // experts than the cache holds; src[0] is the contiguous selected ids. makes wave w's expert slice
+ // resident and emits slot ids, -1 for the pairs of other waves (skipped by mul_mat_id)
+diff --git a/src/models/models.h b/src/models/models.h
+index c12ca0625..378631fba 100644
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -1817,6 +1817,11 @@ struct llama_model_nemochonk : public llama_model_base {
+         ggml_tensor * build_mtp(llm_graph_input_mem_hybrid * inp);
+         ggml_tensor * build_mqa(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
+         ggml_tensor * build_moe(ggml_tensor * x, ggml_tensor * routed, int il);
++        // LocalCode: the routed experts and their latent up projection; the shared expert
++        ggml_tensor * build_routed(ggml_tensor * routed, int il);
++        ggml_tensor * build_shared(ggml_tensor * x, int il);
++        // LocalCode: build_moe with the streamed experts' reads overlapping mixer(), which returns the shared expert
++        ggml_tensor * build_moe_overlapped(ggml_tensor * routed, int il, const std::function<ggml_tensor *()> & mixer);
+         ggml_tensor * build_indexer_mask(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
+         ggml_tensor * build_gdp(llm_graph_input_rs * inp, ggml_tensor * x, int il);
+     };
+diff --git a/src/models/nemochonk.cpp b/src/models/nemochonk.cpp
+index 6778ce9d7..0d3063a32 100644
+--- a/src/models/nemochonk.cpp
++++ b/src/models/nemochonk.cpp
+@@ -228,6 +228,23 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
+ 
+     for (int il = 0; il < n_layer; ++il) {
+         const auto & l = model.layers[il];
++        if (mstream != nullptr && l.hc_moe_read && l.ffn_norm) {
++            // LocalCode: streamed experts. the router reads the block input (shortcut), so route first, queue the
++            //   reads of the missing experts, and build the mixer and the shared expert while the SSD reads
++            auto * shortcut = read(l.hc_moe_read, l.ffn_pre_exp_norm, il);
++            auto * cur = build_moe_overlapped(shortcut, il, [&]() {
++                auto * a = read(l.hc_attn_read, l.attn_norm, il);
++                cb(a, "attn_norm", il);
++                ggml_build_forward_expand(gf, a);
++                a = hparams.is_recr(il) ? build_gdp(inp->get_recr(), a, il) : build_mqa(inp, a, il);
++                write(l.hc_attn_mix, l.hc_attn_write, a);
++                ggml_build_forward_expand(gf, streams);
++                return build_shared(read(l.hc_ffn_read, l.ffn_norm, il), il);
++            });
++            write(l.hc_ffn_mix, l.hc_ffn_write, cur);
++            cb(streams, "l_out", il);
++            continue;
++        }
+         auto * cur      = read(l.hc_attn_read, l.attn_norm, il);
+         auto * shortcut = l.hc_moe_read ? read(l.hc_moe_read, l.ffn_pre_exp_norm, il) : nullptr;
+         cb(cur, "attn_norm", il);
+@@ -276,6 +293,19 @@ ggml_tensor * llama_model_nemochonk::graph::build_mtp(llm_graph_input_mem_hybrid
+     e = build_norm(e, l.nextn.enorm, nullptr, LLM_NORM_RMS, il);
+     h = build_norm(h, l.nextn.hnorm, nullptr, LLM_NORM_RMS, il);
+     auto * x = build_lora_mm(l.nextn.eh_proj, ggml_concat(ctx0, e, h, 0));
++    if (mstream != nullptr && l.ffn_pre_exp_norm) {
++        // LocalCode: streamed experts, the router reads the block input: read the experts while attention runs
++        auto * routed = build_norm(x, l.ffn_pre_exp_norm, nullptr, LLM_NORM_RMS, il);
++        ggml_tensor * residual = nullptr;
++        auto * moe = build_moe_overlapped(routed, il, [&]() {
++            auto * a = build_norm(x, l.attn_norm, nullptr, LLM_NORM_RMS, il);
++            residual = ggml_add(ctx0, x, build_mqa(inp, a, il));
++            ggml_build_forward_expand(gf, residual);
++            return build_shared(build_norm(residual, l.ffn_norm, nullptr, LLM_NORM_RMS, il), il);
++        });
++        auto * cur = ggml_add(ctx0, residual, moe);
++        return build_norm(cur, l.nextn.shared_head_norm, nullptr, LLM_NORM_RMS, il);
++    }
+     auto * cur = build_norm(x, l.attn_norm, nullptr, LLM_NORM_RMS, il);
+     auto * residual = ggml_add(ctx0, x, build_mqa(inp, cur, il));
+     cur = build_norm(residual, l.ffn_norm, nullptr, LLM_NORM_RMS, il);
+@@ -294,6 +324,38 @@ ggml_tensor * llama_model_nemochonk::graph::build_mqa(llm_graph_input_mem_hybrid
+ }
+ 
+ ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tensor * routed, int il) {
++    auto * up = build_routed(routed, il);
++    return ggml_add(ctx0, build_shared(x, il), up);
++}
++
++ggml_tensor * llama_model_nemochonk::graph::build_moe_overlapped(ggml_tensor * routed, int il,
++        const std::function<ggml_tensor *()> & mixer) {
++    // build_moe_ffn calls moe_overlap after the router's top-k and the early issue of the missing experts' reads,
++    //   and before the expert GEMMs wait for them: the GPU runs the mixer while the SSD reads. the same ops as
++    //   build_moe, so the output is the same
++    ggml_tensor * shared = nullptr;
++    const std::function<void()> overlap = [&]() {
++        shared = mixer();
++        ggml_build_forward_expand(gf, shared);
++    };
++    moe_overlap = &overlap;
++    auto * up = build_routed(routed, il);
++    moe_overlap = nullptr;
++    GGML_ASSERT(shared != nullptr && "build_moe_ffn did not build the mixer");
++    return ggml_add(ctx0, shared, up);
++}
++
++ggml_tensor * llama_model_nemochonk::graph::build_shared(ggml_tensor * x, int il) {
++    const auto & l = model.layers[il];
++    return build_ffn(x,
++            l.ffn_up_shexp,   nullptr,
++            nullptr,          nullptr,
++            l.ffn_down_shexp, nullptr,
++            nullptr,
++            LLM_FFN_RELU_SQR, LLM_FFN_PAR, il);
++}
++
++ggml_tensor * llama_model_nemochonk::graph::build_routed(ggml_tensor * routed, int il) {
+     const auto & l = model.layers[il];
+     auto * logits = build_lora_mm(l.ffn_gate_inp, routed);
+     auto * latent = build_lora_mm(l.ffn_latent_down, routed);
+@@ -309,13 +371,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tens
+             (llama_expert_gating_func_type) hparams.expert_gating_func,
+             il, logits);
+     latent = build_norm(latent, l.ffn_routed_norm, nullptr, LLM_NORM_RMS, il);
+-    auto * shared = build_ffn(x,
+-            l.ffn_up_shexp,   nullptr,
+-            nullptr,          nullptr,
+-            l.ffn_down_shexp, nullptr,
+-            nullptr,
+-            LLM_FFN_RELU_SQR, LLM_FFN_PAR, il);
+-    return ggml_add(ctx0, shared, build_lora_mm(l.ffn_latent_up, latent));
++    return build_lora_mm(l.ffn_latent_up, latent);
+ }
+ 
+ ggml_tensor * llama_model_nemochonk::graph::build_indexer_mask(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il) {

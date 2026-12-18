@@ -1817,6 +1817,11 @@ struct llama_model_nemochonk : public llama_model_base {
         ggml_tensor * build_mtp(llm_graph_input_mem_hybrid * inp);
         ggml_tensor * build_mqa(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
         ggml_tensor * build_moe(ggml_tensor * x, ggml_tensor * routed, int il);
+        // LocalCode: the routed experts and their latent up projection; the shared expert
+        ggml_tensor * build_routed(ggml_tensor * routed, int il);
+        ggml_tensor * build_shared(ggml_tensor * x, int il);
+        // LocalCode: build_moe with the streamed experts' reads overlapping mixer(), which returns the shared expert
+        ggml_tensor * build_moe_overlapped(ggml_tensor * routed, int il, const std::function<ggml_tensor *()> & mixer);
         ggml_tensor * build_indexer_mask(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il);
         ggml_tensor * build_gdp(llm_graph_input_rs * inp, ggml_tensor * x, int il);
     };

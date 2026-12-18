@@ -107,6 +107,13 @@ struct llama_moe_stream_layer {
     std::vector<uint8_t> keep;         // [n_slots] slots the current call must not evict
     std::vector<int32_t> demand_slots; // slots the current call waits on
 
+    // early issue (LocalCode, Mistral 5): the router of a shortcut MoE reads the block input, so the reads of
+    // its missing experts can start before the block's mixer runs. llama_moe_stream_issue reserves the slots
+    // and queues the reads, llama_moe_stream_wait waits for them where the expert GEMMs need them.
+    // counted per layer so a wait that runs before its issue (never expected) does the issue's work itself
+    uint64_t n_issue_seq = 0;
+    uint64_t n_wait_seq  = 0;
+
     // wave plan for multi-pass prefill (guarded by mgr->mtx): the touched experts are split into
     // plan_n_waves passes of at most plan_capacity experts each, run one pass at a time
     uint32_t plan_capacity  = 0;  // experts per wave outside the permanent slots, set at graph build
@@ -222,7 +229,19 @@ struct llama_moe_stream {
         int64_t n_preload_ready  = 0; // wave experts already resident from the previous preload
         int64_t t_stall_wave_us  = 0; // wait time in wave miss handling
         int64_t n_prefetch       = 0; // lookahead loads into empty slots of the next layers
+
+        // LocalCode: I/O totals and the early issue (llama_moe_stream_issue / llama_moe_stream_wait)
+        int64_t bytes_read      = 0; // bytes read into cache slots
+        int64_t t_read_us       = 0; // time in reads, summed over the I/O threads
+        int64_t n_early         = 0; // early issues
+        int64_t n_early_late    = 0; // waits that ran before their issue and issued themselves
+        int64_t n_early_loads   = 0; // demand loads queued by early issues
+        int64_t n_early_pending = 0; // of which still loading when the expert GEMMs needed them
+        int64_t t_io_wall_us    = 0; // wall time with at least one read in flight
     } stats;
+
+    int32_t n_reading      = 0; // reads in flight (guarded by mtx)
+    int64_t t_reading_from = 0; // when n_reading last became non-zero
 
     // internals
     void update_routes_locked(llama_moe_stream_layer & sl);
@@ -246,6 +265,15 @@ bool llama_moe_stream_plan_pool(const char * path, const std::vector<size_t> & l
 
 // callback of the id-remapping custom op inserted by build_moe_ffn
 void llama_moe_stream_remap(ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * userdata);
+
+// early issue (LocalCode): the first half of llama_moe_stream_remap, a map_custom1 op on the router's ids that
+// reserves slots and queues the missing experts' reads without waiting for them. its output is only an ordering
+// token for llama_moe_stream_wait. flagged GGML_TENSOR_FLAG_HOST_CALLBACK_ASYNC: the GPU does not wait for it
+void llama_moe_stream_issue(ggml_tensor * dst, const ggml_tensor * a, int ith, int nth, void * userdata);
+
+// the second half: a custom op with src[0] = the router's ids and src[1] = the issue's output; waits until this
+// layer's experts are resident and writes the slot ids, exactly as llama_moe_stream_remap does
+void llama_moe_stream_wait(ggml_tensor * dst, int ith, int nth, void * userdata);
 
 // callback of the multi-pass prefill custom op inserted by build_moe_ffn when a ubatch touches more
 // experts than the cache holds; src[0] is the contiguous selected ids. makes wave w's expert slice

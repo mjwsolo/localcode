@@ -523,6 +523,9 @@ extern "C" {
         // (the GPU stops at the node, the host runs the callback, the GPU continues) instead of
         // splitting the graph at it
         GGML_TENSOR_FLAG_HOST_CALLBACK = 32,
+        // LocalCode: with GGML_TENSOR_FLAG_HOST_CALLBACK, the GPU need not wait for the callback: no later GPU node
+        // reads its output, only a later host callback of the same graph, which runs after it
+        GGML_TENSOR_FLAG_HOST_CALLBACK_ASYNC = 64,
     };
 
     enum ggml_tri_type {

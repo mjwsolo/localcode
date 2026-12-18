@@ -228,6 +228,23 @@ ggml_tensor * llama_model_nemochonk::graph::build_trunk(llm_graph_input_mem_hybr
 
     for (int il = 0; il < n_layer; ++il) {
         const auto & l = model.layers[il];
+        if (mstream != nullptr && l.hc_moe_read && l.ffn_norm) {
+            // LocalCode: streamed experts. the router reads the block input (shortcut), so route first, queue the
+            //   reads of the missing experts, and build the mixer and the shared expert while the SSD reads
+            auto * shortcut = read(l.hc_moe_read, l.ffn_pre_exp_norm, il);
+            auto * cur = build_moe_overlapped(shortcut, il, [&]() {
+                auto * a = read(l.hc_attn_read, l.attn_norm, il);
+                cb(a, "attn_norm", il);
+                ggml_build_forward_expand(gf, a);
+                a = hparams.is_recr(il) ? build_gdp(inp->get_recr(), a, il) : build_mqa(inp, a, il);
+                write(l.hc_attn_mix, l.hc_attn_write, a);
+                ggml_build_forward_expand(gf, streams);
+                return build_shared(read(l.hc_ffn_read, l.ffn_norm, il), il);
+            });
+            write(l.hc_ffn_mix, l.hc_ffn_write, cur);
+            cb(streams, "l_out", il);
+            continue;
+        }
         auto * cur      = read(l.hc_attn_read, l.attn_norm, il);
         auto * shortcut = l.hc_moe_read ? read(l.hc_moe_read, l.ffn_pre_exp_norm, il) : nullptr;
         cb(cur, "attn_norm", il);
@@ -276,6 +293,19 @@ ggml_tensor * llama_model_nemochonk::graph::build_mtp(llm_graph_input_mem_hybrid
     e = build_norm(e, l.nextn.enorm, nullptr, LLM_NORM_RMS, il);
     h = build_norm(h, l.nextn.hnorm, nullptr, LLM_NORM_RMS, il);
     auto * x = build_lora_mm(l.nextn.eh_proj, ggml_concat(ctx0, e, h, 0));
+    if (mstream != nullptr && l.ffn_pre_exp_norm) {
+        // LocalCode: streamed experts, the router reads the block input: read the experts while attention runs
+        auto * routed = build_norm(x, l.ffn_pre_exp_norm, nullptr, LLM_NORM_RMS, il);
+        ggml_tensor * residual = nullptr;
+        auto * moe = build_moe_overlapped(routed, il, [&]() {
+            auto * a = build_norm(x, l.attn_norm, nullptr, LLM_NORM_RMS, il);
+            residual = ggml_add(ctx0, x, build_mqa(inp, a, il));
+            ggml_build_forward_expand(gf, residual);
+            return build_shared(build_norm(residual, l.ffn_norm, nullptr, LLM_NORM_RMS, il), il);
+        });
+        auto * cur = ggml_add(ctx0, residual, moe);
+        return build_norm(cur, l.nextn.shared_head_norm, nullptr, LLM_NORM_RMS, il);
+    }
     auto * cur = build_norm(x, l.attn_norm, nullptr, LLM_NORM_RMS, il);
     auto * residual = ggml_add(ctx0, x, build_mqa(inp, cur, il));
     cur = build_norm(residual, l.ffn_norm, nullptr, LLM_NORM_RMS, il);
@@ -294,6 +324,38 @@ ggml_tensor * llama_model_nemochonk::graph::build_mqa(llm_graph_input_mem_hybrid
 }
 
 ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tensor * routed, int il) {
+    auto * up = build_routed(routed, il);
+    return ggml_add(ctx0, build_shared(x, il), up);
+}
+
+ggml_tensor * llama_model_nemochonk::graph::build_moe_overlapped(ggml_tensor * routed, int il,
+        const std::function<ggml_tensor *()> & mixer) {
+    // build_moe_ffn calls moe_overlap after the router's top-k and the early issue of the missing experts' reads,
+    //   and before the expert GEMMs wait for them: the GPU runs the mixer while the SSD reads. the same ops as
+    //   build_moe, so the output is the same
+    ggml_tensor * shared = nullptr;
+    const std::function<void()> overlap = [&]() {
+        shared = mixer();
+        ggml_build_forward_expand(gf, shared);
+    };
+    moe_overlap = &overlap;
+    auto * up = build_routed(routed, il);
+    moe_overlap = nullptr;
+    GGML_ASSERT(shared != nullptr && "build_moe_ffn did not build the mixer");
+    return ggml_add(ctx0, shared, up);
+}
+
+ggml_tensor * llama_model_nemochonk::graph::build_shared(ggml_tensor * x, int il) {
+    const auto & l = model.layers[il];
+    return build_ffn(x,
+            l.ffn_up_shexp,   nullptr,
+            nullptr,          nullptr,
+            l.ffn_down_shexp, nullptr,
+            nullptr,
+            LLM_FFN_RELU_SQR, LLM_FFN_PAR, il);
+}
+
+ggml_tensor * llama_model_nemochonk::graph::build_routed(ggml_tensor * routed, int il) {
     const auto & l = model.layers[il];
     auto * logits = build_lora_mm(l.ffn_gate_inp, routed);
     auto * latent = build_lora_mm(l.ffn_latent_down, routed);
@@ -309,13 +371,7 @@ ggml_tensor * llama_model_nemochonk::graph::build_moe(ggml_tensor * x, ggml_tens
             (llama_expert_gating_func_type) hparams.expert_gating_func,
             il, logits);
     latent = build_norm(latent, l.ffn_routed_norm, nullptr, LLM_NORM_RMS, il);
-    auto * shared = build_ffn(x,
-            l.ffn_up_shexp,   nullptr,
-            nullptr,          nullptr,
-            l.ffn_down_shexp, nullptr,
-            nullptr,
-            LLM_FFN_RELU_SQR, LLM_FFN_PAR, il);
-    return ggml_add(ctx0, shared, build_lora_mm(l.ffn_latent_up, latent));
+    return build_lora_mm(l.ffn_latent_up, latent);
 }
 
 ggml_tensor * llama_model_nemochonk::graph::build_indexer_mask(llm_graph_input_mem_hybrid * inp, ggml_tensor * x, int il) {

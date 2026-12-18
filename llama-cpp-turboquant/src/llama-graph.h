@@ -1197,6 +1197,12 @@ struct llm_graph_context {
 
     llama_moe_stream * mstream;
 
+    // LocalCode: set by a model whose MoE router reads an earlier tensor than its experts' consumer (Mistral 5's
+    // shortcut MoE reads the block input). build_moe_ffn calls it once, after the router's top-k and, on a
+    // streamed layer, after the reads of the missing experts were queued, and before the expert GEMMs, so what
+    // it builds (the block's mixer) runs on the GPU while those experts are read from the SSD
+    const std::function<void()> * moe_overlap = nullptr;
+
     std::map<llama_seq_id, llama_sampler *> samplers;
 
     const llm_graph_cb & cb_func;

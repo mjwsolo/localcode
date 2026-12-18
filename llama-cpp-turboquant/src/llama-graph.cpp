@@ -2680,12 +2680,36 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
     }
 
     ggml_tensor * ids_gemm = nullptr;
-    if (msl && n_stream_waves == 1) {
+    if (msl && n_stream_waves == 1 && moe_overlap) {
+        // LocalCode: queue the reads of the missing experts now, build the caller's overlap work, and wait for the
+        //   reads only at the expert GEMMs. the issue's output is an ordering token: the wait reads the ids itself
         ggml_tensor * ids_cont = ggml_cont(ctx0, selected_experts); // top_k output is a view
-        ids_gemm = ggml_map_custom1(ctx0, ids_cont, llama_moe_stream_remap, 1, msl);
-        // runs inside the GPU's command stream on unified memory (no graph split per layer)
+        ggml_tensor * issue = ggml_map_custom1(ctx0, ids_cont, llama_moe_stream_issue, 1, msl);
+        // the GPU does not wait for the host here: only the wait below reads what the issue did
+        issue->flags |= GGML_TENSOR_FLAG_HOST_CALLBACK | GGML_TENSOR_FLAG_HOST_CALLBACK_ASYNC;
+        cb(issue, "ffn_moe_topk_stream_issue", il);
+        ggml_build_forward_expand(gf, issue);
+
+        (*moe_overlap)();
+
+        // ids_cont is a source again so its memory is not reused before the issue has read it
+        ggml_tensor * args[2] = { ids_cont, issue };
+        ids_gemm = ggml_custom_4d(ctx0, GGML_TYPE_I32, ids_cont->ne[0], ids_cont->ne[1], 1, 1,
+                args, 2, llama_moe_stream_wait, 1, msl);
         ids_gemm->flags |= GGML_TENSOR_FLAG_HOST_CALLBACK;
         cb(ids_gemm, "ffn_moe_topk_stream", il);
+    } else {
+        if (moe_overlap) {
+            // not streamed, or a prompt ubatch that runs in waves: the overlap work runs before the experts
+            (*moe_overlap)();
+        }
+        if (msl && n_stream_waves == 1) {
+            ggml_tensor * ids_cont = ggml_cont(ctx0, selected_experts); // top_k output is a view
+            ids_gemm = ggml_map_custom1(ctx0, ids_cont, llama_moe_stream_remap, 1, msl);
+            // runs inside the GPU's command stream on unified memory (no graph split per layer)
+            ids_gemm->flags |= GGML_TENSOR_FLAG_HOST_CALLBACK;
+            cb(ids_gemm, "ffn_moe_topk_stream", il);
+        }
     }
 
     // the experts of host-resident layers may be read from the MoE cache (see llama_moe_cache::build_lookup)

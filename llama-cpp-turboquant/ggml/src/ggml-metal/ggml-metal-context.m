@@ -586,7 +586,24 @@ static enum ggml_status ggml_metal_graph_compute_host_callbacks(ggml_metal_t ctx
             ggml_metal_op_free(ctx_op);
         }
 
-        if (i1 < gf->n_nodes && ggml_metal_is_host_callback(gf->nodes[i1])) {
+        if (i1 < gf->n_nodes && ggml_metal_is_host_callback(gf->nodes[i1]) &&
+                (gf->nodes[i1]->flags & GGML_TENSOR_FLAG_HOST_CALLBACK_ASYNC)) {
+            // the GPU signals and goes on; the listener queue is serial, so the callback runs before any later one.
+            // the event keeps increasing: only synchronous callbacks set it, right after the GPU signalled theirs
+            struct ggml_metal_host_call * call = ggml_metal_host_call_snapshot(gf->nodes[i1]);
+
+            const uint64_t v = ++ctx->host_ev_value;
+
+            [cmd_buf encodeSignalEvent:ctx->host_ev value:v];
+            [ctx->host_ev notifyListener:ctx->host_listener atValue:v block:^(id<MTLSharedEvent> ev, uint64_t value) {
+                GGML_UNUSED(ev);
+                GGML_UNUSED(value);
+                ggml_metal_run_host_callback(&call->node);
+                free(call);
+            }];
+
+            i1++;
+        } else if (i1 < gf->n_nodes && ggml_metal_is_host_callback(gf->nodes[i1])) {
             struct ggml_metal_host_call * call = ggml_metal_host_call_snapshot(gf->nodes[i1]);
 
             const uint64_t v = ++ctx->host_ev_value;

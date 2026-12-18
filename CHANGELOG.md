@@ -5,6 +5,10 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+### Changed
+
+- The bundled server, when it streams NemoChonk Nano's experts from the SSD (`--moe-stream-cache`), starts reading the experts a layer needs before that layer's mixer runs instead of after it: 41-43% faster replies on a 16 GB Mac with the same output. LocalCode does not yet pick streaming for NemoChonk on any Mac, so nothing changes for users until it does. Takes effect with the next server build.
+
 ## 0.6.0rc5 - 2026-12-18
 
 ### Added
