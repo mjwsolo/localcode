@@ -3,10 +3,10 @@ and in-stream host callbacks on Metal. Idea from Betelgeuse (github.com/Betelgeu
 See PATCHES.md.
 
 diff --git a/common/arg.cpp b/common/arg.cpp
-index 14bee661..38256aec 100644
+index 09d103353..17691192f 100644
 --- a/common/arg.cpp
 +++ b/common/arg.cpp
-@@ -2804,7 +2804,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -2863,7 +2863,7 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
      ).set_env("LLAMA_ARG_MOE_STREAM"));
      add_opt(common_arg(
          {"--moe-stream-cache"}, "<NG|Ns>",
@@ -15,7 +15,7 @@ index 14bee661..38256aec 100644
          [](common_params & params, const std::string & value) {
              params.moe_stream = true;
              size_t pos = 0;
-@@ -2820,6 +2820,8 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -2879,6 +2879,8 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                  params.moe_stream_slots = n;
              } else if (suffix.empty() || suffix == "g" || suffix == "gb" || suffix == "gib") {
                  params.moe_stream_budget = n * 1024ull * 1024ull * 1024ull;
@@ -24,7 +24,7 @@ index 14bee661..38256aec 100644
              } else {
                  throw std::invalid_argument("invalid value");
              }
-@@ -2833,6 +2835,15 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+@@ -2892,6 +2894,15 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
              params.moe_stream_io_threads = value;
          }
      ).set_env("LLAMA_ARG_MOE_STREAM_IO_THREADS"));
@@ -41,10 +41,10 @@ index 14bee661..38256aec 100644
          {"--moe-stream-direct"},
          "use direct I/O for --moe-stream expert reads (bypass the page cache: O_DIRECT, F_NOCACHE on macOS); implies --moe-stream. "
 diff --git a/common/common.cpp b/common/common.cpp
-index b6bb3204..d40302b7 100644
+index a4d7b403f..4d47a7dcb 100644
 --- a/common/common.cpp
 +++ b/common/common.cpp
-@@ -1732,6 +1732,7 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
+@@ -2194,6 +2194,7 @@ struct llama_model_params common_model_params_to_llama(common_params & params) {
      mparams.moe_stream_budget     = params.moe_stream_budget;
      mparams.moe_stream_io_threads = params.moe_stream_io_threads;
      mparams.moe_stream_direct     = params.moe_stream_direct;
@@ -53,10 +53,10 @@ index b6bb3204..d40302b7 100644
      if (params.kv_overrides.empty()) {
          mparams.kv_overrides = NULL;
 diff --git a/common/common.h b/common/common.h
-index 6c192890..b8c26572 100644
+index cae7c43bd..a63cce170 100644
 --- a/common/common.h
 +++ b/common/common.h
-@@ -632,6 +632,7 @@ struct common_params {
+@@ -641,6 +641,7 @@ struct common_params {
      uint64_t moe_stream_budget     = 0;     // total expert cache byte budget, used when slots == 0 (0 = auto)
      int32_t  moe_stream_io_threads = 0;     // expert load I/O threads (<= 0 = default)
      bool     moe_stream_direct     = false; // use O_DIRECT for expert reads (bypass page cache)
@@ -65,10 +65,10 @@ index 6c192890..b8c26572 100644
      bool single_turn       = false; // single turn chat conversation
  
 diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
-index 259fdf2e..fb85562a 100644
+index 57e49d25e..302c33af5 100644
 --- a/ggml/include/ggml.h
 +++ b/ggml/include/ggml.h
-@@ -516,6 +516,11 @@ extern "C" {
+@@ -518,6 +518,11 @@ extern "C" {
          GGML_TENSOR_FLAG_PARAM   =  4, // ...contains trainable parameters
          GGML_TENSOR_FLAG_LOSS    =  8, // ...defines loss for numerical optimization (multiple loss tensors add up)
          GGML_TENSOR_FLAG_COMPUTE = 16, // ...must be computed
@@ -81,7 +81,7 @@ index 259fdf2e..fb85562a 100644
  
      enum ggml_tri_type {
 diff --git a/ggml/src/ggml-metal/ggml-metal-context.m b/ggml/src/ggml-metal/ggml-metal-context.m
-index b3506772..cc640792 100644
+index b35067724..cc640792f 100644
 --- a/ggml/src/ggml-metal/ggml-metal-context.m
 +++ b/ggml/src/ggml-metal/ggml-metal-context.m
 @@ -79,6 +79,12 @@
@@ -284,10 +284,10 @@ index b3506772..cc640792 100644
          // is encoded, so the GPU runs a chunk while the next one is encoded. the path below lets the GPU wait while the
          // last 90% of the nodes are encoded. the abort callback and the capture keep the path below
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index fa7827cf..52af197c 100644
+index 08316e882..dfe43534f 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -1735,6 +1735,11 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
+@@ -1814,6 +1814,11 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
          }
      }
  
@@ -300,10 +300,10 @@ index fa7827cf..52af197c 100644
          case GGML_OP_SCALE:
              return ggml_is_contiguous_rows(op->src[0]) && (op->src[0]->type == GGML_TYPE_F32 || op->src[0]->type == GGML_TYPE_F16 || op->src[0]->type == GGML_TYPE_BF16);
 diff --git a/include/llama.h b/include/llama.h
-index b5ecf7bb..e6b03410 100644
+index 2131243bf..e95b68cfa 100644
 --- a/include/llama.h
 +++ b/include/llama.h
-@@ -369,6 +369,8 @@ extern "C" {
+@@ -370,6 +370,8 @@ extern "C" {
          uint64_t moe_stream_budget;     // total cache byte budget, used when slots == 0 (0 = auto heuristic)
          int32_t  moe_stream_io_threads; // expert load I/O threads (<= 0 = default)
          bool     moe_stream_direct;     // use O_DIRECT for expert reads (bypass page cache); falls back if unsupported
@@ -313,10 +313,10 @@ index b5ecf7bb..e6b03410 100644
          // Keep the booleans together to avoid misalignment during copy-by-value.
          bool vocab_only;      // only load the vocabulary, no weights
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 322ecca1..4054a7f7 100644
+index e1ba311bb..6e98941f2 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -373,8 +373,8 @@ llama_context::llama_context(
+@@ -427,8 +427,8 @@ llama_context::llama_context(
      if (model.moe_stream() && hparams.n_expert_used_max() > 0) {
          // ubatches that touch more experts than the streaming cache holds run the expert GEMMs in
          // multiple waves, so no ubatch size restriction is needed
@@ -327,7 +327,7 @@ index 322ecca1..4054a7f7 100644
  
          // op offload snapshots host weights to the device per graph split, which assumes they do
          // not change during the graph - streamed caches are rewritten between waves
-@@ -2965,7 +2965,8 @@ uint32_t llama_context::graph_max_nodes() const {
+@@ -3268,7 +3268,8 @@ uint32_t llama_context::graph_max_nodes() const {
      if (const auto * mstream = model.moe_stream()) {
          // multi-pass streamed prefill adds a bounded number of extra nodes per wave per streamed layer
          const uint32_t n_eu = model.hparams.n_expert_used_max();
@@ -338,10 +338,10 @@ index 322ecca1..4054a7f7 100644
          const uint32_t n_touch_max = std::min<uint32_t>(model.hparams.n_expert, std::max<uint32_t>(cparams.n_ubatch, 1)*n_eu);
          const uint32_t n_waves = (n_touch_max + cap - 1)/cap;
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 70da9e36..f2e2635a 100644
+index a87a5e4c6..cb5b59753 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -2609,16 +2609,18 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2645,16 +2645,18 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      if (msl) {
          // worst-case distinct experts: n_expert_used per token, but never more than n_expert total
          const uint64_t n_touch_max = std::min<uint64_t>((uint64_t) n_expert, (uint64_t) n_tokens*n_expert_used);
@@ -366,7 +366,7 @@ index 70da9e36..f2e2635a 100644
          }
      }
  
-@@ -2626,6 +2628,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2662,6 +2664,8 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      if (msl && n_stream_waves == 1) {
          ggml_tensor * ids_cont = ggml_cont(ctx0, selected_experts); // top_k output is a view
          ids_gemm = ggml_map_custom1(ctx0, ids_cont, llama_moe_stream_remap, 1, msl);
@@ -375,7 +375,7 @@ index 70da9e36..f2e2635a 100644
          cb(ids_gemm, "ffn_moe_topk_stream", il);
      }
  
-@@ -2806,6 +2810,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2842,6 +2846,7 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
              ggml_tensor * ids_w = ggml_custom_4d(ctx0, GGML_TYPE_I32,
                      ids_cont->ne[0], ids_cont->ne[1], 1, 1,
                      args, n_args, llama_moe_stream_wave_ids, 1, msl->wave_userdata(w, stream_wave_cap));
@@ -384,10 +384,10 @@ index 70da9e36..f2e2635a 100644
  
              ggml_tensor * e_w = build_experts(cur, selected_experts, ids_w, false);
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 629e3d67..a1303614 100644
+index 499a91112..98d5b05e5 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -2050,8 +2050,37 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2093,8 +2093,37 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
                  LLAMA_LOG_WARN("%s: tensor buffer overrides (-ot/--cpu-moe) do not apply to SSD-streamed expert tensors\n", __func__);
              }
              pimpl->moe_stream = std::make_unique<llama_moe_stream>(n_layer_all, n_slots, params.moe_stream_io_threads, params.moe_stream_direct);
@@ -427,7 +427,7 @@ index 629e3d67..a1303614 100644
          }
      }
  
-@@ -2223,6 +2252,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+@@ -2279,6 +2308,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
              pimpl->moe_stream->alloc_bufs(ml.no_alloc);
              if (!ml.no_alloc) {
                  pimpl->moe_stream->open_files(ml.file_paths);
@@ -435,7 +435,7 @@ index 629e3d67..a1303614 100644
              }
          }
      }
-@@ -3848,6 +3878,7 @@ llama_model_params llama_model_default_params() {
+@@ -3925,6 +3955,7 @@ llama_model_params llama_model_default_params() {
          /*.moe_stream_budget           =*/ 0,
          /*.moe_stream_io_threads       =*/ 0,
          /*.moe_stream_direct           =*/ false,
@@ -444,7 +444,7 @@ index 629e3d67..a1303614 100644
          /*.check_tensors               =*/ false,
          /*.use_extra_bufts             =*/ true,
 diff --git a/src/llama-moe-stream.cpp b/src/llama-moe-stream.cpp
-index e18a372a..61fbbb29 100644
+index e18a372a7..61fbbb296 100644
 --- a/src/llama-moe-stream.cpp
 +++ b/src/llama-moe-stream.cpp
 @@ -175,7 +175,9 @@ ggml_tensor * llama_moe_stream::create_cache_tensor(
@@ -766,7 +766,7 @@ index e18a372a..61fbbb29 100644
          }
      }
 diff --git a/src/llama-moe-stream.h b/src/llama-moe-stream.h
-index 3aff38f1..a81a4e27 100644
+index 3aff38f19..a81a4e274 100644
 --- a/src/llama-moe-stream.h
 +++ b/src/llama-moe-stream.h
 @@ -4,6 +4,7 @@

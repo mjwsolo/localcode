@@ -642,7 +642,7 @@ class LocalCodeRuntimeGateway:
                 cmd.extend(["--spec-draft-n-max", "7"])
             elif drafter.spec_type == "draft-dflash2":
                 # No catalog drafter uses this yet. Qwen 4's DFlash2 block drafter
-                # (patches/0027) beat MTP at width 7 on single-turn code but lost an
+                # (upstream `dflash.target_feature_tap`, formerly patch 0027) beat MTP at width 7 on single-turn code but lost an
                 # end-to-end agent run, so Qwen 4 keeps its MTP sidecar.
                 cmd.extend(["--spec-draft-n-max", "7"])
         elif (not spec_type and self.config.llama_cpp_mtp_draft > 0

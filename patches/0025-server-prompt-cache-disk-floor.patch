@@ -1,0 +1,170 @@
+Disk prompt cache (upstream --cache-disk, #32303) for small Macs. LocalCode patch 0025:
+--cache-disk-keep-free-mib N leaves N MiB free on the volume before every write (oldest files go
+first, a prompt that still does not fit is not saved); a state larger than --cache-ram goes to disk
+instead of being skipped; --cache-ram 0 with --cache-disk is a disk-only cache.
+
+diff --git a/common/arg.cpp b/common/arg.cpp
+index 729e76de4..09d103353 100644
+--- a/common/arg.cpp
++++ b/common/arg.cpp
+@@ -1755,6 +1755,16 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
+             params.cache_disk_min_tokens = value;
+         }
+     ).set_env("LLAMA_ARG_CACHE_DISK_MIN_TOKENS").set_examples({LLAMA_EXAMPLE_SERVER}));
++    add_opt(common_arg(
++        {"--cache-disk-keep-free-mib"}, "N",
++        string_format("free space the disk prompt cache always leaves on its volume, checked before every write; the least recently used files are removed first, a prompt that still does not fit is not saved (default: %d MiB, 0 = no floor). With --cache-ram 0 and --cache-disk the prompts go to disk only", params.cache_disk_keep_free_mib),
++        [](common_params & params, int value) {
++            if (value < 0) {
++                throw std::invalid_argument("cache-disk-keep-free-mib must be non-negative");
++            }
++            params.cache_disk_keep_free_mib = value;
++        }
++    ).set_examples({LLAMA_EXAMPLE_SERVER}));
+     add_opt(common_arg(
+         {"-kvu", "--kv-unified"},
+         {"-no-kvu", "--no-kv-unified"},
+diff --git a/common/common.h b/common/common.h
+index 30eaa6dcf..cae7c43bd 100644
+--- a/common/common.h
++++ b/common/common.h
+@@ -708,6 +708,7 @@ struct common_params {
+     std::string cache_disk_path;             // directory of the disk prompt cache, empty = disabled
+     int32_t cache_disk_max_size_mib = -1;       // -1 = no limit
+     int32_t cache_disk_min_tokens = 1024;          // shorter prompts are not saved to disk
++    int32_t cache_disk_keep_free_mib = 0;          // free space a disk cache write always leaves on the volume (LocalCode patch 0025)
+ 
+     // llama-connect params
+     bool        server_connect      = false;
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 89c9164cd..3c4e3760f 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1778,9 +1778,11 @@ private:
+             SRV_INF("%s", "decision model: prompt cache disabled by default, use `--cache-ram N` to enable it\n");
+             params_base.cache_ram_mib    = 0;
+             params_base.cache_idle_slots = false;
++            params_base.cache_disk_path.clear();
+         }
+ 
+-        if (params_base.cache_ram_mib != 0) {
++        // LocalCode patch 0025: --cache-ram 0 with --cache-disk is a disk-only prompt cache
++        if (params_base.cache_ram_mib != 0 || !params_base.cache_disk_path.empty()) {
+             if (params_base.cache_ram_mib < 0) {
+                 SRV_TRC("prompt cache is enabled, size limit: %s\n", "no limit");
+             } else {
+@@ -1789,6 +1791,7 @@ private:
+             SRV_TRC("%s", "use `--cache-ram 0` to disable the prompt cache\n");
+ 
+             prompt_cache = std::make_unique<server_prompt_cache>(params_base.cache_ram_mib, n_ctx);
++            prompt_cache->ram_off = params_base.cache_ram_mib == 0;
+ 
+             if (!params_base.cache_disk_path.empty()) {
+                 const size_t limit_size = 1024ull*1024ull*(params_base.cache_disk_max_size_mib < 0 ? 0 : params_base.cache_disk_max_size_mib);
+@@ -1800,6 +1803,7 @@ private:
+                 prompt_cache->disk = std::make_unique<server_prompt_cache_disk>(
+                         params_base.cache_disk_path, server_prompt_cache_disk_compat(params_base, id_tgt, id_dft), limit_size, mctx != nullptr);
+                 prompt_cache->disk->min_tokens = params_base.cache_disk_min_tokens;
++                prompt_cache->disk->keep_free  = 1024ull*1024ull*(size_t) params_base.cache_disk_keep_free_mib;
+                 prompt_cache->disk->lora       = params_base.lora_adapters;
+             }
+         } else {
+diff --git a/tools/server/server-slot-sched.cpp b/tools/server/server-slot-sched.cpp
+index 31bc0c9be..c19307438 100644
+--- a/tools/server/server-slot-sched.cpp
++++ b/tools/server/server-slot-sched.cpp
+@@ -376,6 +376,28 @@ bool server_prompt_cache_disk::save(const server_prompt_cache_state & state) {
+         }
+     }
+ 
++    // LocalCode patch 0025: the write never takes the volume below the free-space floor. The oldest
++    // files are removed first; a prompt that still does not fit is not saved
++    if (keep_free > 0) {
++        const auto available = [this]() -> size_t {
++            std::error_code ec_space;
++            const auto info = fs::space(dir, ec_space);
++            return ec_space ? 0 : (size_t) info.available;
++        };
++        while (!entries.empty() && available() < size_file + keep_free) {
++            SRV_TRC(" - keeping the disk free space floor, removing oldest file '%s' (size = %.3f MiB)\n",
++                    entries.front().name.c_str(), entries.front().size / (1024.0 * 1024.0));
++            remove(entries.begin());
++            stats.n_evictions++;
++        }
++        if (available() < size_file + keep_free) {
++            stats.n_skips_quota++;
++            SRV_WRN(" - prompt size %.3f MiB would take the volume below its free space floor of %.3f MiB, skipping\n",
++                    size_file / (1024.0 * 1024.0), keep_free / (1024.0 * 1024.0));
++            return false;
++        }
++    }
++
+     const int64_t t_start = ggml_time_us();
+ 
+     const fs::path path     = dir / name;
+@@ -680,8 +702,11 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
+ 
+     const size_t state_size_new = state_size_tgt + state_size_dft + checkpoints_size;
+ 
++    // a state larger than the RAM limit goes to the disk tier in update() (LocalCode patch 0025)
++    const bool to_disk = disk && limit_size > 0 && state_size_new > limit_size;
++
+     // skip over-limit entries to avoid disturbing the cache
+-    if (limit_size > 0 && state_size_new > limit_size) {
++    if (limit_size > 0 && state_size_new > limit_size && !to_disk) {
+         SRV_WRN(" - prompt state size %.3f MiB exceeds cache size limit %.3f MiB, skipping\n",
+                 state_size_new / (1024.0 * 1024.0), limit_size / (1024.0 * 1024.0));
+         return nullptr;
+@@ -700,7 +725,7 @@ server_prompt_cache_state * server_prompt_cache::alloc(const server_prompt & pro
+         }
+     }
+ 
+-    if (limit_size > 0) {
++    if (limit_size > 0 && !to_disk) {
+         // make room before allocating the new vectors to avoid breaching the limit
+         while (!states.empty() && size() + state_size_new > limit_size) {
+             SRV_WRN(" - making room for prompt cache entry, removing oldest entry (size = %.3f MiB)\n",
+@@ -883,6 +908,19 @@ bool server_prompt_cache::load(server_prompt & prompt, const server_tokens & tok
+ }
+ 
+ void server_prompt_cache::update() {
++    // LocalCode patch 0025: states that the RAM tier cannot hold (all of them without RAM, or one larger
++    // than the RAM limit) are written to the disk tier and dropped from RAM
++    if (disk) {
++        for (auto it = states.begin(); it != states.end();) {
++            if (ram_off || (limit_size > 0 && it->size() > limit_size)) {
++                save_to_disk(*it);
++                it = states.erase(it);
++            } else {
++                ++it;
++            }
++        }
++    }
++
+     if (limit_size > 0) {
+         while (!states.empty() && size() > limit_size) {
+             SRV_WRN(" - cache size limit reached, removing oldest entry (size = %.3f MiB)\n", states.front().size() / (1024.0 * 1024.0));
+diff --git a/tools/server/server-slot-sched.h b/tools/server/server-slot-sched.h
+index bb88f274f..63a05c3bd 100644
+--- a/tools/server/server-slot-sched.h
++++ b/tools/server/server-slot-sched.h
+@@ -120,6 +120,9 @@ struct server_prompt_cache_disk {
+     // shorter prompts are not saved, and a file is not read to gain fewer tokens than this
+     int32_t min_tokens = 0;
+ 
++    // bytes a save always leaves free on the volume, checked before every write (LocalCode patch 0025)
++    size_t keep_free = 0;
++
+     // the lora config at startup, the disk only holds the states made with it
+     std::vector<common_adapter_lora_info> lora;
+ 
+@@ -182,6 +185,9 @@ struct server_prompt_cache {
+     // in bytes, 0 = no limit
+     size_t limit_size = 0;
+ 
++    // LocalCode patch 0025: --cache-ram 0 with --cache-disk keeps no state in RAM, every state goes to disk
++    bool ram_off = false;
++
+     // in tokens, 0 = no limit
+     size_t limit_tokens = 0;
+ 

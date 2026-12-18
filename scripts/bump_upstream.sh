@@ -272,21 +272,17 @@ if ! grep -q 'keep the earliest checkpoint' "$SRC/tools/server/server-context.cp
   af "keep-first checkpoint eviction missing from tools/server/server-context.cpp - new chats re-read the whole prompt on small Macs"
 fi
 
-# 0025: without the disk tier every chat switch, model switch and restart on a small Mac re-reads the
-# whole chat (minutes), because the RAM prompt cache skips states over its limit.
-if ! grep -q 'prompt cache disk tier (LocalCode patch 0025)' "$SRC/tools/server/server-context.cpp"; then
-  af "prompt cache disk tier missing from tools/server/server-context.cpp - LocalCode passes --cache-disk and the server would reject it"
+# 0025: upstream's disk prompt cache (--cache-disk) plus LocalCode's free-space floor, disk-only mode
+# (--cache-ram 0) and oversize spill. Without it LocalCode's --cache-disk-keep-free-mib is rejected and a
+# 16 GB Mac (RAM tier 0) gets no disk tier at all, so every chat switch re-reads the whole chat.
+if ! grep -q 'cache-disk-keep-free-mib' "$SRC/common/arg.cpp" || ! grep -q 'ram_off' "$SRC/tools/server/server-slot-sched.cpp"; then
+  af "disk prompt cache floor / disk-only mode missing (0025) - LocalCode passes --cache-disk-keep-free-mib and the server would reject it"
 fi
 
 if ! grep -q 'slot_action.tokens_only' "$SRC/tools/server/server-context.cpp"; then
   af "token-only warm-up capture missing from tools/server/server-context.cpp"
 fi
 
-# 0027: Qwen 4 DFlash drafters trained on the post-mix attention input (`dflash.target_feature = hc_mixed`).
-# Without it such a drafter silently reads the stream mean, a feature it was not trained on.
-if ! grep -q 'embeddings_hc_mixed' "$SRC/src/models/qwen4exp.cpp" || ! grep -q 'llama_set_embeddings_hc_mixed' "$SRC/common/speculative.cpp"; then
-  af "Qwen 4 hc_mixed DFlash capture missing (0027) - hc_mixed drafters get the wrong target features"
-fi
 
 # 0037: a short first user message put the near-end checkpoint inside the system prompt and tools;
 # thinning then dropped the prefix-end checkpoint and every new chat re-read 4 + n_ubatch tokens.
@@ -320,13 +316,11 @@ if ! grep -q 'LLM_ARCH_MISTRAL5' "$SRC/src/llama-model.cpp" || ! grep -q 'bpe_ra
   af "Mistral 5 support missing (src/models/mistral5.cpp, llama-model.cpp or the tekken rank merges in llama-vocab.cpp) - NemoChonk Nano does not load"
 fi
 
-# 0048: upstream NemoChonk (`nemochonk`, PR 35028 + the single-file MTP loader of PR 35052). Without it
-# every standard NemoChonk GGUF fails with "unknown model architecture"; without the hybrid_idx line the
-# DSA indexer has no key cache and long prompts crash.
+# Upstream NemoChonk (`nemochonk`, PRs 35028 + 35052, in upstream since 2026-12-17; was patch 0048). Without
+# it every standard NemoChonk GGUF fails with "unknown model architecture".
 if [ ! -f "$SRC/src/models/nemochonk.cpp" ] || ! grep -q 'LLM_ARCH_NEMOCHONK' "$SRC/src/llama-model.cpp" \
-   || ! grep -q 'needs_mem_idx || arch == LLM_ARCH_NEMOCHONK' "$SRC/src/llama-model.cpp" \
    || ! grep -q 'nextn_flags(ml)' "$SRC/src/models/nemochonk.cpp"; then
-  af "NemoChonk support missing (0048: src/models/nemochonk.cpp, its llama-model.cpp registration or the single-file MTP loader) - standard nemochonk GGUFs do not load"
+  af "NemoChonk support missing (src/models/nemochonk.cpp or its llama-model.cpp registration) - standard nemochonk GGUFs do not load"
 fi
 
 if [ "$assert_fail" -ne 0 ]; then

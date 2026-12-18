@@ -12,7 +12,57 @@ The machine-readable form of this inventory lives at the repo root:
 | `patches/PINNED_UPSTREAM` | the upstream commit the series applies to |
 | `patches/000N-*.patch` | numbered patches, applied in order with `git apply` |
 
-**Pinned upstream:** `74e7f44650e264c311e777cd894e24f9847dc050` (2026-12-03,
+**Pinned upstream:** `e3f4539a85d2a2e25ad692aa27661ca271f0c054` (2026-12-18,
+master, `metal : more rows a simdgroup for k-quant MUL_MAT_ID mat-vec (#34822)`,
+504 commits after `74e7f4465`). Brings upstream's MoE cache follow-ups (`--moe-cache-mib`,
+`--moe-cache-fit` #34318, macOS direct I/O for the cache #34226, in-graph lookup and fill
+#33963), the disk prompt cache (`--cache-disk`, #32303), NemoChonk (#35028, #35052),
+PTQ1_0 (#29672), native Metal F8_E4M3 and the split of `test-backend-ops` (#35075).
+Rebased with the 3-way recipe below. Dropped because upstream now covers them:
+
+- `0018-qwen4exp-mtp-hnorm.patch` **deleted**: it was the backport of #33778, which is in the pin.
+- `0025-server-prompt-cache-disk-tier.patch` **replaced** by
+  `0025-server-prompt-cache-disk-floor.patch`: upstream's `--cache-disk` (#32303) is the same
+  design (LRU state files, written when the RAM cache drops a state and at stop/sleep, restored by
+  longest prefix, also after a restart) and takes the same flag name, so the old tier could not be
+  carried next to it. The new 0025 is a thin layer on upstream's, see its section.
+- `0027-qwen4-dflash2-mixed-attention.patch` **deleted**: upstream #33695 adds the same capture
+  (`llama_set_embeddings_layer_inp_attn`, selected by the drafter's `dflash.target_feature_tap`).
+  No catalog drafter used ours.
+- `0048-nemochonk.patch` **deleted**: #35028 and #35052 are in the pin (its own note said so).
+
+Resolutions:
+
+- 0001: upstream's `GGML_TYPE_PTQ1_0` is 143, so **`GGML_TYPE_COUNT` is 144** (TurboQuant keeps
+  64-68; `LLAMA_FTYPE_MOSTLY_PTQ1_0` 143 does not collide with our 200/201). `GGML_OP_COUNT` stays
+  102. CPU type switches list PTQ1_0 and TQ3_1S/TQ4_1S side by side. CUDA (not built here, best
+  effort, compile on a CUDA box before relying on it): #34513 moved the vec FA helpers into
+  `fattn-vec-quant.cuh`, so the turbo2/3/4 `vec_dot_fattn_vec_KQ_*` and `dequantize_V_*` and their
+  dispatch moved there; the mul_mat code moved to `mm.cu`, so the TQ weight routing and the
+  MUL_MAT_ID `is_tq_weight_id` guard moved with it; `fusion.cu` keeps the TQ exclusion with
+  upstream's BF16 dst. Metal: upstream folded CPY support into `ggml_metal_supports_cpy_type`
+  (TQ3_1S/TQ4_1S added as sources) and replaced `use_kv_f16` with
+  `ggml_metal_op_flash_attn_ext_kv_type()`; the mixed K/V guard (different K and V types never take
+  the F16 dequant path) moved into that function and the mixed-pair kernel names now test
+  `kv_type == K type`. Vulkan keeps upstream's native-FP8 macros plus the turbo3 dequant pipeline.
+- 0005: `common_chat_prompt_part::is_input` is a method now; diffusion stop reasons use the new
+  `STOP_TYPE_LIMIT_CONTEXT` / `STOP_TYPE_LIMIT_TOKEN`.
+- 0015: the FA pipeline getters take upstream's `kv_type` plus our `has_ibias`.
+- 0016: `test_situ_glu` moved to `tests/test-backend-ops/other.cpp` (#35075 split the file).
+- 0020: the MoE cache lookup still skips streamed layers and keeps upstream's new bias flag; mmap
+  prefetch stays off under streaming and otherwise follows upstream's new RAM heuristic (#34074).
+- 0023: upstream now runs F8_E4M3 mat-muls on Metal; TQ1_0 keeps its MUL_MAT-only exception and
+  PTQ1_0 is rejected like upstream.
+- 0037: upstream #34101 rewrote checkpoint thinning (keep the newest of every min-step span,
+  walking back from the end); the prefix-end checkpoint is exempt from it as before.
+- 0047: `needs_mem_idx` lists upstream's `NEMOCHONK` and our `MISTRAL5`.
+
+Live on a 16 GB Mac (static build, Gemma 4 12B UD-Q4_K_XL and Qwen 3.6 35B-A3B UD-IQ2_M, load,
+greedy generation, a tool call, vision with the projector): same tokens and speed as the previous
+binary on every path, see the bump PR. The previous binary aborted on Gemma 4 12B with q8_0 K and
+turbo4 V (`smem <= max_theadgroup_memory_size` in the FA encoder); this one runs it.
+
+**Pin before that:** `74e7f44650e264c311e777cd894e24f9847dc050` (2026-12-03,
 master `b12969`, `model: qwen4 (#33626)`, 366 commits after `6792507b7`; brings
 the `qwen4exp` architecture with the `qwen4` pre-tokenizer). Rebased with the
 3-way recipe below. Resolutions:
@@ -708,15 +758,6 @@ when it is complete instead of token by token. Both the extracted-reasoning and
 the `reasoning_format=none` branches. **Delete it** if upstream handles the
 misplaced block itself.
 
-### `0018-qwen4exp-mtp-hnorm.patch` - Qwen4 MTP drafts accepted more often
-
-`src/models/qwen4exp.cpp`. A backport of upstream `0a069810e6` (#33778), which
-landed two days after the pinned commit. The MTP head's hidden-input norm was
-applied per hyper-connection stream; the reference (vLLM, SGLang) applies one
-RMSNorm over the whole `hc*n_embd` residual and splits afterwards. The target's
-output is unchanged (MTP drafts are always verified); only draft acceptance
-changes. **Delete it** at the next upstream bump: it is in upstream master.
-
 ### `0020-moe-stream.patch` - stream MoE experts from the SSD into a GPU cache
 
 A port of upstream PR #25294 (open, unreviewed; its base is 3,091 commits older
@@ -794,41 +835,27 @@ when the latest one is refreshed. A new position displaces the second oldest.
 This trades one recent position for an earlier one. A change inside the saved
 prefix can still force a full reread. Revisit when upstream handles both cases.
 
-### `0025-server-prompt-cache-disk-tier.patch` - chat states go to disk instead of being dropped
+### `0025-server-prompt-cache-disk-floor.patch` - the disk prompt cache on small Macs
 
-The host prompt cache (`--cache-ram`, `server-slot-sched.cpp`) lives in RAM, evicts the oldest
-state first and silently skips any state larger than its limit. Measured on a 16 GB M4 with Qwen
-3.8 27B IQ2_XXS (q8_0 KV, 16 attention layers): ~34 KB per token plus ~150 MiB per checkpoint, so a
-20K-token chat is ~1.4 GB, more than any RAM limit that does not make that Mac swap; every switch
-to another chat or window, every model switch and every restart re-read it (~6 min at 57 t/s).
+`common/arg.cpp`, `common/common.h`, `tools/server/server-slot-sched.{h,cpp}`,
+`tools/server/server-context.cpp`. Upstream's `--cache-disk` (#32303) replaced our own disk tier at
+the 2026-12-18 bump. Three things LocalCode relied on are added on top of it:
 
-New flags `--cache-disk PATH`, `--cache-disk-mib N`, `--cache-disk-keep-free-mib N`
-(`common/arg.cpp`, `common/common.h`). With them:
+- `--cache-disk-keep-free-mib N`: before every write the volume must keep N MiB free after the file;
+  the least recently used files are removed first and a state that still does not fit is skipped
+  (counted as a quota skip). Upstream only checks its own size limit, after the write.
+- `--cache-ram 0` with `--cache-disk` is a disk-only cache (`ram_off`): every state the slot gives up
+  is written to disk and dropped from RAM in `update()`. Upstream needs a RAM cache for the disk tier,
+  and LocalCode's RAM tier is 0 on 16 GB Macs. Decision models still get no prompt cache.
+- A state larger than the `--cache-ram` limit goes to disk instead of being skipped.
 
-- `server_prompt_cache` gets a `server_prompt_disk_cache` (`server-slot-sched.{h,cpp}`): an index of
-  state files (tokens read from each file head at start, oldest first by mtime), LRU eviction under
-  the MiB limit, and a free-space check (`std::filesystem::space`) before every write so the volume
-  never goes below the floor. `--cache-ram 0` with a disk tier means disk only (`ram_off`).
-- A state too big for RAM, a state evicted from RAM (`on_evict`), and the idle slots when the server
-  stops (`server_context::start_loop`) or sleeps are written as slot save files (llama state + the
-  upstream checkpoint and draft appendices) to `<name>.state.tmp`, owner-only, sealed with a 12-byte
-  `LCPC` + size footer, then renamed. A file without the footer (a cut write) is never read: the
-  llama state reader `GGML_ASSERT`s on a truncated payload. An entry whose tokens are a prefix of a
-  new one is deleted (the chat grew).
-- `update_prompt_cache` restores the disk entry with the longest common prefix when it beats the slot
-  and every RAM state, is at least 25% reused, and (once both are measured) reading it is faster than
-  processing the extra tokens (read bytes/s from restores, prompt tokens/s from finished tasks).
-  `has_better` consults the disk tier too, so a slot that already holds a prefix (the warm-up state)
-  still gets the longer chat back. A file that does not load is deleted.
-
-Measured on CPU (this patch's tests do not need a GPU): 30B dense, q8_0 KV, 3,000 tokens: save 144.7 MiB
-in 312 ms, restore in 26 ms (page cache), against 128 s to re-read; stop with a slot to persist took
-0.5 s. At the default batch sizes a continuation after a disk restore is identical (tokens and top
-logprob ids) to one after a RAM-cache restore and to one continued in the slot; all three differ
-from a cold run of the full prompt, which takes other batch shapes. `tools/server/tests/unit/test_prompt_cache_disk.py` (8 tests, hybrid qwen35 and plain llama
-test models, `n_ubatch 1`): restored continuations are token- and logprob-identical to cold runs,
-after another chat and after a restart; LRU eviction; floor; cut and garbage files deleted; RAM
-evictions spill to disk. Drop or rebase if upstream adds a persistent tier to the prompt cache.
+LocalCode passes `--cache-disk DIR --cache-disk-max-size N --cache-disk-keep-free-mib M`
+(`localcode/prompt_cache.py`, which probes for both flags). Upstream's `--cache-disk-min-tokens`
+(1024) is left at its default. Live on a 16 GB Mac (Gemma 4 12B, `--cache-ram 0`): a 3,150-token
+chat was saved when another chat took the slot and came back with 3,146 tokens cached (5 re-read),
+also after a restart; with the floor above the free space nothing was written and the log says why.
+Files are not owner-only any more (upstream writes them 0644); LocalCode's cache folder is 0700.
+Drop the patch when upstream accepts a free-space floor and a disk-only mode.
 
 ### `0026-warmup-token-capture.patch` - avoid saving the entire chat to learn a prefix
 
@@ -838,25 +865,6 @@ A busy slot rejects the request to avoid deferred capture. The UI removes the
 file and retains only the verified pre-user prefix. Ordinary saves still write
 the KV cache, checkpoints and draft state for restoration. Older servers ignore
 the option and the UI can still read their slot header.
-
-### `0027-qwen4-dflash2-mixed-attention.patch` - Qwen 4 DFlash drafters that read the mixed stream
-
-`common/speculative.cpp`, `include/llama.h`, `src/llama-context.*`,
-`src/llama-cparams.h`, `src/llama-graph.h`, `src/models/qwen4exp.cpp`. Qwen 4
-keeps several hyper-connection streams per layer. The stock DFlash feature
-capture hands the drafter the mean of those streams; a DFlash/DFlash2 drafter
-trained on the attention input after the hyper-connection mix needs that tensor
-instead. This patch adds `llama_set_embeddings_hc_mixed()` (a context flag that
-forces a graph re-reserve and is part of the graph-reuse key) and, in
-`qwen4exp.cpp`, captures a contiguous copy of the mixed attention input for the
-requested layers when the flag is on. The DFlash setup turns the flag on only
-when the drafter GGUF says `dflash.target_feature = "hc_mixed"`; every other
-drafter and model is unchanged (the flag defaults to off and no other
-architecture reads it). No catalog drafter uses it yet: a Qwen 4 DFlash2 drafter
-on this path won a small single-turn code set over the MTP sidecar but lost an
-end-to-end LocalCode agent run (same 8/8 pass rate, 231 s vs 177 s), so Qwen 4
-keeps MTP. Fork-local; **delete it** if no catalog drafter has adopted it by the
-next bump, or when upstream grows an equivalent feature selector.
 
 ### `0037-server-keep-prefix-end-checkpoint.patch` - a new chat resumes after the instructions
 
@@ -1051,50 +1059,120 @@ tool calls and an 11K-token needle answered correctly, and Qwen 3.8
 and Gemma 4 12B give byte-identical greedy output to the unpatched server. The tokenizer matches a
 pure-Python rank BPE on the real 262144-entry vocab on 8/8 test texts. **Delete
 it** once the catalog points at a `nemochonk` GGUF (upstream supports the
-architecture under that name since PR 35028; see 0048).
+architecture under that name since PR 35028, in the pin since the 2026-12-18 bump).
 
-### `0048-nemochonk.patch` - NemoChonk in the upstream `nemochonk` layout
+## Retired at the 2026-12-18 bump
 
-`src/models/nemochonk.cpp` (new), `src/models/models.h`, `src/llama-arch.*`,
-`src/llama-model.*`, `src/llama-hparams.*`, `src/llama-graph.*`,
-`src/llama-context.cpp`, `tools/mtmd/mtmd-{image,impl,model}*`. Upstream merged
-NemoChonk Nano and Flash as `nemochonk` (PR 35028, `80ca635e1`, 2026-12-17),
-475 commits after our pin; most public NemoChonk GGUFs use that layout (40
-blocks, one per mixer, KV heads 0 on the GDP blocks, standard Tekken BPE with
-merges, chat template in the file). This patch is the C++ half of that PR as
-merged, plus the loader half of open PR 35052 (`nextn_flags`), so a GGUF with the
-MTP head in the same file drafts with `--spec-type draft-mtp` and no `-md`. A
-separate MTP GGUF (`mtp-*.gguf`, PR 35028's default export) loads with `-md`.
-What upstream has that 0047 had as well: DSA top-k indexer through
-`llama_memory_hybrid_idx` (upstream verified retrieval to 128K), MTP, the wide
-residual, latent MoE. What upstream adds: the vision projector (mtmd resize; our
-catalog does not pass an mmproj yet) and the Flash configuration.
+**Do not resurrect these.** `0018` (upstream #33778), `0027` (upstream #33695,
+`dflash.target_feature_tap`), `0048` (upstream #35028 + #35052) and the old `0025` disk tier
+(upstream #32303, see the new 0025). Their notes as they stood:
 
-Resolutions against the pin and 0047: `llama_arch_supports_save` has no `CLEF2`
-here; the kv-rows opt-out (`auto_fkvr`) is a separate `if` after the fkvr block
-(our pin has no k-pool term); `create_memory` keeps 0047's `needs_mem_idx` line
-and ORs `LLM_ARCH_NEMOCHONK` in at its three uses; `build_attn` takes the
-optional indexer mask. None of the shared changes alter other models:
-`relu_clamp` defaults to 0 (plain ReLU) and `router_bias_on_logits` to false. Each
-of 0047 and 0048 reverses alone (`tests/test_nemochonk.py`).
-Not taken: PR 35025 (recurrent replay in the GDP layers, open). It touches
-`llm_build_delta_net_base` and `llama-memory-recurrent.cpp`, shared with Qwen 3.5
-to 3.8, for +5% at one draft token; take it with the bump if it merges.
-
-Live (static Metal build, APEX I-Mini quant, 39.5 GB, LocalCode's launch flags,
-no MTP file on disk): 41/41 layers on Metal, only the 432 MiB embedding table
-CPU-mapped; 52-55 tok/s on fresh code and 51-53 on a file rewrite (greedy, 3
-runs each), 604-640 tok/s prefill at 1-8K, needles correct at 11K and 33K
-tokens, a tool call parsed from the GGUF's template. The `mistral5` file on the
-same build: byte-identical greedy output to a build without 0048. Qwen 3.8 27B
-and Gemma 4 12B (no drafting): byte-identical greedy output to the same tree
-built without 0048. (Gemma 4 12B also differs from the older committed binary on
-one prompt, with or without 0048: a build difference, not this patch.) MTP on a
-`nemochonk` file is not measured here: no separate or single-file MTP quant fit
-on the test disk. LocalCode drafts 1 token for `nemochonk` (upstream measured 1
-faster than 3 without PR 35025).
-**Delete it** at the bump that reaches `80ca635e1`; move the catalog to a
-`nemochonk` GGUF first, then 0047 can go too.
+> ### `0018-qwen4exp-mtp-hnorm.patch` - Qwen4 MTP drafts accepted more often
+>
+> `src/models/qwen4exp.cpp`. A backport of upstream `0a069810e6` (#33778), which
+> landed two days after the pinned commit. The MTP head's hidden-input norm was
+> applied per hyper-connection stream; the reference (vLLM, SGLang) applies one
+> RMSNorm over the whole `hc*n_embd` residual and splits afterwards. The target's
+> output is unchanged (MTP drafts are always verified); only draft acceptance
+> changes. **Delete it** at the next upstream bump: it is in upstream master.
+>
+> ### `0027-qwen4-dflash2-mixed-attention.patch` - Qwen 4 DFlash drafters that read the mixed stream
+>
+> `common/speculative.cpp`, `include/llama.h`, `src/llama-context.*`,
+> `src/llama-cparams.h`, `src/llama-graph.h`, `src/models/qwen4exp.cpp`. Qwen 4
+> keeps several hyper-connection streams per layer. The stock DFlash feature
+> capture hands the drafter the mean of those streams; a DFlash/DFlash2 drafter
+> trained on the attention input after the hyper-connection mix needs that tensor
+> instead. This patch adds `llama_set_embeddings_hc_mixed()` (a context flag that
+> forces a graph re-reserve and is part of the graph-reuse key) and, in
+> `qwen4exp.cpp`, captures a contiguous copy of the mixed attention input for the
+> requested layers when the flag is on. The DFlash setup turns the flag on only
+> when the drafter GGUF says `dflash.target_feature = "hc_mixed"`; every other
+> drafter and model is unchanged (the flag defaults to off and no other
+> architecture reads it). No catalog drafter uses it yet: a Qwen 4 DFlash2 drafter
+> on this path won a small single-turn code set over the MTP sidecar but lost an
+> end-to-end LocalCode agent run (same 8/8 pass rate, 231 s vs 177 s), so Qwen 4
+> keeps MTP. Fork-local; **delete it** if no catalog drafter has adopted it by the
+> next bump, or when upstream grows an equivalent feature selector.
+>
+> ### `0048-nemochonk.patch` - NemoChonk in the upstream `nemochonk` layout
+>
+> `src/models/nemochonk.cpp` (new), `src/models/models.h`, `src/llama-arch.*`,
+> `src/llama-model.*`, `src/llama-hparams.*`, `src/llama-graph.*`,
+> `src/llama-context.cpp`, `tools/mtmd/mtmd-{image,impl,model}*`. Upstream merged
+> NemoChonk Nano and Flash as `nemochonk` (PR 35028, `80ca635e1`, 2026-12-17),
+> 475 commits after our pin; most public NemoChonk GGUFs use that layout (40
+> blocks, one per mixer, KV heads 0 on the GDP blocks, standard Tekken BPE with
+> merges, chat template in the file). This patch is the C++ half of that PR as
+> merged, plus the loader half of open PR 35052 (`nextn_flags`), so a GGUF with the
+> MTP head in the same file drafts with `--spec-type draft-mtp` and no `-md`. A
+> separate MTP GGUF (`mtp-*.gguf`, PR 35028's default export) loads with `-md`.
+> What upstream has that 0047 had as well: DSA top-k indexer through
+> `llama_memory_hybrid_idx` (upstream verified retrieval to 128K), MTP, the wide
+> residual, latent MoE. What upstream adds: the vision projector (mtmd resize; our
+> catalog does not pass an mmproj yet) and the Flash configuration.
+>
+> Resolutions against the pin and 0047: `llama_arch_supports_save` has no `CLEF2`
+> here; the kv-rows opt-out (`auto_fkvr`) is a separate `if` after the fkvr block
+> (our pin has no k-pool term); `create_memory` keeps 0047's `needs_mem_idx` line
+> and ORs `LLM_ARCH_NEMOCHONK` in at its three uses; `build_attn` takes the
+> optional indexer mask. None of the shared changes alter other models:
+> `relu_clamp` defaults to 0 (plain ReLU) and `router_bias_on_logits` to false. Each
+> of 0047 and 0048 reverses alone (`tests/test_nemochonk.py`).
+> Not taken: PR 35025 (recurrent replay in the GDP layers, open). It touches
+> `llm_build_delta_net_base` and `llama-memory-recurrent.cpp`, shared with Qwen 3.5
+> to 3.8, for +5% at one draft token; take it with the bump if it merges.
+>
+> Live (static Metal build, APEX I-Mini quant, 39.5 GB, LocalCode's launch flags,
+> no MTP file on disk): 41/41 layers on Metal, only the 432 MiB embedding table
+> CPU-mapped; 52-55 tok/s on fresh code and 51-53 on a file rewrite (greedy, 3
+> runs each), 604-640 tok/s prefill at 1-8K, needles correct at 11K and 33K
+> tokens, a tool call parsed from the GGUF's template. The `mistral5` file on the
+> same build: byte-identical greedy output to a build without 0048. Qwen 3.8 27B
+> and Gemma 4 12B (no drafting): byte-identical greedy output to the same tree
+> built without 0048. (Gemma 4 12B also differs from the older committed binary on
+> one prompt, with or without 0048: a build difference, not this patch.) MTP on a
+> `nemochonk` file is not measured here: no separate or single-file MTP quant fit
+> on the test disk. LocalCode drafts 1 token for `nemochonk` (upstream measured 1
+> faster than 3 without PR 35025).
+> **Delete it** at the bump that reaches `80ca635e1`; move the catalog to a
+> `nemochonk` GGUF first, then 0047 can go too.
+>
+> ### `0025-server-prompt-cache-disk-tier.patch` - chat states go to disk instead of being dropped
+>
+> The host prompt cache (`--cache-ram`, `server-slot-sched.cpp`) lives in RAM, evicts the oldest
+> state first and silently skips any state larger than its limit. Measured on a 16 GB Mac with Qwen
+> 3.8 27B IQ2_XXS (q8_0 KV, 16 attention layers): ~34 KB per token plus ~150 MiB per checkpoint, so a
+> 20K-token chat is ~1.4 GB, more than any RAM limit that does not make that Mac swap; every switch
+> to another chat or window, every model switch and every restart re-read it (~6 min at 57 t/s).
+>
+> New flags `--cache-disk PATH`, `--cache-disk-mib N`, `--cache-disk-keep-free-mib N`
+> (`common/arg.cpp`, `common/common.h`). With them:
+>
+> - `server_prompt_cache` gets a `server_prompt_disk_cache` (`server-slot-sched.{h,cpp}`): an index of
+>   state files (tokens read from each file head at start, oldest first by mtime), LRU eviction under
+>   the MiB limit, and a free-space check (`std::filesystem::space`) before every write so the volume
+>   never goes below the floor. `--cache-ram 0` with a disk tier means disk only (`ram_off`).
+> - A state too big for RAM, a state evicted from RAM (`on_evict`), and the idle slots when the server
+>   stops (`server_context::start_loop`) or sleeps are written as slot save files (llama state + the
+>   upstream checkpoint and draft appendices) to `<name>.state.tmp`, owner-only, sealed with a 12-byte
+>   `LCPC` + size footer, then renamed. A file without the footer (a cut write) is never read: the
+>   llama state reader `GGML_ASSERT`s on a truncated payload. An entry whose tokens are a prefix of a
+>   new one is deleted (the chat grew).
+> - `update_prompt_cache` restores the disk entry with the longest common prefix when it beats the slot
+>   and every RAM state, is at least 25% reused, and (once both are measured) reading it is faster than
+>   processing the extra tokens (read bytes/s from restores, prompt tokens/s from finished tasks).
+>   `has_better` consults the disk tier too, so a slot that already holds a prefix (the warm-up state)
+>   still gets the longer chat back. A file that does not load is deleted.
+>
+> Measured on CPU (this patch's tests do not need a GPU): 30B dense, q8_0 KV, 3,000 tokens: save 144.7 MiB
+> in 312 ms, restore in 26 ms (page cache), against 128 s to re-read; stop with a slot to persist took
+> 0.5 s. At the default batch sizes a continuation after a disk restore is identical (tokens and top
+> logprob ids) to one after a RAM-cache restore and to one continued in the slot; all three differ
+> from a cold run of the full prompt, which takes other batch shapes. `tools/server/tests/unit/test_prompt_cache_disk.py` (8 tests, hybrid qwen35 and plain llama
+> test models, `n_ubatch 1`): restored continuations are token- and logprob-identical to cold runs,
+> after another chat and after a restart; LRU eviction; floor; cut and garbage files deleted; RAM
+> evictions spill to disk. Drop or rebase if upstream adds a persistent tier to the prompt cache.
 
 ## Retired at the 2026-10-27 bump
 

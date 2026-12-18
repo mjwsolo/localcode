@@ -1,5 +1,5 @@
 diff --git a/ggml/src/ggml-metal/ggml-metal-common.cpp b/ggml/src/ggml-metal/ggml-metal-common.cpp
-index e8c3cdcc..297115b9 100644
+index 6c6237a77..6652edb7f 100644
 --- a/ggml/src/ggml-metal/ggml-metal-common.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-common.cpp
 @@ -97,6 +97,7 @@ static bool ggml_metal_mul_mv_mma_type_supported(enum ggml_type type) {
@@ -8,9 +8,9 @@ index e8c3cdcc..297115b9 100644
          case GGML_TYPE_IQ4_XS:
 +        case GGML_TYPE_TQ1_0:
          case GGML_TYPE_TQ2_0:
+         case GGML_TYPE_F8_E4M3:
              return true;
-         default:
-@@ -123,6 +124,7 @@ static int64_t ggml_metal_mul_mv_mma_rows_min(enum ggml_type type) {
+@@ -131,6 +132,7 @@ static int64_t ggml_metal_mul_mv_mma_rows_min(enum ggml_type type) {
      switch (type) {
          case GGML_TYPE_F32:
              return 6;
@@ -19,10 +19,10 @@ index e8c3cdcc..297115b9 100644
              return 5;
          case GGML_TYPE_BF16:
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.cpp b/ggml/src/ggml-metal/ggml-metal-device.cpp
-index 4ef20be0..22bd998b 100644
+index f8a41af6b..26ee481ac 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.cpp
 +++ b/ggml/src/ggml-metal/ggml-metal-device.cpp
-@@ -1285,6 +1285,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
+@@ -1304,6 +1304,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv(ggml_meta
                  nr0 = N_R0_IQ4_XS;
                  smem = 32*sizeof(float);
              } break;
@@ -30,8 +30,8 @@ index 4ef20be0..22bd998b 100644
          case GGML_TYPE_TQ2_0:
              {
                  nsg = N_SG_TQ2_0;
-@@ -1616,6 +1617,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
-                 nr0 = N_R0_IQ4_XS;
+@@ -1654,6 +1655,7 @@ ggml_metal_pipeline_with_params ggml_metal_library_get_pipeline_mul_mv_id(ggml_m
+                 nr0 = N_R0_ID_IQ4_XS;
                  smem = 32*sizeof(float);
              } break;
 +        case GGML_TYPE_TQ1_0:
@@ -39,23 +39,25 @@ index 4ef20be0..22bd998b 100644
              {
                  nsg = N_SG_TQ2_0;
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index fa7827cf..a2a361fe 100644
+index 755525c4f..08316e882 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
-@@ -1694,7 +1694,7 @@ static bool ggml_metal_supports_mul_mat_op(
+@@ -1695,8 +1695,8 @@ static bool ggml_metal_supports_mul_mat_op(
+         bool src0_f16_has_mv,
          bool mm_path) {
      if (!has_simdgroup_reduction ||
-         op->src[0]->type == GGML_TYPE_F8_E4M3 ||
--        op->src[0]->type == GGML_TYPE_TQ1_0) {
+-        op->src[0]->type == GGML_TYPE_TQ1_0 ||
+-        op->src[0]->type == GGML_TYPE_PTQ1_0) {
++        op->src[0]->type == GGML_TYPE_PTQ1_0 ||
 +        (op->src[0]->type == GGML_TYPE_TQ1_0 && op->op != GGML_OP_MUL_MAT)) {
          return false;
      }
  
 diff --git a/ggml/src/ggml-metal/kernels/dequantize.h b/ggml/src/ggml-metal/kernels/dequantize.h
-index e8cc5871..6240d0ab 100644
+index b870a11f6..a6989aca7 100644
 --- a/ggml/src/ggml-metal/kernels/dequantize.h
 +++ b/ggml/src/ggml-metal/kernels/dequantize.h
-@@ -758,6 +758,25 @@ void dequantize_iq4_xs(device const block_iq4_xs * xb, short il, thread type4x4
+@@ -791,6 +791,25 @@ void dequantize_iq4_xs(device const block_iq4_xs * xb, short il, thread type4x4
      }
  }
  
@@ -82,10 +84,10 @@ index e8cc5871..6240d0ab 100644
  void dequantize_tq2_0(device const block_tq2_0 * xb, short il, thread type4x4 & reg) {
      device const uint8_t * qs = xb->qs;
 diff --git a/ggml/src/ggml-metal/kernels/mul_mm.metal b/ggml/src/ggml-metal/kernels/mul_mm.metal
-index c5ba5e21..3b34e56a 100644
+index 3d2fde42e..b58b2399a 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mm.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mm.metal
-@@ -699,6 +699,7 @@ template [[host_name("kernel_mul_mm_iq1_s_f32_prec_bf16")]]   kernel mul_mm_t ke
+@@ -734,6 +734,7 @@ template [[host_name("kernel_mul_mm_iq1_s_f32_prec_bf16")]]   kernel mul_mm_t ke
  template [[host_name("kernel_mul_mm_iq1_m_f32_prec_bf16")]]   kernel mul_mm_t kernel_mul_mm<bfloat, bfloat, block_iq1_m,   QK_NL, dequantize_iq1_m,   float, float>;
  template [[host_name("kernel_mul_mm_iq4_nl_f32_prec_bf16")]]  kernel mul_mm_t kernel_mul_mm<bfloat, bfloat, block_iq4_nl,  2,     dequantize_iq4_nl,  float, float>;
  template [[host_name("kernel_mul_mm_iq4_xs_f32_prec_bf16")]]  kernel mul_mm_t kernel_mul_mm<bfloat, bfloat, block_iq4_xs,  QK_NL, dequantize_iq4_xs,  float, float>;
@@ -93,7 +95,7 @@ index c5ba5e21..3b34e56a 100644
  template [[host_name("kernel_mul_mm_tq2_0_f32_prec_bf16")]]   kernel mul_mm_t kernel_mul_mm<bfloat, bfloat, block_tq2_0,   QK_NL, dequantize_tq2_0,   float, float>;
  #endif
  template [[host_name("kernel_mul_mm_f32_f32_prec_f32")]]     kernel mul_mm_t kernel_mul_mm<float, float, float4x4,      1,     dequantize_f32,     float, float>;
-@@ -726,6 +727,7 @@ template [[host_name("kernel_mul_mm_iq1_s_f32_prec_f32")]]   kernel mul_mm_t ker
+@@ -762,6 +763,7 @@ template [[host_name("kernel_mul_mm_iq1_s_f32_prec_f32")]]   kernel mul_mm_t ker
  template [[host_name("kernel_mul_mm_iq1_m_f32_prec_f32")]]   kernel mul_mm_t kernel_mul_mm<float, float, block_iq1_m,   QK_NL, dequantize_iq1_m,   float, float>;
  template [[host_name("kernel_mul_mm_iq4_nl_f32_prec_f32")]]  kernel mul_mm_t kernel_mul_mm<float, float, block_iq4_nl,  2,     dequantize_iq4_nl,  float, float>;
  template [[host_name("kernel_mul_mm_iq4_xs_f32_prec_f32")]]  kernel mul_mm_t kernel_mul_mm<float, float, block_iq4_xs,  QK_NL, dequantize_iq4_xs,  float, float>;
@@ -101,7 +103,7 @@ index c5ba5e21..3b34e56a 100644
  template [[host_name("kernel_mul_mm_tq2_0_f32_prec_f32")]]   kernel mul_mm_t kernel_mul_mm<float, float, block_tq2_0,   QK_NL, dequantize_tq2_0,   float, float>;
  
  #if defined(GGML_METAL_HAS_BF16)
-@@ -758,6 +760,7 @@ template [[host_name("kernel_mul_mm_iq1_s_f32")]]   kernel mul_mm_t kernel_mul_m
+@@ -798,6 +800,7 @@ template [[host_name("kernel_mul_mm_iq1_s_f32")]]   kernel mul_mm_t kernel_mul_m
  template [[host_name("kernel_mul_mm_iq1_m_f32")]]   kernel mul_mm_t kernel_mul_mm<half, half, block_iq1_m,   QK_NL, dequantize_iq1_m,   float, float>;
  template [[host_name("kernel_mul_mm_iq4_nl_f32")]]  kernel mul_mm_t kernel_mul_mm<half, half, block_iq4_nl,  2,     dequantize_iq4_nl,  float, float>;
  template [[host_name("kernel_mul_mm_iq4_xs_f32")]]  kernel mul_mm_t kernel_mul_mm<half, half, block_iq4_xs,  QK_NL, dequantize_iq4_xs,  float, float>;
@@ -109,7 +111,7 @@ index c5ba5e21..3b34e56a 100644
  template [[host_name("kernel_mul_mm_tq2_0_f32")]]   kernel mul_mm_t kernel_mul_mm<half, half, block_tq2_0,   QK_NL, dequantize_tq2_0,   float, float>;
  
  template [[host_name("kernel_mul_mm_f32_f16")]]     kernel mul_mm_t kernel_mul_mm<half, half, float4x4,      1,     dequantize_f32,     float, half>;
-@@ -787,6 +790,7 @@ template [[host_name("kernel_mul_mm_iq1_s_f16")]]   kernel mul_mm_t kernel_mul_m
+@@ -828,6 +831,7 @@ template [[host_name("kernel_mul_mm_iq1_s_f16")]]   kernel mul_mm_t kernel_mul_m
  template [[host_name("kernel_mul_mm_iq1_m_f16")]]   kernel mul_mm_t kernel_mul_mm<half, half, block_iq1_m,   QK_NL, dequantize_iq1_m,   float, half>;
  template [[host_name("kernel_mul_mm_iq4_nl_f16")]]  kernel mul_mm_t kernel_mul_mm<half, half, block_iq4_nl,  2,     dequantize_iq4_nl,  float, half>;
  template [[host_name("kernel_mul_mm_iq4_xs_f16")]]  kernel mul_mm_t kernel_mul_mm<half, half, block_iq4_xs,  QK_NL, dequantize_iq4_xs,  float, half>;
@@ -118,10 +120,10 @@ index c5ba5e21..3b34e56a 100644
  
  //
 diff --git a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
-index 2ccce5f4..8064e1b6 100644
+index ff4b0e54f..7f50a336d 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mm_tensor.metal
-@@ -408,6 +408,7 @@ template [[host_name("kernel_mul_mm_tensor_iq1_s_f32")]]   kernel mul_mm_tensor_
+@@ -516,6 +516,7 @@ template [[host_name("kernel_mul_mm_tensor_iq1_s_f32")]]   kernel mul_mm_tensor_
  template [[host_name("kernel_mul_mm_tensor_iq1_m_f32")]]   kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_iq1_m,   QK_NL, dequantize_iq1_m,   float, float>;
  template [[host_name("kernel_mul_mm_tensor_iq4_nl_f32")]]  kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_iq4_nl,  2,     dequantize_iq4_nl,  float, float>;
  template [[host_name("kernel_mul_mm_tensor_iq4_xs_f32")]]  kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_iq4_xs,  QK_NL, dequantize_iq4_xs,  float, float>;
@@ -129,7 +131,7 @@ index 2ccce5f4..8064e1b6 100644
  template [[host_name("kernel_mul_mm_tensor_tq2_0_f32")]]   kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_tq2_0,   QK_NL, dequantize_tq2_0,   float, float>;
  
  template [[host_name("kernel_mul_mm_tensor_f32_f16")]]     kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, float4x4,      1,     dequantize_f32,     float, half>;
-@@ -435,6 +436,7 @@ template [[host_name("kernel_mul_mm_tensor_iq1_s_f16")]]   kernel mul_mm_tensor_
+@@ -544,6 +545,7 @@ template [[host_name("kernel_mul_mm_tensor_iq1_s_f16")]]   kernel mul_mm_tensor_
  template [[host_name("kernel_mul_mm_tensor_iq1_m_f16")]]   kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_iq1_m,   QK_NL, dequantize_iq1_m,   float, half>;
  template [[host_name("kernel_mul_mm_tensor_iq4_nl_f16")]]  kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_iq4_nl,  2,     dequantize_iq4_nl,  float, half>;
  template [[host_name("kernel_mul_mm_tensor_iq4_xs_f16")]]  kernel mul_mm_tensor_t kernel_mul_mm_tensor<half, half, block_iq4_xs,  QK_NL, dequantize_iq4_xs,  float, half>;
@@ -138,10 +140,10 @@ index 2ccce5f4..8064e1b6 100644
  
  //
 diff --git a/ggml/src/ggml-metal/kernels/mul_mv.metal b/ggml/src/ggml-metal/kernels/mul_mv.metal
-index e87e23d2..94aa8147 100644
+index 2a2575570..ddfbdf2d3 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mv.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mv.metal
-@@ -3450,6 +3450,84 @@ kernel void kernel_mul_mv_nvfp4_f32(
+@@ -3584,6 +3584,84 @@ kernel void kernel_mul_mv_nvfp4_f32(
      kernel_mul_mv_nvfp4_f32_impl<N_R0_NVFP4, constant ggml_metal_kargs_mul_mv &>(args, src0, src1, dst, shmem, tgpig, tiisg, sgitg);
  }
  
@@ -227,10 +229,10 @@ index e87e23d2..94aa8147 100644
  void kernel_mul_mv_tq2_0_f32_impl(
          args_t args,
 diff --git a/ggml/src/ggml-metal/kernels/mul_mv_mma.metal b/ggml/src/ggml-metal/kernels/mul_mv_mma.metal
-index 287834e3..d98a78a7 100644
+index 623de6602..d43af0a6d 100644
 --- a/ggml/src/ggml-metal/kernels/mul_mv_mma.metal
 +++ b/ggml/src/ggml-metal/kernels/mul_mv_mma.metal
-@@ -623,6 +623,7 @@ MUL_MV_MMA_GEN("iq1_s",   block_iq1_s,   QK_NL, dequantize_iq1_s)
+@@ -771,6 +771,7 @@ MUL_MV_MMA_GEN("iq1_s",   block_iq1_s,   QK_NL, dequantize_iq1_s)
  MUL_MV_MMA_GEN("iq1_m",   block_iq1_m,   QK_NL, dequantize_iq1_m)
  MUL_MV_MMA_GEN("iq4_nl",  block_iq4_nl,  2,     dequantize_iq4_nl)
  MUL_MV_MMA_GEN("iq4_xs",  block_iq4_xs,  QK_NL, dequantize_iq4_xs)

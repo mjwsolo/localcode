@@ -1,10 +1,11 @@
 diff --git a/tools/server/server-common.cpp b/tools/server/server-common.cpp
-index 0a095c0b..5a376483 100644
+index f5740976a..4e001fae9 100644
 --- a/tools/server/server-common.cpp
 +++ b/tools/server/server-common.cpp
-@@ -16,4 +16,9 @@
- #include <algorithm>
+@@ -17,6 +17,11 @@
+ #include <cerrno>
  #include <cmath>
+ #include <cstdlib>
 +#include <cstdio>
 +#ifndef _WIN32
 +#include <fcntl.h>
@@ -12,9 +13,11 @@ index 0a095c0b..5a376483 100644
 +#endif
  #include <filesystem>
  #include <random>
-@@ -716,4 +721,39 @@ const llama_tokens & server_tokens::get_tokens() const {
+ #include <sstream>
+@@ -716,6 +721,41 @@ const llama_tokens & server_tokens::get_tokens() const {
+     return tokens;
  }
-
+ 
 +// Private warm-up capture. Never serialize KV, media or draft state here.
 +// Stop before the first media placeholder: a text replay cannot cross it.
 +size_t server_tokens::save_prefix_tokens(const std::string & path) const {
@@ -52,21 +55,25 @@ index 0a095c0b..5a376483 100644
 +
  std::vector<char> server_tokens::serialize() const {
      static_assert(sizeof(llama_token) == sizeof(uint32_t), "unexpected llama_token size");
+ 
 diff --git a/tools/server/server-common.h b/tools/server/server-common.h
-index 019dff27..a8cb528d 100644
+index 3cdb2e781..fde01c3df 100644
 --- a/tools/server/server-common.h
 +++ b/tools/server/server-common.h
-@@ -253,4 +253,5 @@ public:
+@@ -247,6 +247,7 @@ public:
+ 
      llama_tokens get_text_tokens() const;
-
+ 
 +    size_t save_prefix_tokens(const std::string & path) const;
      std::vector<char> serialize() const;
      static server_tokens deserialize(const llama_tokens & packed, bool has_mtmd);
+ 
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index d4117513..bb0ef838 100644
+index 3c4e3760f..e59b27936 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -3577,4 +3577,9 @@ private:
+@@ -3524,6 +3524,11 @@ private:
+                         break;
                      }
                      if (slot->is_processing()) {
 +                        if (task.slot_action.tokens_only) {
@@ -76,9 +83,11 @@ index d4117513..bb0ef838 100644
 +                        }
                          // if requested slot is unavailable, we defer this task for processing later
                          SRV_DBG("requested slot is unavailable, defer task, id_task = %d\n", task.id);
-@@ -3588,4 +3593,22 @@ private:
+                         queue_tasks.defer(std::move(task));
+@@ -3535,6 +3540,24 @@ private:
+                     std::string filename = task.slot_action.filename;
                      std::string filepath = task.slot_action.filepath;
-
+ 
 +                    if (task.slot_action.tokens_only) {
 +                        const size_t bytes = slot->prompt.tokens.save_prefix_tokens(filepath);
 +                        if (!bytes) {
@@ -99,19 +108,24 @@ index d4117513..bb0ef838 100644
 +
                      std::vector<char> packed;
                      try {
-@@ -7409,4 +7432,5 @@ std::unique_ptr<server_res_generator> server_routes::handle_slots_save(const ser
+                         packed = slot->prompt.tokens.serialize();
+@@ -7402,6 +7425,7 @@ std::unique_ptr<server_res_generator> server_routes::handle_slots_save(const ser
+     auto & rd = res->rd;
      {
          server_task task(SERVER_TASK_TYPE_SLOT_SAVE);
 +        task.slot_action.tokens_only = request_data.value("tokens_only", false);
          task.id = rd.get_new_id();
          task.slot_action.id_slot  = id_slot;
+         task.slot_action.filename = filename;
 diff --git a/tools/server/server-task.h b/tools/server/server-task.h
-index 865b4c94..73871851 100644
+index 76ef70b69..b4eb7de2e 100644
 --- a/tools/server/server-task.h
 +++ b/tools/server/server-task.h
-@@ -199,4 +199,5 @@ struct server_task {
+@@ -204,6 +204,7 @@ struct server_task {
+         int id_slot;
          std::string filename;
          std::string filepath;
 +        bool tokens_only = false;
      };
      slot_action slot_action;
+ 

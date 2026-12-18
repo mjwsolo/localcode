@@ -1,10 +1,10 @@
 Adapted from https://huggingface.co/LoyalAI/loyal-6gb/blob/main/runtime/llama-cpp-explicit-post.patch (Apache-2.0). Graph and model changes only.
 
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 322ecca1..eb835525 100644
+index 246c116f6..e1ba311bb 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -81,6 +81,10 @@ static void llama_verify_hadamard_graph(
+@@ -83,6 +83,10 @@ static void llama_verify_hadamard_graph(
              continue;
          }
          const ggml_tensor * src = unwrap(node->src[1]);
@@ -16,10 +16,10 @@ index 322ecca1..eb835525 100644
              ((const int32_t *) src->op_params)[1] == GGML_HINT_SRC0_IS_HADAMARD &&
              src->src[0] == it->second.rot;
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 70da9e36..d59c28cf 100644
+index 32d5a8d77..a87a5e4c6 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -1850,10 +1850,13 @@ ggml_tensor * llm_graph_context::build_hadamard_input(
+@@ -1864,10 +1864,13 @@ ggml_tensor * llm_graph_context::build_hadamard_input(
          x = ggml_cont(ctx0, ggml_permute(ctx0, x, 0, 2, 1, 3));
          x = ggml_reshape_4d(ctx0, x, t.perm_hd*t.perm_nk*t.perm_rep, ne1, ne2, ne3);
      }
@@ -35,10 +35,10 @@ index 70da9e36..d59c28cf 100644
      return x;
  }
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 629e3d67..c0918185 100644
+index 90e3acbaf..499a91112 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -2328,14 +2328,15 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
+@@ -2385,14 +2385,15 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
          if (axis != "input-last-dimension") {
              throw std::runtime_error(format("unsupported prism.hadamard.axis: %s", axis.c_str()));
          }
@@ -57,10 +57,10 @@ index 629e3d67..c0918185 100644
              std::vector<int32_t> sign_values;
              ml.get_arr(LLM_KV_PRISM_HADAMARD_SIGN_WIDTHS, sign_widths);
 diff --git a/src/llama-model.h b/src/llama-model.h
-index 0f08d733..2da3a8f8 100644
+index 5c7f60683..c583de6d7 100644
 --- a/src/llama-model.h
 +++ b/src/llama-model.h
-@@ -795,6 +795,8 @@ struct llama_hadamard {
+@@ -798,6 +798,8 @@ struct llama_hadamard {
  
      bool gdn_v_grouped = false;
      bool tied_output = false;

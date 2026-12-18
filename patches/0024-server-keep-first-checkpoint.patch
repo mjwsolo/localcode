@@ -3,13 +3,13 @@ A new chat can reuse that state if the prompt still shares the full prefix.
 Refresh a duplicate before making room so it costs only one slot.
 
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index 37292348..60b61980 100644
+index c38f78fc1..89c9164cd 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -2770,17 +2770,7 @@ private:
-             ++it;
+@@ -3014,17 +3014,7 @@ private:
+             }
          }
-
+ 
 -        while (slot.prompt.checkpoints.size() >= (size_t) params_base.n_ctx_checkpoints) {
 -            // make room for the new checkpoint, if needed
 -            const auto & cur = *slot.prompt.checkpoints.front();
@@ -25,10 +25,10 @@ index 37292348..60b61980 100644
          {
              const int64_t n_tokens_new = slot.prompt.n_tokens() - n_tokens_cur;
              for (auto it = slot.prompt.checkpoints.begin(); it != slot.prompt.checkpoints.end(); ) {
-@@ -2793,6 +2783,23 @@ private:
+@@ -3037,6 +3027,23 @@ private:
              }
          }
-
+ 
 +        while (slot.prompt.checkpoints.size() >= (size_t) params_base.n_ctx_checkpoints) {
 +            // make room for the new checkpoint, if needed
 +            // keep the earliest checkpoint (the end of the system prompt and tools, where every
@@ -48,8 +48,8 @@ index 37292348..60b61980 100644
 +
          auto ckpt = std::make_shared<common_prompt_checkpoint>();
          auto & cur = *ckpt;
-
-@@ -2931,7 +2938,8 @@ private:
+ 
+@@ -3175,7 +3182,8 @@ private:
              }
              checkpoints.push_back(std::move(ckpt));
              if (checkpoints.size() > (size_t) params_base.n_ctx_checkpoints) {
