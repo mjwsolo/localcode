@@ -1,0 +1,14 @@
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+index 3a132ea99a..f984ef4472 100644
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -394,6 +394,9 @@ export function Prompt(props: PromptProps) {
+           setFill(
+             `${p.warmup ? "warming model" : "reading context"} · ${k >= 1 ? `${k.toFixed(k >= 10 ? 0 : 1)}k` : `${p.done ?? 0}`} tokens this request`,
+           )
++        } else if (p.phase === "loading") {
++          // A model freed after sitting idle reloads for this message.
++          setFill("loading model")
+         } else if (p.phase === "generating" && (p.decoded ?? 0) > 0) {
+           setFill(`writing · ${p.decoded} tokens`)
+         } else setFill("")

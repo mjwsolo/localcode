@@ -267,6 +267,114 @@ def search(query: str, limit: int = SEARCH_LIMIT) -> dict:
     return out
 
 
+# "Recommended for this Mac" (the Hugging Face section of /models with an empty search box): GGUF
+# repos of these makers only, the most downloaded first, each with the size that fits this Mac.
+RECOMMEND_AUTHORS = ("unsloth", "ggml-org")
+RECOMMEND_SCAN = 40       # repos listed per maker
+RECOMMEND_PROBE = 14      # repos whose file list is read (one request each) before giving up
+RECOMMEND_COUNT = 5
+RECOMMEND_NOTE = "Runs with automatic settings"
+
+
+# Full-precision files are for conversion, not for running: 2-4x the size of an 8-bit quant for
+# no visible gain, and slower.
+_FULL_PRECISION = re.compile(r"(?i)^(BF16|F16|F32)$")
+
+
+def _pick_quant(quants, ram_gb: float, vision_gb: float = 0.0):
+    """The size to suggest: the largest (up to 8-bit) that leaves headroom (localcode.fit.comfortable),
+    else the largest that fits; None when nothing fits the GPU. Sizes include the image projector."""
+    from .fit import comfortable, fit
+    rows = [(q, q.size_gb + vision_gb) for q in quants
+            if not q.is_mmproj and not getattr(q, "unsupported", "") and not _FULL_PRECISION.match(q.label or "")]
+    fitting = [(q, gb) for q, gb in rows if fit(gb, ram_gb, q.filename) in ("fits", "tight")]
+    if not fitting:
+        return None
+    roomy = [(q, gb) for q, gb in fitting if comfortable(gb, ram_gb, q.filename)]
+    q, gb = max(roomy or fitting, key=lambda pair: pair[1])
+    return q, gb, fit(gb, ram_gb, q.filename)
+
+
+def _projector_gb(repo: str) -> float:
+    entry = _mmproj_entry(_tree(repo, "main"))
+    if not entry:
+        return 0.0
+    return int((entry.get("lfs") or {}).get("size") or entry.get("size") or 0) / 1e9
+
+
+def _base_name(repo: str) -> str:
+    """A repo's model name without the maker and packaging words, to spot a catalog model
+    republished by another maker (ggml-org/Qwen4-35B-A3B-GGUF is unsloth's Qwen4 35B)."""
+    name = repo.split("/", 1)[-1].lower()
+    return re.sub(r"[-_](gguf|mtp|it|instruct)$", "", re.sub(r"[-_](gguf|mtp)$", "", name))
+
+
+def recommended(ram_gb: float, limit: int = RECOMMEND_COUNT, *, listing=None, quants_for=None,
+                projector_for=None) -> dict:
+    """Up to ``limit`` GGUF models from RECOMMEND_AUTHORS that run on a Mac with ``ram_gb``, the
+    most downloaded first, leaving out the catalog's own (they are listed under Supported) and
+    anything the bundled server cannot run. Each comes with the size that fits. Nothing downloads:
+    picking one opens its sizes like a search result."""
+    from .hf_quants import fetch_quants
+    from .models_catalog import MODEL_GROUPS
+    quants_for = quants_for or fetch_quants
+    projector_for = projector_for or _projector_gb
+    supported = {_base_name(g.hf_repo) for g in MODEL_GROUPS}
+    rows: list[dict] = []
+    errors = 0
+    for author in RECOMMEND_AUTHORS:
+        params = [("author", author), ("filter", "gguf"), ("sort", "downloads"), ("direction", "-1"),
+                  ("limit", str(RECOMMEND_SCAN)),
+                  ("expand[]", "gguf"), ("expand[]", "downloads"), ("expand[]", "likes"),
+                  ("expand[]", "gated"), ("expand[]", "private"), ("expand[]", "pipeline_tag")]
+        try:
+            found = listing(author) if listing else _get(_API, params)
+        except Exception:  # noqa: BLE001 - offline or rate limited: fewer suggestions, never an error page
+            errors += 1
+            continue
+        rows += [m for m in found if isinstance(m, dict)] if isinstance(found, list) else []
+    if errors == len(RECOMMEND_AUTHORS):
+        return {"results": [], "error": "Hugging Face is not reachable right now."}
+    rows.sort(key=lambda m: int(m.get("downloads") or 0), reverse=True)
+    results: list[dict] = []
+    probed = 0
+    seen: set[str] = set()
+    for m in rows:
+        repo = str(m.get("id") or "")
+        if len(results) >= limit or probed >= RECOMMEND_PROBE:
+            break
+        if not valid_repo(repo) or repo.lower() in seen or not m.get("gguf"):
+            continue
+        seen.add(repo.lower())
+        # verified = listed under Supported; blocked = cannot run here. A catalog model republished by
+        # another maker is under Supported too.
+        if verdict(repo, m).status != "community" or _base_name(repo) in supported:
+            continue
+        _remember_meta(repo, m)
+        probed += 1
+        quants = quants_for(repo)
+        if _pick_quant(quants, ram_gb) is None:
+            continue
+        vision_gb = projector_for(repo)
+        chosen = _pick_quant(quants, ram_gb, vision_gb)
+        if chosen is None:
+            continue
+        q, size_gb, badge = chosen
+        vision = vision_gb > 0
+        gguf = m.get("gguf") or {}
+        results.append({
+            "repo": repo, "key": KEY_PREFIX + repo, "display_name": display_name(repo),
+            "filename": q.filename, "label": q.label, "size_gb": round(size_gb, 1), "fit": badge,
+            "vision": vision,
+            # A drafting head inside the GGUF (Unsloth's "-MTP" repos) is used by itself (runtime.py,
+            # nextn layers). Separate drafter files are paired with catalog models only.
+            "drafter": bool(re.search(r"(?i)[-_]MTP([-_]|$)", repo)),
+            "downloads": int(m.get("downloads") or 0), "params": params_label(gguf.get("total")),
+            "note": RECOMMEND_NOTE,
+        })
+    return {"results": results}
+
+
 _meta_lock = threading.Lock()
 _meta: dict[str, tuple[float, dict]] = {}
 

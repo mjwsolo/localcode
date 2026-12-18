@@ -87,6 +87,12 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
         cmd += ["--api-key", server_key()]
     if alias:
         cmd += ["--alias", alias]
+    idle = idle_unload_seconds(ram_gb)
+    if idle > 0:
+        # The server frees the model after this long with no request and loads it again, from the
+        # page cache, on the next one (upstream --sleep-idle-seconds). A request in flight, on any
+        # slot, keeps it awake; the prompt cache's disk tier is written before it frees memory.
+        cmd += ["--sleep-idle-seconds", str(idle)]
     # Hidden thinking is a SERVER property, one switch for every front end and
     # every model. Per-wire hacks (chat_template_kwargs, reasoning effort
     # "none", --chat-template-kwargs) silently failed on Muse Glimmer; the
@@ -250,6 +256,14 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     if int(cmd[cmd.index("--ctx-size") + 1]) < MIN_USABLE_CTX:
         raise ValueError("Insufficient RAM for model weights and minimum context; choose a smaller quantization in /models.")
     return cmd
+
+
+def idle_unload_seconds(ram_gb: float) -> int:
+    """Seconds without a request before the model's memory is freed, or 0 to keep it loaded.
+    Only on small Macs (model_config.IDLE_UNLOAD_MAX_RAM_GB), where a loaded model holds most of
+    the memory other apps need; a larger Mac keeps it loaded, so a reply never waits for a reload."""
+    from localcode.model_config import IDLE_UNLOAD_MAX_RAM_GB, IDLE_UNLOAD_SECONDS
+    return IDLE_UNLOAD_SECONDS if 0 < ram_gb <= IDLE_UNLOAD_MAX_RAM_GB else 0
 
 
 def catalog_choice(gguf: str):

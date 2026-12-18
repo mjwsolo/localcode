@@ -1,0 +1,210 @@
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index a0f94d6426..ae6a753072 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -274,21 +274,131 @@ export function hfCategory(status: HfResult["status"]) {
+   return status === "verified" ? "In LocalCode's list" : status === "community" ? "Community, not verified" : "Will not run here"
+ }
+ 
+-/** Experimental: search Hugging Face for a GGUF repo by name. */
++/** A model the supervisor picked for this Mac's memory, shown while the search box is empty. */
++export type HfRecommended = {
++  repo: string
++  key: string
++  display_name: string
++  label?: string
++  filename?: string
++  size_gb: number
++  fit: "fits" | "tight"
++  vision: boolean
++  drafter: boolean
++  downloads?: number
++  params?: string
++  note?: string
++}
++
++export type HfRecommendedReply = { pending?: boolean; ram_gb?: number; results?: HfRecommended[]; error?: string }
++
++export const RECOMMENDED_SECTION = "Recommended for this Mac"
++
++/** "4.6 GB · Images · Auto draft": size first, then what the model can do. */
++export function recommendedDescription(r: Pick<HfRecommended, "size_gb" | "vision" | "drafter">) {
++  return [r.size_gb > 0 ? `${r.size_gb.toFixed(1)} GB` : "", r.vision ? "Images" : "", r.drafter ? "Auto draft" : ""]
++    .filter(Boolean)
++    .join(" · ")
++}
++
++/** The line under a recommended row: the supervisor's note, or what its fit means. */
++export function recommendedNote(r: Pick<HfRecommended, "fit" | "note">) {
++  if (r.note?.trim()) return r.note.trim()
++  return r.fit === "tight" ? "Fits, with little memory to spare" : "Runs with automatic settings"
++}
++
++/** At most five rows; nothing when the list is still being worked out or the reply failed. */
++export function recommendedList(reply: HfRecommendedReply | undefined) {
++  return (reply?.results ?? []).filter((r) => r && r.repo && r.key).slice(0, 5)
++}
++
++/** Fetch /hf/recommended; an older supervisor (404) or a failed request is an empty list, never an error. */
++async function fetchRecommended(): Promise<HfRecommendedReply> {
++  try {
++    return await getJSON<HfRecommendedReply>("/hf/recommended")
++  } catch (e) {
++    const missing = /HTTP 404/.test(String((e as Error)?.message ?? e))
++    return { pending: false, results: [], error: missing ? undefined : "Recommendations are not available right now." }
++  }
++}
++
++/** The group a Hugging Face repo opens as: the same sizes list a search result opens. */
++function hfGroup(r: { key: string; display_name: string; repo: string }, community: boolean): Group {
++  return {
++    key: r.key,
++    display_name: r.display_name,
++    maker: r.repo.split("/")[0],
++    license: "",
++    hf_repo: r.repo,
++    recommended: false,
++    current: false,
++    community,
++  }
++}
++
++/**
++ * Search Hugging Face for a GGUF repo by name. While the box is empty it lists a few models that fit this
++ * Mac (nothing downloads until a size is picked); typing replaces them with the search.
++ */
+ export function DialogHfSearch(props: { query?: string }) {
+   const dialog = useDialog()
++  const theme = useTheme()
++  const [query, setQuery] = createSignal((props.query ?? "").trim())
++  onMount(() => dialog.setSize("large"))
++  const [recommended, { refetch }] = createResource(fetchRecommended)
++  // The supervisor works the list out in the background; ask again until it is ready.
++  onMount(() => {
++    let polls = 0
++    const timer = setInterval(() => {
++      if (!recommended()?.pending || ++polls > 40) return clearInterval(timer)
++      void refetch()
++    }, 1500)
++    onCleanup(() => clearInterval(timer))
++  })
++  const back = () => dialog.replace(() => <DialogLocalcodeModel />)
++  const options = () => {
++    const q = query().trim()
++    if (q)
++      return [
++        {
++          value: "__hf_search__",
++          title: `Search for “${q}”`,
++          onSelect: () => openHfResults(dialog, q),
++        },
++      ]
++    return recommendedList(recommended()).map((r) => ({
++      value: r.key,
++      title: r.display_name,
++      searchText: r.repo,
++      description: recommendedDescription(r),
++      details: [recommendedNote(r)],
++      category: RECOMMENDED_SECTION,
++      // Same path as a search result: the repo's sizes list, where the size is picked before anything downloads.
++      // Whether it is a community model is said by the supervisor's /quants reply.
++      onSelect: () => openQuants(dialog, hfGroup(r, false), () => dialog.replace(() => <DialogHfSearch />)),
++    }))
++  }
++  const status = () => {
++    if (recommended()?.pending || (recommended.loading && !recommended())) return "Finding models that fit this Mac…"
++    return recommended()?.error ?? ""
++  }
+   return (
+-    <DialogPrompt
++    <DialogSelect<string>
+       title="Search Hugging Face"
+-      closeToChat
+-      value={props.query ?? ""}
+       placeholder="Model name"
+-      onConfirm={(value) => {
+-        const query = value.trim()
+-        if (!query) return
+-        openHfResults(dialog, query)
++      searchOnDemand={false}
++      skipFilter
++      onFilter={setQuery}
++      ref={(r) => {
++        if (props.query) r.setFilter(props.query)
+       }}
+-      onCancel={() => dialog.replace(() => <DialogLocalcodeModel />)}
++      onBack={back}
++      options={options()}
++      emptyView={
++        <Show when={status()} fallback={<box />}>
++          <text fg={theme.text.muted}>{status()}</text>
++        </Show>
++      }
+     />
+   )
+ }
+@@ -320,17 +430,7 @@ export function DialogHfResults(props: { query: string }) {
+             toast.show({ variant: "error", title: r.display_name, message: r.reason })
+             return
+           }
+-          const g: Group = {
+-            key: r.key,
+-            display_name: r.display_name,
+-            maker: r.repo.split("/")[0],
+-            license: "",
+-            hf_repo: r.repo,
+-            recommended: false,
+-            current: false,
+-            community: r.status === "community",
+-          }
+-          openQuants(dialog, g, () => openHfResults(dialog, props.query))
++          openQuants(dialog, hfGroup(r, r.status === "community"), () => openHfResults(dialog, props.query))
+         },
+       }))
+   const error = () => found.error ?? found()?.error
+diff --git a/packages/tui/test/localcode-hf-search.test.ts b/packages/tui/test/localcode-hf-search.test.ts
+index e9a73c9d9f..dfd06a66b6 100644
+--- a/packages/tui/test/localcode-hf-search.test.ts
++++ b/packages/tui/test/localcode-hf-search.test.ts
+@@ -1,5 +1,12 @@
+ import { describe, expect, test } from "bun:test"
+-import { countLabel, hfCategory } from "../src/component/dialog-localcode-model"
++import {
++  countLabel,
++  hfCategory,
++  RECOMMENDED_SECTION,
++  recommendedDescription,
++  recommendedList,
++  recommendedNote,
++} from "../src/component/dialog-localcode-model"
+ 
+ describe("Hugging Face search rows", () => {
+   test("downloads read as people say them", () => {
+@@ -15,3 +22,27 @@ describe("Hugging Face search rows", () => {
+     expect(hfCategory("blocked")).toBe("Will not run here")
+   })
+ })
++
++describe("Recommended for this Mac (empty search box)", () => {
++  const row = { repo: "unsloth/Foo-GGUF", key: "hf:unsloth/Foo-GGUF", display_name: "Foo", size_gb: 4.6, fit: "fits" as const }
++
++  test("rows show the size, then image support and drafting when the model has them", () => {
++    expect(recommendedDescription({ size_gb: 4.6, vision: true, drafter: true })).toBe("4.6 GB · Images · Auto draft")
++    expect(recommendedDescription({ size_gb: 12, vision: false, drafter: false })).toBe("12.0 GB")
++  })
++
++  test("the line under a row is the supervisor's note, or what the fit means", () => {
++    expect(recommendedNote({ fit: "fits", note: "Runs with automatic settings" })).toBe("Runs with automatic settings")
++    expect(recommendedNote({ fit: "fits" })).toBe("Runs with automatic settings")
++    expect(recommendedNote({ fit: "tight", note: "" })).toBe("Fits, with little memory to spare")
++  })
++
++  test("at most five rows, and none while pending, after an error or from an older supervisor", () => {
++    const many = Array.from({ length: 7 }, (_, i) => ({ ...row, key: `hf:x/${i}`, vision: false, drafter: false }))
++    expect(recommendedList({ pending: false, results: many })).toHaveLength(5)
++    expect(recommendedList({ pending: true, results: [] })).toEqual([])
++    expect(recommendedList({ error: "offline" })).toEqual([])
++    expect(recommendedList(undefined)).toEqual([])
++    expect(RECOMMENDED_SECTION).toBe("Recommended for this Mac")
++  })
++})

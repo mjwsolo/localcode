@@ -151,7 +151,38 @@ CTX_GROWTH_BYTES_PER_TOKEN: tuple[tuple[str, int], ...] = (
 )
 
 
+# fit-params (localcode.mem_profile) counts the model's own KV cache and compute buffers, not the
+# image projector's or a drafter's: their files are in ``files_gb`` already, this is their compute.
+# Measured on a 16 GB M4 (2026-12-17, Gemma 4 26B, 64K window): projector 151 MiB, MTP drafter
+# 413 MiB; rounded up and added whether or not the model has them (the safe side).
+SIDECAR_RUNTIME_GB = 0.6
+
+
+def measured_overhead_gb(filename: str | None, ram_gb: float) -> float | None:
+    """Run-time memory beyond the files from this model's own fit-params measurement at the
+    window this Mac gives it, or None when it was never measured."""
+    if not filename:
+        return None
+    try:
+        from .mem_profile import latest
+        from .model_config import ram_ctx_ceiling
+        profile = latest(filename)
+    except Exception:  # noqa: BLE001 - a bad cache entry means "not measured"
+        return None
+    if profile is None:
+        return None
+    return profile.runtime_bytes(ram_ctx_ceiling(int(ram_gb))) / 1e9 + SIDECAR_RUNTIME_GB
+
+
+def _known_family(filename: str | None) -> bool:
+    return any((filename or "").startswith(prefix) for prefix, _, _ in RUNTIME_OVERHEAD)
+
+
 def _launch_overhead_gb(filename: str | None, files_gb: float, ram_gb: float) -> float:
+    measured = measured_overhead_gb(filename, ram_gb)
+    if measured is not None and not _known_family(filename):
+        # A model nobody measured with `footprint`: llama.cpp's own estimate beats the guess.
+        return measured
     overhead = runtime_overhead_gb(filename, files_gb)
     for prefix, per_token in CTX_GROWTH_BYTES_PER_TOKEN:
         if (filename or "").startswith(prefix):
@@ -159,7 +190,9 @@ def _launch_overhead_gb(filename: str | None, files_gb: float, ram_gb: float) ->
             from .model_config import ram_ctx_ceiling
             overhead += max(0, ram_ctx_ceiling(ram_gb) - 65536) * per_token / 1e9
             break
-    return overhead
+    # A family measured with `footprint` keeps that figure unless its fit-params estimate is
+    # higher: the estimate can only make the verdict more careful, never less.
+    return max(overhead, measured) if measured is not None else overhead
 
 
 def fit(files_gb: float, ram_gb: float, filename: str | None = None) -> str:

@@ -253,12 +253,19 @@ class Supervisor:
         failure = self._server_failure()
         if failure:
             return {"phase": "error", **failure}
+        # /slots is a task for the server: asking it while the model is unloaded would load it again.
+        sleep = self.sleep_state()
+        if sleep == "asleep":
+            return {"phase": "idle", "sleeping": True}
         try:
             req = urllib.request.Request(f"http://127.0.0.1:{self.port}/slots", headers=server_headers())
             with local_urlopen(req, timeout=1) as r:
                 slots = json.loads(r.read().decode())
         except Exception:  # noqa: BLE001
-            return {"phase": "unknown"}
+            # While a request wakes it, /slots waits for the reload.
+            return {"phase": "loading", "detail": "Loading the model again"} if sleep == "waking" else {"phase": "unknown"}
+        if sleep == "waking":
+            self._sleep = "awake"
         slot = next((x for x in slots if x.get("is_processing")), None)
         if slot is None:
             return {"phase": "idle"}
@@ -628,6 +635,8 @@ class Supervisor:
         # compression, flash-attn, checkpoints) — nothing hardcoded here.
         from localcode.ui.server_cmd import server_command
         cmd = prepared or server_command(str(gguf), self.port, alias)
+        if not prepared and self._measure_memory(gguf, cmd):
+            cmd = server_command(str(gguf), self.port, alias)   # the window can now use the measurement
         with self._process_lock:
             if self._closing.is_set():
                 return False
@@ -653,6 +662,7 @@ class Supervisor:
                 from localcode.ui.context_budget import TimingTable
                 self._timing = TimingTable()
                 self._log_offset = self.log.tell()
+                self._sleep = "awake"
                 self.pp_prior = None
                 self._budget = None
                 self._budget_info = {}
@@ -712,6 +722,26 @@ class Supervisor:
                 old.close()
             except OSError:
                 pass
+
+    def _measure_memory(self, gguf: Path, cmd: list[str]) -> bool:
+        """Measure the model's memory with the server's fit-params (localcode.mem_profile) the
+        first time it loads: about two seconds, no weights loaded. True when a new measurement
+        was stored, so the caller rebuilds the launch command with it."""
+        try:
+            from localcode import mem_profile
+            server = Path(self.server_bin)
+            args = mem_profile.cache_args_from_cmd(cmd)
+            if not mem_profile.supported(server) or mem_profile.cached(gguf, server, args) is not None:
+                return False
+            self.state = {**self.state, "detail": "Measuring memory…"}
+            profile = mem_profile.measure(gguf, server, args)
+            if profile is not None:
+                log(f"supervisor: measured {gguf.name}: {profile.resident / 1e9:.2f} GB + "
+                    f"{profile.per_token / 1024:.1f} KiB per token")
+            return profile is not None
+        except Exception as exc:  # noqa: BLE001 - a failed measurement keeps the tables
+            log(f"supervisor: memory measurement skipped: {type(exc).__name__}")
+            return False
 
     def _explain_load_failure(self, alias: str, gguf: Path, offset: int, *, stalled: bool) -> str:
         """Plain words for a failed load (ui/load_failure.py), from this launch's part of server.log."""
@@ -924,10 +954,33 @@ class Supervisor:
                 f.seek(self._log_offset)
                 chunk = f.read()
             self._log_offset += len(chunk)
+            self._note_sleep(chunk)
             if chunk and not getattr(self, "_bench_intervals", None):
                 self._timing.feed(chunk.decode("utf-8", "replace"))
         except OSError:
             pass
+
+    SLEEP_MARK = b"entering sleeping state"
+    WAKE_MARK = b"exiting sleeping state"
+
+    def _note_sleep(self, chunk: bytes) -> None:
+        """Follow the server's idle unload (--sleep-idle-seconds) from its log: "asleep" once it
+        freed the model, "waking" once a request asked for it again, until the reload answers."""
+        asleep, waking = chunk.rfind(self.SLEEP_MARK), chunk.rfind(self.WAKE_MARK)
+        if asleep > waking:
+            self._sleep = "asleep"
+        elif waking >= 0:
+            self._sleep = "waking"
+
+    def sleep_state(self) -> str:
+        """"awake", "asleep" (model memory freed while idle) or "waking" (loading it again)."""
+        lock = getattr(self, "_budget_lock", None)
+        if getattr(self, "_timing", None) is not None and lock is not None and lock.acquire(timeout=0.5):
+            try:
+                self._read_timings()
+            finally:
+                lock.release()
+        return getattr(self, "_sleep", "awake")
 
     def _mark_benchmark(self, token, starting):
         # Drain both boundaries under the same lock as status polling. A cancelled
@@ -1071,7 +1124,9 @@ class Supervisor:
             state.update(state="error", **failure)
         elif state["state"] == "ready" and not ready:
             state.update(state="error", detail="Model server is unavailable")
+        sleep = self.sleep_state() if running else "awake"
         return dict(state, server_running=running, server_ready=ready,
+                    sleeping=sleep == "asleep", waking=sleep == "waking",
                     version=localcode.__version__, process_id=getattr(process, "pid", None),
                     warmup=getattr(self, "_warm_status", "idle"))
 
@@ -1386,6 +1441,38 @@ class Supervisor:
             return hf_community.search(query)
         except Exception:  # noqa: BLE001
             return {"query": query, "results": [], "error": "Hugging Face search is not available right now. Try again in a moment."}
+
+    RECOMMEND_TTL_S = 6 * 3600
+
+    def hf_recommended(self) -> dict:
+        """"Recommended for this Mac" (hf_community.recommended), computed once in the background
+        (about a dozen Hugging Face requests) and kept for RECOMMEND_TTL_S. Answers at once:
+        ``pending`` while the first list is being made, so the picker polls."""
+        lock = self.__dict__.setdefault("_rec_lock", threading.Lock())
+        with lock:
+            hit = self.__dict__.get("_rec_list")
+            running = self.__dict__.get("_rec_running", False)
+            fresh = hit is not None and time.monotonic() - hit[0] < self.RECOMMEND_TTL_S and not hit[1].get("error")
+            if not fresh and not running:
+                self._rec_running = True
+
+                def work() -> None:
+                    try:
+                        from localcode import hf_community
+                        listed = hf_community.recommended(self.ram_gb)
+                    except Exception as exc:  # noqa: BLE001
+                        log(f"Recommended list failed: {type(exc).__name__}")
+                        listed = {"results": [], "error": "Suggestions are not available right now."}
+                    with lock:
+                        self._rec_list = (time.monotonic(), listed)
+                        self._rec_running = False
+                try:
+                    threading.Thread(target=work, daemon=True).start()
+                except RuntimeError:
+                    self._rec_running = False
+                running = self._rec_running
+        listed = hit[1] if hit else {"results": []}
+        return {**listed, "pending": bool(running) and not fresh, "ram_gb": self.ram_gb}
 
     def quants(self, key: str, want: str = "") -> dict:
         """``want``: a quant named in a Hugging Face reference (``org/repo:Q4_K_M``); its row is
@@ -2677,6 +2764,8 @@ def make_handler(sup: Supervisor):
             if u.path == "/quants":
                 query = parse_qs(u.query)
                 return self._json(sup.quants(query.get("group", [""])[0], want=query.get("want", [""])[0]))
+            if u.path == "/hf/recommended":
+                return self._json(sup.hf_recommended())
             if u.path == "/hf/search":
                 return self._json(sup.hf_search(parse_qs(u.query).get("q", [""])[0]))
             if u.path == "/status":

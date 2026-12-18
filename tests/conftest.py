@@ -28,6 +28,12 @@ _prompt_cache.real_cache_root = _prompt_cache.cache_root
 _prompt_cache_dir = Path(_tempfile.mkdtemp(prefix="localcode-test-prompt-cache-"))
 _prompt_cache.cache_root = lambda: _prompt_cache_dir
 
+# Memory measurements (localcode.mem_profile) too: a measurement on the developer's Mac must not
+# change the fit verdicts the tests expect.
+import localcode.mem_profile as _mem_profile
+_mem_profile_dir = Path(_tempfile.mkdtemp(prefix="localcode-test-mem-profile-"))
+_mem_profile._cache_dir = lambda: _mem_profile_dir
+
 from localcode.config import (
     AppConfig,
     LoggingConfig,

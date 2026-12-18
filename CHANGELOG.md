@@ -9,6 +9,11 @@ All notable changes to LocalCode will be documented here. The format follows
 
 - Hugging Face search in /models accepts what a model page's "Use this model" menu gives: `org/repo:Q4_K_M`, `hf.co/org/repo:Q4_K_M`, a huggingface.co link, `llama-server -hf org/repo:Q4_K_M`, `llama serve -hf ...` and `ollama run hf.co/org/repo:Q4_K_M`. It opens that model's sizes on the one named (with or without Unsloth's UD- prefix, any case). The size is shown and nothing downloads until you pick it.
 - While an agent reply is running or a model is downloading, the Mac does not go to sleep on its own. It can sleep again about 30 seconds after the work stops.
+- `/connect` shows how other apps can use LocalCode: the local model endpoint (base URL, model ID, API key, curl examples for chat and the model list) and LocalCode itself as a command or MCP server, each with a copy action.
+- `localcode run "task" --dir <folder>` runs one task with the full agent and prints its answer, using the model an open LocalCode has loaded, or loading one for the task (`--model` picks it). Steps that would ask for permission are refused.
+- `localcode mcp serve` lets Claude Code and other MCP clients call LocalCode: one tool runs a task in a folder, one asks the loaded model a question. It runs as a child process of the client, nothing listens on the network.
+- In /models, the Hugging Face section shows "Recommended for this Mac" before you type a search: up to five models from Unsloth and ggml-org that fit this Mac, most downloaded first, each with its download size and image and drafter badges. Nothing downloads until you pick a size.
+- LocalCode measures each model's memory with llama.cpp's own estimate the first time it loads (about two seconds, no weights loaded) and keeps the result. For models it has no measured figures for, the fit badge uses this measurement, and a context window that would not fit is lowered to one that does. Windows are never raised above the per-Mac limits. Needs the next server build.
 
 ### Changed
 
@@ -16,11 +21,15 @@ All notable changes to LocalCode will be documented here. The format follows
 - Free disk space checks count the space macOS frees on its own when needed (the figure Finder shows), so a Mac with room for a model is no longer told it is full. The 2 GB safety margin stays.
 - Downloads of community models, of sizes picked from a model's full list, and of community image support files are now checked against the file's fingerprint on Hugging Face. The list shows "verifying" while that runs. A file that does not match is deleted, with a message to download it again.
 - server.log and supervisor.log start a new file once they pass 50 MB, keeping the one before as server.log.1 and supervisor.log.1.
+- On Macs with 36 GB or less, the model's memory is freed after 15 minutes without a request and loaded again with the next one ("loading model" shows meanwhile). A request in progress keeps it loaded. Larger Macs keep the model loaded.
+- A model already in the Hugging Face cache (`~/.cache/huggingface/hub`, or `HF_HOME` / `HF_HUB_CACHE`) is checked against the catalog's hash by its file name in the cache, without reading the file, and a copy with another hash is no longer used. New downloads still go to LocalCode's models folder.
+- The check that keeps a long or large launch from being stopped by macOS uses the GPU memory limit macOS reports for this Mac instead of three quarters of its memory.
 
 ### Fixed
 
 - When Hugging Face limits downloads (HTTP 429), downloads wait as long as it asks (up to a minute at a time) and try again, and search, model listings and file checks say "Hugging Face is limiting downloads right now, try again in a few minutes" instead of saying the model is not available.
 - A model that fails to load because of a GPU (Metal) error now says so in plain words, with what to try, instead of a generic failure.
+- The server build includes llama.cpp's image decoding sources again; the last update left them out and the server build failed.
 
 ## 0.6.0rc6 - 2026-12-18
 

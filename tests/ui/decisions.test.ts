@@ -331,9 +331,9 @@ test("/server stops and starts and reports rejected operations", async () => {
   } finally { fetcher.mockRestore(); }
 });
 
-test("native keymap discovers server, mode and decide slash commands", async () => {
+test("native keymap discovers server, connect, mode and decide slash commands", async () => {
   await withTui((host) => {
-    expect(Object.fromEntries(host.slashes)).toEqual({server: "localcode.server", mode: "localcode.mode", decide: "localcode.decide"});
+    expect(Object.fromEntries(host.slashes)).toEqual({connect: "localcode.connect", server: "localcode.server", mode: "localcode.mode", decide: "localcode.decide"});
   });
 });
 
@@ -379,7 +379,7 @@ test("the terminal entry shows server notifications as toasts and adds the modes
   const dispose = await tui.setup(context as any);
   handler!({ data: { message: "Model server stopped", variant: "warning", title: "LocalCode", duration: 5000 } });
   expect(host.toasts).toEqual([{ message: "Model server stopped", variant: "warning", title: "LocalCode", duration: 5000 }]);
-  expect(host.slashes.size).toBe(3);
+  expect(host.slashes.size).toBe(4);
   dispose();
   expect(stopped).toBe(true);
 });

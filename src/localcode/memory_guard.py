@@ -260,8 +260,13 @@ def should_disable_metal_residency(model_path: str, ctx_size: int) -> bool:
         total_mb = int(r.stdout.strip()) // (1024 * 1024)
     except Exception:
         return False
-    # Metal's wired ceiling is ~75% of physical RAM.
-    wired_cap_mb = int(total_mb * 0.75)
+    # Metal's wired ceiling: the GPU's own recommendedMaxWorkingSetSize (localcode.fit), with
+    # the documented fraction of RAM only where Metal cannot be asked.
+    try:
+        from .fit import gpu_budget_gib
+        wired_cap_mb = int(gpu_budget_gib(total_mb / 1024) * 1024)
+    except Exception:  # noqa: BLE001
+        wired_cap_mb = int(total_mb * 0.75)
     if ctx_size >= 131072:
         return True
     try:

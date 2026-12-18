@@ -2,11 +2,36 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 from .split_gguf import is_extra_shard, is_first_shard, split_complete, total_bytes
 
 _SKIP = {'.git', 'node_modules', '.venv', 'venv', '__pycache__', 'dist', 'build', 'voice'}
+
+
+def hf_hub_cache() -> Path:
+    """The standard Hugging Face cache (huggingface_hub, llama.cpp -hf, other Mac apps), where
+    a model another app downloaded is reused instead of downloaded again."""
+    home = Path.home()
+    return Path(os.environ.get('HF_HUB_CACHE') or os.environ.get('HUGGINGFACE_HUB_CACHE') or
+                str(Path(os.environ.get('HF_HOME') or (home / '.cache/huggingface')) / 'hub')).expanduser()
+
+
+_SHA256 = re.compile(r'[0-9a-f]{64}')
+
+
+def hf_blob_sha(path: Path) -> str | None:
+    """The sha256 of a file in the Hugging Face cache, read from its blob's name, or None.
+
+    The cache keeps each file once, as ``blobs/<sha256>`` (Git LFS files, which every GGUF
+    is), and a snapshot links ``snapshots/<commit>/<name>`` to it, so a pinned hash is checked
+    without reading the file."""
+    try:
+        target = Path(path).resolve()
+    except OSError:
+        return None
+    return target.name if target.parent.name == 'blobs' and _SHA256.fullmatch(target.name) else None
 
 
 def search_roots(models_dir: Path) -> list[Path]:
@@ -21,8 +46,7 @@ def search_roots(models_dir: Path) -> list[Path]:
         pass
     roots.extend([
         home / '.local/share/localcode/models', home / 'models',
-        Path(os.environ.get('HF_HUB_CACHE') or os.environ.get('HUGGINGFACE_HUB_CACHE') or
-             str(Path(os.environ.get('HF_HOME', home / '.cache/huggingface')) / 'hub')),
+        hf_hub_cache(),
         home / '.lmstudio/models', home / '.cache/lm-studio/models',
     ])
     return list(dict.fromkeys(path.expanduser().absolute() for path in roots))
@@ -73,6 +97,22 @@ def _catalog_size(filename: str) -> int | None:
     return next((c.size_bytes for c in CHOICES if c.filename == filename and c.size_bytes), None)
 
 
+def _catalog_sha(filename: str) -> str | None:
+    try:
+        from .models_catalog import CHOICES
+    except Exception:  # noqa: BLE001
+        return None
+    return next((str(c.sha256).lower() for c in CHOICES if c.filename == filename and getattr(c, "sha256", None)), None)
+
+
+def _hash_matches(path: Path, sha: str | None) -> bool:
+    """False only for a Hugging Face cache file whose blob is another hash (an older upload of
+    the same name and size). Any other file is checked by its size here, and its hash once
+    before the first load (bootstrap)."""
+    blob = hf_blob_sha(path) if sha else None
+    return blob is None or blob == sha
+
+
 def _size_matches(path: Path, size_bytes: int) -> bool:
     try:
         return total_bytes(path) == size_bytes
@@ -85,10 +125,11 @@ def find_model(filename: str, models_dir: Path, size_bytes: int | None = None) -
     size is known (``size_bytes``, else the catalog's pin), a same-named file of another size is
     not it: an older upload under the same name, or another app's partial."""
     size_bytes = size_bytes or _catalog_size(filename)
+    sha = _catalog_sha(filename)
     direct = models_dir / filename
-    if direct.is_file() and (not size_bytes or _size_matches(direct, size_bytes)):
+    if direct.is_file() and (not size_bytes or _size_matches(direct, size_bytes)) and _hash_matches(direct, sha):
         return direct
     if not size_bytes:
         return model_files(models_dir).get(filename)
     return next((path for name, path in _walk(models_dir)
-                 if name == filename and _size_matches(path, size_bytes)), None)
+                 if name == filename and _size_matches(path, size_bytes) and _hash_matches(path, sha)), None)

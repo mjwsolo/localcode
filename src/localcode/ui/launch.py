@@ -428,6 +428,9 @@ Manage the MCP servers the agent can use. The commands are the runtime's own:
   logout    forget a remote server's OAuth tokens
   import    copy MCP servers and skills from Claude Code, Codex or Cursor; asks
             first, servers start disabled: localcode mcp import --help
+  serve     run LocalCode itself as a stdio MCP server for another agent
+            (tools: localcode_task, ask_local_model). Claude Code:
+            claude mcp add localcode -- localcode mcp serve
 
 Servers declared in the project's localcode.json load only when you launch
 with --trust-project (project configuration can run code). Pass the same flag

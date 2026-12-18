@@ -1,0 +1,255 @@
+"""LocalCode for other programs: the whole agent, headless, from a command or an MCP client.
+
+``localcode run "task" --dir <folder>`` runs one task with LocalCode's own harness, tools,
+plugin, prompts and sandbox (the runtime's ``run`` mode, which the evals drive too) and prints
+the answer. It joins the model a LocalCode window already serves, or loads one for the task.
+
+``localcode mcp serve`` is a stdio MCP server for agents such as Claude Code: tool
+``localcode_task`` runs ``localcode run`` in a folder, tool ``ask_local_model`` asks the loaded
+model directly. Nothing listens on the network: the client starts it as a child process.
+
+Tool permissions are the interactive defaults; with no one to answer, a step that would ask
+(a command outside the sandbox, a write to a protected path, a package install) is refused.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+RUN_TIMEOUT_S = 3600
+
+RUN_HELP = """Run one task with the LocalCode agent, without the terminal UI, and print its answer.
+
+The agent works in --dir (default: the current folder) with its usual tools and sandbox.
+Steps that would ask for permission are refused. When LocalCode is open, the task uses the
+model it has loaded; otherwise the model named with --model, or the one LocalCode would load by itself.
+"""
+
+
+def _project(path: str) -> Path | None:
+    p = Path(path).expanduser().resolve()
+    return p if p.is_dir() else None
+
+
+def run_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="localcode run", description=RUN_HELP,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("task", nargs="+", help='what to do, e.g. "add a test for parse_date"; - reads stdin')
+    parser.add_argument("--dir", default=".", help="the folder the agent works in")
+    parser.add_argument("--model", help="installed model to load when LocalCode is not open")
+    parser.add_argument("--json", action="store_true", help="print the agent's events as JSON lines")
+    parser.add_argument("--trust-project", action="store_true",
+                        help="load the folder's own localcode.json (it can run code)")
+    args = parser.parse_args(argv)
+    task = sys.stdin.read() if args.task == ["-"] else " ".join(args.task)
+    if not task.strip():
+        print("localcode run: the task is empty", file=sys.stderr)
+        return 2
+    project = _project(args.dir)
+    if project is None:
+        print(f"localcode run: directory not found: {args.dir}", file=sys.stderr)
+        return 2
+    return run_task(task, project, model=args.model, json_events=args.json, trust_project=args.trust_project)
+
+
+def run_task(task: str, project: Path, *, model: str | None = None, json_events: bool = False,
+             trust_project: bool = False, stdout=None) -> int:
+    """Run ``task`` in ``project`` with the agent; its output goes to ``stdout`` (default: ours)."""
+    from localcode import __version__
+    from localcode.ui import run_dir, ui_binary_path
+    from localcode.ui.launch import (_llama_server, _model_alias, _models_dir, _other_windows,
+                                     _release_supervisor, _window_lease, attached_config, owned_config,
+                                     runtime_env, start_supervisor)
+    from localcode.ui.ports import find_running
+    ui_bin, server = ui_binary_path(), _llama_server()
+    if ui_bin is None or server is None:
+        print("localcode run: this install is incomplete. Reinstall with `pip install -U localcode`.", file=sys.stderr)
+        return 1
+    models_dir = _models_dir()
+    try:
+        alias = _model_alias(model, models_dir)
+    except OSError as error:
+        print(f"localcode run: {error}", file=sys.stderr)
+        return 1
+    if model and alias is None:
+        print(f"localcode run: no installed model named {model!r}", file=sys.stderr)
+        return 1
+    rd = run_dir()
+    rd.mkdir(parents=True, exist_ok=True)
+    config_path = rd / f"run-{os.getpid()}.json"
+    fmt = ["--format", "json"] if json_events else []
+
+    def call(current: str, env: dict) -> int:
+        env["PWD"] = str(project)   # the runtime's non-TUI modes take their directory from PWD
+        argv = [str(ui_bin), "run", *fmt, "-m", f"localcode/{current}", task]
+        try:
+            return subprocess.call(argv, cwd=str(project), env=env, stdout=stdout, stdin=subprocess.DEVNULL,
+                                   timeout=RUN_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            print(f"localcode run: stopped after {RUN_TIMEOUT_S // 60} minutes", file=sys.stderr)
+            return 124
+
+    running = find_running()
+    if running is not None:
+        ctrl, status = running
+        if status.get("version") != __version__:
+            print("localcode run: LocalCode from an earlier installation is open. Close it, then run again.",
+                  file=sys.stderr)
+            return 1
+        current = attached_config(ctrl, status, config_path)
+        if not current:
+            config_path.unlink(missing_ok=True)
+            print("localcode run: LocalCode is open with no model loaded. Pick one with /models.", file=sys.stderr)
+            return 1
+        if alias and alias != current:
+            print(f"localcode run: using the open LocalCode's model {current}", file=sys.stderr)
+        lease, _ = _window_lease(ctrl, "attach")
+        try:
+            return call(current, runtime_env(config_path, ctrl, trust_project=trust_project))
+        finally:
+            if lease == 200:
+                _other_windows(ctrl)
+            config_path.unlink(missing_ok=True)
+
+    if alias is None:
+        alias = _default_alias(models_dir)
+    if alias is None:
+        print("localcode run: no model is installed. Open LocalCode and pick one with /models, "
+              "or name an installed model with --model.", file=sys.stderr)
+        return 1
+    try:
+        sup, port, ctrl, sup_log = start_supervisor(server, models_dir, alias, trust_project=trust_project)
+    except RuntimeError as error:
+        print(f"localcode run: {error}", file=sys.stderr)
+        return 1
+    try:
+        print(f"localcode run: loading {alias}...", file=sys.stderr)
+        if not owned_config(sup, alias, port, ctrl, models_dir, config_path):
+            return 1
+        return call(alias, runtime_env(config_path, ctrl, trust_project=trust_project))
+    finally:
+        _release_supervisor(sup, ctrl)
+        sup_log.close()
+        config_path.unlink(missing_ok=True)
+
+
+def _default_alias(models_dir: Path) -> str | None:
+    """The model LocalCode would load by itself: the configured one, else an installed catalog model."""
+    from localcode.bootstrap import get_model_path
+    from localcode.ui.launch import _model_alias
+    try:
+        path = get_model_path()
+        return _model_alias(str(path), models_dir) if path else None
+    except Exception:  # noqa: BLE001 - no usable default: the caller asks for --model
+        return None
+
+
+# ---------------------------------------------------------------- MCP (stdio)
+
+PROTOCOL = "2025-06-18"
+TOOLS = [
+    {"name": "localcode_task",
+     "description": ("Run a coding task with the LocalCode agent on this Mac, in a folder, with its own tools "
+                     "and sandbox and a local model. Returns the agent's final answer. Steps that need a "
+                     "person's permission are refused. Can take minutes."),
+     "inputSchema": {"type": "object", "required": ["task", "folder"], "properties": {
+         "task": {"type": "string", "description": "What to do, in plain words"},
+         "folder": {"type": "string", "description": "Absolute path of the folder to work in"}}}},
+    {"name": "ask_local_model",
+     "description": "Ask the model LocalCode has loaded on this Mac a question (no tools, no files). Needs LocalCode open.",
+     "inputSchema": {"type": "object", "required": ["prompt"], "properties": {
+         "prompt": {"type": "string"}}}},
+]
+
+
+def _text(text: str, error: bool = False) -> dict:
+    return {"content": [{"type": "text", "text": text}], "isError": error}
+
+
+def _ask(prompt: str) -> dict:
+    from localcode.ui.auth import read_auth_file
+    from localcode.ui.http import local_urlopen
+    from localcode.ui.ports import find_running
+    import urllib.request
+    running = find_running()
+    if running is None or not running[1].get("current"):
+        return _text("LocalCode is not open with a model loaded. Open LocalCode and pick a model first.", True)
+    status = running[1]
+    port = int(status.get("port") or status.get("inference_port"))
+    from localcode.ui import run_dir
+    auth = read_auth_file(run_dir())
+    headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {auth[1]}"} if auth else {})}
+    body = json.dumps({"model": f"localcode/{status['current']}",
+                       "messages": [{"role": "user", "content": prompt}]}).encode()
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=body, headers=headers)
+    try:
+        with local_urlopen(req, timeout=600) as r:
+            reply = json.loads(r.read().decode())
+        return _text(reply["choices"][0]["message"].get("content") or "")
+    except Exception as exc:  # noqa: BLE001
+        return _text(f"The local model did not answer: {type(exc).__name__}", True)
+
+
+def _task(task: str, folder: str) -> dict:
+    project = _project(folder) if folder else None
+    if project is None:
+        return _text(f"Folder not found: {folder}", True)
+    try:
+        r = subprocess.run([sys.executable, "-m", "localcode", "run", "--dir", str(project), task],
+                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=RUN_TIMEOUT_S + 60)
+    except subprocess.TimeoutExpired:
+        return _text("The task ran out of time.", True)
+    out = (r.stdout or "").strip()
+    if r.returncode != 0:
+        return _text((out + "\n" if out else "") + (r.stderr or "").strip()[-2000:], True)
+    return _text(out or "(the agent finished without a written answer)")
+
+
+def handle(message: dict) -> dict | None:
+    """One JSON-RPC message in, its response out (None for a notification)."""
+    method, mid = message.get("method"), message.get("id")
+    if mid is None:
+        return None
+    if method == "initialize":
+        from localcode import __version__
+        result = {"protocolVersion": (message.get("params") or {}).get("protocolVersion") or PROTOCOL,
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "localcode", "version": __version__}}
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": TOOLS}
+    elif method == "tools/call":
+        params = message.get("params") or {}
+        name, arguments = params.get("name"), params.get("arguments") or {}
+        if name == "localcode_task":
+            result = _task(str(arguments.get("task") or ""), str(arguments.get("folder") or ""))
+        elif name == "ask_local_model":
+            result = _ask(str(arguments.get("prompt") or ""))
+        else:
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"Unknown tool {name}"}}
+    else:
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"Method not found: {method}"}}
+    return {"jsonrpc": "2.0", "id": mid, "result": result}
+
+
+def mcp_serve(stdin=None, stdout=None) -> int:
+    """Newline-delimited JSON-RPC on stdin/stdout (the MCP stdio transport). Calls run one at a time."""
+    stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
+    for line in stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            message = json.loads(line)
+        except ValueError:
+            reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
+        else:
+            reply = handle(message) if isinstance(message, dict) else None
+        if reply is not None:
+            stdout.write(json.dumps(reply) + "\n")
+            stdout.flush()
+    return 0

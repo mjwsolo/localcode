@@ -68,6 +68,47 @@ export function summary(result: Result): string {
   return `${top.title.replace(/ ✓$/, "")} ${top.footer}`;
 }
 
+/** What /connect shows: the local endpoint for other apps, and LocalCode itself as a command or MCP server. */
+export type ConnectInfo = { state: string; base_url: string; model?: string | null; port: number; server_ready: boolean; sleeping?: boolean };
+
+export const MCP_CONFIG = JSON.stringify({ mcpServers: { localcode: { command: "localcode", args: ["mcp", "serve"] } } }, null, 2);
+
+export function connectRows(s: ConnectInfo): Option[] {
+  const model = s.model ?? "";
+  return [
+    { title: "Base URL", value: "url", description: s.base_url, category: "Call the model directly (OpenAI compatible)" },
+    { title: "Model ID", value: "model", description: model || "No model loaded: pick one with /models", category: "Call the model directly (OpenAI compatible)" },
+    { title: "API key", value: "key", description: "Required; changes each run. Private", category: "Call the model directly (OpenAI compatible)" },
+    { title: "Chat request (curl)", value: "curl-chat", description: "POST /v1/chat/completions, includes your API key", category: "Call the model directly (OpenAI compatible)" },
+    { title: "List models (curl)", value: "curl-models", description: "GET /v1/models, includes your API key", category: "Call the model directly (OpenAI compatible)" },
+    { title: "Other apps", value: "apps", description: "Set an OpenAI compatible provider to the base URL, model ID and API key", category: "Call the model directly (OpenAI compatible)" },
+    { title: "Run a task (command)", value: "run", description: 'localcode run "task" --dir <folder>', category: "Call LocalCode (the agent)" },
+    { title: "Add to Claude Code (MCP)", value: "mcp-claude", description: "claude mcp add localcode -- localcode mcp serve", category: "Call LocalCode (the agent)" },
+    { title: "MCP config (other clients)", value: "mcp-json", description: "command localcode, args mcp serve (stdio, this Mac only)", category: "Call LocalCode (the agent)" },
+  ];
+}
+
+/** The text a /connect row copies. Rows with the API key in them need ``key``. */
+export function connectText(value: string, s: ConnectInfo, key?: string): string | undefined {
+  const model = s.model ?? "MODEL_ID";
+  const auth = `-H 'Authorization: Bearer ${key ?? ""}'`;
+  switch (value) {
+    case "url": return s.base_url;
+    case "model": return s.model ?? undefined;
+    case "key": return key;
+    case "curl-chat":
+      return `curl '${s.base_url}/chat/completions' ${auth} -H 'Content-Type: application/json' -d '${JSON.stringify({ model, messages: [{ role: "user", content: "Hello" }] })}'`;
+    case "curl-models": return `curl '${s.base_url}/models' ${auth}`;
+    case "apps": return `Base URL: ${s.base_url}\nModel: ${model}\nAPI key: ${key ?? ""}`;
+    case "run": return 'localcode run "describe this project" --dir .';
+    case "mcp-claude": return "claude mcp add localcode -- localcode mcp serve";
+    case "mcp-json": return MCP_CONFIG;
+  }
+  return undefined;
+}
+
+export const CONNECT_SECRET = new Set(["key", "curl-chat", "curl-models", "apps"]);
+
 export function setupModes(context: ModesContext): () => void {
   let form: Form = { question: "", state: "", kind: "yes-no", options: "", image: "" };
   let status: Status | undefined;
@@ -310,7 +351,7 @@ export function setupModes(context: ModesContext): () => void {
 
   async function server() {
     if (!control) return error("Start LocalCode to manage its model server");
-    let info_: { state: string; base_url: string; model?: string; port: number; preferred_port: number | string | null; server_ready: boolean; server_running?: boolean; warmup?: string; detail?: string; budget?: number; ctx?: number; performance?: { decode_tps?: number; prefill_tps?: number; prompt_reuse_estimate_pct?: number }; machine?: { warnings?: string[]; swap_used_bytes?: number; on_battery?: boolean } };
+    let info_: { state: string; base_url: string; model?: string; port: number; preferred_port: number | string | null; server_ready: boolean; server_running?: boolean; sleeping?: boolean; warmup?: string; detail?: string; budget?: number; ctx?: number; performance?: { decode_tps?: number; prefill_tps?: number; prompt_reuse_estimate_pct?: number }; machine?: { warnings?: string[]; swap_used_bytes?: number; on_battery?: boolean } };
     try {
       const response = await fetch(control + "/server", { headers, signal: AbortSignal.timeout(12000) });
       if (!response.ok) throw new Error(`Server status: HTTP ${response.status}`);
@@ -338,6 +379,7 @@ export function setupModes(context: ModesContext): () => void {
     const facts: Array<[string, string]> = [];
     if (s.detail && s.detail !== s.state && s.detail !== "Serving " + s.model?.replace(/^localcode\//, "")) facts.push(["Detail", s.detail]);
     for (const warning of s.machine?.warnings ?? []) facts.push(["Warning", warning]);
+    if (s.sleeping) facts.push(["Memory", "Freed while idle. The model loads again with the next request"]);
     if (s.ctx) facts.push(["Server context", s.ctx.toLocaleString() + " tokens"]);
     if (s.budget) facts.push(["Compaction budget", s.budget.toLocaleString() + " tokens"]);
     if (speed) facts.push(["Speed (tok/s)", speed]);
@@ -372,7 +414,32 @@ export function setupModes(context: ModesContext): () => void {
     if (text) await copy(text, value === "key" || value === "curl").catch((e) => error(String(e)));
   }
 
+  async function connect() {
+    if (!control) return error("Start LocalCode to connect other apps");
+    let s: ConnectInfo;
+    try {
+      const response = await fetch(control + "/server", { headers, signal: AbortSignal.timeout(12000) });
+      if (!response.ok) throw new Error(`Server status: HTTP ${response.status}`);
+      s = await response.json() as ConnectInfo;
+    } catch (e) { return error(String(e)); }
+    const dot = s.server_ready ? "●" : "○";
+    const state = s.sleeping ? "idle, model unloaded" : s.state;
+    const value = await context.ui.dialog.select<string>({
+      title: `Connect · ${dot} localhost:${s.port} · ${state}`,
+      options: connectRows(s),
+    });
+    if (value === undefined) return;
+    const key = process.env.LOCALCODE_SERVER_KEY;
+    if (CONNECT_SECRET.has(value) && !key) return error("API key unavailable; use localcode api --show-key in a terminal");
+    const text = connectText(value, s, key);
+    if (!text) return connect();
+    const proc = Bun.spawn(["pbcopy"], { stdin: new Blob([text]), stdout: "ignore", stderr: "ignore" });
+    if (await proc.exited !== 0) return error("Could not copy to clipboard");
+    info(CONNECT_SECRET.has(value) ? "Copied with API key. Keep the clipboard contents private." : "Copied to clipboard");
+  }
+
   context.keymap.layer(() => ({ mode: "global", commands: [
+    { id: "localcode.connect", title: "Connect other apps to LocalCode", group: "LocalCode", palette: true, slash: { name: "connect" }, run: () => void connect() },
     { id: "localcode.server", title: "Model server connection and port", group: "LocalCode", palette: true, slash: { name: "server" }, run: () => void server() },
     { id: "localcode.mode", title: "Choose Chat or Decisions", group: "LocalCode", palette: true, slash: { name: "mode" }, run: () => void choose() },
     { id: "localcode.decide", title: "Open decision mode", group: "LocalCode", palette: true, slash: { name: "decide" }, run: () => void open() },
