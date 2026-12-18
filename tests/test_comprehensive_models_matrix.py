@@ -186,6 +186,12 @@ def test_launcher_only_silences_reasoning_where_a_switch_exists(choice, monkeypa
 
     monkeypatch.delenv("LOCALCODE_INTERNAL_THINKING_MODE", raising=False)
     cmd = server_command(f"/models/{choice.filename}", 8081, choice.key)
+    if choice.architecture in ("nemochonk", "mistral5"):
+        # No off level: off is the template's own effort "low", the thought parsed out.
+        assert "--reasoning" not in cmd and "--reasoning-budget" not in cmd
+        assert json.loads(cmd[cmd.index("--chat-template-kwargs") + 1]) == {"reasoning_effort": "low"}
+        assert cmd[cmd.index("--reasoning-format") + 1] == "auto"
+        return
     has_switch = reasoning_capabilities(choice.filename).control is ReasoningControl.CHAT_TEMPLATE
     assert ("--reasoning" in cmd) == has_switch
     if choice.architecture == "diffusion_gemma" or choice.reasoning_control == "reasoning_effort":
