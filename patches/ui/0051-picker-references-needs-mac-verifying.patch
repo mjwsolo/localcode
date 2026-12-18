@@ -1,0 +1,267 @@
+diff --git a/packages/app/src/localcode/sheet.tsx b/packages/app/src/localcode/sheet.tsx
+index 4bb3b2320a..9f1994b1a9 100644
+--- a/packages/app/src/localcode/sheet.tsx
++++ b/packages/app/src/localcode/sheet.tsx
+@@ -57,6 +57,7 @@ type Quant = {
+   label: string
+   size_gb: number
+   fit: string
++  needs_ram_gb?: number | null
+   recommended: boolean
+   comfortable?: boolean
+   free_gb?: number
+@@ -575,7 +576,9 @@ function Versions(props: { group: Group; onPick: (q: Quant) => void; onBack: ()
+           : q.loaded || (q.current && q.downloaded)
+             ? "Loaded"
+             : tooBig(q.fit)
+-              ? "too big"
++              ? q.needs_ram_gb
++                ? `needs ${q.needs_ram_gb} GB`
++                : "too big"
+               : q.free_gb == null
+                 ? ""
+                 : `~${q.free_gb} GB`}
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index a0f94d6426..04a3ab7eef 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -9,7 +9,7 @@
+  * ready and the runtime lists the alias.
+  */
+ import { DialogConfirm } from "../ui/dialog-confirm"
+-import { createMemo, createResource, createSignal, onCleanup, onMount, Show } from "solid-js"
++import { createEffect, createMemo, createResource, createSignal, onCleanup, onMount, Show } from "solid-js"
+ import { useTerminalDimensions } from "@opentui/solid"
+ import { DialogSelect } from "../ui/dialog-select"
+ import { DialogPrompt } from "../ui/dialog-prompt"
+@@ -81,12 +81,26 @@ type Quant = {
+   loaded?: boolean
+   downloading?: boolean
+   pct?: number | null
++  /** Too big here: the smallest Mac memory size it runs on (GB), or null when no Mac is big enough. */
++  needs_ram_gb?: number | null
++  /** The size a pasted Hugging Face reference named (org/repo:Q4_K_M): the list opens on it. */
++  wanted?: boolean
+ }
+ 
+ /** The supervisor sends "too_big"; the row shows "too big". */
+ const tooBig = (fit: string) => fit === "too_big" || fit === "too big"
++/** A too-big row's column: which Mac it needs ("needs 48 GB"), else "too big". */
++export function tooBigLabel(q: { needs_ram_gb?: number | null }) {
++  return q.needs_ram_gb ? `needs ${q.needs_ram_gb} GB` : "too big"
++}
++/** The sentence for a too-big size: "Needs a Mac with 48 GB or more." */
++export function needsMacSentence(q: { needs_ram_gb?: number | null }, ram: number | string) {
++  return q.needs_ram_gb
++    ? `Needs a Mac with ${q.needs_ram_gb} GB or more. This Mac has ${ram} GB`
++    : `Too big for any Mac. This Mac has ${ram} GB`
++}
+ /** Headroom note for a quant row: how much RAM stays free, or "tight" when it is under the comfort floor. */
+-export function headroomLabel(q: Pick<Quant, "fit" | "comfortable" | "free_gb">) {
++export function headroomLabel(q: Pick<Quant, "fit" | "comfortable" | "free_gb" | "needs_ram_gb">) {
+   if (q.fit === "split") return "runs slower"
+   if (tooBig(q.fit) || q.free_gb == null) return ""
+   const free = `~${q.free_gb} GB`
+@@ -94,8 +108,8 @@ export function headroomLabel(q: Pick<Quant, "fit" | "comfortable" | "free_gb">)
+ }
+ /** Free memory after loading, or only the exception ("too big") when nothing would be free.
+  *  "fits" is not shown: it is true of nearly every row, so it carried no information. */
+-export function freeLabel(q: Pick<Quant, "fit" | "comfortable" | "free_gb">) {
+-  return tooBig(q.fit) ? "too big" : headroomLabel(q)
++export function freeLabel(q: Pick<Quant, "fit" | "comfortable" | "free_gb" | "needs_ram_gb">) {
++  return tooBig(q.fit) ? tooBigLabel(q) : headroomLabel(q)
+ }
+ /** Row marker: the star wins; "max" marks the largest quant that fits when it is not the starred one. */
+ export function quantMarker(q: { recommended: boolean }, isMax: boolean) {
+@@ -251,6 +265,8 @@ function openHfResults(dialog: ReturnType<typeof useDialog>, query: string) {
+   dialog.replace(() => <DialogHfResults query={query} />)
+ }
+ 
++type HfOpen = { repo: string; key: string; quant: string }
++
+ type HfResult = {
+   repo: string
+   key: string
+@@ -294,6 +310,9 @@ export function DialogHfSearch(props: { query?: string }) {
+ }
+ 
+ export function DialogHfResults(props: { query: string }) {
++  // A pasted reference (org/repo:Q4_K_M, a hf.co link, "llama-server -hf …", "ollama run hf.co/…")
++  // opens that repo's sizes on the named one. Nothing downloads until the user picks a size there.
++  let opened = false
+   const dialog = useDialog()
+   const toast = useToast()
+   const theme = useTheme()
+@@ -301,10 +320,35 @@ export function DialogHfResults(props: { query: string }) {
+   // A failed search is a message in this list, never an error thrown into the render: reading a rejected
+   // resource throws, and that took down the whole app (0.5.50rc2, a broken HTTP library in the install).
+   const [found] = createResource(() =>
+-    getJSON<{ results: HfResult[]; error?: string }>(`/hf/search?q=${encodeURIComponent(props.query)}`).catch(
++    getJSON<{ results: HfResult[]; error?: string; open?: HfOpen }>(`/hf/search?q=${encodeURIComponent(props.query)}`).catch(
+       () => ({ results: [] as HfResult[], error: "Hugging Face search is not available right now. Try again in a moment." }),
+     ),
+   )
++  createEffect(() => {
++    const res = found() as { results: HfResult[]; open?: HfOpen } | undefined
++    const want = res?.open
++    const hit = want && res.results.find((r) => r.repo === want.repo)
++    if (!hit || opened) return
++    opened = true
++    openResult(hit, want.quant)
++  })
++  function openResult(r: HfResult, want?: string) {
++    if (r.status === "blocked") {
++      toast.show({ variant: "error", title: r.display_name, message: r.reason })
++      return
++    }
++    const g: Group = {
++      key: r.key,
++      display_name: r.display_name,
++      maker: r.repo.split("/")[0],
++      license: "",
++      hf_repo: r.repo,
++      recommended: false,
++      current: false,
++      community: r.status === "community",
++    }
++    dialog.replace(() => <DialogLocalcodeQuant group={g} want={want} onBack={() => openHfResults(dialog, props.query)} />)
++  }
+   // Several repos share a model name (the maker's own, bartowski's, …), so rows name the repo.
+   const rowName = (r: HfResult) => (r.status === "verified" ? r.display_name : r.repo.replace(/[-_]GGUF$/i, ""))
+   const options = () =>
+@@ -315,23 +359,7 @@ export function DialogHfResults(props: { query: string }) {
+         searchText: `${r.repo} ${r.architecture}`,
+         description: [r.params, r.downloads ? "↓ " + countLabel(r.downloads) : ""].filter(Boolean).join(" · "),
+         footer: r.status === "blocked" ? "Unsupported" : r.status === "verified" ? "Verified" : undefined,
+-        onSelect: () => {
+-          if (r.status === "blocked") {
+-            toast.show({ variant: "error", title: r.display_name, message: r.reason })
+-            return
+-          }
+-          const g: Group = {
+-            key: r.key,
+-            display_name: r.display_name,
+-            maker: r.repo.split("/")[0],
+-            license: "",
+-            hf_repo: r.repo,
+-            recommended: false,
+-            current: false,
+-            community: r.status === "community",
+-          }
+-          openQuants(dialog, g, () => openHfResults(dialog, props.query))
+-        },
++        onSelect: () => openResult(r),
+       }))
+   const error = () => found.error ?? found()?.error
+   return (
+@@ -354,10 +382,14 @@ export function DialogHfResults(props: { query: string }) {
+  * The row the quant list opens on. Enter there must never start a large download
+  * the user did not pick: prefer what is loaded, then what is on disk (the
+  * recommended one first), and offer the recommended download only when nothing
+- * is downloaded. (The first row is the smallest, lowest-quality quant.)
++ * is downloaded. (The first row is the smallest, lowest-quality quant.) A size the user named in a
++ * pasted Hugging Face reference comes first: they picked it, and its row shows its size.
+  */
+-export function defaultQuant(quants: readonly { alias: string; current?: boolean; recommended?: boolean; downloaded?: boolean }[]) {
++export function defaultQuant(
++  quants: readonly { alias: string; current?: boolean; recommended?: boolean; downloaded?: boolean; wanted?: boolean; unsupported?: string }[],
++) {
+   return (
++    quants.find((q) => q.wanted && !q.unsupported)?.alias ??
+     quants.find((q) => q.current)?.alias ??
+     quants.find((q) => q.downloaded && q.recommended)?.alias ??
+     quants.find((q) => q.downloaded)?.alias ??
+@@ -395,7 +427,7 @@ export function DialogSwitchModel(props: { model: string; quant: string; onChoos
+   )
+ }
+ 
+-export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void }) {
++export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void; want?: string }) {
+   const data = useData()
+   const location = useLocation()
+   const dialog = useDialog()
+@@ -421,7 +453,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void
+       community?: boolean
+       drafting?: string
+       error?: string
+-    }>(`/quants?group=${encodeURIComponent(props.group.key)}`).catch((e) => ({
++    }>(`/quants?group=${encodeURIComponent(props.group.key)}${props.want ? `&want=${encodeURIComponent(props.want)}` : ""}`).catch((e) => ({
+       group: props.group.key,
+       display_name: props.group.display_name,
+       maker: "",
+@@ -463,7 +495,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void
+         <span>
+           {`${q.label}${quantMarker(q, q.alias === maxAlias())}`.padEnd(nameWidth())}
+           {`${q.size_gb.toFixed(1)} GB`.padEnd(10)}
+-          {(showHeadroom() ? freeLabel(q) : tooBig(q.fit) ? "too big" : q.fit === "split" ? "runs slower" : q.fit === "tight" || q.comfortable === false ? "tight" : "").padEnd(16)}
++          {(showHeadroom() ? freeLabel(q) : tooBig(q.fit) ? tooBigLabel(q) : q.fit === "split" ? "runs slower" : q.fit === "tight" || q.comfortable === false ? "tight" : "").padEnd(16)}
+           <span
+             style={{
+               fg:
+@@ -494,14 +526,14 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void
+       toast.show({
+         variant: "warning",
+         title: `${props.group.display_name} · ${q.label}`,
+-        message: `${q.size_gb.toFixed(1)} GB needs more memory than this ${ram} GB Mac has, so it cannot load here. Pick a smaller size or another model.`,
++        message: `${needsMacSentence(q, ram)}, so ${q.size_gb.toFixed(1)} GB cannot load here. Pick a smaller size or another model.`,
+       })
+       return
+     }
+     dialog.replace(() => (
+       <DialogConfirm
+         title={`Download ${props.group.display_name} · ${q.label}?`}
+-        message={`${q.size_gb.toFixed(1)} GB is more than this ${ram} GB Mac can run, so it will download but not load here.`}
++        message={`${needsMacSentence(q, ram)}, so ${q.size_gb.toFixed(1)} GB will download but not load here.`}
+         label={{ confirm: "Download anyway", cancel: "Back" }}
+         onConfirm={() => select(q)}
+       />
+diff --git a/packages/tui/src/util/localcode.ts b/packages/tui/src/util/localcode.ts
+index 85276a6c79..ac6ef572ac 100644
+--- a/packages/tui/src/util/localcode.ts
++++ b/packages/tui/src/util/localcode.ts
+@@ -41,6 +41,8 @@ export type Download = {
+ 
+ /** "42% · about 3 min left", from the download's measured speed. */
+ export function downloadProgress(dl: Download) {
++  // After the last byte, the file is checked against the digest Hugging Face lists for it.
++  if (dl.detail?.includes("Verifying")) return "verifying…"
+   const pct = dl.pct != null ? `${Math.round(dl.pct)}%` : "starting…"
+   if (dl.eta_s == null) return pct
+   const left = dl.eta_s < 60 ? "under a minute left" : `about ${Math.round(dl.eta_s / 60)} min left`
+diff --git a/packages/tui/test/localcode-default-quant.test.ts b/packages/tui/test/localcode-default-quant.test.ts
+index e7d9cf14d6..d4b5dd9671 100644
+--- a/packages/tui/test/localcode-default-quant.test.ts
++++ b/packages/tui/test/localcode-default-quant.test.ts
+@@ -1,7 +1,8 @@
+ import { expect, test } from "bun:test"
+-import { defaultQuant } from "../src/component/dialog-localcode-model"
++import { defaultQuant, freeLabel, needsMacSentence, tooBigLabel } from "../src/component/dialog-localcode-model"
++import { downloadProgress } from "../src/util/localcode"
+ 
+-const q = (alias: string, extra: { current?: boolean; recommended?: boolean; downloaded?: boolean } = {}) => ({ alias, ...extra })
++const q = (alias: string, extra: { current?: boolean; recommended?: boolean; downloaded?: boolean; wanted?: boolean } = {}) => ({ alias, ...extra })
+ 
+ test("the quant list never opens on a download when a quant is on disk", () => {
+   // North: the recommended Q8 is not downloaded, Q4 is. Enter must load Q4, not start a 33 GB download.
+@@ -17,3 +18,21 @@ test("the recommended quant wins among downloaded ones, and the loaded one wins
+ test("with nothing on disk the recommended download is offered", () => {
+   expect(defaultQuant([q("IQ1"), q("Q4", { recommended: true })])).toBe("Q4")
+ })
++
++test("a size named in a pasted Hugging Face reference is where the list opens", () => {
++  expect(defaultQuant([q("Q4", { downloaded: true, current: true }), q("Q8", { wanted: true })])).toBe("Q8")
++  expect(defaultQuant([q("Q4", { recommended: true }), { ...q("Q8", { wanted: true }), unsupported: "no" }])).toBe("Q4")
++})
++
++test("a size too big for this Mac says which Mac it needs", () => {
++  expect(tooBigLabel({ needs_ram_gb: 48 })).toBe("needs 48 GB")
++  expect(tooBigLabel({ needs_ram_gb: null })).toBe("too big")
++  expect(freeLabel({ fit: "too_big", needs_ram_gb: 64 })).toBe("needs 64 GB")
++  expect(needsMacSentence({ needs_ram_gb: 48 }, 16)).toBe("Needs a Mac with 48 GB or more. This Mac has 16 GB")
++})
++
++test("a finished download shows that it is being verified", () => {
++  const dl = { group: "g", filename: "f", model: "m", state: "downloading" as const, pct: null }
++  expect(downloadProgress({ ...dl, detail: "Verifying m-Q4_K_M.gguf..." })).toBe("verifying…")
++  expect(downloadProgress({ ...dl, pct: 40, detail: "Downloading" })).toBe("40%")
++})

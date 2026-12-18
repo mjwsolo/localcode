@@ -9,7 +9,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from localcode import transfer
+from localcode import disk_space, transfer
 from localcode.bootstrap import DownloadCancelled
 from localcode.split_gguf import shard_paths
 
@@ -116,7 +116,7 @@ def install(spec: Draft, root: Path, progress, cancel: threading.Event, *, allow
         raise ValueError(f"Invalid helper. Move {dest.name} out of the models folder and retry.")
     if not allow_download:
         raise ValueError("Refresh Turbo to review the helper download.")
-    if shutil.disk_usage(root).free < spec.size:
+    if disk_space.free_bytes(root) < spec.size:
         raise ValueError("Free space in the models folder and try again.")
     staged = dest.with_suffix(".pending")
     url = f"https://huggingface.co/{spec.repo}/resolve/{spec.revision}/{spec.filename}"

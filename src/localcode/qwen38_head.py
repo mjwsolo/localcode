@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
+from . import disk_space
 from .gguf_header import parse
 
 DONOR_SIZE = 17_659_407_264
@@ -124,7 +125,7 @@ def prepare_local(model: Path, directory: Path, ram_gb: float, cmd: list[str], c
     dest = directory / HEAD_FILE
     donor = directory / by_key("qwen38").filename
     if (dest.exists() or dest.is_symlink() or not donor.is_file() or donor.stat().st_size != DONOR_SIZE
-            or shutil.disk_usage(directory).free < HEAD_SIZE + (2 << 30)):
+            or disk_space.free_bytes(directory) < HEAD_SIZE + (2 << 30)):
         return
     cfg = load_config().runtime
     if (cfg.llama_cpp_spec_type or cfg.llama_cpp_mtp_draft != 4 or cfg.llama_cpp_lookup_cache

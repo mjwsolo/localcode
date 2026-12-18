@@ -5,6 +5,23 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- Hugging Face search in /models accepts what a model page's "Use this model" menu gives: `org/repo:Q4_K_M`, `hf.co/org/repo:Q4_K_M`, a huggingface.co link, `llama-server -hf org/repo:Q4_K_M`, `llama serve -hf ...` and `ollama run hf.co/org/repo:Q4_K_M`. It opens that model's sizes on the one named (with or without Unsloth's UD- prefix, any case). The size is shown and nothing downloads until you pick it.
+- While an agent reply is running or a model is downloading, the Mac does not go to sleep on its own. It can sleep again about 30 seconds after the work stops.
+
+### Changed
+
+- A size too big for this Mac now says which Mac it needs ("needs 48 GB" in the list, "Needs a Mac with 48 GB or more" when chosen) instead of only "too big". It uses the same memory check as the rest of /models, rounded up to the memory sizes Macs are sold with.
+- Free disk space checks count the space macOS frees on its own when needed (the figure Finder shows), so a Mac with room for a model is no longer told it is full. The 2 GB safety margin stays.
+- Downloads of community models, of sizes picked from a model's full list, and of community image support files are now checked against the file's fingerprint on Hugging Face. The list shows "verifying" while that runs. A file that does not match is deleted, with a message to download it again.
+- server.log and supervisor.log start a new file once they pass 50 MB, keeping the one before as server.log.1 and supervisor.log.1.
+
+### Fixed
+
+- When Hugging Face limits downloads (HTTP 429), downloads wait as long as it asks (up to a minute at a time) and try again, and search, model listings and file checks say "Hugging Face is limiting downloads right now, try again in a few minutes" instead of saying the model is not available.
+- A model that fails to load because of a GPU (Metal) error now says so in plain words, with what to try, instead of a generic failure.
+
 ## 0.6.0rc6 - 2026-12-18
 
 ### Changed

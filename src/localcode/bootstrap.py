@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import os
+import re
 import threading
 import json
 import time
@@ -209,7 +210,7 @@ def _is_complete_download(p: Path, catalog_entry) -> bool:
     return size >= int(expected * 0.97)
 
 
-def _verify_download_integrity(choice, path: Path) -> tuple[bool, str]:
+def _verify_download_integrity(choice, path: Path, on_progress=None) -> tuple[bool, str]:
     """Verify a freshly-downloaded model file against its pinned sha256.
 
     Returns (ok, reason). When the catalog entry has no `sha256` set (the
@@ -226,6 +227,8 @@ def _verify_download_integrity(choice, path: Path) -> tuple[bool, str]:
     expected = getattr(choice, "sha256", None)
     if not expected:
         return True, ""
+    if on_progress:
+        on_progress(f"Verifying {path.name}...")
     try:
         import hashlib
         h = hashlib.sha256()
@@ -245,10 +248,16 @@ def _verify_download_integrity(choice, path: Path) -> tuple[bool, str]:
             _emit("download_integrity_fail", filename=choice.filename, expected=str(expected)[:16], actual=actual[:16])
         except Exception:
             pass
+        try:
+            # The listing the digest came from may be out of date: list the repo afresh next time.
+            from .hf_quants import forget_listing
+            forget_listing(choice.hf_repo)
+        except Exception:
+            pass
         return False, (
-            f"Integrity check FAILED for {choice.filename}: expected sha256 "
-            f"{expected}, got {actual}. The file was deleted — LocalCode will "
-            "not load a model whose contents don't match the pinned hash."
+            f"Integrity check FAILED for {choice.filename}: it does not match the file on "
+            f"Hugging Face (expected sha256 {str(expected)[:16]}..., got {actual[:16]}...), so it "
+            "was deleted. Download it again."
         )
     _remember_verified(path, expected, True)
     return True, ""
@@ -405,14 +414,14 @@ def download_model(
     # for the bytes still needed (size minus any partial already on disk)
     # plus a 2 GB safety margin so we don't wedge the whole system.
     try:
-        import shutil as _shutil
+        from .disk_space import free_bytes as _free_bytes
         partial = model_file.with_name(model_file.name + ".part")
         already = 0  # the old destination occupies disk until atomic replacement
         if partial.is_file() and not partial.is_symlink():
             # Sparse files have a full logical size before those bytes arrive.
             already += partial.stat().st_blocks * 512
         need = max(0, (getattr(choice, "size_bytes", None) or int(choice.size_gb * 1000 ** 3)) - already)
-        free = _shutil.disk_usage(model_dir).free
+        free = _free_bytes(model_dir)
         if free < need + 2 * 1024 ** 3:
             need_gb = need / 1000 ** 3
             free_gb = free / 1000 ** 3
@@ -442,7 +451,7 @@ def download_model(
     if ok:
         if exact and model_file.stat().st_size != exact:
             return False, "Downloaded model size differs from the catalog."
-        ok, reason = _verify_download_integrity(choice, model_file)
+        ok, reason = _verify_download_integrity(choice, model_file, on_progress)
         if not ok:
             return False, reason
         return True, str(model_file)
@@ -478,7 +487,7 @@ def _download_split(
 
     if pending:
         try:
-            import shutil as _shutil
+            from .disk_space import free_bytes as _free_bytes
             need = 0
             for _, n, dest in pending:
                 partial = dest.with_name(dest.name + ".part")
@@ -486,7 +495,7 @@ def _download_split(
                 if partial.is_file() and not partial.is_symlink():
                     have = partial.stat().st_blocks * 512
                 need += max(0, n - have)
-            free = _shutil.disk_usage(model_dir).free
+            free = _free_bytes(model_dir)
             if free < need + 2 * 1024 ** 3:
                 return False, (
                     f"Not enough disk space: {choice.name} needs ~{need / 1000 ** 3:.1f} GB "
@@ -529,7 +538,7 @@ def _download_split(
             return False, f"Download of {dest.name} was incomplete; retry the selection."
         done_bytes += n
     first = model_dir / local_name(shards[0][0])
-    ok, reason = _verify_download_integrity(choice, first)
+    ok, reason = _verify_download_integrity(choice, first, on_progress)
     if not ok:
         return False, reason
     return True, str(first)
@@ -572,7 +581,8 @@ def _download_with_retries(attempt_once, dest: Path, on_progress=None, cancel_ev
                 return False, _format_download_error(category, e)
             delay = DOWNLOAD_BACKOFFS[failures - 1]
             if on_progress:
-                on_progress(f"Connection problem, retrying in {delay}s...")
+                on_progress(f"Hugging Face is limiting downloads, retrying in {delay}s..."
+                            if category == "rate_limited" else f"Connection problem, retrying in {delay}s...")
             if cancel_event is not None:
                 if cancel_event.wait(delay):
                     return False, "cancelled"
@@ -586,6 +596,8 @@ def _classify_download_error(e: Exception) -> str:
     et = type(e).__name__
     if "no space" in msg or "disk full" in msg or "enospc" in msg or et == "OSError" and "28" in msg:
         return "disk_full"
+    if et == "RateLimited" or "too many requests" in msg or re.search(r"\b429\b", msg):
+        return "rate_limited"
     # A handshake or read that timed out is a network hiccup, not a certificate problem.
     if "timed out" in msg or "timeout" in msg:
         return "timeout"
@@ -611,6 +623,7 @@ def _format_download_error(category: str, e: Exception) -> str:
         "disk_full":  f"Not enough disk space to finish the download. Free up space and retry.\n[{raw}]",
         "auth":       f"Hugging Face rejected the request — model may be gated or require a token.\n[{raw}]",
         "not_found":  f"Model file not found on Hugging Face — the catalog entry's filename may be stale.\n[{raw}]",
+        "rate_limited": "Hugging Face is limiting downloads right now, try again in a few minutes.",
         "timeout":    f"Download timed out. Check your connection and retry.\n[{raw}]",
         "proxy":      "Proxy blocked the download. Ask IT for the approved proxy configuration; do not share proxy credentials.",
         "network":    f"Network error during download. Check your connection and retry.\n[{raw}]",
@@ -889,9 +902,11 @@ def download_mmproj(
         mmproj_size_gb=0.0,
         mmproj_hf_filename=None,
         # The catalog's sha256 is the MODEL's digest; carrying it over made every
-        # projector download fail its integrity check. The projector has no
-        # recorded digest, so download_model falls back to the size check.
-        sha256=None,
+        # projector download fail its integrity check. A community repo's listing
+        # records the projector's own digest; otherwise download_model falls back
+        # to the size check.
+        sha256=getattr(choice, "mmproj_sha256", None) or None,
+        mmproj_sha256=None,
         size_bytes=None,
         # A split model's shard list must not ride along: the projector is one file.
         shards=(),

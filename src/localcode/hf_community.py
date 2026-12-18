@@ -158,18 +158,75 @@ def params_label(total: int | None) -> str:
 
 # ---------------------------------------------------------------- HF API
 
+RATE_LIMITED = "Hugging Face is limiting downloads right now, try again in a few minutes."
+_RATE_LIMIT_MEMORY = 300.0
+_limited_at = 0.0
+
+
+class RateLimited(httpx.HTTPError):
+    """HTTP 429: Hugging Face is limiting requests. Not the same as "not available"."""
+
+    def __init__(self):
+        super().__init__(RATE_LIMITED)
+
+
+def _limited(status: int) -> None:
+    global _limited_at
+    if status == 429:
+        _limited_at = time.time()
+        raise RateLimited()
+
+
+def recently_rate_limited() -> bool:
+    """Was a Hugging Face request refused with 429 in the last few minutes?"""
+    return bool(_limited_at) and time.time() - _limited_at < _RATE_LIMIT_MEMORY
+
+
 def _get(url: str, params=None) -> object:
     resp = httpx.get(url, params=params, timeout=_TIMEOUT, follow_redirects=True, headers=_UA)
+    _limited(resp.status_code)
     resp.raise_for_status()
     return resp.json()
 
 
+_QUANT_TAG = r"[A-Za-z0-9][A-Za-z0-9._-]{0,40}"
+# What Hugging Face's "Use this model" menu gives for a GGUF repo, reduced to the repo reference:
+#   llama-server -hf org/repo:Q4_K_M   llama serve -hf ...   llama-cli --hf-repo ...
+#   ollama run hf.co/org/repo:Q4_K_M   hf.co/org/repo:Q4_K_M   org/repo:Q4_K_M
+_COMMAND = re.compile(
+    r"^(?:(?:llama-server|llama-cli|llama-run|llama\s+(?:serve|run|cli))\b.*?\s(?:-hf|--hf-repo|--hf)(?:\s+|=)"
+    r"|ollama\s+(?:run|pull)\s+)(\S+)", re.I)
+_REF = re.compile(r"^(?:(?:https?://)?(?:www\.)?(?:huggingface\.co|hf\.co)/)?"
+                  r"([A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95})"
+                  r"(?::(" + _QUANT_TAG + r"))?(?:[/?#].*)?$", re.I)
+
+
+def parse_reference(text: str) -> tuple[str, str] | None:
+    """(repo, quant) from a Hugging Face model reference or "Use this model" command, else None.
+    quant is "" when the reference names none. The repo is only a reference when it is written
+    as one (org/repo, a hf.co or huggingface.co link, or a -hf / ollama argument)."""
+    t = " ".join((text or "").split())
+    command = _COMMAND.match(t)
+    if command:
+        t = command[1]
+    m = _REF.match(t)
+    if not m:
+        return None
+    repo, quant = m[1], m[2] or ""
+    # A link's path may go on (/tree/main, /blob/main/x.gguf); the repo is its first two parts.
+    if not valid_repo(repo):
+        return None
+    return repo, quant
+
+
 def search(query: str, limit: int = SEARCH_LIMIT) -> dict:
-    """Keep Hub relevance order so new releases can outrank older popular repos."""
+    """Keep Hub relevance order so new releases can outrank older popular repos. A Hugging Face
+    reference (org/repo:QUANT, a hf.co link, or a "Use this model" command) searches for that repo
+    and names it in ``open`` with the quant it asked for, so the picker can open its sizes."""
     q = " ".join((query or "").split())
-    link = re.fullmatch(r"https?://(?:huggingface\.co|hf\.co)/([^/?#]+/[^/?#]+)(?:[/?#].*)?", q, re.I)
-    if link and valid_repo(link[1]):
-        q = link[1]
+    ref = parse_reference(q)
+    if ref:
+        q = ref[0]
     if not valid_repo(q):
         q = q[:MAX_QUERY]
     if not q:
@@ -180,6 +237,8 @@ def search(query: str, limit: int = SEARCH_LIMIT) -> dict:
               ("expand[]", "gated"), ("expand[]", "private"), ("expand[]", "pipeline_tag")]
     try:
         rows = _get(_API, params)
+    except RateLimited:
+        return {"query": q, "results": [], "error": RATE_LIMITED}
     except Exception:  # noqa: BLE001 - any failure here is "search unavailable", never a dropped connection
         return {"query": q, "results": [], "error": "Hugging Face search is not available right now. Try again in a moment."}
     results = []
@@ -200,7 +259,12 @@ def search(query: str, limit: int = SEARCH_LIMIT) -> dict:
             "context_length": gguf.get("context_length"),
             "thinking": template_thinking(str(gguf.get("chat_template") or "")),
         })
-    return {"query": q, "results": results}
+    out = {"query": q, "results": results}
+    if ref:
+        hit = next((r for r in results if r["repo"].lower() == ref[0].lower() and r["status"] != "blocked"), None)
+        if hit:
+            out["open"] = {"repo": hit["repo"], "key": hit["key"], "quant": ref[1]}
+    return out
 
 
 _meta_lock = threading.Lock()
@@ -292,7 +356,8 @@ def remember(g, filename: str) -> None:
     keep = {"sha": g.revision, "cardData": {"license": g.license},
             "gguf": {"architecture": g.architecture, "context_length": gguf.get("context_length"),
                      "total": gguf.get("total"), "tools": True}}
-    mm = ({"path": g.mmproj_hf_filename, "size": int(round(g.mmproj_size_gb * 1e9))}
+    mm = ({"path": g.mmproj_hf_filename, "size": int(round(g.mmproj_size_gb * 1e9)),
+           **({"sha256": g.mmproj_sha256} if getattr(g, "mmproj_sha256", None) else {})}
           if g.mmproj_hf_filename else None)
     # A second window may finish a download concurrently. Serialize the
     # read/modify/replace across supervisors and report any persistence failure.
@@ -367,7 +432,7 @@ def group(key: str):
 
 def _build_group(repo: str, meta: dict, mm: dict | None | bool = False):
     """``mm`` is the projector entry; False lists the repo tree to find it (network)."""
-    from .hf_quants import _entry_bytes
+    from .hf_quants import _entry_bytes, entry_sha256
     from .models_catalog import ModelGroup
     v = verdict(repo, meta)
     if v.status != "community":
@@ -399,6 +464,7 @@ def _build_group(repo: str, meta: dict, mm: dict | None | bool = False):
         mmproj_filename=mm_local,
         mmproj_size_gb=round(_entry_bytes(mm) / 1e9, 3) if mm else 0.0,
         mmproj_hf_filename=mm["path"] if mm else None,
+        mmproj_sha256=entry_sha256(mm) or None,
         revision=revision,
         community=True,
     )
@@ -432,6 +498,7 @@ def _range_fetch(url: str):
         want = end - start
         with client.stream("GET", url, headers={"Range": f"bytes={start}-{end - 1}"}) as r:
             if r.status_code not in (200, 206):
+                _limited(r.status_code)
                 r.raise_for_status()
             # A server that ignores Range sends the whole file from byte 0: read only up to what
             # was asked, then drop the connection instead of pulling gigabytes of weights.
@@ -479,6 +546,8 @@ def check_file(repo: str, revision: str, repo_path: str, size_bytes: int | None 
         client, fetch = _range_fetch(url)
         try:
             h = read_header(fetch, size)
+        except RateLimited:
+            return {"ok": False, "reason": RATE_LIMITED, "cpu_types": [], "arch": ""}
         except (GGUFError, httpx.HTTPError) as exc:
             return {"ok": False, "reason": f"Could not read the model file header ({type(exc).__name__})", "cpu_types": [], "arch": ""}
         finally:

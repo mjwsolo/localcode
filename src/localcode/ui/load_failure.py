@@ -5,7 +5,7 @@ When llama-server exits or stalls during a load, the supervisor used to say
 picker (and the phone) could show. This reads the server log written during the
 failed launch and the Mac's memory, and says what happened and what to do:
 not enough memory (naming the biggest other program), an architecture the
-bundled server does not know, a damaged file, a port in use, or a load that
+bundled server does not know, a damaged file, a port in use, a GPU (Metal) error, or a load that
 stopped making progress. Never includes paths, prompts or keys.
 """
 from __future__ import annotations
@@ -26,11 +26,19 @@ _FILE = re.compile(
     r"failed to read tensor|corrupted|unexpected end of file|gguf_init_from_file.*failed",
     re.I,
 )
+# The GPU itself could not be used: no Metal device, or its kernels failed to compile or load
+# (seen on older macOS versions). Checked after memory, whose Metal lines name buffers.
+_METAL = re.compile(
+    r"MTLLibraryErrorDomain|MTLCompilerService|ggml_metal\w*: error|ggml_metal\w*init.*failed"
+    r"|failed to (?:compile|load|create) (?:the )?(?:metal|Metal) library|no Metal devices?|metal: (?:error|failed)"
+    r"|failed to initialize (?:the )?Metal backend|error: failed to initialize .*Metal",
+    re.I,
+)
 _PORT = re.compile(r"couldn't bind|address already in use|bind\(\) failed", re.I)
 
 
 def classify(log_text: str) -> tuple[str, str]:
-    """(kind, extra) for the log of one failed launch: memory, architecture, file, port or unknown."""
+    """(kind, extra) for the log of one failed launch: memory, architecture, file, port, metal or unknown."""
     text = log_text or ""
     if _PORT.search(text):
         return "port", ""
@@ -41,6 +49,8 @@ def classify(log_text: str) -> tuple[str, str]:
         return "file", ""
     if _MEMORY.search(text):
         return "memory", ""
+    if _METAL.search(text):
+        return "metal", ""
     return "unknown", ""
 
 
@@ -68,6 +78,9 @@ def describe(kind: str, name: str, *, extra: str = "", need_gb: float | None = N
     if kind == "file":
         return (f"{name}'s file looks damaged or incomplete. "
                 "Delete it and download it again from Models, or pick another version.")
+    if kind == "metal":
+        return (f"{name} could not start on this Mac's graphics chip (a Metal error). "
+                "Update macOS, restart the Mac, then try again.")
     if kind == "port":
         return ("The model server could not start because its port is in use by another program. "
                 "Quit the other program or restart LocalCode, then try again.")

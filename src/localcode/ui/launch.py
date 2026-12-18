@@ -634,6 +634,8 @@ def start_supervisor(server: Path, models_dir: Path, alias: str | None, *,
         os.chmod(rd, 0o700)   # server.log, warm-up token files and auth.json live here
     except OSError:
         pass
+    from localcode.ui.log_rotation import rotate
+    rotate(rd / "supervisor.log")
     sup_log = (rd / "supervisor.log").open("ab")
     sup = subprocess.Popen(
         [sys.executable, "-m", "localcode.ui.supervisor",

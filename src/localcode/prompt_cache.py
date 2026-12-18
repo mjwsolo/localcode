@@ -96,8 +96,8 @@ def _existing(path: Path) -> Path:
 
 def disk_space(path: Path) -> tuple[int, int]:
     """(free, capacity) bytes of the volume that holds ``path``."""
-    usage = shutil.disk_usage(_existing(path))
-    return usage.free, usage.total
+    from .disk_space import usage
+    return usage(_existing(path))
 
 
 def dir_bytes(path: Path) -> int:

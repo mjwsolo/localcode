@@ -24,6 +24,12 @@ CHECKPOINT_SECONDS = 5.0
 # download stops. Verified chunks are kept either way.
 CHUNK_ATTEMPTS = 5
 CHUNK_BACKOFF_SECONDS = (0.5, 1.0, 2.0, 4.0)
+# Hugging Face answers 429 (Too Many Requests) when it limits downloads, usually with a
+# Retry-After header. Each wait honours it within these bounds, a few times, then the
+# download stops with a message that says what happened.
+RATE_LIMIT_ATTEMPTS = 6
+RATE_LIMIT_MIN_WAIT = 1.0
+RATE_LIMIT_MAX_WAIT = 60.0
 
 
 # Each retry runs on the same downloader thread. Keep only its most recent
@@ -38,6 +44,32 @@ def _signature(path):
 
 class RangeUnsupported(OSError):
     pass
+
+
+class RateLimited(OSError):
+    """HTTP 429 from the server: it asked us to slow down."""
+
+    def __init__(self, retry_after: float | None = None):
+        super().__init__("HTTP 429 Too Many Requests")
+        self.retry_after = retry_after
+
+
+def retry_after_seconds(value, attempt: int = 1) -> float:
+    """Seconds to wait before retrying a 429: the Retry-After header (seconds or an HTTP
+    date) when present, else a doubling pause; always within the RATE_LIMIT bounds."""
+    wait = None
+    if value not in (None, ""):
+        try:
+            wait = float(value)
+        except (TypeError, ValueError):
+            try:
+                from email.utils import parsedate_to_datetime
+                wait = parsedate_to_datetime(str(value)).timestamp() - time.time()
+            except (TypeError, ValueError, IndexError, OverflowError):
+                wait = None
+    if wait is None:
+        wait = 2.0 ** max(attempt, 1)
+    return max(RATE_LIMIT_MIN_WAIT, min(wait, RATE_LIMIT_MAX_WAIT))
 
 
 class _Stopped(Exception):
@@ -78,7 +110,22 @@ def download(url: str, dest: Path, *, workers=16, progress=None, cancel=None, ex
         cancelled()
         headers = {'Accept-Encoding': 'identity'}
         def request(extra=None, method=None, target=None):
-            return urllib.request.urlopen(urllib.request.Request(target or url, headers={**headers, **(extra or {})}, method=method), context=ctx, timeout=30)
+            # A 429 waits as the server asks (bounded) and tries again a few times.
+            for attempt in range(1, RATE_LIMIT_ATTEMPTS + 1):
+                try:
+                    return urllib.request.urlopen(urllib.request.Request(target or url, headers={**headers, **(extra or {})}, method=method), context=ctx, timeout=30)
+                except urllib.error.HTTPError as exc:
+                    if exc.code != 429:
+                        raise
+                    wait = retry_after_seconds(exc.headers.get('Retry-After') if exc.headers else None, attempt)
+                    exc.close()
+                    if attempt == RATE_LIMIT_ATTEMPTS:
+                        raise RateLimited(wait) from None
+                    if cancel is not None:
+                        if cancel.wait(wait):
+                            cancelled()
+                    else:
+                        time.sleep(wait)
         # A probe validates ranges instead of trusting Accept-Ranges alone. It also follows the
         # Hub's redirect once: chunks go straight to the final (CDN) URL until it is refused.
         resolved = [url]
@@ -227,6 +274,8 @@ def download(url: str, dest: Path, *, workers=16, progress=None, cancel=None, ex
                     with resolve_lock:
                         resolved[0] = urllib.parse.urljoin(target, response.headers['Location'])
                     raise _Expired('Redirected')
+                if response.status == 429:
+                    raise RateLimited(retry_after_seconds(response.headers.get('Retry-After')))
                 if response.status in (401, 403, 410) and target != url:
                     raise _Expired(f'HTTP {response.status} from the resolved URL', refused=target)
                 if response.status != 206 or response.headers.get('Content-Range') != f'bytes {start}-{end}/{size}':
@@ -273,6 +322,7 @@ def download(url: str, dest: Path, *, workers=16, progress=None, cancel=None, ex
             end = min(size, start + CHUNK_BYTES) - 1
             try:
                 attempt = 0
+                limited = 0
                 while True:
                     if stopped.is_set():
                         return
@@ -282,6 +332,16 @@ def download(url: str, dest: Path, *, workers=16, progress=None, cancel=None, ex
                         return
                     except _Stopped:
                         return
+                    except RateLimited as exc:
+                        # Not a broken chunk: wait as asked, with its own bounded budget.
+                        with mutex:
+                            transferred[i] = 0
+                        limited += 1
+                        if limited >= RATE_LIMIT_ATTEMPTS:
+                            raise
+                        if stopped.wait(exc.retry_after or retry_after_seconds(None, limited)):
+                            return
+                        continue
                     except (OSError, http.client.HTTPException) as exc:
                         with mutex:
                             transferred[i] = 0

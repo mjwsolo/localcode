@@ -100,6 +100,7 @@ markers = [
   "slow: heavyweight tests (real venv install, network) — opt-in, skipped by default",
   "real_models: load a downloaded GGUF and run a real inference turn — opt-in (`-m real_models`), auto-skipped when the model file is absent (so CI skips).",
   "projector_download: exercises bootstrap.download_mmproj itself (with a fake transport); not stubbed by conftest",
+  "real_disk_space: reads the real macOS free-space figure (not stubbed by conftest)",
 ]
 
 [tool.ruff]

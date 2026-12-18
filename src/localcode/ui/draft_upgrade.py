@@ -3,7 +3,7 @@ import os
 import shutil
 from pathlib import Path
 
-from localcode import bootstrap
+from localcode import bootstrap, disk_space
 from localcode.config import load_config
 from localcode.models_catalog import CHOICES, ModelChoice, by_filename
 from localcode.placement import layout_for_file, plan
@@ -26,7 +26,7 @@ def eligible(gguf: Path, directory: Path, ram_gb: float) -> ModelChoice | None:
     if (cfg.llama_cpp_spec_type or cfg.llama_cpp_mtp_draft <= 0 or cfg.llama_cpp_draft_model
             or cfg.llama_cpp_lookup_cache):
         return None
-    if shutil.disk_usage(directory).free < d.size_bytes + (2 << 30):
+    if disk_space.free_bytes(directory) < d.size_bytes + (2 << 30):
         return None
     layout = layout_for_file(gguf)
     if layout is None:
