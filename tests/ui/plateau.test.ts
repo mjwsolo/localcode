@@ -734,6 +734,23 @@ describe("repeated check failures", () => {
     }
     expect(tracker.endRound()).toBe("repair-nudge");
   });
+  test("a repeated failure from a dependency or toolchain asks for a web lookup; a project bug does not", () => {
+    const { dependencyFailure, repairNudgeText } = LocalcodePluginDefault as any;
+    expect(dependencyFailure('File "/venv/lib/python3.12/site-packages/pydantic/main.py", line 3\nTypeError: bad')).toBe(true);
+    expect(dependencyFailure("error[E0599]: no method named `send` found for struct `Client`")).toBe(true);
+    expect(dependencyFailure("Error: Cannot find module 'vite-plugin-pwa'")).toBe(true);
+    expect(dependencyFailure('Could not resolve "./App" from "src/components/Navbar.tsx"')).toBe(false);
+    expect(dependencyFailure("AssertionError: expected 3 to equal 4")).toBe(false);
+    const tracker = new PlateauTracker("/project");
+    for (let i = 0; i < 3; i++) {
+      tracker.observe({ tool: "write", args: { filePath: "/project/src/main.rs", content: `revision ${i}` } });
+      tracker.observe(check("error[E0599]: no method named `send` found for struct `Client` in the current scope", 101, "cargo build"));
+      tracker.endRound();
+    }
+    expect(tracker.repeated.dependency).toBe(true);
+    expect(repairNudgeText(tracker.repeated.evidence, true)).toContain("websearch the exact error message");
+    expect(repairNudgeText("x", false)).not.toContain("websearch");
+  });
   test("recognizes direct Vite builds and their hidden output", () => {
     expect(isCheckCommand("npx vite build")).toBe(true);
     expect(checkPassed(check("", 0, "npx vite build | head -100"))).toBe(false);

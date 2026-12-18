@@ -7,6 +7,8 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Changed
 
+- The agent is told when to look things up instead of guessing: an unfamiliar or version-specific library, API, file format or command flag, an error the project's code does not explain, or a request for the latest, current or modern way. It finds pages through web search rather than guessing URLs, then reads them before building. When the same check keeps failing with an error from a dependency or tool (a path in site-packages or node_modules, a missing package, a changed API), the repair hint now also suggests searching the exact error message and reading that tool's docs. On 6 new lookup tasks and 2 controls on a 16 GB Mac with Gemma 4 26B (2 runs each), lookup tasks passed 7 of 12 against 6 of 12 and searched in 8 of 12 against 7 of 12; the controls passed 4 of 4 either way with no searches. The difference is small at this sample size.
+
 - /models is grouped as Supported (LocalCode's own list), Community, Hugging Face search and Settings. The first three were called Official models, Community models and Any model.
 
 ### Added

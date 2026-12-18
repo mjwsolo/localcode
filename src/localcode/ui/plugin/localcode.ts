@@ -82,7 +82,8 @@ const PLANNING_RULE = `WORKSPACE TASK COMPLETION:
 - Run requested checks after changes. Otherwise use the smallest relevant check. For logic changes, use a short assertion for an uncovered failure case from the requirements, such as invalid input or a boundary value. Avoid long printouts and unchanged reruns. Report actual commands and outcomes.
 - Preserve the user's changes. Do not run destructive git commands or commit without permission. Never expose secrets. Background persistent servers and verify their endpoint.
 - Old tool results may be abbreviated in history. Reread a specific file only when needed; never scan the whole project to answer an unrelated question.
-- Use measured limits and timings; do not invent token counts or inference speed. If blocked, state the specific blocker.`;
+- Use measured limits and timings; do not invent token counts or inference speed. If blocked, state the specific blocker.
+- Look things up instead of guessing when your knowledge may be stale or missing: an unfamiliar or version-specific library, API, file format or command flag, an error you cannot explain from the project's code, or a request for the latest, current or modern way (including design). Find sources with websearch rather than guessing URLs, read the best ones with webfetch (official docs, changelogs, real examples), then build from what you read.`;
 
 // A dev server is a PROGRAM being run, so only match in program position (start of
 // command or after ; && || | ( or npx/bunx). Round 5 of the Anki bench died in 2 min
@@ -1247,6 +1248,23 @@ function checkIdentity(root: string, runner: string, tail: string) {
 // File edits are activity, but repeated identical check failures are not repair
 // progress. Track each project/check separately so a passing lint or empty tsc
 // invocation cannot clear a failed production build.
+// A failure raised inside a dependency or toolchain (a path under site-packages,
+// node_modules or the cargo registry, a missing package or a changed API) is
+// rarely explained by the project's own code; the fix is in that tool's docs.
+const DEPENDENCY_PATH_RE = /(?:site-packages|dist-packages|node_modules|\.cargo\/registry|\.rustup|rustlib|\/go\/pkg\/mod|\.m2\/repository|\.gradle\/caches)\//;
+const DEPENDENCY_ERROR_RE = /ModuleNotFoundError|cannot import name|has no attribute|error\[E0(?:061|308|412|425|432|433|599)\]|unresolved import|no method named|no function or associated item named|Cannot find module '[^.\/]|Can't resolve '[^.\/]|has no exported member|is not exported by|ERESOLVE|peer dep|unrecognized arguments|unknown (?:option|flag|argument)|unexpected argument/i;
+function dependencyFailure(output: string): boolean {
+  const text = String(output ?? "").replace(ANSI_RE, "");
+  return DEPENDENCY_PATH_RE.test(text) || DEPENDENCY_ERROR_RE.test(text);
+}
+
+function repairNudgeText(evidence: string, dependency: boolean): string {
+  const lookup = dependency
+    ? " This error comes from a dependency or tool, not only this project's code: websearch the exact error message with the package name and version, and read the matching docs or changelog with webfetch before the next fix."
+    : "";
+  return `${evidence}\nStop repeating this repair. Inspect the exact failing source and its configuration, then test one evidence-based fix. For a module-resolution error, resolve the import relative to the importing file and check that target first.${lookup} Do not downgrade the toolchain, delete features, or replace components with stubs to make the error disappear. Run the same check unfiltered after the repair.`;
+}
+
 class RepeatedCheckTracker {
   private checks = new Map<string, { signature: string; count: number; kind: string }>();
   // Expose only fixed labels. Never replay raw commands or tool output.
@@ -1254,6 +1272,7 @@ class RepeatedCheckTracker {
     return [...new Set(Array.from(this.checks.values(), check => check.kind))].join(", ");
   }
   evidence = "";
+  dependency = false;
   observe(ev: ToolEvent, directory = "."): PlateauDecision {
     const command = String(ev.args?.command ?? "");
     if (ev.tool !== "bash" || !isCheckCommand(command)) return "none";
@@ -1287,6 +1306,7 @@ class RepeatedCheckTracker {
     this.checks.set(key, { signature, count, kind });
     if (count !== 3 && count < 8) return "none";
     this.evidence = `${kind} failed with the same diagnostics ${count} times despite intervening work.\nCommand: ${command.slice(0, 400)}\n${String(ev.output ?? "").replace(ANSI_RE, "").split("\n").filter((line) => FAIL_LINE_RE.test(line) || /^file:/i.test(line)).join("\n").slice(0, 1800)}`;
+    this.dependency = dependencyFailure(ev.output ?? "");
     return count >= 8 ? "stop" : "repair-nudge";
   }
 }
@@ -1754,7 +1774,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     const open = openTodos();
     if (decision === "repair-nudge") {
       plog(`round ${g.plateau.round}: ${g.plateau.repeated.evidence}`);
-      nudgeAsync(sessionID, `${NUDGE_PREFIX} ${g.plateau.repeated.evidence}\nStop repeating this repair. Inspect the exact failing source and its configuration, then test one evidence-based fix. For a module-resolution error, resolve the import relative to the importing file and check that target first. Do not downgrade the toolchain, delete features, or replace components with stubs to make the error disappear. Run the same check unfiltered after the repair.`);
+      nudgeAsync(sessionID, `${NUDGE_PREFIX} ${repairNudgeText(g.plateau.repeated.evidence, g.plateau.repeated.dependency)}`);
       return decision;
     }
     if (decision === "same-call-nudge") {
@@ -2340,5 +2360,5 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
 
 // Tests read the helpers from `default`.
-Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, filesCreatedSinceAsync, removedPaths, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, PLATEAU_VERIFY_ROUNDS, verifiesWork, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, checkPipeline, projectStateDir, CHECK_CMD, isCheckCommand, filteredCheck, unfilteredCommand, filteredCheckRefusal, shellTimeoutMs, isBrowserDeliverable, isShallowCheck, isTempPath, editedPaths, failureSignatures, hardFailure, checkPassed, checkUnfinished, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills, routesAroundRefusal, citesRefused });
+Object.assign(LocalcodePlugin, { NUDGE_PREFIX, renderTodos, addedLines, filesCreatedSince, filesCreatedSinceAsync, removedPaths, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, PLATEAU_VERIFY_ROUNDS, verifiesWork, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, checkPipeline, projectStateDir, CHECK_CMD, isCheckCommand, filteredCheck, unfilteredCommand, filteredCheckRefusal, shellTimeoutMs, isBrowserDeliverable, isShallowCheck, isTempPath, editedPaths, failureSignatures, hardFailure, checkPassed, checkUnfinished, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, dependencyFailure, repairNudgeText, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills, routesAroundRefusal, citesRefused });
 export default LocalcodePlugin;
