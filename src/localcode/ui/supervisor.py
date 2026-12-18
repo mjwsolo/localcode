@@ -1706,16 +1706,17 @@ class Supervisor:
     def _download_parts(self, g, filename: str, quant) -> "_CombinedProgress":
         """The files one download fetches, in order, with their sizes: the weights, the drafter when
         it comes with them, and the image projector when it is not on disk yet."""
-        from localcode.models_catalog import drafter_for
-        shards = getattr(quant, "shards", ()) or ()
-        drafter = drafter_for(g, filename, shards[0][0] if shards else None)
-        draft = (drafter.size_gb if drafter is not None and installed_drafter_path(drafter) is None
-                 and self._drafter_fits(g, filename, drafter) else 0.0)
+        weights = float(getattr(quant, "size_gb", 0.0) or 0.0)
         try:
+            from localcode.models_catalog import drafter_for
+            shards = getattr(quant, "shards", ()) or ()
+            drafter = drafter_for(g, filename, shards[0][0] if shards else None)
+            draft = (float(getattr(drafter, "size_gb", 0.0) or 0.0) if drafter is not None
+                     and installed_drafter_path(drafter) is None and self._drafter_fits(g, filename, drafter) else 0.0)
             vision = self._row_vision_gb(quant, g) if self._vision_missing(g, _alias(filename)) else 0.0
         except Exception:  # noqa: BLE001 - only the progress weighting depends on it
-            vision = self._row_vision_gb(quant, g)
-        return _CombinedProgress({"": float(quant.size_gb or 0.0), "drafter: ": draft, "image support: ": vision})
+            draft, vision = 0.0, 0.0
+        return _CombinedProgress({"": weights, "drafter: ": draft, "image support: ": vision})
 
     def _row_total_gb(self, q, group) -> float:
         """The figure the user agrees to: weights, the drafter and the image projector of this quant."""

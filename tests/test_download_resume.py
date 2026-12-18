@@ -104,10 +104,12 @@ def test_select_records_what_the_user_asked_to_download(tmp_path, monkeypatch):
     assert intent["key"] == g.key and intent["filename"] == "big-a.gguf" and intent["parts"] == ["big-a.gguf"]
     # A model was loaded when it started: the download does not replace it when done.
     assert intent["load_when_done"] is False and intent["started_at"] > 0
-    assert _wait(lambda: s.download.get("pct") == 30)
+    # One figure over every file of the download: the weights are 4 of the 4 GB + image support.
+    assert _wait(lambda: s.download.get("pct") == int(4.0 * 30 / (4.0 + g.mmproj_size_gb)))
     # Running: listed with its progress and what is left.
     [d] = s.unfinished_downloads()
-    assert d["state"] == "downloading" and d["pct"] == 30 and d["left_gb"] == pytest.approx(s.download["size_gb"] * 0.7, abs=0.1)
+    pct = int(4.0 * 30 / (4.0 + g.mmproj_size_gb))
+    assert d["state"] == "downloading" and d["pct"] == pct and d["left_gb"] == pytest.approx(s.download["size_gb"] * (100 - pct) / 100, abs=0.1)
     gate.set()
 
 
@@ -149,7 +151,7 @@ def test_a_download_the_user_stopped_never_resumes_and_is_listed_paused(tmp_path
         return False, "cancelled"
     monkeypatch.setattr(module.bootstrap, "download_model", download_model)
     s._start_download(g, "big-a.gguf", "big-a")
-    assert _wait(lambda: s.download.get("pct") == 31)
+    assert _wait(lambda: s.download.get("pct") == int(4.0 * 31 / (4.0 + g.mmproj_size_gb)))
     assert s.cancel_download() == {"ok": True}
     assert _wait(lambda: s.download["state"] == "cancelled")
 

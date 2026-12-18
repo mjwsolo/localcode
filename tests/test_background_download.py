@@ -54,7 +54,8 @@ def test_download_runs_in_the_background_and_leaves_the_loaded_model_alone(sup, 
     assert started.wait(3)
     # The chat keeps its model: state, server and switch lock are untouched.
     assert sup.state['state'] == 'ready' and sup.current == 'test-model' and not sup.lock.locked()
-    assert sup.download['state'] == 'downloading' and sup.download['pct'] == 25
+    # One figure over every file of the download (weights, then image support).
+    assert sup.download['state'] == 'downloading' and sup.download['pct'] == int(25 / (1.0 + g.mmproj_size_gb))
     # Picking the same download again is a no-op; a second download waits its turn.
     assert sup.select(g.key, 'big-a.gguf')['background'] is True
     assert 'still downloading' in sup.select(g.key, 'big-b.gguf')['error']
@@ -110,6 +111,9 @@ def test_time_left_comes_from_the_downloads_own_speed(sup, monkeypatch):
         threading.Event().wait(0.02)
     # The figure covers everything the download fetches: weights plus this model's image support.
     assert seen[0]['eta_s'] is None and seen[0]['size_gb'] == round(1.0 + g.mmproj_size_gb, 1)
-    assert seen[1]['eta_s'] == 50   # 10 % in 10 s, 50 % to go
-    assert seen[2]['eta_s'] == 40   # 20 % in 20 s, 40 % to go
+    # The rate is of the whole download (weights, then image support), so is the time left.
+    share = 1.0 / (1.0 + g.mmproj_size_gb)
+    p40, p50, p60 = (int(p * share) for p in (40, 50, 60))
+    assert seen[1]['eta_s'] == int(10 * (100 - p50) / (p50 - p40))
+    assert seen[2]['eta_s'] == int(20 * (100 - p60) / (p60 - p40))
     assert sup.download['state'] == 'done' and sup.download['eta_s'] is None
