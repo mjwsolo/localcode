@@ -11,6 +11,7 @@ through bootstrap.download_model — the same code the Textual picker uses.
     POST /select {"group","filename"}   download if needed, then restart the
                                         server on the SAME port with that gguf
     GET  /status             {"state": idle|downloading|loading|ready|error, ..., "downloads": [unfinished]}
+    POST /update {"group","filename"}   download the re-uploaded copy of a community file
     POST /cancel             pause the download in progress (what is downloaded is kept; it does not
                              resume by itself). {"filename", "remove": true} deletes an unfinished one.
     POST /warmup/cancel      stop the prompt warm-up prefill (the user just sent a turn)
@@ -69,6 +70,12 @@ def _drafting_label(group) -> str:
     model's own MTP head, diffusion block decoding, or nothing."""
     if getattr(group, "drafter", None) is not None:
         return "Auto draft"
+    if getattr(group, "community", False) and getattr(group, "sidecars", ()):
+        from localcode.hf_community import draft_head_gb
+        head = draft_head_gb(group)
+        if head:
+            # Published in the model's own repo. Each row's size counts the head that goes with it.
+            return f"Auto draft (+{head:.1f} GB, from this repo)"
     if getattr(group, "architecture", "") == "diffusion_gemma":
         return "Block decoding"
     if getattr(group, "key", "") in _BUILT_IN_MTP_GROUPS:
@@ -1523,12 +1530,11 @@ class Supervisor:
         # A vendor-trained drafter ships with the model (downloaded with it,
         # loaded with it), so the size the user sees and the RAM fit include it.
         draft_gb = float(getattr(getattr(g, "drafter", None), "size_gb", 0.0) or 0.0)
-        vision_gb = round(float(getattr(g, "mmproj_size_gb", 0.0) or 0.0), 2) if getattr(g, "mmproj_filename", None) else 0.0
         # The fit badge counts weights + drafter + vision projector (footprint_gb).
         for i, q in enumerate(rows):
             placed = self._row_plan(q, g)
             # The figure the user agrees to: weights, drafter and image support (all downloaded together).
-            total_gb = footprint_gb(q.size_gb, g) - draft_gb + self._row_drafter_gb(q, g)
+            total_gb = self._row_total_gb(q, g)
             # What loads: the same less any table the server reads from disk on demand, and less the
             # drafter when this Mac leaves it out (experts split, or the model fits only without it).
             footprint = self._row_loaded_gb(q, g, placed)
@@ -1547,11 +1553,14 @@ class Supervisor:
                 "downloaded": (downloaded := q.filename in installed and self._model_ready(q.filename, q, installed.get(q.filename))),
                 # Image support a downloaded size still lacks: fetched when /select is sent with vision: true.
                 # (A size not downloaded yet already counts it in size_gb and always comes with it.)
-                "vision_download_gb": vision_gb if downloaded and vision_gb and self._vision_missing(g, _alias(q.filename), installed.get(q.filename)) else 0.0,
+                "vision_download_gb": vision_gb if downloaded and (vision_gb := round(self._row_vision_gb(q, g), 2)) and self._vision_missing(g, _alias(q.filename), installed.get(q.filename)) else 0.0,
                 "current": _alias(q.filename) == self.current,
                 "loaded": loaded and _alias(q.filename) == self.current,
                 "downloading": self.downloading(q.filename),
                 "pct": self.download.get("pct") if self.downloading(q.filename) else None,
+                # A community file re-uploaded on Hugging Face since it was downloaded: GB to fetch.
+                **({"update_gb": max(0.1, round(update["bytes"] / 1e9, 1))}
+                   if downloaded and (update := self._community_update(g, q)) else {}),
             })
         return {"group": g.key, "display_name": g.display_name, "maker": g.maker,
                 "drafting": _drafting_label(g),
@@ -1595,7 +1604,87 @@ class Supervisor:
     def _row_drafter_gb(q, group) -> float:
         """Size of the drafter file this quant comes with (0 when it drafts with its own head)."""
         from localcode.models_catalog import drafter_for
-        return float(getattr(drafter_for(group, q.filename), "size_gb", 0.0) or 0.0)
+        shards = getattr(q, "shards", ()) or ()
+        return float(getattr(drafter_for(group, q.filename, shards[0][0] if shards else None), "size_gb", 0.0) or 0.0)
+
+    def _community_update(self, g, q) -> dict | None:
+        """The re-upload of a downloaded community quant (hf_community.update_for), checked only when
+        the user opens the model in /models. Never for catalog models (pinned and hash-checked)."""
+        if not getattr(g, "community", False) or self.downloading(q.filename):
+            return None
+        from localcode import hf_community
+        from localcode.hf_quants import local_name
+        shards = getattr(q, "shards", ()) or ()
+        files = [(local_name(p), p) for p, _ in shards] or [(q.filename, q.filename)]
+        try:
+            update = hf_community.update_for(g.hf_repo, files)
+        except Exception as exc:  # noqa: BLE001 - a failed check only means no offer
+            log(f"supervisor: update check failed ({type(exc).__name__})")
+            return None
+        if update is not None:
+            self.__dict__.setdefault("_updates", {})[(g.key, q.filename)] = (update, [f for f, _ in files])
+        return update
+
+    def update_model(self, key: str, filename: str) -> dict:
+        """User-confirmed: download the new copy of a re-uploaded community file (the GB the picker
+        showed), verify it and swap it in. The installed copy keeps serving until then."""
+        g = self._group(key)
+        if g is None or not getattr(g, "community", False) or not _safe_filename(filename):
+            return {"error": "No update for this model."}
+        found = self.__dict__.get("_updates", {}).get((g.key, filename))
+        if found is None:
+            return {"error": "No update for this model. Open /models again to check."}
+        if self.downloading():
+            return {"error": f"{self.download.get('model')} is still downloading. Wait for it to finish, then update."}
+        update, files = found
+        alias = _alias(filename)
+        self.download_cancel.clear()
+        self.download = {"group": g.key, "filename": filename, "model": alias, "state": "downloading", "detail": "",
+                         "pct": None, "size_gb": round(update["bytes"] / 1e9, 1)}
+
+        def run():
+            from localcode import hf_community
+
+            def on_progress(msg: str) -> None:
+                pct = None
+                if "(" in msg and "%)" in msg:
+                    try:
+                        pct = int(msg.rsplit("(", 1)[1].split("%")[0])
+                    except ValueError:
+                        pct = None
+                self.download = {**self.download, "detail": "update: " + msg, "pct": pct}
+            try:
+                hf_community.download_update(g.hf_repo, update, self.models_dir, files, on_progress, self.download_cancel)
+                state, detail = "done", "updated"
+                self.__dict__.get("_updates", {}).pop((g.key, filename), None)
+            except Exception as exc:  # noqa: BLE001 - the installed copy stays as it was
+                cancelled = self.download_cancel.is_set()
+                state, detail = ("cancelled", "update cancelled") if cancelled else ("error", f"Update failed: {exc}")
+            self.download = {**self.download, "state": state, "detail": detail, "pct": None}
+            self._model_file_cache = None
+            log(f"supervisor: update of {alias} -> {state}")
+
+        threading.Thread(target=run, daemon=True, name="model-update").start()
+        return {"ok": True, "model": alias, "state": "downloading", "background": True}
+
+    def _row_total_gb(self, q, group) -> float:
+        """The figure the user agrees to: weights, the drafter and the image projector of this quant."""
+        vision = float(getattr(group, "mmproj_size_gb", 0.0) or 0.0) if getattr(group, "mmproj_filename", None) else 0.0
+        return (footprint_gb(float(q.size_gb), group) - self._group_drafter_gb(group) - vision
+                + self._row_drafter_gb(q, group) + self._row_vision_gb(q, group))
+
+    @staticmethod
+    def _row_vision_gb(q, group, filename: str = "") -> float:
+        """Size of the image projector this quant comes with: the group's, or for a community repo the
+        one picked for this quant (hf_community.mmproj_for_quant)."""
+        if not getattr(group, "mmproj_filename", None):
+            return 0.0
+        if getattr(group, "community", False) and getattr(group, "sidecars", ()):
+            from localcode.hf_community import mmproj_for_quant
+            shards = getattr(q, "shards", ()) or ()
+            picked = mmproj_for_quant(group, shards[0][0] if shards else (getattr(q, "filename", "") or filename))
+            return float(picked[2]) if picked else 0.0
+        return float(getattr(group, "mmproj_size_gb", 0.0) or 0.0)
 
     def _row_plan(self, q, group=None, ram_gb=None, layout=None):
         """All on the GPU, partly on the CPU, or too big: the one verdict the badge, the star and
@@ -1603,7 +1692,7 @@ class Supervisor:
         from localcode.hf_quants import local_name
         from localcode.placement import plan
         draft = self._row_drafter_gb(q, group)
-        vision = float(getattr(group, "mmproj_size_gb", 0.0) or 0.0) if getattr(group, "mmproj_filename", None) else 0.0
+        vision = self._row_vision_gb(q, group)
         return plan(layout or self._row_layout(q), ram_gb or self.ram_gb, local_name(q.filename),
                     extras_gb=vision, drafter_gb=draft)
 
@@ -1627,7 +1716,8 @@ class Supervisor:
             layout = layout_for_file(self.models_dir / filename)
             if layout is None:
                 return False
-            vision = float(getattr(group, "mmproj_size_gb", 0.0) or 0.0) if getattr(group, "mmproj_filename", None) else 0.0
+            quant = self._quant_for(group, filename) if getattr(group, "community", False) else None
+            vision = self._row_vision_gb(quant, group, filename)
             placed = plan(layout, self.ram_gb, filename, extras_gb=vision, drafter_gb=drafter.size_gb)
             return placed.where == "gpu" and bool(placed.drafter)
         except Exception:  # noqa: BLE001 - a bad/incomplete header must never trigger a large sidecar download
@@ -2099,7 +2189,7 @@ class Supervisor:
                 return finish("cancelled", "download cancelled")
             quant = got_quant[1]
             if quant is not None:
-                self.download = {**self.download, "size_gb": round(footprint_gb(float(quant.size_gb), g) - self._group_drafter_gb(g) + self._row_drafter_gb(quant, g), 1)}
+                self.download = {**self.download, "size_gb": round(self._row_total_gb(quant, g), 1)}
             choice = choice_for_quant(g, filename, quant.size_gb if quant else 0.0, getattr(quant, "shards", ()),
                                       getattr(quant, "sha256", "") or None)
             result = fetch(lambda: bootstrap.download_model(choice, on_progress=progress(""), cancel_event=self.download_cancel))
@@ -2903,6 +2993,11 @@ def make_handler(sup: Supervisor):
                 if type(force) is not bool or type(vision) is not bool:
                     return self._json({"error": "force and vision must be booleans"}, 400)
                 res = sup.select(str(body.get("group", "")), str(body.get("filename", "")), force=force, vision=vision)
+                return self._json(res, 200 if "error" not in res else 409)
+            if u.path == "/update":
+                if not isinstance(body, dict):
+                    return self._json({"error": "Expected a JSON object"}, 400)
+                res = sup.update_model(str(body.get("group", "")), str(body.get("filename", "")))
                 return self._json(res, 200 if "error" not in res else 409)
             if u.path == "/warmup/cancel":
                 return self._json(sup.cancel_warmup())

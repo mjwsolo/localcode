@@ -23,7 +23,7 @@ KEY_PREFIX = "file:"
 MAKER = "On this Mac"
 NOTE = "A model file found on this Mac. Not verified by LocalCode."
 # Sidecars and drafters, never models of their own (hf_quants._SIDECAR_PREFIXES).
-SIDECAR_PREFIXES = ("mmproj", "mtp-", "mtp_", "dflash", "dspark", "ngram-")
+SIDECAR_PREFIXES = ("mmproj", "mtp-", "mtp_", "dflash", "dspark", "eagle3-", "ngram-")
 # Header bytes read for a projector check: its metadata sits in the first few KB.
 _PROJECTOR_HEADER = 4 << 20
 

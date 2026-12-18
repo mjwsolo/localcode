@@ -104,8 +104,62 @@ class Quant:
 
 
 # Vision projectors and speculative drafters (MTP heads, DFlash and DeepSeek's
-# DSpark block drafters) sit beside the weights; they are never pickable quants.
-_SIDECAR_PREFIXES = ("mmproj", "mtp-", "mtp_", "dflash", "dspark", "ngram-")
+# DSpark block drafters, EAGLE-3 heads) sit beside the weights; they are never
+# pickable quants. A draft head carries the target's quant tag in its name, so an
+# unlisted kind would show up as a size of the model.
+_SIDECAR_PREFIXES = ("mmproj", "mtp-", "mtp_", "dflash", "dspark", "eagle3-", "ngram-")
+
+
+def is_sidecar_name(name: str) -> bool:
+    """A projector or draft head, never a model: a sidecar prefix, or "mmproj" anywhere in the
+    file name (community repos also put it last, e.g. ``Foo-GGUF-mmproj.gguf``)."""
+    base = name.rsplit("/", 1)[-1].lower()
+    return base.startswith(_SIDECAR_PREFIXES) or "mmproj" in base
+
+
+def is_mmproj(path: str) -> bool:
+    base = path.rsplit("/", 1)[-1].lower()
+    return "mmproj" in base and base.endswith(".gguf")
+
+
+def quant_bits(path: str) -> int:
+    """Bits of the quant tag ending a GGUF name (``-Q8_0`` 8, ``-BF16`` 16), 0 when there is none.
+    llama.cpp's extract_quant_bits: the last ``-``/``.`` token, its first run of digits."""
+    base = path.rsplit("/", 1)[-1]
+    if not base.lower().endswith(".gguf"):
+        return 0
+    stem = re.sub(r"-\d{5}-of-\d{5}$", "", base[:-5])
+    m = re.search(r"[-.]([A-Za-z0-9_]+)$", stem)
+    return tag_bits(m.group(1)) if m else 0
+
+
+def tag_bits(tag: str) -> int:
+    m = re.search(r"\d+", tag or "")
+    return int(m.group(0)) if m else 0
+
+
+def best_sibling(paths, main_path: str, is_candidate, tag: str | None = None) -> str | None:
+    """llama.cpp's find_best_sibling (common/download.cpp), the rule behind ``-hf``'s projector and
+    draft-head choice. A sidecar qualifies only in the main file's folder or a parent of it; then
+    the deepest folder wins, then an exact ``-<tag>.`` match, then the nearest quant bits (a Q4 or Q8
+    model gets the Q8_0 projector, a BF16 model the 16-bit one), then F16 before BF16. Paths are
+    tried in sorted order so a tie always resolves the same way."""
+    main_dirs = main_path.split("/")[:-1]
+    main = tag_bits(tag) if tag else quant_bits(main_path)
+    want = f"-{tag.upper()}." if tag else None
+    best = None
+    for path in sorted(paths):
+        if not is_candidate(path):
+            continue
+        dirs = path.split("/")[:-1]
+        if dirs != main_dirs[:len(dirs)]:
+            continue
+        # Last, at equal bits: F16 over BF16 (what the catalog ships; older GPUs lack BF16 kernels).
+        rank = (len(dirs), bool(want and want in path.upper()), -abs(quant_bits(path) - main),
+                "BF16" not in path.upper())
+        if best is None or rank > best[0]:
+            best = (rank, path)
+    return best[1] if best else None
 
 
 # Repos whose root GGUFs use a layout the bundled llama.cpp cannot read, with
@@ -131,7 +185,7 @@ def _mainline_quants(entries: list[dict], folder: str) -> list[Quant]:
             continue
         name = local_name(path)
         label = _parse_label(name)
-        if label is None or name.lower().startswith(_SIDECAR_PREFIXES):
+        if label is None or is_sidecar_name(name):
             continue
         n = _entry_bytes(entry)
         out.append(Quant(filename=name, size_gb=round(n / 1e9, 3), label=label,
@@ -167,7 +221,7 @@ def _quant_from_entry(entry: dict) -> Quant | None:
         return None
     # Vision projectors and speculative drafters (MTP heads, DFlash) are
     # sidecars, not pickable models.
-    if lowered.startswith(_SIDECAR_PREFIXES):
+    if is_sidecar_name(lowered):
         return None
     label = _parse_label(path)
     # Real weight quants carry a quant code (Q4_K_M, IQ3_S, BF16, …). Anything
@@ -211,8 +265,8 @@ def _split_quants(entries: list[dict]) -> list[Quant]:
         if not path.lower().endswith(".gguf"):
             continue
         parts = path.split("/")
-        if parts[-1].lower().startswith(_SIDECAR_PREFIXES) or any(
-            folder.lower().startswith(("mmproj", "mtp", "dflash", "dspark")) for folder in parts[:-1]
+        if is_sidecar_name(parts[-1]) or any(
+            folder.lower().startswith(("mmproj", "mtp", "dflash", "dspark", "eagle3")) for folder in parts[:-1]
         ):
             continue
         parsed = parse_shard(parts[-1])
@@ -289,7 +343,7 @@ def _header_quant(repo: str, revision: str, entry: dict) -> Quant | None:
     from .gguf_header import GGUFError, read_header
     path = entry.get("path", "")
     if (not hf.valid_repo(repo) or not re.fullmatch(r"[0-9a-f]{40}", revision)
-            or not hf._safe_repo_file(path) or path.lower().startswith(_SIDECAR_PREFIXES)
+            or not hf._safe_repo_file(path) or is_sidecar_name(path)
             or parse_shard(path) or _parse_label(path)):
         return None
     size = _entry_bytes(entry)
@@ -366,7 +420,7 @@ def fetch_quants(hf_repo: str, revision: str | None = None) -> list[Quant]:
         if not quants and revision != "main":
             candidates = [e for e in entries if isinstance(e, dict)
                           and "/" not in e.get("path", "") and e.get("path", "").endswith(".gguf")
-                          and not e["path"].lower().startswith(_SIDECAR_PREFIXES)]
+                          and not is_sidecar_name(e["path"])]
             for entry in sorted(candidates, key=_entry_bytes, reverse=True)[:3]:
                 q = _header_quant(hf_repo, revision, entry)
                 if q is not None:

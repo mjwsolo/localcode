@@ -455,6 +455,16 @@ def _saved_mmproj(repo: str) -> dict | None:
     return None
 
 
+def _saved_sidecars(repo: str) -> tuple:
+    for entry in _read_registry().get("repos", {}).values():
+        if entry.get("repo", "").lower() == repo.lower():
+            try:
+                return tuple((str(p), int(n), str(h)) for p, n, h in entry.get("sidecars") or ())
+            except (TypeError, ValueError):
+                return ()
+    return ()
+
+
 def remember(g, filename: str) -> None:
     """Record a community download so the file is recognised later, offline too."""
     repo = g.hf_repo
@@ -476,8 +486,11 @@ def remember(g, filename: str) -> None:
         fcntl.flock(lock, fcntl.LOCK_EX)
         old = _read_registry(strict=True)
         data = {**old,
-                "repos": {**old.get("repos", {}), repo.lower(): {"repo": repo, "meta": keep, "mmproj": mm}},
-                "files": {**old.get("files", {}), filename: repo}}
+                "repos": {**old.get("repos", {}), repo.lower(): {"repo": repo, "meta": keep, "mmproj": mm,
+                                                                  "sidecars": [list(x) for x in getattr(g, "sidecars", ())]}},
+                "files": {**old.get("files", {}), filename: repo},
+                # The commit each file came from: what a re-upload is compared with (update_for).
+                "revisions": {**(old.get("revisions") or {}), filename: g.revision}}
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=1))
         tmp.replace(path)
@@ -499,20 +512,113 @@ def _safe_repo_file(path: str) -> bool:
     return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.gguf", path or ""))
 
 
+# Draft heads a repo may ship beside its weights, in order of preference (DFlash before MTP, as
+# llama.cpp's maintainers recommend), and the target architectures the bundled server is known to
+# draft with each kind for: the pairs the catalog ships and measured. Any other pair is left alone.
+DRAFT_HEAD_KINDS: tuple[tuple[str, str], ...] = (("dflash-", "draft-dflash"), ("mtp-", "draft-mtp"))
+DRAFT_HEAD_ARCHS: dict[str, frozenset[str]] = {
+    "draft-dflash": frozenset({"qwen35moe", "muse-glimmer"}),
+    "draft-mtp": frozenset({"gemma4", "qwen4exp", "nemochonk"}),
+}
+# A sidecar path inside the repo: up to three plain folders, then a plain .gguf name.
+_SIDECAR_PATH_RE = re.compile(r"(?:[A-Za-z0-9][A-Za-z0-9._-]{0,95}/){0,3}[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.gguf")
+
+
+def _head_kind(path: str) -> str | None:
+    base = path.rsplit("/", 1)[-1].lower()
+    return next((spec for prefix, spec in DRAFT_HEAD_KINDS if base.startswith(prefix)), None)
+
+
+def _sidecars(entries: list[dict]) -> tuple[tuple[str, int, str], ...]:
+    """Vision projectors and draft heads in a repo listing, as (repo path, bytes, sha256)."""
+    from .hf_quants import _entry_bytes, entry_sha256, is_mmproj
+    out = []
+    for e in entries:
+        path = str(e.get("path", "")) if isinstance(e, dict) else ""
+        if not _SIDECAR_PATH_RE.fullmatch(path) or ".." in path.split("/"):
+            continue
+        if not (is_mmproj(path) or _head_kind(path)):
+            continue
+        size = _entry_bytes(e)
+        if size > 0:
+            out.append((path, size, entry_sha256(e)))
+    return tuple(sorted(out))
+
+
+def _local_sidecar(repo: str, path: str, kind: str) -> str:
+    """A projector's or draft head's local name: unique per repo, flat, and starting with its kind."""
+    digest = hashlib.sha256(repo.lower().encode()).hexdigest()[:10]
+    return f"{kind}-community-{digest}-{path.replace('/', '-')}"
+
+
 def _mmproj_entry(entries: list[dict]) -> dict | None:
-    """The repo's vision projector, preferring 16-bit (what the catalog ships)."""
-    cands = [e for e in entries if "/" not in e.get("path", "") and e.get("path", "").lower().startswith("mmproj")
-             and e.get("path", "").lower().endswith(".gguf")]
+    """The repo's default vision projector (the one for a 4-bit quant at the top of the repo, see
+    mmproj_for_quant), used where no quant is chosen yet: the group row and old registry entries."""
+    from .hf_quants import best_sibling, is_mmproj, quant_bits
+    cands = {e["path"]: e for e in entries if isinstance(e, dict) and is_mmproj(str(e.get("path", "")))
+             and _SIDECAR_PATH_RE.fullmatch(str(e.get("path", "")))}
     if not cands:
         return None
-    rank = lambda e: (0 if "f16" in e["path"].lower() and "bf16" not in e["path"].lower() else
-                      1 if "bf16" in e["path"].lower() else 2 if "q8" in e["path"].lower() else 3)
-    return min(cands, key=rank)
+    path = best_sibling(cands, "model-Q4_K_M.gguf", is_mmproj) or min(cands, key=lambda p: (abs(quant_bits(p) - 8), p))
+    return cands[path]
+
+
+def mmproj_for_quant(g, main_path: str) -> tuple[str, str, float, str] | None:
+    """(local name, repo path, size GB, sha256 or "") of the projector that goes with one quant of a community repo,
+    chosen the way llama.cpp's ``-hf`` does (hf_quants.best_sibling). None when the repo has none
+    beside or above that quant."""
+    from .hf_quants import best_sibling, is_mmproj
+    found = {p: (n, sha) for p, n, sha in getattr(g, "sidecars", ()) if is_mmproj(p)}
+    path = best_sibling(found, main_path, is_mmproj)
+    if path is None:
+        return None
+    return _local_sidecar(g.hf_repo, path, "mmproj"), path, round(found[path][0] / 1e9, 3), found[path][1]
+
+
+def other_mmprojs(g, keep: str) -> tuple[str, ...]:
+    """Local names of the repo's other projectors: one already on disk keeps image support working
+    (an earlier release picked one projector per repo, F16 first)."""
+    from .hf_quants import is_mmproj
+    return tuple(n for n in (_local_sidecar(g.hf_repo, p, "mmproj") for p, _, _ in getattr(g, "sidecars", ())
+                             if is_mmproj(p)) if n != keep)
+
+
+def draft_head_gb(g) -> float:
+    """Size (GB) of the largest draft head the repo ships that this architecture can use, else 0."""
+    sizes = [n for p, n, sha in getattr(g, "sidecars", ()) if sha and (spec := _head_kind(p))
+             and getattr(g, "architecture", "") in DRAFT_HEAD_ARCHS[spec]]
+    return round(max(sizes) / 1e9, 2) if sizes else 0.0
+
+
+def draft_head_for(g, main_path: str):
+    """The draft head the repo ships for one of its quants, as a catalog Drafter, or None. Only a
+    head published in the model's own repo, of a kind the bundled server drafts with for this
+    architecture, with a sha256 to verify it against. DFlash before MTP; within a kind the
+    llama.cpp sibling rule with the quant's own tag (an exact ``-Q4_K_M.`` head first)."""
+    from .hf_quants import _parse_label, best_sibling
+    from .models_catalog import Drafter
+    if not getattr(g, "community", False):
+        return None
+    heads = {p: (n, sha) for p, n, sha in getattr(g, "sidecars", ()) if _head_kind(p) and sha}
+    label = _parse_label(main_path) or ""
+    tag = re.split(r"[-.]", label)[-1].upper() or None
+    for _, spec in DRAFT_HEAD_KINDS:
+        if getattr(g, "architecture", "") not in DRAFT_HEAD_ARCHS[spec]:
+            continue
+        path = best_sibling(heads, main_path, lambda p, spec=spec: _head_kind(p) == spec, tag)
+        if path is None:
+            continue
+        size, sha = heads[path]
+        return Drafter(filename=_local_sidecar(g.hf_repo, path, spec.removeprefix("draft-")),
+                       hf_repo=g.hf_repo, hf_filename=path, spec_type=spec,
+                       size_gb=round(size / 1e9, 3), size_bytes=size, sha256=sha, revision=g.revision)
+    return None
 
 
 def _tree(repo: str, revision: str) -> list[dict]:
     try:
-        rows = _get(f"{_API}/{repo}/tree/{revision}")
+        # Recursive: projectors and draft heads may sit in a quant's folder.
+        rows = _get(f"{_API}/{repo}/tree/{revision}", [("recursive", "true")])
         return rows if isinstance(rows, list) else []
     except (httpx.HTTPError, ValueError):
         return []
@@ -538,8 +644,9 @@ def group(key: str):
     return _build_group(repo, meta)
 
 
-def _build_group(repo: str, meta: dict, mm: dict | None | bool = False):
-    """``mm`` is the projector entry; False lists the repo tree to find it (network)."""
+def _build_group(repo: str, meta: dict, mm: dict | None | bool = False, sidecars: tuple = ()):
+    """``mm`` is the default projector entry and ``sidecars`` every projector and draft head
+    (see _sidecars); ``mm`` False lists the repo tree to find both (network)."""
     from .hf_quants import _entry_bytes, entry_sha256
     from .models_catalog import ModelGroup
     v = verdict(repo, meta)
@@ -551,14 +658,14 @@ def _build_group(repo: str, meta: dict, mm: dict | None | bool = False):
     if not re.fullmatch(r"[0-9a-f]{40}|main", revision):
         revision = "main"
     if mm is False:
-        mm = _mmproj_entry(_tree(repo, revision))
+        entries = _tree(repo, revision)
+        mm, sidecars = _mmproj_entry(entries), _sidecars(entries)
     mm_local = None
     if mm:
-        if not _safe_repo_file(mm.get("path", "")):
+        if not _SIDECAR_PATH_RE.fullmatch(mm.get("path", "")):
             mm = None
         else:
-            digest = hashlib.sha256(repo.lower().encode()).hexdigest()[:10]
-            mm_local = f"mmproj-community-{digest}-{mm['path']}"
+            mm_local = _local_sidecar(repo, mm["path"], "mmproj")
     lic = (meta.get("cardData") or {}).get("license") or "see the model page"
     g = ModelGroup(
         key=key,
@@ -575,6 +682,7 @@ def _build_group(repo: str, meta: dict, mm: dict | None | bool = False):
         mmproj_sha256=entry_sha256(mm) or None,
         revision=revision,
         community=True,
+        sidecars=tuple((str(p), int(n), str(h)) for p, n, h in sidecars or ()),
     )
     with _groups_lock:
         _groups[key] = g
@@ -593,8 +701,8 @@ def group_for_filename(filename: str):
     meta = _saved_meta(repo)
     if not meta:
         return None
-    # No network here (the status bar asks every 2 s): the projector is the one recorded.
-    return _build_group(repo, meta, _saved_mmproj(repo))
+    # No network here (the status bar asks every 2 s): the projectors and heads are the ones recorded.
+    return _build_group(repo, meta, _saved_mmproj(repo), _saved_sidecars(repo))
 
 
 # ---------------------------------------------------------------- file header check
@@ -688,3 +796,127 @@ def judge_header(h) -> dict:
                   if len(t.dims) >= 2 and s["types"][t.type_id] not in s["metal"]})
     reason = f"Some weights ({', '.join(cpu)}) run on the CPU, which is much slower" if cpu else ""
     return {"ok": True, "reason": reason, "cpu_types": cpu, "arch": arch}
+
+
+# ---------------------------------------------------------------- re-uploads
+
+# A community download is pinned to the commit seen when its repo was opened. Makers re-upload
+# fixed files under the same name (a chat template, a re-quantization). The check compares each
+# installed file's blob (sha256) at the commit it came from with the blob at the repo's head, so a
+# README edit, which moves the commit, is not an update. It runs only when the user opens the
+# model in /models, never in the background, and nothing downloads until the user agrees.
+_BLOBS_TTL = 600
+_blobs_lock = threading.Lock()
+_blobs_memo: dict[tuple[str, str], tuple[float, tuple[str, dict[str, tuple[str, int]]] | None]] = {}
+
+
+def _blobs(repo: str, revision: str = "main") -> tuple[str, dict[str, tuple[str, int]]] | None:
+    """(commit, {path: (sha256, bytes)}) of a repo at ``revision``, one API call. A commit's
+    listing never changes and is kept; the head's for 10 minutes; a failure for 1."""
+    if not valid_repo(repo) or not re.fullmatch(r"[0-9a-f]{40}|main", revision or ""):
+        return None
+    key, now = (repo.lower(), revision), time.time()
+    with _blobs_lock:
+        hit = _blobs_memo.get(key)
+    if hit and (revision != "main" and hit[1] is not None or now - hit[0] < (_BLOBS_TTL if hit[1] else 60)):
+        return hit[1]
+    url = f"{_API}/{repo}" if revision == "main" else f"{_API}/{repo}/revision/{revision}"
+    try:
+        m = _get(url, [("blobs", "true")])
+        files = {}
+        for s in m.get("siblings") or ():
+            lfs = s.get("lfs") or {}
+            sha = str(lfs.get("sha256") or "")
+            if re.fullmatch(r"[0-9a-f]{64}", sha):
+                files[str(s.get("rfilename", ""))] = (sha, int(lfs.get("size") or s.get("size") or 0))
+        commit = str(m.get("sha") or "")
+        out = (commit, files) if re.fullmatch(r"[0-9a-f]{40}", commit) else None
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        out = None
+    with _blobs_lock:
+        _blobs_memo[key] = (now, out)
+    return out
+
+
+def installed_revision(filename: str) -> str | None:
+    """The commit a community file was downloaded from: recorded per file since this check exists,
+    else the commit recorded for its repo."""
+    reg = _read_registry()
+    rev = (reg.get("revisions") or {}).get(filename)
+    if not rev:
+        repo = repo_for_file(filename)
+        rev = ((_saved_meta(repo) or {}).get("sha") if repo else None)
+    return rev if isinstance(rev, str) and re.fullmatch(r"[0-9a-f]{40}", rev) else None
+
+
+def update_for(repo: str, files: list[tuple[str, str]]) -> dict | None:
+    """The update of one installed model, or None. ``files`` is every installed part as
+    (local name, repo path). Offered only when every part is still in the repo under its name
+    (a re-split model has new names: no update to offer) and at least one part's blob changed.
+    Returns {"revision", "files": [(local, repo path, sha256, bytes)], "bytes"}: the changed parts."""
+    if not files or not valid_repo(repo):
+        return None
+    rev = installed_revision(files[0][0])
+    if not rev:
+        return None
+    head = _blobs(repo)
+    if head is None or head[0] == rev:
+        return None
+    old = _blobs(repo, rev)
+    if old is None:
+        return None
+    changed = []
+    for local, path in files:
+        before, after = old[1].get(path), head[1].get(path)
+        if before is None or after is None:
+            return None
+        if before[0] != after[0]:
+            changed.append((local, path, after[0], after[1]))
+    if not changed:
+        return None
+    return {"revision": head[0], "files": changed, "bytes": sum(n for *_, n in changed)}
+
+
+def download_update(repo: str, update: dict, directory: Path, all_files: list[str], on_progress=None, cancel=None) -> None:
+    """Fetch the changed parts at the new commit, verify each against its sha256, then swap each in
+    place (a loaded model keeps its open copy until it restarts). Raises on any failure, leaving
+    the installed files as they were."""
+    from .bootstrap import _sha256_file
+    from .transfer import download
+    revision = update["revision"]
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Invalid revision")
+    staged = []
+    try:
+        for local, path, sha, size in update["files"]:
+            if not _SIDECAR_PATH_RE.fullmatch(path.replace(".gguf_file", ".gguf")) and not _safe_repo_file(path):
+                raise ValueError("Invalid file path")
+            dest = (directory / local).resolve()
+            tmp = dest.with_name(f".{dest.name}.update")
+            if tmp.is_symlink():
+                raise OSError("Refusing a symlink")
+            download(f"https://huggingface.co/{repo}/resolve/{revision}/{path}", tmp, workers=16,
+                     progress=on_progress, cancel=cancel, expected_size=size)
+            staged.append(tmp)
+            if tmp.stat().st_size != size or _sha256_file(tmp) != sha:
+                raise ValueError(f"{local} failed its integrity check")
+        for (local, *_), tmp in zip(update["files"], staged):
+            os.replace(tmp, (directory / local).resolve())
+        staged = []
+    finally:
+        for tmp in staged:
+            tmp.unlink(missing_ok=True)
+    _record_revision(all_files, revision)
+
+
+def _record_revision(filenames: list[str], revision: str) -> None:
+    import fcntl
+    path = _registry_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _reg_lock, path.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        old = _read_registry(strict=True)
+        data = {**old, "revisions": {**(old.get("revisions") or {}), **{f: revision for f in filenames}}}
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=1))
+        tmp.replace(path)
