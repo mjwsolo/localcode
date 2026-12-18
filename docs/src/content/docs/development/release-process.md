@@ -93,11 +93,25 @@ which broke Hugging Face search. To go back to the stable release:
 `scripts/release_eval.sh --model <name> [--candidate-venv DIR]` runs six fixed
 Harness-Bench tasks (`002-monorepo-affected-build`, `010-layered-config-resolution`,
 `035-workspace-dependency-resolution`, `092-bounded-cache-eviction-repair`,
-`089-file-watcher-atomic-save-repair`, `120-http-cookie-jar-policy-repair`) twice
-with the same local model: on the candidate, then on the previous release
-installed from PyPI into a temporary venv. Each run has a fresh `HOME`. It prints
-mean score, tasks passed and total wall time for both and exits 1 if the mean
-score dropped by more than 0.05 or the run was more than 25% slower. It refuses to
+`089-file-watcher-atomic-save-repair`, `120-http-cookie-jar-policy-repair`) in two
+rounds. The candidate runs first in round one and the previous PyPI release
+runs first in round two. Each of the four runs has a fresh home directory.
+Use a new work directory and keep the Mac on AC power throughout.
+Budget for 24 attempts, twice the previous workload.
+
+Promotion requires at least as many verified passes across both rounds and a
+mean score drop of at most 0.05. Only attempts that passed on both versions
+of the same task in the same round count toward speed. Each round needs a
+shared success. The 25% slowdown limit applies to the sum of these successful
+completion times. The median percentage change per pair is diagnostic.
+A pass means the candidate met these limits. Two rounds cannot establish
+a statistically reliable speedup.
+
+Missing tasks, duplicate attempts, invalid wall times, incomplete logs,
+missing completion flags, timeouts, crashes and model or power mismatches
+block promotion. The report lists changed outcomes by task and round.
+
+The script refuses to
 start while any `llama-server` is running (GPU contention ruins timings) and never
 downloads models; the Harness-Bench data must already be in `evals/data` (see
 `evals/README.md`). `--dry-run` prints the plan.

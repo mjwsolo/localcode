@@ -1,0 +1,25 @@
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -173,19 +173,19 @@
+     g.vision === "download" ? "Images +" + (g.vision_size_gb ?? 0).toFixed(1) + " GB" :
+       g.vision === "included" || g.vision === "ready" ? "Images" : "",
+     g.recommended ? "Recommended" : "",
+-    g.community && onDisk(g) ? "Community" : "",
++    section(g) && onDisk(g) && !g.current ? "Installed" : "",
+   ].filter(Boolean).join(" · ")
+   const section = (g: Group) => (g.section === "community" || (!g.section && g.community) ? 1 : 0)
+ 
+   const options = () => [
+     ...[...(catalog()?.groups ?? [])]
+-      .sort((a, b) => Number(onDisk(b)) - Number(onDisk(a)) || section(a) - section(b))
++      .sort((a, b) => section(a) - section(b) || Number(onDisk(b)) - Number(onDisk(a)))
+       .map((g) => ({
+         value: g.key,
+         title: g.display_name,
+         searchText: g.maker,
+         description: state(g),
+-        category: onDisk(g) ? "On this Mac" : section(g) ? "Community" : "Available",
++        category: section(g) ? "Community" : onDisk(g) ? "On this Mac" : "Available",
+         onSelect: () => openQuants(dialog, g, () => dialog.replace(() => <DialogLocalcodeModel />)),
+       })),
+     {

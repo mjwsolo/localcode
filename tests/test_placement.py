@@ -91,7 +91,7 @@ def test_16_gb_streams_qwen4_experts_into_a_pool_sized_from_the_mac(monkeypatch)
     from localcode.ui.server_cmd import split_experts
     profile = placement.pool_profile(NAME)
     assert profile is not None and profile.is_file()
-    out = split_experts(["llama-server", "--spec-type", "draft-mtp", "--ctx-size", "65536"], 0, p.pool_mib, profile)
+    out = split_experts(["llama-server", "--spec-type", "draft-mtp", "--ctx-size", "65536"], 0, pool_mib=p.pool_mib, profile=profile)
     assert out == ["llama-server", "--ctx-size", "65536", "--moe-stream-cache", f"{p.pool_mib}M",
                    "--moe-stream-hot", str(profile), "--moe-stream-direct"]
 
@@ -154,9 +154,11 @@ def test_16_gb_splits_the_first_layers_experts_without_the_drafter(monkeypatch):
     lay = _qwen4()
     # The GPU part (files less the CPU experts, plus 2.0 GB split overhead) fits 16 GB's budget.
     gpu = lay.resident / GB + 0.9 + 2.0 - p.cpu_bytes / GB
-    assert gpu <= 16 * 2 / 3 - 0.5
+    from localcode.fit import FIT_MARGIN_GB, gpu_budget_gb
+    room = gpu_budget_gb(16) - FIT_MARGIN_GB        # 12 GiB in GB, the unit of the files
+    assert gpu <= room
     # ...and one layer fewer would not: as many layers as fit stay on the GPU.
-    assert gpu + lay.experts[0] / GB > 16 * 2 / 3 - 0.5
+    assert gpu + lay.experts[0] / GB > room
     assert p.cpu_bytes == sum(lay.experts[: p.n_cpu_moe])
 
 
@@ -222,7 +224,10 @@ def test_qwen4_verdicts_never_get_better_as_the_quant_grows(ram):
 def test_16_gb_runs_every_small_ud_quant_split_never_too_big():
     plans = dict(_ud_plans(16))
     for label in ("UD-IQ1_S", "UD-IQ1_M", "UD-IQ2_XXS", "UD-IQ2_XS", "UD-IQ2_S", "UD-IQ2_M"):
-        assert plans[label].where == "split", label
+        # With rc3's GiB-correct fit the smallest now stay whole on the GPU (without the drafter, or with
+        # the image projector on the CPU); the rest split their experts. None is refused.
+        p = plans[label]
+        assert p.where == "split" or (p.where == "gpu" and (p.projector_cpu or not p.drafter)), label
     assert plans["UD-Q4_K_XL"].where == "too_big"
 
 
@@ -311,3 +316,58 @@ def test_scaled_families_need_a_server_that_streams_scales(monkeypatch, tmp_path
     assert placement.pool_supported("gemma-4-26B-A4B-it-UD-IQ3_S.gguf") is False
     monkeypatch.setattr(bootstrap, "_turboquant_binary_path", lambda: both)
     assert placement.pool_supported("gemma-4-26B-A4B-it-UD-IQ3_S.gguf") is True
+
+
+def test_split_deepseek_reads_prompts_in_2048_token_batches():
+    # Measured 2026-12-15: -ub 512 -> 12.5 tok/s prompt reading, 2048 -> 31.1, replies unchanged.
+    from localcode.placement import split_ubatch
+    from localcode.ui.server_cmd import split_experts
+    assert split_ubatch("DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf") == 2048
+    assert split_ubatch("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf") is None
+    out = split_experts(["llama-server", "-b", "2048", "-ub", "512"], 22, 2048)
+    assert out[out.index("-b") + 1] == "2048" and out[out.index("-ub") + 1] == "2048"
+    assert split_experts(["llama-server", "-b", "2048", "-ub", "512"], 22)[4] == "512"
+
+
+DS = "DeepSeek-V4.1-Flash-1214-UD-IQ1_S-00001-of-00005.gguf"
+# The 1214 1-bit quant: 115.2 GB of routed experts over 43 layers, 7.2 GB outside them, 110.6 GB Engram.
+DS_LAYOUT = Layout(total=233 * GB, lazy=int(110.6 * GB), experts=(int(115.2 * GB / 43),) * 43, exact=True)
+
+
+def test_deepseek_streams_its_experts_on_128_gb():
+    # Measured 2026-12-15: a 75 GiB stream cache read prompts 3.7x faster than --n-cpu-moe 22.
+    p = plan(DS_LAYOUT, 128, DS)
+    assert p.where == "split" and p.stream_gib == 75 and p.n_cpu_moe == 0
+    assert p.cpu_bytes == sum(DS_LAYOUT.experts) - 75 * (1 << 30)
+    from localcode.ui.server_cmd import split_experts
+    out = split_experts(["llama-server", "-b", "2048", "-ub", "512", "--spec-type", "draft-mtp"], 0, 2048, p.stream_gib)
+    assert out[out.index("--moe-stream-cache") + 1] == "75" and "--moe-stream-direct" in out
+    assert "--n-cpu-moe" not in out and "--spec-type" not in out
+    assert out[out.index("-ub") + 1] == "2048"
+
+
+def test_streaming_is_only_used_where_it_was_measured():
+    assert placement.stream_cache_gib(DS_LAYOUT, 96, DS) == 0      # smaller Macs are unmeasured
+    assert plan(DS_LAYOUT, 96, DS).stream_gib == 0
+    lay = Layout(total=20 * GB, lazy=0, experts=(GB // 2,) * 30, exact=True)
+    assert placement.stream_cache_gib(lay, 128, "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf") == 0
+
+
+def test_cpu_cutoff_counts_dense_leading_blocks(tmp_path):
+    # A two-expert-layer model with a dense first block, like North and Laguna.
+    f = tmp_path / "North-Mini-Code-Q4.gguf"
+    write_gguf(f, [("blk.0.attn_q.weight", 100), ("blk.1.ffn_up_exps.weight", 300),
+                   ("blk.2.ffn_down_exps.weight", 500)])
+    assert layout_from_headers(f).experts == (0, 300, 500)
+    for name in ("North-Mini-Code-Q4.gguf", "Laguna-XS-Q4.gguf"):
+        assert estimate_layout(name, 12 * GB).experts[0] == 0
+        lay = Layout(12*GB, 0, (0, 9*GB, GB), True)
+        result = plan(lay, 16, name)
+        assert result.where == "split" and result.n_cpu_moe == 2
+        assert result.cpu_bytes == 9 * GB
+
+
+def test_reject_definite_overflow_before_command_creation():
+    from localcode.ui.server_cmd import validate_model_memory
+    with pytest.raises(ValueError, match="Insufficient RAM"):
+        validate_model_memory("does-not-exist.gguf", 16, placement.Plan("too_big"))

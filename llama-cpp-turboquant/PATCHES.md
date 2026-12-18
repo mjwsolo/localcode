@@ -768,6 +768,20 @@ per layer fails with the minimum size in GiB. A failed preload or lookahead read
 empty for a later demand load instead of aborting. The lookahead prefetch runs only for ubatches
 that touch at least 90% of a layer's experts. Hit/miss statistics count in-flight hits.
 
+### `0022-explicit-post.patch` - Hadamard sign mode `explicit-post` (Loyal models)
+
+Adapted from LoyalAI loyal-6gb's `runtime/llama-cpp-explicit-post.patch` (Apache-2.0), graph and
+model changes only (`src/llama-context.cpp`, `src/llama-graph.cpp`, `src/llama-model.{cpp,h}`).
+A new Hadamard sign mode `explicit-post` (`W_f = W*H*D`) multiplies the signs into the input after
+the Hadamard instead of before it; the Hadamard graph check looks through that multiply. Drop when
+upstream reads this sign mode.
+
+### `0023-metal-tq1.patch` - TQ1_0 weights on Metal
+
+Metal dequantize, mat-vec and mat-mat kernels for `TQ1_0` (`ggml-metal-common.cpp`,
+`ggml-metal-device.{cpp,m}`, `kernels/dequantize.h`, `mul_mm*.metal`, `mul_mv*.metal`), so the
+TQ1_0 explicit-post models of 0022 run on the GPU instead of falling back to the CPU.
+
 ### `0024-server-keep-first-checkpoint.patch` - the checkpoint after the instructions survives
 
 On hybrid and sliding-window models a rewrite can require a checkpoint before
@@ -779,6 +793,51 @@ when the latest one is refreshed. A new position displaces the second oldest.
 
 This trades one recent position for an earlier one. A change inside the saved
 prefix can still force a full reread. Revisit when upstream handles both cases.
+
+### `0025-server-prompt-cache-disk-tier.patch` - chat states go to disk instead of being dropped
+
+The host prompt cache (`--cache-ram`, `server-slot-sched.cpp`) lives in RAM, evicts the oldest
+state first and silently skips any state larger than its limit. Measured on a 16 GB M4 with Qwen
+3.8 27B IQ2_XXS (q8_0 KV, 16 attention layers): ~34 KB per token plus ~150 MiB per checkpoint, so a
+20K-token chat is ~1.4 GB, more than any RAM limit that does not make that Mac swap; every switch
+to another chat or window, every model switch and every restart re-read it (~6 min at 57 t/s).
+
+New flags `--cache-disk PATH`, `--cache-disk-mib N`, `--cache-disk-keep-free-mib N`
+(`common/arg.cpp`, `common/common.h`). With them:
+
+- `server_prompt_cache` gets a `server_prompt_disk_cache` (`server-slot-sched.{h,cpp}`): an index of
+  state files (tokens read from each file head at start, oldest first by mtime), LRU eviction under
+  the MiB limit, and a free-space check (`std::filesystem::space`) before every write so the volume
+  never goes below the floor. `--cache-ram 0` with a disk tier means disk only (`ram_off`).
+- A state too big for RAM, a state evicted from RAM (`on_evict`), and the idle slots when the server
+  stops (`server_context::start_loop`) or sleeps are written as slot save files (llama state + the
+  upstream checkpoint and draft appendices) to `<name>.state.tmp`, owner-only, sealed with a 12-byte
+  `LCPC` + size footer, then renamed. A file without the footer (a cut write) is never read: the
+  llama state reader `GGML_ASSERT`s on a truncated payload. An entry whose tokens are a prefix of a
+  new one is deleted (the chat grew).
+- `update_prompt_cache` restores the disk entry with the longest common prefix when it beats the slot
+  and every RAM state, is at least 25% reused, and (once both are measured) reading it is faster than
+  processing the extra tokens (read bytes/s from restores, prompt tokens/s from finished tasks).
+  `has_better` consults the disk tier too, so a slot that already holds a prefix (the warm-up state)
+  still gets the longer chat back. A file that does not load is deleted.
+
+Measured on CPU (this patch's tests do not need a GPU): 30B dense, q8_0 KV, 3,000 tokens: save 144.7 MiB
+in 312 ms, restore in 26 ms (page cache), against 128 s to re-read; stop with a slot to persist took
+0.5 s. At the default batch sizes a continuation after a disk restore is identical (tokens and top
+logprob ids) to one after a RAM-cache restore and to one continued in the slot; all three differ
+from a cold run of the full prompt, which takes other batch shapes. `tools/server/tests/unit/test_prompt_cache_disk.py` (8 tests, hybrid qwen35 and plain llama
+test models, `n_ubatch 1`): restored continuations are token- and logprob-identical to cold runs,
+after another chat and after a restart; LRU eviction; floor; cut and garbage files deleted; RAM
+evictions spill to disk. Drop or rebase if upstream adds a persistent tier to the prompt cache.
+
+### `0026-warmup-token-capture.patch` - avoid saving the entire chat to learn a prefix
+
+The optional `tokens_only` field on slot save writes a temporary LCT1 file with
+a 12-byte header and four bytes per token before the first media placeholder.
+A busy slot rejects the request to avoid deferred capture. The UI removes the
+file and retains only the verified pre-user prefix. Ordinary saves still write
+the KV cache, checkpoints and draft state for restoration. Older servers ignore
+the option and the UI can still read their slot header.
 
 ### `0037-server-keep-prefix-end-checkpoint.patch` - a new chat resumes after the instructions
 
@@ -798,42 +857,6 @@ unchanged, so replies are identical; only the eviction choice differs. The
 position comes from the request's message spans, so nothing extra is stored.
 Measured with Qwen 3.8 27B IQ2_S, 4 checkpoints, min step 2048: new chats
 re-read 95-101 tokens instead of 509-515, follow-ups unchanged.
-
-### `0043-metal-few-row-tensor-matmul.patch` - speculative verification on the tensor units
-
-Speculative decoding checks a batch of drafted tokens in one pass: 5 rows for
-the 4-token MTP drafts, 8 for DFlash blocks and up to 65 when copy drafting
-(ngram-mod, 48 to 64 tokens) fires on a file rewrite. Stock Metal runs 2-8
-rows on the few-row MMA kernels, doubles their work at 9-16 rows and sends 17
-and more to the prompt kernel, so Qwen 3.8 27B Q4_K_XL took 37 ms for one
-token, 93-101 ms for 9-16 and 234-274 ms for 17-65.
-
-On GPUs with Metal tensor units (`has_tensor`) a register-fed kernel
-(`kernel_mul_mv_tu_*` in `mul_mm_tensor.metal`) now takes 9 to 80 src1 rows
-for Q4_K, Q5_K, Q6_K and Q8_0, and 2 to 80 for IQ4_XS. Each lane dequantizes
-8 weights of 4 of the threadgroup's 32 src0 rows straight into the right
-input of a 16x32x32 `matmul2d`; activations are rounded to half; 4
-simdgroups split K and reduce through threadgroup memory. Grid y covers the
-rows in slices of 16, 32 or 64. No weight repacking and no extra memory.
-The thresholds are where it measured faster: K-quants at 2-8 rows were
-1.0-1.3x slower, and from 128 rows the prompt kernel wins (it is 1.4x at 512).
-
-Checked against an f64 CPU reference on dequantized weights with signed,
-peaked and outlier activations for every type, real shapes and 2-200 rows:
-NMSE at most 1.4e-7 (342 cases); against the CPU backend, which also
-quantizes the activations, at most 5e-5 (162 cases). Isolated matmul time (real Qwen 3.8 shapes,
-stock / new): IQ4_XS 17408x5120 at 9 rows 258 / 136 us, at 32 rows 439 / 190;
-Q5_K at 17 rows 474 / 207; Q6_K at 32 rows 188 / 100. Whole forward pass of a
-verify-sized batch, llama-bench, alternating stock and patched:
-
-| model | 9 rows | 17 rows | 32 rows | 64 rows |
-| --- | --- | --- | --- | --- |
-| Qwen 3.8 27B Q4_K_XL | 93-115 -> 69-85 ms | 234-300 -> 90-116 | 242-286 -> 108-134 | 273-281 -> 187-200 |
-| Qwen 3.6 35B-A3B Q4_K_XL | 23.0 -> 21.9 | 54.2 -> 39.9 | 54.6 -> 40.4 | 64.2 -> 52.8 |
-| Qwen4 35B-A3B Q4_K_XL | 25.3 -> 25.4 | 76.7 -> 43.8 | 81.1 -> 47.8 | 92.1 -> 64.5 |
-
-Single-token decode and prompt batches above 80 rows run the stock kernels.
-Drop this patch when upstream routes small batches to the tensor units.
 
 ### `0042-moe-expert-pool.patch` - permanent + dynamic expert pool, GPU-only, on top of 0020
 
@@ -880,6 +903,42 @@ the pool (7181 MiB, the size placement picks there) 21.5 and 199, agent turns 19
 choices match the split's at the same places where both differ from the laptop (GPU arithmetic
 differs between chips); all-GPU does not fit there, so exact identity was checked on the laptop.
 `-ub 2048` read prompts 17% faster but pushed swap up with 8K-token prompts, so it stays 512.
+
+### `0043-metal-few-row-tensor-matmul.patch` - speculative verification on the tensor units
+
+Speculative decoding checks a batch of drafted tokens in one pass: 5 rows for
+the 4-token MTP drafts, 8 for DFlash blocks and up to 65 when copy drafting
+(ngram-mod, 48 to 64 tokens) fires on a file rewrite. Stock Metal runs 2-8
+rows on the few-row MMA kernels, doubles their work at 9-16 rows and sends 17
+and more to the prompt kernel, so Qwen 3.8 27B Q4_K_XL took 37 ms for one
+token, 93-101 ms for 9-16 and 234-274 ms for 17-65.
+
+On GPUs with Metal tensor units (`has_tensor`) a register-fed kernel
+(`kernel_mul_mv_tu_*` in `mul_mm_tensor.metal`) now takes 9 to 80 src1 rows
+for Q4_K, Q5_K, Q6_K and Q8_0, and 2 to 80 for IQ4_XS. Each lane dequantizes
+8 weights of 4 of the threadgroup's 32 src0 rows straight into the right
+input of a 16x32x32 `matmul2d`; activations are rounded to half; 4
+simdgroups split K and reduce through threadgroup memory. Grid y covers the
+rows in slices of 16, 32 or 64. No weight repacking and no extra memory.
+The thresholds are where it measured faster: K-quants at 2-8 rows were
+1.0-1.3x slower, and from 128 rows the prompt kernel wins (it is 1.4x at 512).
+
+Checked against an f64 CPU reference on dequantized weights with signed,
+peaked and outlier activations for every type, real shapes and 2-200 rows:
+NMSE at most 1.4e-7 (342 cases); against the CPU backend, which also
+quantizes the activations, at most 5e-5 (162 cases). Isolated matmul time (real Qwen 3.8 shapes,
+stock / new): IQ4_XS 17408x5120 at 9 rows 258 / 136 us, at 32 rows 439 / 190;
+Q5_K at 17 rows 474 / 207; Q6_K at 32 rows 188 / 100. Whole forward pass of a
+verify-sized batch, llama-bench, alternating stock and patched:
+
+| model | 9 rows | 17 rows | 32 rows | 64 rows |
+| --- | --- | --- | --- | --- |
+| Qwen 3.8 27B Q4_K_XL | 93-115 -> 69-85 ms | 234-300 -> 90-116 | 242-286 -> 108-134 | 273-281 -> 187-200 |
+| Qwen 3.6 35B-A3B Q4_K_XL | 23.0 -> 21.9 | 54.2 -> 39.9 | 54.6 -> 40.4 | 64.2 -> 52.8 |
+| Qwen4 35B-A3B Q4_K_XL | 25.3 -> 25.4 | 76.7 -> 43.8 | 81.1 -> 47.8 | 92.1 -> 64.5 |
+
+Single-token decode and prompt batches above 80 rows run the stock kernels.
+Drop this patch when upstream routes small batches to the tensor units.
 
 ### `0046-moe-pool-scales-and-loops.patch` - the expert pool for Gemma 4 and looped MoEs, on top of 0042
 

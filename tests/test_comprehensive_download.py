@@ -32,6 +32,12 @@ def isolated_model_dir(tmp_path, monkeypatch):
     """Point the catalog's model_dir at a throwaway directory."""
     d = tmp_path / "models"
     d.mkdir()
+    # Transport tests write tiny fixtures while preflight uses catalogue sizes.
+    import shutil
+    usage = shutil.disk_usage
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: (
+        usage(path)._replace(free=64 * 1024**3) if Path(path) == d else usage(path)
+    ))
     monkeypatch.setattr(catalog, "model_dir", lambda: d)
     from localcode import model_files
     monkeypatch.setattr(model_files, "search_roots", lambda _: [d])

@@ -1,0 +1,784 @@
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index 998daf6cbf..1298bc84a1 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -583,6 +583,7 @@ export function DialogConfig(props: { current?: string }) {
+   return (
+     <DialogSelect
+       title="Settings"
++      searchOnDemand
+       searchInTitle
+       titlePlaceholder="Search settings"
+       options={options()}
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index 5e74360582..1dcbb20abf 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -123,6 +123,7 @@ export function DialogModelsDir(props: { current: string; onDone: () => void })
+   return (
+     <DialogPrompt
+       title="Models folder"
++      closeToChat
+       description={() => <text>Existing files stay where they are.</text>}
+       value={props.current}
+       placeholder="~/.local/share/localcode/models"
+@@ -147,7 +148,6 @@ export function DialogModelsDir(props: { current: string; onDone: () => void })
+ export function DialogLocalcodeModel() {
+   const dialog = useDialog()
+   const theme = useTheme()
+-  const dimensions = useTerminalDimensions()
+   onMount(() => dialog.setSize("large"))
+   // A failed fetch resolves to an error, never rejects: reading a rejected resource throws, and the
+   // memos below read it at once, which took the whole UI to its error screen (one missed poll during a
+@@ -162,57 +162,39 @@ export function DialogLocalcodeModel() {
+   // refetches every second during a download and snapped the cursor back each time.
+   const currentGroup = createMemo(() => (catalog()?.groups ?? []).find((g) => g.current)?.key)
+ 
+-  // The name column fits the longest name (+ " ★") so the tags line up.
+-  const nameWidth = () => Math.max(24, ...(catalog()?.groups ?? []).map((g) => g.display_name.length + 2)) + 2
+   const onDisk = (g: Group) => !!(g.installed_count || g.current)
+-  // What is true of the model right now: loaded, downloading, or picked but not loaded yet.
+-  // Whether it is on disk is said by its section, not per row.
+-  // Sections say whose model it is (official or community), so the row says whether it is on this Mac.
+-  const state = (g: Group) =>
+-    g.downloading
+-      ? `⇣ ${pctLabel(g.pct)}`
+-      : (g.loaded ?? g.current)
+-        ? "loaded"
+-        : g.current
+-          ? "selected"
+-          : onDisk(g)
+-            ? "on this Mac"
+-            : ""
++  const state = (g: Group) => [
++    g.downloading ? "↓ " + pctLabel(g.pct) : g.current ? "(current)" : "",
++    g.vision === "download" ? "Images +" + (g.vision_size_gb ?? 0).toFixed(1) + " GB" :
++      g.vision === "included" || g.vision === "ready" ? "Images" : "",
++    g.recommended ? "Recommended" : "",
++    g.community && onDisk(g) ? "Community" : "",
++  ].filter(Boolean).join(" · ")
+   const section = (g: Group) => (g.section === "community" || (!g.section && g.community) ? 1 : 0)
+ 
+   const options = () => [
+     ...[...(catalog()?.groups ?? [])]
+-      .sort((a, b) => section(a) - section(b) || Number(onDisk(b)) - Number(onDisk(a)))
++      .sort((a, b) => Number(onDisk(b)) - Number(onDisk(a)) || section(a) - section(b))
+       .map((g) => ({
+         value: g.key,
+-        title: `${g.display_name}${g.recommended ? " ★" : ""}`,
++        title: g.display_name,
+         searchText: g.maker,
+-        titleView: (
+-          <span>
+-            {`${g.display_name}${g.recommended ? " ★" : ""}`.padEnd(dimensions().width >= 80 ? nameWidth() : 32)}
+-            <span style={{ fg: theme.text.muted }}>{visionLabel(g).padEnd(dimensions().width >= 80 ? 18 : 0)}</span>
+-            <span style={{ fg: g.downloading || g.loaded || g.current ? theme.hue.interactive[200] : theme.text.muted }}>
+-              {state(g)}
+-            </span>
+-          </span>
+-        ),
+-        // Official models: the makers' own releases. Community models: other makers and versions of the
+-        // official ones, each checked before it is listed. Any model: everything else on Hugging Face.
+-        category: section(g) ? "Community models" : "Official models",
++        description: state(g),
++        category: onDisk(g) ? "On this Mac" : section(g) ? "Community" : "Available",
+         onSelect: () => openQuants(dialog, g, () => dialog.replace(() => <DialogLocalcodeModel />)),
+       })),
+     {
+       value: "__hf_search__",
+       title: "Search Hugging Face…",
+-      description: "Any GGUF model. Not checked by LocalCode.",
+-      category: "Any model",
++      description: "",
++      category: "",
+       onSelect: () => dialog.replace(() => <DialogHfSearch />),
+     },
+     {
+       value: "__models_dir__",
+       title: "Models folder",
+       description: catalog()?.models_dir ?? "",
+-      category: "Settings",
++      category: "",
+       onSelect: () =>
+         dialog.replace(() => (
+           <DialogModelsDir
+@@ -242,9 +224,10 @@ export function DialogLocalcodeModel() {
+       <DialogSelect<string>
+         title={catalog.loading ? "Select a model · loading…" : "Select a model"}
+         placeholder="Search models…"
+-        footer={<text fg={theme.text.muted}>★ best fit for your {catalog()?.ram_gb ?? "?"} GB Mac</text>}
++        searchOnDemand
++        numberWhenIdle
+         options={options()}
+-        footerHints={[{ title: "enter", label: "choose size" }]}
++
+         current={currentGroup()}
+       />
+     </Show>
+@@ -307,7 +290,6 @@ export function DialogHfResults(props: { query: string }) {
+   const dialog = useDialog()
+   const toast = useToast()
+   const theme = useTheme()
+-  const dimensions = useTerminalDimensions()
+   onMount(() => dialog.setSize("large"))
+   // A failed search is a message in this list, never an error thrown into the render: reading a rejected
+   // resource throws, and that took down the whole app (0.5.50rc2, a broken HTTP library in the install).
+@@ -318,23 +300,13 @@ export function DialogHfResults(props: { query: string }) {
+   )
+   // Several repos share a model name (the maker's own, bartowski's, …), so rows name the repo.
+   const rowName = (r: HfResult) => (r.status === "verified" ? r.display_name : r.repo.replace(/[-_]GGUF$/i, ""))
+-  const nameWidth = () =>
+-    Math.min(dimensions().width >= 110 ? 64 : 44, Math.max(28, ...(found()?.results ?? []).map((r) => rowName(r).length + 2)))
+   const options = () =>
+     (found()?.results ?? [])
+       .map((r) => ({
+         value: r.repo,
+         title: rowName(r),
+         searchText: `${r.repo} ${r.architecture}`,
+-        titleView: (
+-          <span>
+-            {rowName(r).slice(0, nameWidth() - 1).padEnd(nameWidth())}
+-            <span style={{ fg: theme.text.muted }}>
+-              {r.params.padEnd(8)}
+-              {`⇣ ${countLabel(r.downloads)}`}
+-            </span>
+-          </span>
+-        ),
++        description: [r.params, r.downloads ? "↓ " + countLabel(r.downloads) : ""].filter(Boolean).join(" · "),
+         footer: r.status === "blocked" ? "Unsupported" : r.status === "verified" ? "Verified" : undefined,
+         onSelect: () => {
+           if (r.status === "blocked") {
+@@ -358,6 +330,7 @@ export function DialogHfResults(props: { query: string }) {
+   return (
+     <DialogSelect<string>
+       title={found.loading ? `Hugging Face · “${props.query}” · searching…` : `Hugging Face · “${props.query}”`}
++      searchOnDemand
+       placeholder="Filter results…"
+       onBack={() => dialog.replace(() => <DialogHfSearch query={props.query} />)}
+       options={options()}
+@@ -489,7 +462,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void
+             style={{
+               fg:
+                 active() === q.alias
+-                  ? theme.text.formfield.selected
++                  ? "#08172b"
+                   : q.current
+                     ? theme.hue.interactive[200]
+                     : q.downloaded
+@@ -697,7 +670,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void
+ 
+   return (
+     <Show
+-      when={!quants.error && !quants()?.error && !(ordered().length === 1 && ordered()[0]?.unsupported)}
++      when={!quants.error && !quants()?.error && !(ordered().length > 0 && ordered().every((q) => q.unsupported))}
+       fallback={
+         <DialogSelect
+           title={props.group.display_name}
+@@ -713,20 +686,14 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void
+     >
+       <DialogSelect<string>
+         title={quants.loading ? `${props.group.display_name} · loading…` : props.group.display_name}
++        searchOnDemand
+         placeholder="Search versions…"
+         onBack={props.onBack}
+         onMove={(option) => setSelected(option.value)}
+         categoryLabel={(category) => `${category.padEnd(nameWidth())}${"Size".padEnd(10)}${showHeadroom() ? "Free RAM" : ""}`}
+         onFilter={() => setSelected(undefined)}
+         emptyView={<text fg={theme.text.muted}>{quants.loading || quants()?.listing ? "Reading model files…" : "No standalone GGUF weights found."}</text>}
+-        footer={
+-          <Show when={ordered().length}>
+-            <text fg={theme.text.muted}>
+-              {props.group.community || quants()?.community ? "Community · Unverified" :
+-                "★ recommended · max = largest that fits" + (props.group.vision && props.group.vision !== "none" ? " · sizes include image support" : "")}
+-            </text>
+-          </Show>
+-        }
++        footer={props.group.community || quants()?.community ? <text fg={theme.text.muted}>Community · Unverified</text> : undefined}
+         options={options()}
+         current={openingQuant()}
+       />
+diff --git a/packages/tui/src/ui/dialog-export-options.tsx b/packages/tui/src/ui/dialog-export-options.tsx
+index 014e76b7bb..14fc3c8f51 100644
+--- a/packages/tui/src/ui/dialog-export-options.tsx
++++ b/packages/tui/src/ui/dialog-export-options.tsx
+@@ -1,10 +1,7 @@
+-import { Keymap } from "../context/keymap"
+-import { useNewDesigns } from "../config"
+-import { useTheme } from "../context/theme"
+-import { DialogHeader, DialogLayout, type DialogContext } from "./dialog"
+-import { DialogSelect, DialogSelectChoice } from "./dialog-select"
++import { type DialogContext } from "./dialog"
++import { DialogSelect } from "./dialog-select"
+ import { createStore } from "solid-js/store"
+-import { createMemo, createSignal, For, Show } from "solid-js"
++import { createMemo, createSignal } from "solid-js"
+ 
+ export type ExportFormat = "markdown" | "json"
+ 
+@@ -20,21 +17,9 @@ export type DialogExportOptionsProps = {
+   onCancel?: () => void
+ }
+ 
+-type Active = ExportFormat | "thinking" | "tools" | "sanitize" | "copy" | "export"
+-
+-export function DialogExportOptions(props: DialogExportOptionsProps) {
+-  const newDesigns = useNewDesigns()
+-  return (
+-    <Show when={newDesigns()} fallback={<LegacyDialogExportOptions {...props} />}>
+-      <DialogExportOptionsList {...props} />
+-    </Show>
+-  )
+-}
+-
+ type Row = "format" | "thinking" | "tools" | "sanitize"
+ 
+-/** Export options as a list of values, under the "new-designs" experiment: ↑/↓ moves, ←/→ or space changes. */
+-function DialogExportOptionsList(props: DialogExportOptionsProps) {
++export function DialogExportOptions(props: DialogExportOptionsProps) {
+   const [store, setStore] = createStore({
+     format: "markdown" as ExportFormat,
+     thinking: props.defaultThinking,
+@@ -57,14 +42,13 @@ function DialogExportOptionsList(props: DialogExportOptionsProps) {
+     setStore(row, !store[row])
+   }
+ 
+-  const include = (value: boolean) => (value ? "include" : "exclude")
++  const include = (value: boolean) => (value ? "on" : "off")
+   const options = createMemo(() => [
+     {
+       title: "Format",
+       value: "format" as Row,
+       onSelect: () => change("format"),
+-      footerOverhang: 2,
+-      footer: <DialogSelectChoice value={store.format} active={selected() === "format"} />,
++      footer: store.format === "markdown" ? "Markdown" : "JSON",
+     },
+     ...(store.format === "markdown"
+       ? [
+@@ -72,17 +56,13 @@ function DialogExportOptionsList(props: DialogExportOptionsProps) {
+             title: "Thinking",
+             value: "thinking" as Row,
+             onSelect: () => change("thinking"),
+-            category: "Options",
+-            footerOverhang: 2,
+-            footer: <DialogSelectChoice value={include(store.thinking)} active={selected() === "thinking"} />,
++            footer: include(store.thinking),
+           },
+           {
+             title: "Tools",
+             value: "tools" as Row,
+             onSelect: () => change("tools"),
+-            category: "Options",
+-            footerOverhang: 2,
+-            footer: <DialogSelectChoice value={include(store.tools)} active={selected() === "tools"} />,
++            footer: include(store.tools),
+           },
+         ]
+       : [
+@@ -90,9 +70,7 @@ function DialogExportOptionsList(props: DialogExportOptionsProps) {
+             title: "Sanitize",
+             value: "sanitize" as Row,
+             onSelect: () => change("sanitize"),
+-            category: "Options",
+-            footerOverhang: 2,
+-            footer: <DialogSelectChoice value={store.sanitize ? "on" : "off"} active={selected() === "sanitize"} />,
++            footer: store.sanitize ? "on" : "off",
+           },
+         ]),
+   ])
+@@ -101,187 +79,36 @@ function DialogExportOptionsList(props: DialogExportOptionsProps) {
+     <DialogSelect
+       title="Export session"
+       renderFilter={false}
+-      footerGap={2}
+       options={options()}
+       onMove={(option) => setSelected(option.value)}
+       actions={[
++        {
++          command: "dialog.export.save",
++          title: "save", silent: true,
++          bind: "ctrl+s",
++          selection: "none",
++          onTrigger: () => confirm("export"),
++        },
+         {
+           command: "dialog.export.copy",
+-          title: "copy",
++          title: "copy", silent: true,
+           bind: "c",
+           selection: "none",
+           group: "primary",
+           onTrigger: () => confirm("copy"),
+         },
+       ]}
+-      footerHints={[{ title: "save to file", label: "enter", group: "primary" }]}
++      footerHints={[{ title: "enter", label: "change" }, { title: "c", label: "copy" }, { title: "ctrl+s", label: "save" }]}
+       bindings={[
+         { bind: "left", title: "Previous value", group: "Dialog", run: () => change(selected()) },
+         { bind: "right", title: "Next value", group: "Dialog", run: () => change(selected()) },
+         { bind: "space", title: "Change export option", group: "Dialog", run: () => change(selected()) },
+-        { bind: "return", title: "Save to file", group: "Dialog", run: () => confirm("export") },
++
+       ]}
+     />
+   )
+ }
+ 
+-function LegacyDialogExportOptions(props: DialogExportOptionsProps) {
+-  const theme = useTheme().surface("dialog")
+-  // Same field styling as the question form: only the focused row is highlighted, and the
+-  // mark alone shows what's checked.
+-  const markColor = (active: boolean, checked: boolean) =>
+-    active ? theme.text.formfield.focused : checked ? theme.text.formfield.selected : theme.text.muted
+-  const labelColor = (active: boolean) => (active ? theme.text.formfield.focused : theme.text.formfield.base)
+-  const [store, setStore] = createStore({
+-    format: "markdown" as ExportFormat,
+-    thinking: props.defaultThinking,
+-    tools: true,
+-    sanitize: false,
+-    active: "markdown" as Active,
+-  })
+-
+-  const confirm = (action: "copy" | "export") =>
+-    props.onConfirm?.({
+-      action,
+-      format: store.format,
+-      thinking: store.thinking,
+-      tools: store.tools,
+-      sanitize: store.sanitize,
+-    })
+-
+-  const activate = () => {
+-    if (store.active === "markdown" || store.active === "json") {
+-      setStore("format", store.active)
+-      return
+-    }
+-    if (store.active === "thinking") setStore("thinking", !store.thinking)
+-    if (store.active === "tools") setStore("tools", !store.tools)
+-    if (store.active === "sanitize") setStore("sanitize", !store.sanitize)
+-    if (store.active === "copy" || store.active === "export") confirm(store.active)
+-  }
+-
+-  const move = (offset: number) => {
+-    const options: Active[] =
+-      store.format === "markdown" ? ["markdown", "json", "thinking", "tools"] : ["markdown", "json", "sanitize"]
+-    const order: Active[] = [...options, "copy", "export"]
+-    setStore("active", order[(order.indexOf(store.active) + offset + order.length) % order.length])
+-  }
+-
+-  Keymap.createLayer(() => ({
+-    mode: "modal",
+-    commands: [
+-      { bind: "tab", title: "Next export option", group: "Dialog", run: () => move(1) },
+-      { bind: "shift+tab", title: "Previous export option", group: "Dialog", run: () => move(-1) },
+-      {
+-        bind: "return",
+-        title: "Select export option",
+-        group: "Dialog",
+-        run: activate,
+-      },
+-    ],
+-  }))
+-
+-  const selectFormat = (format: ExportFormat) => {
+-    setStore("format", format)
+-    setStore("active", format)
+-  }
+-
+-  return (
+-    <DialogLayout
+-      header={<DialogHeader title="Export session" />}
+-      legacyFooter={
+-        <box flexDirection="row" justifyContent="flex-end" gap={1}>
+-          <box
+-            paddingLeft={4}
+-            paddingRight={4}
+-            backgroundColor={
+-              store.active === "copy" ? theme.background.action.primary.focused : theme.background.action.primary.base
+-            }
+-            onMouseUp={() => confirm("copy")}
+-          >
+-            <text fg={store.active === "copy" ? theme.text.action.primary.focused : theme.text.action.primary.base}>
+-              Copy
+-            </text>
+-          </box>
+-          <box
+-            paddingLeft={4}
+-            paddingRight={4}
+-            backgroundColor={
+-              store.active === "export" ? theme.background.action.primary.focused : theme.background.action.primary.base
+-            }
+-            onMouseUp={() => confirm("export")}
+-          >
+-            <text fg={store.active === "export" ? theme.text.action.primary.focused : theme.text.action.primary.base}>
+-              Export
+-            </text>
+-          </box>
+-        </box>
+-      }
+-    >
+-      <box gap={1}>
+-        <box flexDirection="row" gap={1}>
+-          <text fg={theme.text.base}>Export as:</text>
+-          <box flexDirection="row" gap={1}>
+-            <For each={["markdown", "json"] as const}>
+-              {(format) => (
+-                <box
+-                  flexDirection="row"
+-                  gap={1}
+-                  paddingLeft={1}
+-                  paddingRight={1}
+-                  onMouseUp={() => selectFormat(format)}
+-                >
+-                  <text fg={markColor(store.active === format, store.format === format)}>
+-                    {store.format === format ? "◉" : "○"}
+-                  </text>
+-                  <text fg={labelColor(store.active === format)}>{format === "markdown" ? "Markdown" : "JSON"}</text>
+-                </box>
+-              )}
+-            </For>
+-          </box>
+-        </box>
+-        <Show when={store.format === "markdown"}>
+-          <box
+-            flexDirection="row"
+-            gap={1}
+-            onMouseUp={() => {
+-              setStore("active", "thinking")
+-              setStore("thinking", !store.thinking)
+-            }}
+-          >
+-            <text fg={markColor(store.active === "thinking", store.thinking)}>{store.thinking ? "[x]" : "[ ]"}</text>
+-            <text fg={labelColor(store.active === "thinking")}>Include thinking</text>
+-          </box>
+-          <box
+-            flexDirection="row"
+-            gap={1}
+-            onMouseUp={() => {
+-              setStore("active", "tools")
+-              setStore("tools", !store.tools)
+-            }}
+-          >
+-            <text fg={markColor(store.active === "tools", store.tools)}>{store.tools ? "[x]" : "[ ]"}</text>
+-            <text fg={labelColor(store.active === "tools")}>Include tools</text>
+-          </box>
+-        </Show>
+-        <Show when={store.format === "json"}>
+-          <box
+-            flexDirection="row"
+-            gap={1}
+-            onMouseUp={() => {
+-              setStore("active", "sanitize")
+-              setStore("sanitize", !store.sanitize)
+-            }}
+-          >
+-            <text fg={markColor(store.active === "sanitize", store.sanitize)}>{store.sanitize ? "[x]" : "[ ]"}</text>
+-            <text fg={labelColor(store.active === "sanitize")}>Sanitize sensitive data</text>
+-          </box>
+-        </Show>
+-      </box>
+-    </DialogLayout>
+-  )
+-}
+-
+ DialogExportOptions.show = (dialog: DialogContext, defaultThinking: boolean) => {
+   return new Promise<{
+     action: "copy" | "export"
+diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
+index 3e7bc85506..4b0b4f4bcb 100644
+--- a/packages/tui/src/ui/dialog-select.tsx
++++ b/packages/tui/src/ui/dialog-select.tsx
+@@ -1,6 +1,6 @@
+ import { CliRenderEvents, InputRenderable, RGBA, ScrollBoxRenderable, TextAttributes } from "@opentui/core"
+ import { Keymap, type KeymapCommand } from "../context/keymap"
+-import { useTheme } from "../context/theme"
++import { useTheme, useThemes } from "../context/theme"
+ import { entries, filter, flatMap, groupBy, pipe } from "remeda"
+ import { batch, createEffect, createMemo, createSignal, For, Show, type JSX, on, onCleanup, onMount } from "solid-js"
+ import { createStore } from "solid-js/store"
+@@ -49,6 +49,8 @@ export interface DialogSelectProps<T> {
+   skipFilter?: boolean
+   search?: (query: string) => readonly DialogSelectOption<T>[]
+   renderFilter?: boolean
++  searchOnDemand?: boolean
++  numberWhenIdle?: boolean
+   locked?: boolean
+   preserveSelection?: boolean
+   actions?: DialogSelectAction<T>[]
+@@ -192,6 +194,14 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+   )
+ 
+   let input: InputRenderable | undefined
++  const [searching, setSearching] = createSignal(false)
++  const searchVisible = () => props.renderFilter !== false && (!props.searchOnDemand || searching())
++  const stopSearch = () => {
++    input = undefined
++    setSearching(false)
++    setStore("filter", "")
++    props.onFilter?.("")
++  }
+ 
+   const actions = createMemo(() => props.actions ?? [])
+   const shownActions = createMemo(() => actions().filter((item) => !item.hidden))
+@@ -268,20 +278,22 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+ 
+   const dimensions = useTerminalDimensions()
+   const factRows = () => Math.min(props.facts?.length ?? 0, Math.max(1, Math.floor(dimensions().height / 3)))
+-  const limit = createMemo(() => Math.max(1, Math.min(12, dimensions().height - 8 - factRows())))
++  const limit = createMemo(() => Math.max(1, Math.min(8, dimensions().height - 8 - factRows())))
+   // Under new designs an overflowing list gives its last row to a "…" indicator.
+-  const overflows = createMemo(() => newDesigns() && rows() > limit())
++  const overflows = createMemo(() => rows() > limit())
+   // Computed once here so per-row details do not each call useTerminalDimensions(),
+   // which registers one renderer resize listener per mounted row.
+   const detailsWidth = createMemo(() =>
+     dialogSelectContentWidth(dialog.inline ? dimensions().width : Math.min(dialogWidth(dialog.size), dimensions().width)),
+   )
++  const [moreAbove, setMoreAbove] = createSignal(false)
+   const [moreBelow, setMoreBelow] = createSignal(false)
+   // At the bottom of the list the "…" row hands its row back to the list, so the dialog keeps its height.
+   const ellipsis = () => overflows() && moreBelow()
+-  const height = createMemo(() => Math.min(rows(), limit()) - (ellipsis() ? 1 : 0))
++  const height = createMemo(() => Math.min(rows(), limit()))
+   function updateMoreBelow() {
+     if (!scroll || scroll.isDestroyed) return
++    setMoreAbove(scroll.scrollTop > 0)
+     setMoreBelow(scroll.scrollTop + scroll.viewport.height < scroll.scrollHeight)
+   }
+ 
+@@ -480,7 +492,10 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+ 
+   // Keep digits available for queries like Q4 in searchable menus. A shortcut
+   // only moves the cursor, so downloads and destructive actions still need Enter.
+-  const numbered = () => props.renderFilter === false && !props.bindings?.length && !actions().length && flat().length <= 9 && !props.locked
++  const numbered = () => !searchVisible() && !props.locked &&
++    (props.numberWhenIdle || (props.renderFilter === false && !props.bindings?.length && !actions().length))
++  const descColumn = createMemo(() => Math.min(Math.floor(dimensions().width * 0.52),
++    flat().reduce((n, o) => Math.max(n, Bun.stringWidth(o.title)), 0) + 2))
+   Keymap.createLayer(() => {
+     const visible = shownActions()
+ 
+@@ -543,11 +558,14 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+           group: "Dialog",
+           run: submit,
+         },
+-        ...(numbered() ? flat().map((_, i) => ({
++        ...(props.searchOnDemand && !searching() && !props.locked ? [{
++          bind: "/", title: "Search", group: "Dialog", run: () => setSearching(true),
++        }] : []),
++        ...(numbered() ? flat().slice(0, 9).map((_, i) => ({
+           bind: String(i + 1),
+           title: "Focus item " + (i + 1),
+           group: "Dialog",
+-          run: () => moveTo(i, true),
++          run: () => { moveTo(i, true); if (props.numberWhenIdle) submit() },
+         })) : []),
+         ...visible.map((item) => ({
+           id: item.command,
+@@ -559,10 +577,10 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+         })),
+         ...(props.bindings ?? []),
+         // While filtering, Left must keep moving the text cursor.
+-        ...(props.onBack && !store.filter && !props.locked
++        ...(props.onBack && !store.filter && !searching() && !props.locked
+           ? [{ bind: "left", title: "Back", group: "Dialog", run: () => props.onBack?.() }]
+           : []),
+-        ...(props.onCancel || props.onBack
++        ...(searching() || props.onCancel || props.onBack
+           ? [
+               {
+                 bind: "escape",
+@@ -573,6 +591,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+                     renderer.clearSelection()
+                     return
+                   }
++                  if (searching()) return stopSearch()
+                   ;(props.onCancel ?? props.onBack)?.()
+                 },
+               },
+@@ -701,7 +720,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+           r.focus()
+         }, 1)
+       }}
+-      placeholder={(searchInTitle() ? props.titlePlaceholder : undefined) ?? props.placeholder ?? "Search"}
++      placeholder={(searchInTitle() || props.searchOnDemand ? props.titlePlaceholder : undefined) ?? props.placeholder ?? "Search"}
+       placeholderColor={theme.text.muted}
+     />
+   )
+@@ -731,7 +750,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+                     }</For>
+                   </scrollbox>
+                 </Show>
+-                <Show when={props.renderFilter !== false}>
++                <Show when={searchVisible()}>
+                   <box>{searchInput()}</box>
+                 </Show>
+               </>
+@@ -752,7 +771,8 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+         },
+       }}
+       legacyFooter={
+-        <Show when={props.footer || visibleActions().length} fallback={<box flexShrink={0} />}>
++        <Show when={!props.locked && (props.searchOnDemand || (!visibleActions().length && !props.footer && flat().length))} fallback={
++          <Show when={props.footer || visibleActions().length} fallback={<box flexShrink={0} />}>
+           <DialogFooter
+             inset={DIALOG_LIST_INSET - DIALOG_INSET}
+             actions={{
+@@ -762,6 +782,12 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+           >
+             {props.footer}
+           </DialogFooter>
++          </Show>
++        }>
++          <box flexDirection="row" gap={2} flexWrap="wrap">
++            <text fg={theme.text.muted}><span style={{fg: theme.text.base, bold: true}}>enter</span> select · <span style={{fg: theme.text.base, bold: true}}>esc</span> {searching() ? "clear" : "back"}{props.searchOnDemand && !searching() ? " · / search" : ""}</text>
++            {props.footer}
++          </box>
+         </Show>
+       }
+     >
+@@ -787,11 +813,13 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+             </Show>
+           }
+         >
+-          {/* The 1-cell inset keeps the row highlight off the panel edge; rows add the rest of DIALOG_LIST_INSET. */}
++          <Show when={overflows()}>
++            <text fg={theme.text.formfield.focused}>{moreAbove() ? "↑" : " "}</text>
++          </Show>
+           <scrollbox
+             // Under new designs rows run edge to edge: a 1-cell gutter holds the selection bar on the left.
+-            paddingLeft={newDesigns() ? 0 : 1}
+-            paddingRight={newDesigns() ? 0 : 1}
++            paddingLeft={0}
++            paddingRight={0}
+             // LocalCode: no scrollbars. The thumb is drawn cell by cell and shows gaps between lines in some
+             // terminals; the "more below" hint says when rows overflow, as in every other LocalCode dialog.
+             horizontalScrollbarOptions={{ visible: false }}
+@@ -838,6 +866,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+                           }}
+                         >
+                           <DialogSelectRow
++                            descColumn={descColumn()}
+                             ordinal={numbered() ? flat().indexOf(option) + 1 : undefined}
+                             title={option.title}
+                             titleView={option.titleView}
+@@ -865,10 +894,8 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+               )}
+             </For>
+           </scrollbox>
+-          <Show when={ellipsis()}>
+-            <box paddingLeft={DIALOG_LIST_INSET} flexShrink={0}>
+-              <text fg={theme.text.muted}>…</text>
+-            </box>
++          <Show when={overflows()}>
++            <text fg={theme.text.formfield.focused}>{ellipsis() ? "↓" : " "}</text>
+           </Show>
+           {/* Reserved whenever any option has a detail, so the dialog does not resize as the selection moves. */}
+           <Show when={newDesigns() && flat().some((option) => option.detail !== undefined)}>
+@@ -912,7 +939,7 @@ function DialogSelectCategory(props: { title: string; first: boolean }) {
+   // LocalCode: a blank category heading is just a one-line gap (e.g. between a list and its "+ Import" rows).
+   if (!props.title.trim()) return <box height={props.first ? 0 : 1} />
+   return (
+-    <box paddingTop={props.first ? 0 : 1} paddingLeft={DIALOG_LIST_INSET - (newDesigns() ? 0 : 1)}>
++    <box paddingTop={props.first ? 0 : 1} paddingLeft={DIALOG_LIST_INSET}>
+       <text fg={theme.text.muted} attributes={newDesigns() ? TextAttributes.BOLD : undefined}>
+         {props.title}
+       </text>
+@@ -933,6 +960,7 @@ function DialogSelectRow(props: {
+   truncateTitle?: boolean | "left"
+   gutter?: (color: RGBA) => JSX.Element
+   margin?: JSX.Element
++  descColumn: number
+   ordinal?: number
+   activeBackground?: RGBA
+   activeColor?: RGBA
+@@ -940,10 +968,10 @@ function DialogSelectRow(props: {
+   const theme = useTheme().surface("dialog")
+   const newDesigns = useNewDesigns()
+   const pointer = () => !newDesigns() && props.active
+-  const marked = () => props.current || pointer()
++  const modes = useThemes()
++  const marked = () => pointer()
+   const text = createMemo(() => {
+-    if (props.active) return props.activeColor ?? theme.text.action.primary.focused
+-    if (props.current && !newDesigns()) return theme.text.formfield.selected
++    if (props.active) return props.activeColor ?? RGBA.fromInts(8, 23, 43)
+     return theme.text.base
+   })
+   // Secondary text (description and footer).
+@@ -957,23 +985,23 @@ function DialogSelectRow(props: {
+     <box
+       flexDirection="row"
+       flexGrow={newDesigns() ? 1 : undefined}
+-      paddingLeft={marked() || props.gutter ? DIALOG_LIST_INSET - 3 : DIALOG_LIST_INSET - 1}
++      paddingLeft={marked() || props.gutter ? 0 : 2}
+       paddingRight={DIALOG_LIST_INSET - (newDesigns() ? 0 : 1)}
+       gap={1}
+       backgroundColor={
+         props.active
+-          ? (props.activeBackground ?? theme.background.action.primary.focused)
++          ? (props.activeBackground ?? (modes.mode() === "light" ? RGBA.fromInts(164, 205, 251) : RGBA.fromInts(99, 168, 248)))
+           : RGBA.fromInts(0, 0, 0, 0)
+       }
+     >
+       <Show when={!marked() && props.margin}>
+-        <box position="absolute" left={DIALOG_LIST_INSET - 3} flexShrink={0}>
++        <box position="absolute" left={0} flexShrink={0}>
+           {props.margin}
+         </box>
+       </Show>
+       <Show when={marked() && !props.gutter}>
+         <text flexShrink={0} fg={newDesigns() ? theme.text.formfield.selected : text()}>
+-          {newDesigns() ? "▪" : pointer() ? "❯" : "●"}
++          {newDesigns() ? "▪" : pointer() ? "›" : " "}
+         </text>
+       </Show>
+       <Show when={props.gutter}>
+@@ -982,11 +1010,11 @@ function DialogSelectRow(props: {
+       <text
+         flexGrow={1}
+         fg={text()}
+-        attributes={props.active && !newDesigns() && !pointer() ? TextAttributes.BOLD : undefined}
++        attributes={props.active && !newDesigns() ? TextAttributes.BOLD : undefined}
+         overflow="hidden"
+         wrapMode="none"
+       >
+-        {props.ordinal ? props.ordinal + ". " : ""}
++        {props.ordinal ? (props.ordinal <= 9 ? props.ordinal + ". " : "   ") : ""}
+         {props.titleView ??
+           (props.truncateTitle === false
+             ? props.title
+@@ -994,7 +1022,7 @@ function DialogSelectRow(props: {
+               ? Locale.truncateLeft(props.title, props.titleWidth ?? 61)
+               : Locale.truncate(props.title, props.titleWidth ?? 61))}
+         <Show when={props.description}>
+-          <span style={{ fg: secondary() }}>{" " + props.description}</span>
++          <span style={{ fg: secondary() }}>{" ".repeat(Math.max(2, props.descColumn - Bun.stringWidth(props.title))) + props.description}</span>
+         </Show>
+       </text>
+       <Show when={props.footer}>
+@@ -1024,7 +1052,7 @@ function DialogSelectDetails(props: { details?: string[]; width: number }) {
+     <For each={props.details}>
+       {(detail) => (
+         <box
+-          paddingLeft={DIALOG_LIST_INSET - (newDesigns() ? 0 : 1)}
++          paddingLeft={DIALOG_LIST_INSET}
+           paddingRight={DIALOG_LIST_INSET - (newDesigns() ? 0 : 1)}
+         >
+           <text fg={theme.text.muted} wrapMode="none">
+diff --git a/packages/tui/src/ui/dialog.tsx b/packages/tui/src/ui/dialog.tsx
+index 8835c3a51c..db2ef6371e 100644
+--- a/packages/tui/src/ui/dialog.tsx
++++ b/packages/tui/src/ui/dialog.tsx
+@@ -23,9 +23,9 @@ import { copy, copyOnSelectRelease } from "../util/selection"
+ 
+ export type DialogSize = "medium" | "large" | "xlarge"
+ 
+-export const DIALOG_INSET = 3
++export const DIALOG_INSET = 2
+ // List rows reserve a 1-cell gutter for the ▌ bar / ● marker.
+-export const DIALOG_LIST_INSET = DIALOG_INSET + 1
++export const DIALOG_LIST_INSET = DIALOG_INSET
+ 
+ export function dialogWidth(size: DialogSize) {
+   if (size === "xlarge") return 116

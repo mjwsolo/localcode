@@ -11,7 +11,7 @@ import socketserver
 import threading
 import time
 
-from .ports import save_port
+from .ports import available, save_port
 
 
 class PortChangeError(Exception):
@@ -76,7 +76,9 @@ def unavailable(sock: socket.socket) -> None:
 class Listener(socketserver.ThreadingTCPServer):
     daemon_threads = True
     block_on_close = False
-    allow_reuse_address = True
+    # Off: on macOS SO_REUSEADDR lets 127.0.0.1:P bind while another service
+    # already listens on *:P, so clients would reach either one.
+    allow_reuse_address = False
     request_queue_size = 32
 
     def __init__(self, port: int, backend: int, capacity: threading.BoundedSemaphore):
@@ -158,6 +160,8 @@ class ModelGateway:
             if self._closed:
                 raise PortChangeError("The model service is shutting down", 503)
             if port != self.port:
+                if port is not None and not available(port):
+                    raise PortChangeError(f"Port {port} is in use by another service. The current port is unchanged.")
                 try:
                     replacement = Listener(port or 0, self.backend, self._capacity).start()
                 except OSError as exc:

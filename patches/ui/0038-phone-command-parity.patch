@@ -1,0 +1,534 @@
+diff --git a/packages/app/src/composer/client-slash-command.test.ts b/packages/app/src/composer/client-slash-command.test.ts
+index ea6ecedd9f..2206fa184a 100644
+--- a/packages/app/src/composer/client-slash-command.test.ts
++++ b/packages/app/src/composer/client-slash-command.test.ts
+@@ -14,6 +14,8 @@ test.each([
+   { text: "/btwx nope", result: undefined },
+   { text: "/custom nope", result: undefined },
+   { text: "/model opus", result: undefined },
++  { text: "/model", result: { id: "model.choose", input: "" } },
++  { text: "/model ", result: { id: "model.choose", input: "" } },
+   { text: "ask /btw later", result: undefined },
+ ])("parses $text as a client argument command", (row) => {
+   expect(parseClientSlashCommand(options, row.text)).toEqual(row.result)
+diff --git a/packages/app/src/composer/client-slash-command.ts b/packages/app/src/composer/client-slash-command.ts
+index b149796de2..e85356a4f6 100644
+--- a/packages/app/src/composer/client-slash-command.ts
++++ b/packages/app/src/composer/client-slash-command.ts
+@@ -17,7 +17,11 @@ export function parseClientSlashCommand(options: readonly ClientSlashCommand[],
+   const command = parseSlashCommand(text)
+ 
+   if (!command) return
+-  const option = options.find((item) => item.type === "builtin" && item.arguments && item.trigger === command.name)
++  // A command without arguments typed whole (its menu closed) runs too, instead of going to the model as a message.
++  const option = options.find(
++    (item) =>
++      item.type === "builtin" && item.trigger === command.name && (item.arguments || command.input === ""),
++  )
+ 
+   if (!option) return
+ 
+diff --git a/packages/app/src/composer/commands.tsx b/packages/app/src/composer/commands.tsx
+index 22f395a66a..69718d98fe 100644
+--- a/packages/app/src/composer/commands.tsx
++++ b/packages/app/src/composer/commands.tsx
+@@ -12,6 +12,8 @@ import { toaster } from "@opencode/ui/toast"
+ import { createConfigReloadState, transitionConfigReload, type ConfigReloadEvent } from "@/composer/reload-machine"
+ import { createEffect, createResource, untrack } from "solid-js"
+ import { isThinking, levelToApply, setThinkingSetting, thinkingLevel, thinkingSetting } from "@/localcode/thinking"
++import { useSettingsDialog } from "@/settings/command"
++import { PHONE_MENU } from "@/localcode/menu"
+ 
+ const withCategory = (category: string) => {
+   return (option: Omit<CommandOption, "category">): CommandOption => ({
+@@ -28,6 +30,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+   const workspace = useWorkspaceLocation()
+   const { params } = useSessionLayout()
+   const sdk = useServerSDK()
++  const openSettings = useSettingsDialog()
+   const model = input.model ?? local.model
+   const modelCommand = withCategory(language.t("command.category.model"))
+   const agentCommand = withCategory(language.t("command.category.agent"))
+@@ -161,7 +164,16 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+       title: "Change folder",
+       description: "Move this chat to another folder on the Mac",
+       slash: "cd",
+-      onSelect: () =>
++      // As on the Mac, `/cd <folder>` moves the chat at once; `/cd` alone opens the screen to type one.
++      slashArguments: true,
++      onSelect: (_source, folder) => {
++        const directory = folder?.trim()
++        if (directory && params.id)
++          return void sdk.api.session
++            .move({ sessionID: params.id, directory })
++            .catch((cause: unknown) =>
++              showToast({ variant: "error", title: "Failed to change directory", description: formatServerError(cause, language.t) }),
++            )
+         void import("@/localcode/cd").then(({ DialogCd }) =>
+           dialog.show(() => (
+             <DialogCd
+@@ -173,7 +185,8 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+               }
+             />
+           )),
+-        ),
++        )
++      },
+     }),
+     modelCommand({
+       id: "localcode.server",
+@@ -190,6 +203,15 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+       slash: "skills",
+       onSelect: () => void import("@/localcode/skills").then(({ DialogSkills }) => dialog.show(() => <DialogSkills />)),
+     }),
++    modelCommand({
++      id: "localcode.plugins",
++      title: "Plugins",
++      description: "Computer use: install, switch on or off, permissions",
++      slash: "plugins",
++      disabled: !localcode(),
++      onSelect: () =>
++        void import("@/localcode/plugins-dialog").then(({ DialogPlugins }) => dialog.show(() => <DialogPlugins />)),
++    }),
+     modelCommand({
+       id: "localcode.bench",
+       title: "Benchmark",
+@@ -198,6 +220,70 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+       disabled: !localcode(),
+       onSelect: () => openLocalCode("bench"),
+     }),
++    // /settings and /permissions, as on the Mac: Settings holds LocalCode's rows (thinking, permissions, sandbox,
++    // project context, experimental features); /permissions is its Ask or Auto accept choice on its own.
++    serverCommand({
++      id: "localcode.settings",
++      title: "Open settings",
++      description: "Thinking, permissions, sandbox, project context",
++      slash: "settings",
++      onSelect: () => openSettings(),
++    }),
++    serverCommand({
++      id: "localcode.permissions",
++      title: "Permission preferences",
++      description: "Ask, or auto accept routine project requests",
++      slash: "permissions",
++      disabled: !localcode(),
++      onSelect: () =>
++        void import("@/localcode/permissions").then(({ DialogPermissions }) => dialog.show(() => <DialogPermissions />)),
++    }),
++    // /resume (the Mac's /sessions): the chats on the Mac, most recent first.
++    serverCommand({
++      id: "localcode.resume",
++      title: "Switch session",
++      description: "Open another chat",
++      slash: "resume",
++      onSelect: () =>
++        void import("@/shell/commands/session-search").then(({ DialogSessionSearch }) =>
++          dialog.show(() => <DialogSessionSearch />),
++        ),
++    }),
++    // On the Mac, Settings > Project context: LOCALCODE.md, the instructions the agent reads in this project.
++    serverCommand({
++      id: "localcode.project-context",
++      title: "Edit project context",
++      description: "LOCALCODE.md: instructions the agent reads in this project",
++      slash: "project-context",
++      disabled: !localcode(),
++      onSelect: () =>
++        void import("@/localcode/project-context").then(({ DialogProjectContext, projectContextApi }) =>
++          dialog.show(() => (
++            <DialogProjectContext
++              directory={workspace().directory}
++              api={projectContextApi(sdk.api as Parameters<typeof projectContextApi>[0])}
++            />
++          )),
++        ),
++    }),
++    // The Mac's help is its keys; the phone's is what each / command does, and what works only on the Mac.
++    serverCommand({
++      id: "localcode.help",
++      title: "Help",
++      description: "What each command does",
++      slash: "help",
++      onSelect: () =>
++        void import("@/localcode/help").then(({ DialogHelp }) =>
++          dialog.show(() => (
++            <DialogHelp
++              commands={command.options
++                .filter((item) => !item.disabled && item.slash && PHONE_MENU.has(item.slash))
++                .map((item) => ({ slash: item.slash!, title: item.title, description: item.description }))}
++              macOnly={["exit", "remote", "speak", "terminal"].map((name) => `/${name}`)}
++            />
++          )),
++        ),
++    }),
+     serverCommand({
+       id: "config.reload",
+       title: language.t("command.config.reload"),
+diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
+index ac0a3d7497..5c56d987fc 100644
+--- a/packages/app/src/composer/model.ts
++++ b/packages/app/src/composer/model.ts
+@@ -1,5 +1,5 @@
+ import { ImagePreview } from "@opencode/ui/image-preview"
+-import { HIDDEN_SERVER_COMMANDS, PHONE_MENU } from "@/localcode/menu"
++import { HIDDEN_SERVER_COMMANDS, macOnlyNotice, PHONE_MENU } from "@/localcode/menu"
+ import { useDialog } from "@opencode/ui/context/dialog"
+ import type { ReferenceInfo } from "@opencode/client/promise"
+ import type { Links, MountedSession } from "@opencode/plugin/gui"
+@@ -35,7 +35,7 @@ import { createComposerHistory } from "./history/store"
+ import { createComposerSubmit } from "./submit"
+ import { composerSubmitView } from "./machine"
+ import { useAttachmentDestination } from "./attachments/destination"
+-import { parseClientSlashCommand } from "./client-slash-command"
++import { parseClientSlashCommand, parseSlashCommand } from "./client-slash-command"
+ 
+ export type ComposerModel = ComposerEditorModel & {
+   readonly model: ComposerControls["model"]
+@@ -338,7 +338,19 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+     clientCommand: (text) => {
+       const selected = parseClientSlashCommand(slashCommands(), text)
+ 
+-      if (!selected) return
++      if (!selected) {
++        // A Mac command the phone cannot run, or one not available right now, says so instead of becoming a message.
++        const typed = parseSlashCommand(text)
++
++        if (!typed || slashCommands().some((item) => item.trigger === typed.name)) return
++        const notice =
++          macOnlyNotice(typed.name) ??
++          (PHONE_MENU.has(typed.name) && !typed.input ? `/${typed.name} is not available here right now.` : undefined)
++
++        if (!notice) return
++
++        return () => void showToast({ title: notice })
++      }
+ 
+       // A command declines only keys, so a slash command's `false` means nothing more.
+       return async () => {
+diff --git a/packages/app/src/localcode/help.tsx b/packages/app/src/localcode/help.tsx
+new file mode 100644
+index 0000000000..b9452129dc
+--- /dev/null
++++ b/packages/app/src/localcode/help.tsx
+@@ -0,0 +1,39 @@
++// /help on the phone. The Mac's help lists its keys; a phone has none, so this lists what each / command does here,
++// and the few that work only at the Mac itself.
++import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
++import { For, Show } from "solid-js"
++
++export function DialogHelp(props: {
++  commands: readonly { slash: string; title: string; description?: string }[]
++  macOnly: readonly string[]
++}) {
++  const sorted = () => [...props.commands].sort((a, b) => a.slash.localeCompare(b.slash))
++  return (
++    <Dialog size="large" fit>
++      <DialogHeader>
++        <DialogTitleGroup title="Help" description="Type / in the message box for these. @ adds a file, skill or chat." />
++      </DialogHeader>
++      <DialogBody>
++        <div data-component="localcode-help" class="flex flex-col px-4 pb-4 text-[14px] leading-5">
++          <For each={sorted()}>
++            {(item) => (
++              <div class="flex flex-col gap-0.5 border-b border-v2-border-border-muted px-1 py-2">
++                <span class="text-v2-text-text-base">
++                  /{item.slash} <span class="text-v2-text-text-muted">{item.title}</span>
++                </span>
++                <Show when={item.description}>
++                  <span class="text-[13px] text-v2-text-text-muted">{item.description}</span>
++                </Show>
++              </div>
++            )}
++          </For>
++          <Show when={props.macOnly.length}>
++            <span class="px-1 pt-3 text-[13px] text-v2-text-text-muted">
++              Only on the Mac: {props.macOnly.join(", ")}, and voice (hold space).
++            </span>
++          </Show>
++        </div>
++      </DialogBody>
++    </Dialog>
++  )
++}
+diff --git a/packages/app/src/localcode/menu.test.ts b/packages/app/src/localcode/menu.test.ts
+new file mode 100644
+index 0000000000..d98a2f6d95
+--- /dev/null
++++ b/packages/app/src/localcode/menu.test.ts
+@@ -0,0 +1,24 @@
++import { expect, test } from "bun:test"
++import { MAC_MENU, macOnlyNotice, PHONE_MENU, PHONE_ONLY } from "./menu"
++
++// The Mac's / menu (packages/tui/src/util/localcode-menu.ts with LocalCode's patches) minus /exit and /remote.
++const MAC = ["bench", "cd", "compact", "export", "mcps", "models", "new", "permissions", "plugins", "rename", "resume", "server", "settings", "skills"]
++
++test("the phone offers every Mac command that can work remotely", () => {
++  expect([...MAC_MENU].sort()).toEqual(MAC)
++  for (const name of MAC) expect(PHONE_MENU.has(name)).toBe(true)
++  for (const name of PHONE_ONLY) expect(PHONE_MENU.has(name)).toBe(true)
++})
++
++test("Mac-only commands say so on the phone", () => {
++  for (const name of ["exit", "quit", "q", "remote", "speak", "say", "terminal"]) {
++    expect(macOnlyNotice(name)).toBeString()
++    expect(PHONE_MENU.has(name)).toBe(false)
++  }
++  expect(macOnlyNotice("models")).toBeUndefined()
++  expect(macOnlyNotice("toString")).toBeUndefined()
++})
++
++test("no em dashes in the phone's messages", () => {
++  for (const name of ["exit", "remote", "speak", "terminal", "restart", "themes"]) expect(macOnlyNotice(name)).not.toContain("\u2014")
++})
+diff --git a/packages/app/src/localcode/menu.ts b/packages/app/src/localcode/menu.ts
+index 2d813e673a..5bb8220b78 100644
+--- a/packages/app/src/localcode/menu.ts
++++ b/packages/app/src/localcode/menu.ts
+@@ -1,9 +1,9 @@
+ /**
+  * The phone's / menu matches LocalCode's on the Mac (packages/tui/src/util/localcode-menu.ts): the same short list,
+- * minus what only makes sense at the Mac's keyboard (/exit, /remote, /help). Commands that only open a setting or
+- * repeat another command are left to Settings or that command, as on the Mac.
++ * minus what only works at the Mac itself (/exit, /remote). Commands that only open a setting or repeat another
++ * command are left to Settings or that command, as on the Mac.
+  */
+-export const PHONE_MENU: ReadonlySet<string> = new Set([
++export const MAC_MENU: ReadonlySet<string> = new Set([
+   "bench",
+   "cd",
+   "compact",
+@@ -11,9 +11,43 @@ export const PHONE_MENU: ReadonlySet<string> = new Set([
+   "mcps",
+   "models",
+   "new",
++  "permissions",
++  "plugins",
++  "rename",
++  "resume",
+   "server",
++  "settings",
+   "skills",
+ ])
+ 
++/**
++ * What the Mac does with a key and the phone has no key for: undo and redo (ctrl+x u, ctrl+x r), thinking on or off,
++ * switching agent (Tab), the project's LOCALCODE.md and the list of keys (help). Same names as the Mac's commands.
++ */
++export const PHONE_ONLY: ReadonlySet<string> = new Set(["agent", "help", "project-context", "redo", "thinking", "undo"])
++
++export const PHONE_MENU: ReadonlySet<string> = new Set([...MAC_MENU, ...PHONE_ONLY])
++
+ /** Server commands hidden as on the Mac: /init is Settings > Project context there. */
+ export const HIDDEN_SERVER_COMMANDS: ReadonlySet<string> = new Set(["init"])
++
++/**
++ * Mac commands that need the Mac itself (its window, speakers or the pairing code on its screen). Typed on the phone
++ * they say so instead of going to the model as a message.
++ */
++export const MAC_ONLY: Readonly<Record<string, string>> = {
++  exit: "/exit closes LocalCode on the Mac. On the phone, just close this page.",
++  quit: "/quit closes LocalCode on the Mac. On the phone, just close this page.",
++  q: "/q closes LocalCode on the Mac. On the phone, just close this page.",
++  remote: "/remote sets up phone access and shows the pairing code on the Mac's screen. Open it there.",
++  speak: "Reading aloud plays on the Mac's speakers, so it works only there.",
++  say: "Reading aloud plays on the Mac's speakers, so it works only there.",
++  terminal: "The terminal opens in the Mac's window, so it works only there.",
++  restart: "Restarting LocalCode works only on the Mac.",
++  themes: "Themes on the phone are in Settings, under Appearance.",
++}
++
++/** The phone's message for a Mac-only command, or undefined when the name is not one. */
++export function macOnlyNotice(name: string) {
++  return Object.hasOwn(MAC_ONLY, name) ? MAC_ONLY[name] : undefined
++}
+diff --git a/packages/app/src/localcode/permissions.tsx b/packages/app/src/localcode/permissions.tsx
+new file mode 100644
+index 0000000000..3b9631792b
+--- /dev/null
++++ b/packages/app/src/localcode/permissions.tsx
+@@ -0,0 +1,70 @@
++// /permissions on the phone, as on the Mac: Ask, or Auto accept routine project requests. The same settings file as
++// the Mac's /permissions and Settings > Permissions, so both always agree. Sensitive actions still ask either way.
++import { useDialog } from "@opencode/ui/context/dialog"
++import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
++import { createSignal, For, Show } from "solid-js"
++import { friendlyError } from "./errors"
++import { load } from "./load"
++import { getSettings, setSettings, type PhoneSettings } from "./sheet"
++
++const OPTIONS: { value: PhoneSettings["permissions"]; title: string; description: string }[] = [
++  { value: "prompt", title: "Ask", description: "Review permission requests" },
++  { value: "autoaccept", title: "Auto accept", description: "Routine project requests only" },
++]
++
++export function DialogPermissions() {
++  const dialog = useDialog()
++  const [settings] = load(() => getSettings())
++  const [saving, setSaving] = createSignal(false)
++  const [error, setError] = createSignal("")
++  const choose = async (value: PhoneSettings["permissions"]) => {
++    if (saving()) return
++    setSaving(true)
++    setError("")
++    try {
++      await setSettings({ permissions: value })
++      dialog.close()
++    } catch (e) {
++      setError(friendlyError(e instanceof Error ? e.message : String(e)))
++    } finally {
++      setSaving(false)
++    }
++  }
++  return (
++    <Dialog size="large" fit>
++      <DialogHeader>
++        <DialogTitleGroup title="Permissions" />
++      </DialogHeader>
++      <DialogBody>
++        <div data-component="localcode-permissions" class="flex flex-col px-4 pb-4 text-[14px] leading-5">
++          <Show when={!settings.loading} fallback={<span class="text-v2-text-text-muted">Loading…</span>}>
++            <For each={OPTIONS}>
++              {(option) => (
++                <button
++                  type="button"
++                  role="radio"
++                  aria-checked={settings()?.permissions === option.value}
++                  data-action="localcode-permissions"
++                  disabled={saving() || !settings()}
++                  class="flex items-center gap-2 border-b border-v2-border-border-muted px-1 py-3 text-start"
++                  onClick={() => void choose(option.value)}
++                >
++                  <span class="flex min-w-0 flex-1 flex-col gap-0.5">
++                    <span class="text-v2-text-text-base">{option.title}</span>
++                    <span class="text-[13px] text-v2-text-text-muted">{option.description}</span>
++                  </span>
++                  <Show when={settings()?.permissions === option.value}>
++                    <span class="shrink-0 text-[13px] text-v2-text-text-muted">Current</span>
++                  </Show>
++                </button>
++              )}
++            </For>
++          </Show>
++          <Show when={error() || settings.error}>
++            <span class="pt-2 text-v2-text-feedback-danger-base">{error() || friendlyError(settings.error)}</span>
++          </Show>
++        </div>
++      </DialogBody>
++    </Dialog>
++  )
++}
+diff --git a/packages/app/src/localcode/plugins-dialog.tsx b/packages/app/src/localcode/plugins-dialog.tsx
+new file mode 100644
+index 0000000000..d0e0a1bd3f
+--- /dev/null
++++ b/packages/app/src/localcode/plugins-dialog.tsx
+@@ -0,0 +1,51 @@
++// /plugins on the phone, as on the Mac: LocalCode's plugins (Computer use today), behind the same Experimental
++// features switch. Install, on or off and permissions work as in Settings; this is the shortcut to them.
++import { Switch } from "@opencode/ui/switch"
++import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
++import { createResource, createSignal, Show } from "solid-js"
++import { SettingsRow } from "@/settings/row"
++import { getSettings, setSettings } from "./sheet"
++import { ComputerUse } from "./settings-rows"
++import { friendlyError } from "./errors"
++
++export function DialogPlugins() {
++  const [settings, { mutate }] = createResource(() => getSettings().catch(() => undefined))
++  const [error, setError] = createSignal("")
++  const experimental = () => settings()?.experimental === true
++  async function turn(on: boolean) {
++    setError("")
++    try {
++      mutate(await setSettings({ experimental: on }))
++    } catch (e) {
++      setError(friendlyError(e instanceof Error ? e.message : String(e)))
++    }
++  }
++  return (
++    <Dialog size="large" fit>
++      <DialogHeader>
++        <DialogTitleGroup title="Plugins" description="Extra abilities for LocalCode on your Mac." />
++      </DialogHeader>
++      <DialogBody>
++        <div data-component="localcode-plugins" class="flex flex-col gap-2 px-4 pb-4 text-[14px] leading-5">
++          <Show when={settings.loading}>
++            <span class="text-v2-text-text-muted">Loading…</span>
++          </Show>
++          <Show when={settings() && !experimental()}>
++            <SettingsRow
++              title="Experimental features"
++              description="Plugins such as Computer use are experimental. Turn this on to use them. Same switch as on the Mac."
++            >
++              <Switch checked={false} onChange={(on) => void turn(on)} />
++            </SettingsRow>
++          </Show>
++          <Show when={experimental()}>
++            <ComputerUse onError={setError} />
++          </Show>
++          <Show when={error()}>
++            <span class="text-v2-text-text-critical">{error()}</span>
++          </Show>
++        </div>
++      </DialogBody>
++    </Dialog>
++  )
++}
+diff --git a/packages/app/src/localcode/settings-rows.tsx b/packages/app/src/localcode/settings-rows.tsx
+index 116af8714b..5fb063d0c0 100644
+--- a/packages/app/src/localcode/settings-rows.tsx
++++ b/packages/app/src/localcode/settings-rows.tsx
+@@ -12,7 +12,7 @@ import { pluginView, type Plugin } from "./plugins-state"
+ 
+ // Computer use, as in the Mac's plugins screen: install (asks first, with its size), on or off, and what macOS
+ // still needs, in plain words. The permission guide opens on the Mac's screen: the switches can only be flipped there.
+-function ComputerUse(props: { onError: (text: string) => void }) {
++export function ComputerUse(props: { onError: (text: string) => void }) {
+   const [plugin, setPlugin] = createSignal<Plugin>()
+   const [confirming, setConfirming] = createSignal(false)
+   const [sending, setSending] = createSignal(false)
+diff --git a/packages/app/src/session/commands/use-session-commands.tsx b/packages/app/src/session/commands/use-session-commands.tsx
+index cdee1b471f..cb6788d441 100644
+--- a/packages/app/src/session/commands/use-session-commands.tsx
++++ b/packages/app/src/session/commands/use-session-commands.tsx
+@@ -486,6 +486,25 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
+       slash: "new",
+       onSelect: (source) => command.trigger("tab.new", source),
+     }),
++    // As on the Mac: `/rename <name>` names the chat; `/rename` alone names it from the chat.
++    sessionCommand({
++      id: "session.rename",
++      title: "Rename session",
++      description: "Type the new name after /rename, or leave it empty to name it from the chat",
++      slash: "rename",
++      slashArguments: true,
++      disabled: !actions.session.identity.params.id,
++      onSelect: (_source, input) => {
++        const sessionID = actions.session.identity.params.id
++
++        if (!sessionID) return
++        void serverSDK.api.session
++          .update({ sessionID, title: input?.trim() ?? "" })
++          .catch((cause: unknown) =>
++            showToast({ title: language.t("common.requestFailed"), description: formatServerError(cause, language.t) }),
++          )
++      },
++    }),
+     sessionCommand({
+       id: "session.undo",
+       title: language.t("command.session.undo"),
+diff --git a/packages/cli/src/services/remote-access.ts b/packages/cli/src/services/remote-access.ts
+index 7f554c6169..9093704036 100644
+--- a/packages/cli/src/services/remote-access.ts
++++ b/packages/cli/src/services/remote-access.ts
+@@ -943,7 +943,9 @@ export function make(input: {
+       if (!same) await bind(found)
+       // Keep the Mac from idle-sleeping while a phone may be driving it; ends with sharing or this process.
+       if (!keepAwake && process.platform === "darwin")
+-        keepAwake = spawn("/usr/bin/caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" })
++        // -d too: computer use cannot capture a sleeping display ("cannot capture the screen"), and a Mac that
++        // serves a phone is one nobody is sitting at, so its display would otherwise turn off within minutes.
++        keepAwake = spawn("/usr/bin/caffeinate", ["-d", "-i", "-w", String(process.pid)], { stdio: "ignore" })
+       return state()
+     },
+     pair: () => {

@@ -113,6 +113,29 @@ class TestLlamaServerCommand:
         cmd = gw.llama_server_command("/path/model.gguf")
         assert "--defrag-thold" not in cmd
 
+    def test_cache_ram_sized_from_free_memory(self, monkeypatch) -> None:
+        """The host prompt cache is what is spare after this launch, measured now, not a fixed size."""
+        from localcode import prompt_cache
+        gw = self._make_gw()
+        gw._system_ram_gb = lambda: 16  # type: ignore[assignment]
+        gw._model_file_bytes = lambda *a, **k: 9 * 1024**3  # type: ignore[assignment]
+        monkeypatch.setattr(prompt_cache, "free_ram_bytes", lambda: 10 * 1024**3)
+        cmd = gw.llama_server_command("/path/model.gguf")
+        assert cmd.count("--cache-ram") == 1 and cmd[cmd.index("--cache-ram") + 1] == "0"   # a 16 GB Mac swaps already
+        monkeypatch.setattr(prompt_cache, "free_ram_bytes", lambda: 100 * 1024**3)
+        cmd = gw.llama_server_command("/path/model.gguf")
+        assert int(cmd[cmd.index("--cache-ram") + 1]) > 0
+        assert "--cache-disk" not in cmd   # only the supervisor's launch, which has a signature, gets a disk tier
+
+    def test_cache_reuse_left_out_where_the_server_disables_it(self) -> None:
+        gw = self._make_gw(llama_cpp_cache_reuse=256)
+        gw._checkpoint_bytes = lambda *a, **k: 0  # type: ignore[assignment]
+        cmd = gw.llama_server_command("/path/model.gguf")
+        assert cmd[cmd.index("--cache-reuse") + 1] == "256" and "--context-shift" in cmd
+        gw._checkpoint_bytes = lambda *a, **k: 150 * 1024**2  # type: ignore[assignment]  # hybrid / SWA
+        cmd = gw.llama_server_command("/path/model.gguf")
+        assert "--cache-reuse" not in cmd and "--context-shift" not in cmd
+
     def test_ctx_checkpoints_disabled_at_256k(self) -> None:
         """-9 crash mitigation: at 262144 ctx, checkpoint creation serializes a
         multi-GB Metal buffer that can breach the wired working-set cap, so we
@@ -190,6 +213,30 @@ class TestLlamaServerCommand:
         cmd = gw.llama_server_command("/path/model.gguf")
         assert "--spec-type" in cmd
         assert "ngram-mod" in cmd
+
+    @pytest.mark.parametrize("kind,flag", [
+        ("ngram-simple", "--spec-ngram-simple-size-m"),
+        ("ngram-map-k", "--spec-ngram-map-k-size-m"),
+        ("ngram-map-k4v", "--spec-ngram-map-k4v-size-m"),
+        ("ngram-mod", "--spec-ngram-mod-n-max"),
+    ])
+    def test_standalone_lookup_length_and_split_fallback(self, kind, flag):
+        from localcode.ui.server_cmd import split_experts
+        gw = self._make_gw(llama_cpp_spec_type=kind, llama_cpp_draft_max=6)
+        cmd = gw.llama_server_command("/path/model.gguf")
+        assert cmd[cmd.index(flag) + 1] == "6"
+        assert "--spec-draft-n-max" not in cmd
+        if kind == "ngram-simple":
+            assert cmd[cmd.index("--spec-ngram-simple-size-n") + 1] == "6"
+        stripped = split_experts(cmd, 2)
+        assert not any(arg.startswith("--spec-") for arg in stripped)
+        assert "6" not in stripped
+
+    @pytest.mark.parametrize("length", [-1, 0, 1025])
+    def test_invalid_lookup_length(self, length):
+        gw = self._make_gw(llama_cpp_spec_type="ngram-simple", llama_cpp_draft_max=length)
+        with pytest.raises(ValueError, match="draft length"):
+            gw.llama_server_command("/path/model.gguf")
 
     def test_default_emits_no_speculative_decoding(self) -> None:
         """Regression: an empty spec_type (the default, force-disabled in

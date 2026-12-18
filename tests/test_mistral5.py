@@ -42,8 +42,10 @@ def _header(tmp_path, with_template=False) -> Path:
     if with_template:
         kv.append((_s("tokenizer.chat_template"), 8, _s("{{ messages }}")))
     body = b"".join(k + struct.pack("<I", t) + v for k, t, v in kv)
+    # One tensor of the built-in MTP head, as the ds4 GGUF names it (mtp.<name>).
+    tensors = _s("mtp.enorm.weight") + struct.pack("<I", 1) + struct.pack("<Q", 3072) + struct.pack("<I", 0) + struct.pack("<Q", 0)
     p = tmp_path / ("t.gguf" if with_template else "NemoChonk-Nano-test.gguf")
-    p.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 0, len(kv)) + body)
+    p.write_bytes(b"GGUF" + struct.pack("<IQQ", 3, 1, len(kv)) + body + tensors)
     return p
 
 

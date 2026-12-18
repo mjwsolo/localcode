@@ -4,7 +4,6 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import LocalcodePlugin from "../../src/localcode/ui/plugin/localcode";
-import { sessionDate } from "../../src/localcode/ui/plugin/session-state";
 import { EXCERPTS_HEADER, queryTerms, renderExcerpts, retrievalTokens, retrieve, tokens } from "../../src/localcode/ui/plugin/retrieval";
 
 const dirs: string[] = [];
@@ -133,7 +132,6 @@ async function proc(dir: string, status: Record<string, unknown>) {
       const out = { parts: [{ type: "text", text }] };
       process.env.LOCALCODE_CONTROL_URL = `http://127.0.0.1:${server.port}`;
       await hooks["chat.message"]({ sessionID: sid }, out);
-      sessionDate(dir, sid);   // what the session's first request does (server.ts)
       return out.parts.slice(1).map((p: any) => p.text as string);
     },
     close: () => { server.stop(true); if (previous === undefined) delete process.env.LOCALCODE_CONTROL_URL; else process.env.LOCALCODE_CONTROL_URL = previous; },

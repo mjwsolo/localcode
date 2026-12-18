@@ -41,15 +41,54 @@ Some prompts, such as one for a path outside the project, offer only **Allow onc
 | Installing packages | An install runs code from the internet |
 | Repeating the same tool call over and over | It is probably stuck |
 
-`/settings` has three rows for this:
+Open `/permissions` and choose **Ask** (default) or **Auto accept**. The choice persists across sessions.
+Auto accept covers routine project edits, sandboxed shell requests and repeated calls.
+You still review requests for package installation, protected paths, external directories,
+unsandboxed commands and MCP actions that require approval, including Computer Use.
 
-- **Permissions** (`prompt` by default). Set to `auto accept`, it answers "allow once" to the prompts above for you. It never answers requests to leave the sandbox, touch files outside the project, or write files that run code or hold settings, and package installs always ask.
+### What Seatbelt covers on a local Mac
+
+| Action | Protection |
+|---|---|
+| Shell commands and scripts | Seatbelt by default. Auto accept leaves it enabled. |
+| Local MCP servers started over stdio | Seatbelt, even if you turn off the shell sandbox. Restart the server after changing network access. |
+| Computer Use | The local MCP helper runs under Seatbelt. Apps it controls keep their own permissions. Screen reads can run automatically. Actions such as clicks and typing require approval. |
+| Local file edits | A Seatbelt worker writes only the approved target paths. Auto accept still checks external and protected paths. |
+| Web requests and remote MCP services | Separate tool permissions apply. The local shell sandbox does not confine a remote service. |
+
+### Browsing with Computer Use
+
+LocalCode prefers text and controls from a specific Chrome, Edge or Brave tab when Cua can identify it exactly. For public pages it can open a separate signed-out browser. It never enables remote debugging on your personal profile. If a tab is unavailable, it can use the usual desktop controls. Browser actions follow your Computer Use permissions. A page can contain private information even without screenshots.
+
+The five Computer Use tools group related operations. `computer_inspect` and `computer_get_browser_state` only read. `computer_act` handles desktop input, `computer_browser` handles browser actions, and `computer_launch_app` opens an app. Check the operation and target in an approval request. A saved permission for a group can cover more than one operation.
+
+### Restrict Computer Use to specific apps
+
+Create `~/.config/localcode-agent/computer-apps.json` (or use the same directory as `cli.json` if you changed your config location).
+
+```json
+{
+  "allow": ["com.apple.Safari", "com.google.Chrome"],
+  "deny": ["com.apple.Terminal"]
+}
+```
+
+Use macOS bundle IDs. The allow list limits access to the apps you name. Omit it to block only the deny list. Deny wins. Remove the file to restore ordinary tool permissions. Changes apply on the next call.
+
+With restrictions enabled, ask LocalCode to launch an app by bundle ID. Global app and window listings are disabled. Screen reads require a verified app and window. Clicks and typing still require approval. An allowed app can open another app or send data on your behalf.
+
+Skills provide instructions. Their actions follow the permissions of the tool they use.
+Turning a skill off in `/skills` prevents new invocations. Earlier instructions can remain in the conversation.
+Start a new session if you want to leave that context behind.
+
+Two more controls live in `/settings`.
+
 - **Sandbox shell commands** (on by default). See [The shell sandbox](#the-shell-sandbox).
 - **Allow network in sandbox** (on by default). Turn it off to limit sandboxed commands to this machine.
 
 ## The shell sandbox
 
-On macOS, every shell command the agent runs goes through the operating system's sandbox (`sandbox-exec`, the same seatbelt mechanism other coding agents use). The operating system enforces it, so it holds for scripts, `python -c "..."` and `cd` inside a command, not only for the paths written in the command line.
+By default, shell commands in a local macOS workspace go through the operating system's sandbox (`sandbox-exec`, the same seatbelt mechanism other coding agents use). The operating system enforces it, so it holds for scripts, `python -c "..."` and `cd` inside a command, not only for the paths written in the command line.
 
 Inside the sandbox a command can:
 
@@ -75,7 +114,7 @@ Limits to know about:
 
 - macOS only. On Linux and Windows commands are not sandboxed.
 - A blocked command is detected from its failure and the system log. A program that hides its error, or a denial the log does not report, can look like an ordinary failure.
-- The sandbox covers shell commands. File tools, web tools and MCP servers keep their own prompts and rules, and MCP servers run outside it.
+- The shell network switch also applies to newly launched local stdio MCP servers. It does not control network access in Chrome or other apps you automate.
 - Reading files outside the project with a command is limited to the locations above, but anything you allow outside the sandbox runs with your full account.
 - `~/.npmrc` stays readable, because npm reads it on every install.
 - Caches that hold code which runs later (npx's cache, pre-commit environments, the Go build cache) stay writable.
@@ -105,4 +144,4 @@ It can also allow or deny by pattern, for example allowing `pytest` while asking
 
 ## What this is not
 
-The file and path prompts guard against mistakes. The shell sandbox is a real boundary for shell commands on macOS, but it is not a promise that untrusted code is safe: it does not cover MCP servers, project startup code (see above), or anything you allow outside it, and it shares your network when network is on. Do not open a repository you do not trust.
+File and path prompts help prevent mistakes. Seatbelt still permits reads of many ordinary files outside the workspace and allows network access by default. It cannot contain actions performed by a separate app, a remote service, project startup code or a command you approve outside the sandbox. Only open repositories and enable tools you trust.

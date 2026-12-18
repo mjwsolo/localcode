@@ -1,0 +1,97 @@
+--- a/packages/core/src/environment/local.ts
++++ b/packages/core/src/environment/local.ts
+@@ -47,10 +47,11 @@
+       }),
+     write: (value, bytes) =>
+       attempt(value, async () => {
++        if (process.platform === "darwin") return mutate("write", value, bytes)
+         await fs.mkdir(path.dirname(value), { recursive: true })
+         await fs.writeFile(value, bytes)
+       }),
+-    remove: (value) => attempt(value, () => fs.rm(value, { recursive: true, force: true })),
++    remove: (value) => attempt(value, () => process.platform === "darwin" ? mutate("remove", value) : fs.rm(value, { recursive: true, force: true })),
+     move: (from, to) =>
+       Effect.gen(function* () {
+         yield* stat(from, false)
+@@ -61,7 +62,7 @@
+             () => Effect.succeed(to),
+           ),
+         )
+-        yield* attempt(from, () => fs.rename(from, destination))
++        yield* attempt(from, () => process.platform === "darwin" ? mutate("move", from, undefined, destination) : fs.rename(from, destination))
+       }),
+     mkdir: (value) => attempt(value, () => fs.mkdir(value, { recursive: true }).then(() => undefined)),
+   }
+@@ -98,3 +99,44 @@
+   (cause.code === "ENOENT" || cause.code === "ENOTDIR")
+ 
+ export * as EnvironmentLocal from "./local.js"
++
++// Keep the UI out of Seatbelt. Spawn a fresh worker confined to the exact
++// paths resolved before approval. No model text is parsed as shell source.
++async function mutate(op: "write" | "remove" | "move", target: string, bytes?: Uint8Array, to?: string) {
++  const params: string[] = []
++  const literal = (value: string) => {
++    if (!path.isAbsolute(value)) throw new Error("Expected an absolute file path")
++    const name = "P" + params.length
++    params.push("-D", name + "=" + value)
++    return '(literal (param "' + name + '"))'
++  }
++  const rules = [
++    '(version 1)(deny default)(import "system.sb")',
++    '(allow process-exec process-fork sysctl-read file-read-metadata)',
++    '(allow file-read* (subpath "/bin") (subpath "/usr/lib") (subpath "/System"))',
++    '(allow file-write* ' + literal(target) + ')',
++  ]
++  if (to) rules.push('(allow file-write* ' + literal(to) + ')')
++  if (op === "write") {
++    const info = await fs.lstat(target).catch((e) => {
++      if (e.code !== "ENOENT") throw e
++    })
++    if (info && (!info.isFile() || info.nlink !== 1)) throw new Error("Expected a regular, unshared file")
++    for (let dir = path.dirname(target); dir !== path.dirname(dir); dir = path.dirname(dir)) {
++      const parent = await fs.lstat(dir).catch((e) => {
++        if (e.code !== "ENOENT") throw e
++      })
++      if (parent) break
++      rules.push('(allow file-write-create ' + literal(dir) + ')')
++    }
++  }
++  const command = op === "write"
++    ? ["/bin/sh", "-ec", '/bin/mkdir -p "$1"; exec /bin/cat > "$2"', "write", path.dirname(target), target]
++    : op === "remove" ? ["/bin/rm", "-f", target] : ["/bin/mv", "-f", target, to!]
++  const child = Bun.spawn(["/usr/bin/sandbox-exec", ...params, "-p", rules.join("\n"), ...command], {
++    env: { PATH: "/usr/bin:/bin" }, cwd: "/", stdin: bytes?.length ? new Blob([bytes]) : "ignore",
++    stdout: "ignore", stderr: "pipe",
++  })
++  const [code, error] = await Promise.all([child.exited, new Response(child.stderr).text()])
++  if (code !== 0) throw new Error(error.trim() || "Seatbelt file operation failed")
++}
+--- a/packages/core/src/file-access.ts
++++ b/packages/core/src/file-access.ts
+@@ -117,7 +117,7 @@
+ const layer = Layer.effect(
+   Service,
+   Effect.gen(function* () {
+-    const { files } = yield* Environment.Service
++    const { files, local } = yield* Environment.Service
+     const exists = (file: string) => Environment.exists(files, file)
+     const location = yield* Location.Service
+     const permission = yield* Permission.Service
+@@ -135,13 +135,14 @@
+         FSUtil.contains(canonicalPath(location.directory), real) ||
+         (worktree !== path.parse(worktree).root && FSUtil.contains(canonicalPath(worktree), real))
+       // Report the path as written unless a symlink changed which side of the project it is on.
+-      const absolute = internal === lexicallyInside ? lexical : AbsolutePath.make(real)
++      const pinned = local && process.platform === "darwin"
++      const absolute = !pinned && internal === lexicallyInside ? lexical : AbsolutePath.make(real)
+       if (internal) {
+         return {
+           absolute,
+           resource: slash(
+             (lexicallyInside
+-              ? path.relative(location.directory, absolute)
++              ? path.relative(location.directory, lexical)
+               : path.relative(canonicalPath(location.directory), real)) || ".",
+           ),
+         } satisfies Target

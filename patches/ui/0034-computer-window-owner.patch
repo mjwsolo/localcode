@@ -1,0 +1,23 @@
+--- a/packages/core/src/mcp/stdio.ts
++++ b/packages/core/src/mcp/stdio.ts
+@@ -243,7 +243,8 @@
+   if (launch.sandboxed && options.server === "computer" && options.args.length === 2 &&
+       options.args[0] === "-m" && options.args[1] === "localcode.computer_mcp") {
+     const args = [...launch.args]
+-    args[1] += '\n(allow mach-lookup (global-name "com.apple.lsd.mapdb") (global-name "com.apple.CoreServices.coreservicesd"))'
++    // CGWindowListCopyWindowInfo verifies the owner of a requested window.
++    args[1] += '\n(allow mach-lookup (global-name "com.apple.windowserver.active") (global-name "com.apple.lsd.mapdb") (global-name "com.apple.CoreServices.coreservicesd"))'
+     launch.args = args
+   }
+   // Explicit credentials for this one server still work. Never inherit host credentials.
+--- a/packages/core/test/mcp-stdio.test.ts
++++ b/packages/core/test/mcp-stdio.test.ts
+@@ -149,6 +149,8 @@
+   expect(local.program).toBe("/usr/bin/sandbox-exec")
+   expect(local.args).toContain("PROJECT=/Users/fixture/project")
+   expect(local.args.slice(-3)).toEqual(["python3", "-m", "localcode.computer_mcp"])
++  expect(local.args[1]).toContain("com.apple.windowserver.active")
++  expect(McpStdio.serverLaunch({ ...opts, server: "other" }, true).args[1]).not.toContain("com.apple.windowserver.active")
+   expect(local.extendEnv).toBe(false)
+   expect(local.env.EXPLICIT_TOKEN).toBe("fixture")
+   expect(local.env.SSH_AUTH_SOCK).toBeUndefined()

@@ -4,6 +4,8 @@ import { applyPruned, leanMessages, PRUNED_OUTPUT, pruneCandidates, pruneLimits 
 // Model-request messages as opencode v2 hands them to session.hook("context"):
 // assistant tool calls, with their results in the following role "tool" message.
 const user = (text: string, extra: any[] = []) => ({ role: "user", content: [{ type: "text", text }, ...extra] });
+// The abbreviated form itself: every earlier turn, at once (the default waits for a worthwhile step).
+const NOW = { keep: 1, minimum: 0 };
 
 test("older tool data is bounded without mutating saved messages or breaking tool pairing", () => {
   const messages = [
@@ -24,7 +26,7 @@ test("older tool data is bounded without mutating saved messages or breaking too
     { role: "tool", content: [{ type: "tool-result", id: "call-2", name: "read", result: { type: "text", value: "c".repeat(9000) } }] },
   ];
   const original = JSON.stringify(messages);
-  const result = leanMessages(messages);
+  const result = leanMessages(messages, false, NOW);
   expect(JSON.stringify(messages)).toBe(original);
   const call = result[1].content.find((part: any) => part.type === "tool-call");
   expect(call.id).toBe("call-1");
@@ -59,7 +61,7 @@ test("interrupted tool output is also abbreviated and file identifiers remain ex
     { role: "assistant", content: [{ type: "tool-call", id: "interrupted", name: "bash", input: { filePath } }] },
     { role: "tool", content: [failed] },
     user("continue"),
-  ]);
+  ], false, NOW);
   expect(result[0].content[0].input.filePath).toBe(filePath);
   expect(result[1].content[0].result.content[0].text.length).toBeLessThanOrEqual(800);
   expect(result[1].content[0].result.error.message.length).toBeLessThanOrEqual(400);
@@ -80,7 +82,7 @@ test("requested skills and user decisions remain complete, while old pending cal
     { role: "assistant", content: calls },
     { role: "tool", content: results },
     user("continue"),
-  ]);
+  ], false, NOW);
   expect(result[0].content[0]).toEqual(calls[0]);
   expect(result[0].content[1]).toEqual(calls[1]);
   expect(result[1].content).toEqual(results);
@@ -122,28 +124,81 @@ test("old tool output outside the protected window is pruned once enough is recl
   expect(pruneCandidates(failed, { protect: 0, minimum: 0 }, new Set())).toEqual([]);
 });
 
-test("earlier turns are not re-abbreviated on every new user message", () => {
-  const { leanBoundary } = require("../../src/localcode/ui/plugin/context");
-  const turn = (n: number, chars: number) => [
-    user(`step ${n}`),
-    { role: "assistant", content: [{ type: "tool-call", id: `c${n}`, name: "read", input: { filePath: `f${n}.py` } }] },
-    { role: "tool", content: [{ type: "tool-result", id: `c${n}`, name: "read", result: { type: "text", value: "x".repeat(chars) } }] },
+test("a LocalCode nudge mid-turn keeps the current turn's tool data whole", async () => {
+  const { isTurnStart } = await import("../../src/localcode/ui/plugin/context");
+  const big = "r".repeat(5000);
+  const messages = [
+    user("fix the bug"),
+    { role: "assistant", content: [{ type: "tool-call", id: "c1", name: "read", input: { filePath: "a.py" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "c1", name: "read", result: { type: "text", value: big } }] },
+    { role: "user", content: [{ type: "text", text: "SYSTEM: Plan check: 8 tool calls since your last todowrite." }] },
+    { role: "user", metadata: { localcode: { nudge: true } }, content: [{ type: "text", text: "Continue with the next item." }] },
   ];
-  // Small turns: the boundary stays, so turn 1 is sent exactly as before.
-  let history = [...turn(1, 2000), ...turn(2, 2000)];
-  let before = leanBoundary(history, 0, 4000);
-  expect(before).toBe(0);
-  const second = leanMessages(history, false, before);
-  history = [...history, ...turn(3, 2000)];
-  before = leanBoundary(history, before, 4000);
-  const third = leanMessages(history, false, before);
-  expect(JSON.stringify(third.slice(0, second.length))).toBe(JSON.stringify(second));
-  // A large backlog moves the boundary once, to the latest user turn.
-  history = [...history, ...turn(4, 40000)];
-  history = [...history, ...turn(5, 100)];
-  before = leanBoundary(history, before, 4000);
-  expect(before).toBe(history.findLastIndex((m: any) => m.role === "user"));
-  expect(leanMessages(history, false, before)[11].content[0].result.value.length).toBeLessThanOrEqual(800);
-  // Without a boundary the old behaviour is unchanged.
-  expect(leanMessages(history)[2].content[0].result.value.length).toBeLessThanOrEqual(800);
+  expect(isTurnStart(messages[0])).toBe(true);
+  expect(isTurnStart(messages[3])).toBe(false);
+  expect(isTurnStart(messages[4])).toBe(false);
+  const lean = leanMessages(messages);
+  expect((lean[2] as any).content[0].result.value).toBe(big);
+});
+
+test("background notices and subagent reports continue the turn the person started", () => {
+  const big = "r".repeat(5000);
+  const typed = { role: "user", metadata: { localcode: { turn: true } }, content: [{ type: "text", text: "run the tests" }] };
+  const messages = [
+    { ...typed, content: [{ type: "text", text: "earlier request" }] },
+    { role: "assistant", content: [{ type: "text", text: "done" }] },
+    typed,
+    { role: "assistant", content: [{ type: "tool-call", id: "c1", name: "read", input: { filePath: "a.py" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "c1", name: "read", result: { type: "text", value: big } }] },
+    { role: "user", content: "Background command finished: npm test (exit 0)" },
+  ];
+  expect((leanMessages(messages)[4] as any).content[0].result.value).toBe(big);
+});
+
+test("pruning preserves user answers and only changes history for a net saving", () => {
+  const output = (id: string, name: string, value: string) => ({
+    type: "tool-result", id, name, result: { type: "text", value },
+  });
+  const messages = [
+    user("build"),
+    { role: "tool", content: [
+      output("answer", "question", "keep my changes ".repeat(100)),
+      output("short", "shell", "passed"),
+      output("read", "read", "a".repeat(400)),
+    ] },
+    user("review"), user("continue"),
+  ];
+  const candidates = (minimum: number) => pruneCandidates(messages, { protect: 0, minimum }, new Set());
+  expect(candidates(99)).toEqual([]);
+  expect(candidates(50)).toEqual(["read"]);
+});
+
+test("follow-ups keep a bounded, stable prefix of small text reads only", () => {
+  const read = (value: string) => ({ type: "tool-result", name: "read", result: { type: "text", value } });
+  const text = "x".repeat(1800);
+  const wrapped = { ...read(text), result: { type: "content", value: [{ type: "text", text }] } };
+  const content = [
+    { ...read(text), name: "shell" },
+    { ...read(text), resultType: "error" },
+    { ...read(text), result: { ...read(text).result, error: "failed" } },
+    { ...read(text), result: { type: "content", value: [{ type: "text", text }, { type: "image" }] } },
+    read("界".repeat(1200)), read(text), wrapped, read(text),
+  ];
+  const history = [user("inspect"), { role: "tool", content }, user("explain")];
+  const result = leanMessages(history, false, { ...NOW, inputBudget: 16384 })[1].content;
+  expect(result[0].result.value.length).toBeLessThanOrEqual(800);
+  expect(result[1].result.value.length).toBeLessThanOrEqual(800);
+  expect(result[2].result.value.length).toBeLessThanOrEqual(800);
+  expect(result[3].result.value).toHaveLength(1);
+  expect(result[4].result.value.length).toBeLessThanOrEqual(800);
+  expect(result[5]).toBe(content[5]);
+  expect(result[6]).toBe(wrapped);
+  expect(result[7].result.value.length).toBeLessThanOrEqual(800);
+  for (const budget of [0, 8192, NaN, Infinity]) {
+    expect(leanMessages(history, false, { ...NOW, inputBudget: budget })[1].content[5].result.value.length).toBeLessThanOrEqual(800);
+  }
+  const more = [...history, { role: "tool", content: [read(text)] }, user("again")];
+  expect(leanMessages(more, false, { ...NOW, inputBudget: 16384 })[1].content).toEqual(result);
+  expect(leanMessages([user("read"), { role: "tool", content: [read("x".repeat(20000))] }, user("explain")],
+    false, { ...NOW, inputBudget: 1000000 })[1].content[0].result.value.length).toBeLessThanOrEqual(800);
 });

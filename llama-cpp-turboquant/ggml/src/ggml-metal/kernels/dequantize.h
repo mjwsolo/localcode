@@ -758,6 +758,25 @@ void dequantize_iq4_xs(device const block_iq4_xs * xb, short il, thread type4x4 
     }
 }
 
+// TQ1_0 uses 32 interleaved groups of five trits, then 16 of five
+// and four of four. Keep the low byte after multiplying by 3^n.
+inline float tq1_trit(uchar packed, ushort power) {
+    return float((ushort(uchar(packed * power)) * 3) >> 8) - 1.0f;
+}
+
+template <typename type4x4>
+void dequantize_tq1_0(device const block_tq1_0 * xb, short il, thread type4x4 & reg) {
+    constexpr ushort pow3[5] = {1, 3, 9, 27, 81};
+    float4x4 values;
+    const int off = il < 10 ? (il & 1) * 16 : 32;
+    const ushort power = pow3[il < 10 ? il/2 : min(int(il) - 10, 4)];
+    FOR_UNROLL (int j = 0; j < 16; ++j) {
+        const float q = il == 15 ? tq1_trit(xb->qh[j%4], pow3[j/4]) : tq1_trit(xb->qs[off+j], power);
+        values[j/4][j%4] = float(xb->d) * q;
+    }
+    reg = (type4x4) values;
+}
+
 template <typename type4x4>
 void dequantize_tq2_0(device const block_tq2_0 * xb, short il, thread type4x4 & reg) {
     device const uint8_t * qs = xb->qs;

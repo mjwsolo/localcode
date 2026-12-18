@@ -42,8 +42,8 @@ def test_gate_reads_inspect_logs(tmp_path):
     from inspect_ai.log import EvalConfig, EvalDataset, EvalLog, EvalSample, EvalSpec, write_eval_log
     from inspect_ai.scorer import Score
 
-    def log(path, passed):
-        samples = [EvalSample(id="fix", epoch=1, input="x", target="t", metadata={"purpose": "regression"},
+    def log(path, passed, prompt="x"):
+        samples = [EvalSample(id="fix", epoch=1, input=prompt, target="t", metadata={"purpose": "regression"},
                               scores={"hidden_tests": Score(value="C" if passed else "I"),
                                       "measurements": Score(value={"decode_tps": 50.0, "steps": 3.0, "wall_s": 9.0})})]
         write_eval_log(EvalLog(status="success", eval=EvalSpec(created="2026-01-01T00:00:00+00:00", task="regression", dataset=EvalDataset(),
@@ -52,6 +52,11 @@ def test_gate_reads_inspect_logs(tmp_path):
     run = lambda c: subprocess.run([sys.executable, str(ROOT / "evals/gate.py"), str(tmp_path / "b.eval"), str(tmp_path / c)], capture_output=True, text=True)
     assert run("ok.eval").returncode == 0
     assert run("bad.eval").returncode == 1
+    log(tmp_path / "other.eval", True, prompt="private diagnostic variation")
+    mismatch = run("other.eval")
+    assert mismatch.returncode == 1
+    assert "prompt mismatch" in mismatch.stderr
+    assert "private diagnostic variation" not in mismatch.stderr + mismatch.stdout
 
 
 def _harnessbench_task(root, tid, **extra):
@@ -110,6 +115,12 @@ def test_workspace_paths_are_readable_and_unique(tmp_path, monkeypatch):
     assert not Path(first.directory.name).exists() and Path(second.directory.name).is_dir()
 
 
+def test_agent_does_not_inherit_evaluator_imports():
+    from localcode_evals.agent import clean_environ
+
+    assert clean_environ({"PATH": "/bin", "PYTHONPATH": "/evals", "LOCALCODE_CONTEXT": "custom"}) == {"PATH": "/bin"}
+
+
 def test_harnessbench_prompt_uses_actual_mount_only_for_workspace_paths(tmp_path):
     from localcode_evals.agent import benchmark_prompt
 
@@ -117,6 +128,74 @@ def test_harnessbench_prompt_uses_actual_mount_only_for_workspace_paths(tmp_path
     assert benchmark_prompt(text, tmp_path) == (
         f"Work in `{tmp_path}/repo`. See '{tmp_path}', /workspace-old, /opt/workspace/x and https://workspace/x."
     )
+
+
+@pytest.mark.parametrize("overrides,expected", [({}, "minimal"), ({"LOCALCODE_CONTEXT": "full"}, "full")])
+def test_trial_uses_interactive_context_default(monkeypatch, tmp_path, overrides, expected):
+    import shutil
+    from localcode_evals import agent
+
+    monkeypatch.setattr(agent, "MODELS_DIR", tmp_path)
+    monkeypatch.setenv("LOCALCODE_CONTEXT", "full")
+    rt = object.__new__(agent.Runtime)
+    rt.ram_gb, rt.overrides = None, overrides
+    rt._prepare()
+    try:
+        assert rt.base_env["LOCALCODE_CONTEXT"] == expected
+    finally:
+        shutil.rmtree(rt.home)
+
+
+def test_harnessbench_grader_interpreter_is_explicit(tmp_path, monkeypatch):
+    import asyncio
+    import sys
+    from types import SimpleNamespace
+    from localcode_evals import benchmarks
+
+    for bad in ["python", str(tmp_path / "missing"), str(tmp_path)]:
+        with pytest.raises(ValueError, match="grader_python"):
+            benchmarks.harnessbench_outcome(bad)
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    binary = tmp_path / "grader-python"
+    binary.symlink_to(sys.executable)
+    calls = []
+
+    async def current_workspace():
+        return workspace
+
+    async def run(cmd, **kwargs):
+        calls.append(cmd[0])
+        return SimpleNamespace(stdout='HARNESSBENCH_RESULT {"task_success":true,"outcome_score":1}')
+
+    monkeypatch.setattr(benchmarks, "sandbox", lambda: SimpleNamespace(exec=run))
+    monkeypatch.setattr(benchmarks, "workspace_dir", current_workspace)
+    monkeypatch.setattr(benchmarks, "harnessbench_root", lambda: tmp_path)
+    state = SimpleNamespace(metadata=dict(task_dir="a", outcome_test="b", cases_file="c"), output=None)
+    for python in [None, str(binary)]:
+        asyncio.run(benchmarks.harnessbench_outcome(python)(state, None))
+    assert calls == [sys.executable, str(binary)]
+
+
+def test_completed_compactions_are_read_only_and_ignore_incomplete_summaries(tmp_path):
+    import sqlite3
+    from contextlib import closing
+    from localcode_evals.agent import completed_compactions
+
+    path = tmp_path / "eval #1.db"
+    assert completed_compactions(path) is None and not path.exists()
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE session_message(type TEXT, data TEXT)")
+        assert completed_compactions(path) == 0
+        db.executemany("INSERT INTO session_message VALUES (?, ?)", [
+            ("assistant", '{"status":"completed"}'), ("compaction", '{"status":"failed"}'),
+            ("compaction", '{"status":"running"}'), ("compaction", '{"status":"completed"}'),
+        ])
+        db.commit()
+        assert completed_compactions(path) == 1
+
+
 
 
 def test_harnessbench_speed_gate_uses_task_success_instead_of_partial_credit(tmp_path):
@@ -167,6 +246,8 @@ def test_speed_gate_excludes_incomplete_trials_even_with_perfect_files(tmp_path,
                              "--set", "all", "--require-task-speedup"], capture_output=True, text=True)
     assert result.returncode == 1
     assert "shared passes 1/2, lost 1, gained 0" in result.stdout
+
+
 
 
 def test_gate_takes_power_from_the_bench_mac_state(tmp_path):

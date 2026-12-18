@@ -283,74 +283,16 @@ def _run_capture(command: list[str]) -> str:
 
 
 def apple_silicon_bandwidth_gbps() -> float:
-    """Approx peak unified-memory bandwidth (GB/s) for THIS Mac's chip.
+    """Peak unified-memory bandwidth (GB/s) for THIS Mac's chip.
 
     Decode speed on Apple Silicon is memory-bandwidth bound (each token
-    re-reads the active model weights from RAM), so this — not RAM size —
-    is the primary speed lever.  Parsed from the CPU brand string so the
-    estimate reflects the actual chip tier.
-
-    Figures are Apple's advertised spec values (GB/s) where published,
-    otherwise the closest verified third-party measurement.  Sources:
-      M1/M1 Pro/M1 Max/M1 Ultra — Apple newsroom Oct 2021 / Mar 2022
-      M2/M2 Pro/M2 Max/M2 Ultra — Apple newsroom Jan/Jun 2023
-      M3/M3 Pro/M3 Max/M3 Ultra — Apple newsroom Oct/Nov 2023 + Mar 2024
-        (M3 Pro regressed vs M2 Pro: 150 GB/s vs 200 GB/s)
-      M4/M4 Pro/M4 Max           — Apple newsroom Oct 2024
-        (M4 base = 120 GB/s; M4 Pro = 273 GB/s; M4 Max = 546 GB/s)
-      M5/M5 Pro/M5 Max           — Apple newsroom Oct 2025 / Mar 2026
-        (M5 base = 153 GB/s; M5 Pro = 307 GB/s; M5 Max = 614 GB/s)
-      M5 Ultra                   — expected ~1100 GB/s (unreleased as of Jun 2026)
-
-    Conservative 150 GB/s fallback for non-Apple or unparseable brand strings.
+    re-reads the active model weights from RAM), so this, not RAM size, is
+    the primary speed lever. Detection (brand string plus GPU core count for
+    binned Max chips) lives in localcode.chip; the per-chip figures and their
+    sources live in model_config. 150 GB/s for non-Apple machines.
     """
-    # The per-chip (generation, tier) bandwidth table + fallback live in the
-    # central per-Mac config (model_config) so chip figures are edited in one
-    # place. This function keeps the brand-string parsing / tier-detection.
-    from .model_config import (
-        APPLE_GENERATIONS,
-        APPLE_SILICON_BANDWIDTH_GBPS as _TABLE,
-        BANDWIDTH_FALLBACK_GBPS as _FALLBACK,
-    )
-    if platform.system().lower() != "darwin":
-        return _FALLBACK
-    try:
-        brand = subprocess.run(
-            ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
-            capture_output=True, text=True, timeout=2,
-        ).stdout.strip().lower()
-    except Exception:
-        return _FALLBACK
-    if not brand:
-        return _FALLBACK
-
-    # The M3 Pro is a known regression vs M2 Pro (150 vs 200 GB/s) so simple
-    # base×multiplier tables silently overstate it; the explicit table values
-    # avoid that class of bug.
-    #
-    # Ordering: check for the most-descriptive tier first (ultra > max > pro)
-    # so "m1 ultra" doesn't match the "max" branch.
-    gen = ""
-    for g in APPLE_GENERATIONS:
-        # Match "m5" but not "m5 pro" inside the generation check — just
-        # look for the token anywhere in the brand string.
-        if g in brand:
-            gen = g
-            break  # brand strings are unique per generation
-
-    if not gen:
-        return _FALLBACK  # non-Apple or future unrecognised generation
-
-    if "ultra" in brand:
-        tier = "ultra"
-    elif "max" in brand:
-        tier = "max"
-    elif "pro" in brand:
-        tier = "pro"
-    else:
-        tier = "base"
-
-    return _TABLE.get((gen, tier), _FALLBACK)
+    from .chip import detect_chip
+    return detect_chip().bandwidth_gbps
 
 
 # ── Thermal awareness (detection + advisory only) ──────────────────

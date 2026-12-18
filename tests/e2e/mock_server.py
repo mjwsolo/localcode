@@ -8,6 +8,7 @@ No model, no llama-server. Replies are fixed so screenshots are stable:
   - a user message containing "read outside"    -> a read of /tmp/lce-outside/notes.txt (asks permission)
   - a user message containing "make a plan"     -> three todowrite calls in one turn, each
                                                    marking the next step done (2 s apart)
+  - a user message containing "e2e-steps: [...]" -> those tool calls in order, one per step (see script)
   - a tool result as the last message           -> "The command finished."
   - anything else                               -> a fixed two-line reply
 Usage: mock_server.py <port> [--no-model]
@@ -86,7 +87,7 @@ def bench_status():
                "sizes": {"1024": {"prompt_tokens": 1000, "ttft_s": 1.1, "prefill_tps": 500.0, "gen_tps": 36.3},
                          "8192": {"prompt_tokens": 8000, "ttft_s": 9.0, "prefill_tps": 450.0, "gen_tps": 34.0}}}
         return {"state": "done", "model": ALIAS, "report": rep, "power": None, "compare": cmp, "current": row}
-    return {"state": "running", "model": ALIAS, "progress": f"  {ALIAS}: ~1K prompt, run {step + 1}/4", "step": step,
+    return {"state": "running", "model": ALIAS, "progress": f"  ~1K prompt, run {step + 1}/4", "step": step,
             "total": BENCH_STEPS, "started_at": BENCH["t0"], "elapsed_s": round(el, 1)}
 
 
@@ -128,6 +129,15 @@ GROUPS = [
 ]
 
 
+if "--community-installed" in sys.argv:
+    GROUPS.append({**_group("hf:someone/alpha", "Alpha Variant", "Someone", "mit", "someone/alpha", False, 1),
+                   "community": True, "section": "community"})
+
+if "--many-models" in sys.argv:
+    GROUPS.extend(_group(f"extra{i}", f"Extra {i}", "Acme", "mit", f"acme/extra{i}", False, 0)
+                  for i in range(4, 14))
+
+
 def quants(key):
     g = next((g for g in GROUPS if g["key"] == key), GROUPS[0])
     rows = [
@@ -152,8 +162,17 @@ def quants(key):
 QUERY = ""
 
 
+HANDOFF = "idle"
+
+
 def status():
-    return {"state": "idle" if NO_MODEL else "ready", "model": None if NO_MODEL else ALIAS,
+    if HANDOFF != "idle":
+        # Deliberately put the UI's hint poll ahead of the provider catalog.
+        ready = HANDOFF == "ready" or (HANDOFF == "ui" and "hint=1" in QUERY)
+        return {"state": "ready" if ready else "loading", "current": ALIAS if ready else None,
+                "model": ALIAS, "server_ready": ready, "port": PORT, "ctx": 32768}
+
+    return {"computer_enabled": plugins()["plugins"][0]["enabled"], "state": "idle" if NO_MODEL else "ready", "model": None if NO_MODEL else ALIAS,
             "detail": "", "pct": None, "server_running": not NO_MODEL, "server_ready": not NO_MODEL,
             "version": "0.0.0", "process_id": 1, "warmup": "idle",
             "current": None if NO_MODEL else ALIAS, "port": PORT, "inference_port": PORT,
@@ -173,21 +192,77 @@ def plan(done):
 
 def script(body):
     msgs = body.get("messages", [])
+    if "reviewer for the session's goal" in json.dumps(msgs[-1:]):
+        first = "Continue working toward the active goal" not in json.dumps(msgs)
+        if "goal fixture" in json.dumps(msgs):
+            verdict = "continue" if first else "done"
+            return {"text": json.dumps({"verdict": verdict, "reason": "fixture evidence", "next_step": "Check again"})}
+        return {"text": json.dumps({"verdict": "blocked", "reason": "Need input"})}
+    if "slow goal test" in json.dumps(msgs[-1:]) and body.get("tools"):
+        return {"text": "Slow task finished", "delay": 4}
     if not body.get("tools"):
         return {"text": "E2E title"}
     last = msgs[-1] if msgs else {}
     users = [m for m in msgs if m.get("role") == "user"]
+    if "recover project path fixture" in json.dumps(users):
+        if last.get("role") != "tool":
+            return {"tool": "shell", "args": {"command": "cd /tmp/lce-outside && cat notes.txt", "description": "Read notes"}}
+        if "use relative paths" in json.dumps(last):
+            return {"tool": "read", "args": {"path": "README.md"}}
+        return {"text": "Finished."}
+    if "numbered plan fixture" in json.dumps(users):
+        project = "nested project"
+        path = project + "/calc.py"
+        tasks = ["Inspect the existing calculation", "Correct the addition operator", "Verify the arithmetic tests"]
+        todos = [{"content": task, "status": "pending" if i else "in_progress"} for i, task in enumerate(tasks)]
+        steps = [
+            [{"tool": "todowrite", "args": {"todos": todos}},
+             {"tool": "read", "args": {"path": path}}],
+            [{"tool": "todoprogress", "args": {"done": 1, "start": 2}},
+             {"tool": "edit", "args": {"path": path, "oldString": "return a - b", "newString": "return a + b"}}],
+            [{"tool": "todoprogress", "args": {"done": 2, "start": 3}},
+             {"tool": "shell", "args": {"command": "python3 -m unittest discover", "workdir": project, "description": "Check arithmetic"}}],
+            [{"tool": "todoprogress", "args": {"done": 3}}],
+        ]
+        index = sum(1 for m in msgs if m.get("tool_calls"))
+        return {"calls": steps[index]} if index < len(steps) else {"text": "Calculation verified."}
     if users and "make a plan" in json.dumps(users[-1].get("content")).lower():
         start = max(i for i, m in enumerate(msgs) if m.get("role") == "user")
         done = sum(1 for m in msgs[start:] if m.get("role") == "tool")
         if done < len(PLAN_STEPS):
-            return {"tool": "todowrite", "args": {"todos": plan(done)}, "delay": 2 if done else 0}
+            if done:
+                return {"tool": "todoprogress", "args": {"done": done, "start": done + 1}, "delay": 2}
+            return {"tool": "todowrite", "args": {"todos": plan(0)}}
         return {"text": "Plan finished.", "delay": 2}
+    if "recover printed search" in json.dumps(users):
+        if "printed a tool call" in json.dumps(last):
+            return {"text": "Recovered with existing evidence."}
+        if last.get("role") == "tool":
+            return {"text": "<websearch>\n<parameter=query>UNSENT_FIXTURE</parameter>\n</function>\n</tool_call>"}
+        return {"tool": "read", "args": {"path": os.path.join(os.environ["E2E_WS"], "README.md")}}
+    # `e2e-steps: [{"tool": ..., "args": {...}, "delay": s}, ...]` scripts a whole turn: step k runs
+    # after k tool results, counted from the last user message that carries the directive, so a
+    # later message containing "e2e-steer" (typed mid-turn) or a "SYSTEM:" nudge continues the same
+    # script. Then a fixed answer.
+    directed = [i for i, m in enumerate(msgs) if m.get("role") == "user" and "e2e-steps:" in json.dumps(m.get("content"))]
+    later = [json.dumps(m.get("content")) for m in msgs[directed[-1] + 1:] if m.get("role") == "user"] if directed else []
+    if directed and all("e2e-steer" in t or "SYSTEM:" in t for t in later):
+        m = msgs[directed[-1]]
+        text = m.get("content") if isinstance(m.get("content"), str) else " ".join(
+            p.get("text", "") for p in m.get("content") or [] if isinstance(p, dict))
+        steps = json.loads(text.split("e2e-steps:", 1)[1].strip().splitlines()[0])
+        done = sum(1 for m in msgs[directed[-1]:] if m.get("role") == "tool")
+        if done < len(steps):
+            return steps[done]
+        return {"text": "Steps finished."}
     if last.get("role") == "tool":
         return {"text": "The command finished."}
     # `e2e-tool: {"tool": ..., "args": {...}}` makes the model call exactly that tool.
     # HOME in the arguments is replaced with the session's throwaway home.
     said = json.dumps(last.get("content"))
+    if "read three independent fixtures" in said:
+        return {"calls": [{"tool": "read", "args": {"path": os.path.join(os.environ["E2E_WS"], f"sample-{i}.txt")}}
+                          for i in range(3)]}
     if "e2e-tool:" in said:
         text = last.get("content") if isinstance(last.get("content"), str) else " ".join(
             p.get("text", "") for p in last.get("content") or [] if isinstance(p, dict))
@@ -209,11 +284,36 @@ def chunks(rid, model, action):
         yield {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "content": action["text"]}, "finish_reason": None}]}
         yield {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": usage}
         return
-    call = {"index": 0, "id": "call_" + uuid.uuid4().hex[:8], "type": "function",
-            "function": {"name": action["tool"], "arguments": ""}}
-    yield {**base, "choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [call]}, "finish_reason": None}]}
-    yield {**base, "choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": json.dumps(action["args"])}}]}, "finish_reason": None}]}
+    for index, item in enumerate(action.get("calls", [action])):
+        call = {"index": index, "id": "call_" + uuid.uuid4().hex[:8], "type": "function",
+                "function": {"name": item["tool"], "arguments": ""}}
+        delta = {"tool_calls": [call]}
+        if index == 0:
+            delta["role"] = "assistant"
+        yield {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]}
+        args = {"index": index, "function": {"arguments": json.dumps(item["args"])}}
+        yield {**base, "choices": [{"index": 0, "delta": {"tool_calls": [args]}, "finish_reason": None}]}
     yield {**base, "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}], "usage": usage}
+
+
+def _plugin_marker():
+    return os.path.join(os.environ.get("E2E_HOME", "/nonexistent"), ".local/share/localcode/plugins/computer-use/installed.json")
+
+
+def plugins():
+    """/plugins as the supervisor reports it, from the test home's marker (permissions granted)."""
+    try:
+        with open(_plugin_marker()) as f:
+            marker = json.load(f)
+    except (OSError, ValueError):
+        marker = None
+    on = bool(marker) and marker.get("enabled") is True
+    return {"plugins": [{"key": "computer-use", "name": "Computer use", "download_mb": 73,
+                         "summary": "Experimental. Uses your Mac's apps, asking first.",
+                         "installed": bool(marker), "enabled": on, "experimental": True, "version": "test", "ours": False,
+                         "permissions": {"accessibility": True, "screen_recording": True} if on else None,
+                         "detail": "Ready." if on else ("Off." if marker else "Runs only on this Mac. Sends nothing anywhere."),
+                         "busy": False, "phase": "", "progress": "", "error": ""}]}
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -245,9 +345,19 @@ class H(http.server.BaseHTTPRequestHandler):
             global QUERY
             QUERY = u.query
             return self._json(status())
+        if p == "/plugins":
+            return self._json(plugins())
         if p == "/catalog":
             return self._json({"ram_gb": 32, "current": None if NO_MODEL else ALIAS, "groups": GROUPS,
                                "models_dir": "~/models"})
+        if p == "/hf/search":
+            return self._json({"results": [{"repo": "ExampleAI/future-6gb", "key": "hf:ExampleAI/future-6gb",
+                "display_name": "future-6gb", "downloads": 0, "params": "27B", "status": "community",
+                "architecture": "qwen35"}]})
+        if p == "/quants" and parse_qs(u.query).get("group") == ["hf:ExampleAI/future-6gb"]:
+            return self._json({"quants": [{"filename": "future-6gb.gguf", "label": "TQ1_0", "alias": "future-6gb",
+                "size_gb": 6.164, "unsupported": "Unsupported Hadamard mode (future)"}],
+                "community": True})
         if p == "/quants":
             return self._json(quants(parse_qs(u.query).get("group", ["alpha"])[0]))
         if p == "/_log":
@@ -272,9 +382,20 @@ class H(http.server.BaseHTTPRequestHandler):
         ln = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(ln) if ln else b"{}"
         LOG.append(self.path)
+        if self.path in ("/_loading", "/_ui", "/_ready"):
+            global HANDOFF
+            HANDOFF = self.path[2:]
+            return self._json({"ok": True})
         if os.environ.get("E2E_DUMP") and self.path.endswith("/chat/completions"):
             with open(os.environ["E2E_DUMP"], "ab") as f:   # the exact requests the UI sends, for size checks
                 f.write(raw + b"\n")
+        if self.path == "/plugins/enable":
+            with open(_plugin_marker()) as f:
+                marker = json.load(f)
+            marker["enabled"] = json.loads(raw or b"{}").get("on") is True
+            with open(_plugin_marker(), "w") as f:
+                json.dump(marker, f)
+            return self._json(plugins()["plugins"][0])
         if self.path == "/support/report":
             # A path that does not exist, so revealing it in Finder does nothing during tests.
             return self._json({"ok": True, "path": "/nonexistent/localcode-support-e2e.txt",
@@ -338,12 +459,13 @@ class H(http.server.BaseHTTPRequestHandler):
             self.wfile.flush()
             return
         msg = {"role": "assistant", "content": action.get("text")}
-        if "tool" in action:
+        if "tool" in action or "calls" in action:
             msg = {"role": "assistant", "content": None, "tool_calls": [
                 {"id": "call_" + uuid.uuid4().hex[:8], "type": "function",
-                 "function": {"name": action["tool"], "arguments": json.dumps(action["args"])}}]}
+                 "function": {"name": item["tool"], "arguments": json.dumps(item["args"])}}
+                for item in action.get("calls", [action])]}
         self._json({"id": rid, "object": "chat.completion", "created": int(time.time()), "model": model,
-                    "choices": [{"index": 0, "message": msg, "finish_reason": "tool_calls" if "tool" in action else "stop"}],
+                    "choices": [{"index": 0, "message": msg, "finish_reason": "tool_calls" if "tool_calls" in msg else "stop"}],
                     "usage": {"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110}})
 
 

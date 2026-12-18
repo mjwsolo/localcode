@@ -16,9 +16,10 @@ import signal
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
+from localcode.ui.context_budget import reply_reserve
 from localcode.ui.http import bypass_local_proxies, local_urlopen
-from localcode.ui.context_budget import OUTPUT_CEILING, output_limit
 from pathlib import Path
 from urllib.parse import quote
 
@@ -27,7 +28,10 @@ from localcode.ui.auth import KEY_ENV, TOKEN_ENV, control_headers, new_secret, r
 from localcode.ui.context_budget import TOOL_PREVIEW_BYTES
 from localcode.ui.ports import choose_ports, find_running
 
-WAIT_S = 240
+# The supervisor owns the load timeout (it watches the load progress and gives
+# up on a stall). The launcher only gives up when the supervisor itself stops
+# answering for this long, or exits.
+WAIT_S = 120
 
 
 def _shutdown_supervisor(process) -> None:
@@ -40,6 +44,44 @@ def _shutdown_supervisor(process) -> None:
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait(timeout=5)
+
+
+def _window_lease(ctrl: int, action: str, timeout: float = 3.0) -> tuple[int, dict]:
+    """POST /windows/<action> for this process. Returns (HTTP status, body); status 0
+    when the supervisor did not answer."""
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{ctrl}/windows/{action}", data=json.dumps({"pid": os.getpid()}).encode(),
+        headers={**control_headers(), "Content-Type": "application/json"}, method="POST")
+    try:
+        with local_urlopen(req, timeout=timeout) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as error:
+        try:
+            body = json.load(error)
+        except Exception:  # noqa: BLE001
+            body = {}
+        return error.code, body if isinstance(body, dict) else {}
+    except Exception:  # noqa: BLE001
+        return 0, {}
+
+
+def _other_windows(ctrl: int) -> int:
+    """Release this window's lease; how many other windows still use the model.
+    0 when the supervisor cannot say, so the caller stops it as before."""
+    status, body = _window_lease(ctrl, "detach")
+    try:
+        return int(body.get("remaining") or 0) if status == 200 else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def _release_supervisor(process, ctrl: int) -> bool:
+    """The window that started the supervisor is closing: stop it unless other
+    windows still use its model (the last of them stops it). True when stopped."""
+    if process.poll() is None and _other_windows(ctrl) > 0:
+        return False
+    _shutdown_supervisor(process)
+    return True
 
 
 def _same_file(a: Path, b: Path) -> bool:
@@ -117,6 +159,35 @@ def _ok(url: str) -> bool:
         return False
 
 
+def _wait_ready(sup, ready_url: str, status_url: str, rd: Path, *, stall_s: float | None = None,
+                clock=time.monotonic, sleep=time.sleep) -> bool:
+    """Wait for ``ready_url`` while the supervisor shows it is still working.
+
+    No fixed deadline: a large model can load for many minutes, and the
+    supervisor already stops a load that stops progressing. Waiting ends when
+    the URL answers, the supervisor exits or reports an error, or the
+    supervisor has not answered /status for ``stall_s``."""
+    stall_s = WAIT_S if stall_s is None else stall_s
+    last = clock()
+    while not _ok(ready_url):
+        if sup.poll() is not None:
+            print(f"localcode: the model server failed to start (see {rd / 'supervisor.log'})", file=sys.stderr)
+            return False
+        status = _get_json(status_url)
+        now = clock()
+        if status is not None:
+            last = now
+            if status.get("state") == "error":
+                detail = status.get("detail") or "the model failed to load"
+                print(f"localcode: {detail} (see {rd / 'server.log'})", file=sys.stderr)
+                return False
+        elif now - last > stall_s:
+            print("localcode: timed out waiting for the model server", file=sys.stderr)
+            return False
+        sleep(0.5)
+    return True
+
+
 def _context_size(models_dir: Path, ctrl: int) -> int:
     status = _get_json(f"http://127.0.0.1:{ctrl}/status")
     try:
@@ -133,7 +204,7 @@ def _context_size(models_dir: Path, ctrl: int) -> int:
         # gateway starts from, never a literal token count.
         try:
             from localcode.config import load_config
-            return max(2048, int(load_config().max_context_chars) // 4)
+            return max(2048, int(load_config().runtime.max_context_chars) // 4)
         except Exception:  # noqa: BLE001
             return 2048
 
@@ -193,13 +264,13 @@ def write_config(path: Path, *, port: int, ctx: int, alias: str | None) -> None:
                     model_key: {
                         "name": alias or "no model loaded",
                         "capabilities": {"tools": True, "input": ["text"], "output": ["text"], "temperature": True},
-                        # Compaction starts at the input limit (no buffer is configured):
-                        # leave room for one response, as opencode v1 did. Once the
-                        # supervisor reports its measured budget, the runtime uses that.
-                        # "output" is the ceiling; the runtime lowers it to a quarter of
-                        # the loaded model's context (context_budget.output_limit).
-                        "limit": {"context": ctx, "output": OUTPUT_CEILING,
-                                  **({"input": ctx - output_limit(ctx)} if ctx > output_limit(ctx) else {})},
+                        # A reply may use all the room left in the context, as in Codex;
+                        # the runtime stops one that only repeats itself. Compaction starts
+                        # at the input limit (no buffer is configured), leaving room for
+                        # one ordinary reply. Once the supervisor reports its measured
+                        # budget, the runtime uses that.
+                        "limit": {"context": ctx, "output": ctx,
+                                  **({"input": ctx - reply_reserve(ctx)} if ctx > 0 else {})},
                     }
                 },
             }
@@ -256,12 +327,11 @@ def write_config(path: Path, *, port: int, ctx: int, alias: str | None) -> None:
 
 
 def _add_plugins(cfg: dict) -> None:
-    """Installed LocalCode plugins (Settings > Plugins) join the agent: computer use is an
-    MCP server whose actions each ask first. Its rules go before edit.protected so that
-    rule stays last."""
+    """Reserve the managed MCP server for live toggling. A disabled entry
+    starts no process. Keep edit.protected last, even after connecting."""
     from localcode import addons
     try:
-        server = addons.mcp_server()
+        server = addons.mcp_server(register=True)
     except Exception:  # noqa: BLE001 - a broken plugin must never stop LocalCode starting
         server = None
     if server is None:
@@ -277,9 +347,9 @@ def _resume_args(resume: str | None) -> list[str]:
     return ["--continue"] if resume == "last" else ["--session", resume]
 
 
-def _session_directory(session_id: str) -> Path | None:
+def _saved_session(session_id: str) -> tuple[str, Path] | None:
     """Find the project recorded for a session in the local runtime database."""
-    if not session_id.startswith("ses_"):
+    if session_id != "last" and not session_id.startswith("ses_"):
         return None
     data_home = Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
     for db in (data_home / "localcode-agent" / "opencode.db",
@@ -291,14 +361,29 @@ def _session_directory(session_id: str) -> Path | None:
         for table in ("session_v2", "session"):
             try:
                 with sqlite3.connect(f"file:{quote(str(db))}?mode=ro", uri=True) as conn:
-                    row = conn.execute(f"SELECT directory FROM {table} WHERE id = ?", (session_id,)).fetchone()
+                    if session_id == "last":
+                        # Skip new empty tabs, archived sessions and background subagents.
+                        message = "session_message" if table == "session_v2" else "message"
+                        row = conn.execute(f"""
+                            SELECT s.id, s.directory FROM {table} s
+                            WHERE s.parent_id IS NULL AND s.time_archived IS NULL
+                              AND EXISTS (SELECT 1 FROM {message} m WHERE m.session_id = s.id)
+                            ORDER BY s.time_updated DESC, s.id DESC LIMIT 1
+                        """).fetchone()
+                    else:
+                        row = conn.execute(f"SELECT id, directory FROM {table} WHERE id = ?", (session_id,)).fetchone()
             except sqlite3.Error:
                 continue
-            if row and row[0]:
-                directory = Path(row[0]).expanduser()
+            if row and row[1]:
+                directory = Path(row[1]).expanduser()
                 if directory.is_dir():
-                    return directory.resolve()
+                    return row[0], directory.resolve()
     return None
+
+
+def _session_directory(session_id: str) -> Path | None:
+    match = _saved_session(session_id)
+    return match[1] if match else None
 
 
 def runtime_env(config_path: Path, ctrl: int, *, trust_project: bool = False) -> dict[str, str]:
@@ -312,6 +397,7 @@ def runtime_env(config_path: Path, ctrl: int, *, trust_project: bool = False) ->
     from localcode import __version__
 
     env["LOCALCODE_VERSION"] = __version__
+    env["LOCALCODE_DIAGNOSTIC_PYTHON"] = sys.executable
     # The branded alias takes precedence in the fork. Set both explicitly so
     # an inherited alias cannot accidentally reopen project code loading.
     disabled = "0" if trust_project else "1"
@@ -507,9 +593,10 @@ def mcp_main(argv: list[str]) -> int:
     return code
 
 
-def attach(ctrl: int, status: dict, ui_bin: Path, project_dir: Path, alias: str | None,
-           resume: str | None = None, *, trust_project: bool = False) -> int:
-    """Open another UI window on the model server a running session owns."""
+def attached_config(ctrl: int, status: dict, config_path: Path) -> str | None:
+    """Join the session a running supervisor serves: take its secrets from the
+    run directory and write a runtime config for its model. Returns the model
+    it has loaded (None when idle)."""
     # The running session's secrets, left owner-only in the run directory.
     auth = read_auth_file(run_dir())
     if auth:
@@ -522,22 +609,93 @@ def attach(ctrl: int, status: dict, ui_bin: Path, project_dir: Path, alias: str 
     if not ctx:
         ctx = _context_size(_models_dir(), ctrl)
     current = status.get("current") or None
+    write_config(config_path, port=port, ctx=ctx, alias=current)
+    return current
+
+
+def start_supervisor(server: Path, models_dir: Path, alias: str | None, *,
+                     trust_project: bool = False) -> tuple[subprocess.Popen, int, int, object]:
+    """Start a supervisor for this user with fresh session secrets.
+
+    Returns (process, model port, control port, its open log file). Raises
+    RuntimeError when no ports are free or one is already running. The
+    calling process holds the supervisor's first window lease (its parent)."""
+    port, ctrl = choose_ports()
+    # Fresh secrets for this session; the supervisor and the UI inherit them.
+    os.environ[TOKEN_ENV] = new_secret()
+    os.environ[KEY_ENV] = new_secret()
+    # The supervisor's load_config() must honour --trust-project like the UI does
+    # (config.project_trusted reads this; runtime_env sets the same value for the UI).
+    os.environ["LOCALCODE_DISABLE_PROJECT_CONFIG"] = "0" if trust_project else "1"
+
+    rd = run_dir()
+    rd.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(rd, 0o700)   # server.log, warm-up token files and auth.json live here
+    except OSError:
+        pass
+    sup_log = (rd / "supervisor.log").open("ab")
+    sup = subprocess.Popen(
+        [sys.executable, "-m", "localcode.ui.supervisor",
+         "--model", alias or "", "--port", str(port), "--control-port", str(ctrl),
+         "--server", str(server), "--models-dir", str(models_dir), "--parent-pid", str(os.getpid())],
+        stdout=sup_log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+        # Its own session: closing this terminal or Ctrl-C here must not signal a
+        # model other windows still use. The caller decides when to stop it, and
+        # the supervisor stops by itself if its parent dies without cleaning up.
+        start_new_session=True,
+    )
+    return sup, port, ctrl, sup_log
+
+
+def owned_config(sup, alias: str | None, port: int, ctrl: int, models_dir: Path,
+                 config_path: Path) -> bool:
+    """Wait for a supervisor this process started (and its model, when one was
+    named), then write the runtime config for it. False, with the reason
+    printed, when it failed."""
+    rd = run_dir()
+    ready_url = f"http://127.0.0.1:{port}/health" if alias else f"http://127.0.0.1:{ctrl}/status"
+    if not _wait_ready(sup, ready_url, f"http://127.0.0.1:{ctrl}/status", rd):
+        return False
+    status = _get_json(f"http://127.0.0.1:{ctrl}/status", timeout=2)
+    if not status or not status.get("inference_port"):
+        print("localcode: could not discover the model endpoint; relaunch LocalCode", file=sys.stderr)
+        return False
+    ctx = _context_size(models_dir, ctrl)
+    write_config(config_path, port=int(status["inference_port"]), ctx=ctx, alias=alias)
+    return True
+
+
+def attach(ctrl: int, status: dict, ui_bin: Path, project_dir: Path, alias: str | None,
+           resume: str | None = None, *, trust_project: bool = False) -> int:
+    """Open another UI window on the model server a running session owns."""
+    rd = run_dir()
+    rd.mkdir(parents=True, exist_ok=True)
+    config_path = rd / f"session-{os.getpid()}.json"
+    current = attached_config(ctrl, status, config_path)
     if alias and current and alias != current:
         print(f"localcode: attaching to the running session's model {current}; use /models there to switch.",
               file=sys.stderr)
     elif alias and not current:
         print(f"localcode: the running session has no model loaded, so --model {alias} was not applied; "
               "pick one with /models.", file=sys.stderr)
-    rd = run_dir()
-    rd.mkdir(parents=True, exist_ok=True)
-    config_path = rd / f"session-{os.getpid()}.json"
-    write_config(config_path, port=port, ctx=ctx, alias=current)
     env = runtime_env(config_path, ctrl, trust_project=trust_project)
     env["PWD"] = str(project_dir)   # the runtime's non-TUI modes take their directory from PWD
     argv = [str(ui_bin)] + (["-m", f"localcode/{current}"] if current else []) + _resume_args(resume)
+    # Hold a lease so the window that started the model can close without
+    # stopping it under this one. The supervisor drops the lease by itself if
+    # this process dies without releasing it.
+    lease, body = _window_lease(ctrl, "attach")
+    if lease == 409:
+        config_path.unlink(missing_ok=True)
+        print(f"localcode: {body.get('error') or 'the running session is closing; launch again in a moment.'}",
+              file=sys.stderr)
+        return 1
     try:
         return subprocess.call(argv, cwd=str(project_dir), env=env)
     finally:
+        if lease == 200:
+            _other_windows(ctrl)
         try:
             config_path.unlink()
         except OSError:
@@ -566,9 +724,17 @@ def main(model: str | None = None, project: str | None = None,
     if model and alias is None:
         print(f"localcode: no downloaded model named {model!r} in the model folders; opening the picker instead.",
               file=sys.stderr)
-    project_dir = Path(project).expanduser().resolve() if project else (
-        _session_directory(resume) if resume and resume != "last" else None
-    ) or Path.cwd()
+    if resume == "last" and not project and not trust_project:
+        # The UI's --continue only searches cwd. Resolve the exact chat first.
+        saved = _saved_session("last")
+        if not saved:
+            print("localcode: no resumable chat found in this profile. Open /resume to browse chats.", file=sys.stderr)
+            return 1
+        resume, project_dir = saved
+    else:
+        project_dir = Path(project).expanduser().resolve() if project else (
+            _session_directory(resume) if resume and resume != "last" else None
+        ) or Path.cwd()
 
     # A session already open in another terminal: attach to its model server
     # instead of refusing. One llama-server per machine, any number of windows.
@@ -584,34 +750,17 @@ def main(model: str | None = None, project: str | None = None,
                       trust_project=trust_project)
 
     try:
-        port, ctrl = choose_ports()
+        sup, port, ctrl, sup_log = start_supervisor(server, models_dir, alias, trust_project=trust_project)
     except RuntimeError as error:
         print(f"localcode: {error}", file=sys.stderr)
         return 1
-
-    # Fresh secrets for this session; the supervisor and the UI inherit them.
-    os.environ[TOKEN_ENV] = new_secret()
-    os.environ[KEY_ENV] = new_secret()
-
     rd = run_dir()
-    rd.mkdir(parents=True, exist_ok=True)
-    try:
-        os.chmod(rd, 0o700)   # server.log, warm-up token files and auth.json live here
-    except OSError:
-        pass
-    sup_log = (rd / "supervisor.log").open("ab")
-    sup = subprocess.Popen(
-        [sys.executable, "-m", "localcode.ui.supervisor",
-         "--model", alias or "", "--port", str(port), "--control-port", str(ctrl),
-         "--server", str(server), "--models-dir", str(models_dir), "--parent-pid", str(os.getpid())],
-        stdout=sup_log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-    )
     frontend: subprocess.Popen | None = None
 
     def cleanup() -> None:
         if frontend is not None and frontend.poll() is None:
             frontend.terminate()
-        _shutdown_supervisor(sup)
+        _release_supervisor(sup, ctrl)
 
     def on_signal(signum, _frame):
         cleanup()
@@ -621,26 +770,11 @@ def main(model: str | None = None, project: str | None = None,
         signal.signal(s, on_signal)
 
     try:
-        ready_url = f"http://127.0.0.1:{port}/health" if alias else f"http://127.0.0.1:{ctrl}/status"
-        deadline = time.monotonic() + WAIT_S
         if alias:
             print(f"localcode: loading {alias}; this can take a minute on the first start...", file=sys.stderr)
-        while not _ok(ready_url):
-            if sup.poll() is not None:
-                print(f"localcode: the model server failed to start (see {rd / 'supervisor.log'})", file=sys.stderr)
-                return 1
-            if time.monotonic() > deadline:
-                print("localcode: timed out waiting for the model server", file=sys.stderr)
-                return 1
-            time.sleep(0.5)
-
-        status = _get_json(f"http://127.0.0.1:{ctrl}/status", timeout=2)
-        if not status or not status.get("inference_port"):
-            print("localcode: could not discover the model endpoint; relaunch LocalCode", file=sys.stderr)
-            return 1
-        ctx = _context_size(models_dir, ctrl)
         config_path = rd / "session.json"
-        write_config(config_path, port=int(status["inference_port"]), ctx=ctx, alias=alias)
+        if not owned_config(sup, alias, port, ctrl, models_dir, config_path):
+            return 1
 
         env = runtime_env(config_path, ctrl, trust_project=trust_project)
         env["PWD"] = str(project_dir)   # the runtime's non-TUI modes take their directory from PWD

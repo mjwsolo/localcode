@@ -80,7 +80,7 @@ def test_every_choice_is_wellformed(choice):
     assert choice.size_gb and choice.size_gb > 0
     assert choice.architecture in {
         "gemma4-iswa", "qwen35moe", "qwen35", "diffusion_gemma", "cohere2_moe",
-        "muse_glimmer", "kolibri1", "flint", "deepseek4", "inkling2_loop", "qwen4exp", "mistral5",
+        "muse_glimmer", "kolibri1", "flint", "deepseek4", "deepseek41", "inkling2_loop", "qwen4exp", "mistral5",
     }, f"unknown arch {choice.architecture!r}"
     # by_filename must round-trip to a choice carrying the same architecture
     # (this is the dispatch key the runtime keys off).
@@ -218,3 +218,55 @@ def test_inkling_runs_an_f16_kv_cache(monkeypatch):
         cmd = server_command(f"/models/{choice.filename}", 8081, choice.key)
         if choice.architecture == "inkling2_loop":
             assert "--cache-type-k" not in cmd and "--cache-type-v" not in cmd, choice.key
+
+
+def _write_attention_header(path, arch):
+    import struct
+
+    def string(value):
+        return struct.pack("<Q", len(value)) + value.encode("ascii")
+
+    header = struct.pack("<4sIQQ", b"GGUF", 3, 0, 4)
+    header += string("general.architecture") + struct.pack("<I", 8) + string(arch)
+    for key, value in (("block_count", 24), ("attention.head_count", 8), ("attention.key_length", 128)):
+        header += string(f"{arch}.{key}") + struct.pack("<II", 4, value)
+    path.write_bytes(header)
+
+
+@pytest.mark.parametrize("mode", ["off", "on", "true", "1", "yes"])
+def test_renamed_inkling_launch(tmp_path, monkeypatch, mode):
+    from localcode.ui.server_cmd import server_command
+
+    path = tmp_path / "renamed.gguf"
+    _write_attention_header(path, "inkling2_loop")
+    monkeypatch.setenv("LOCALCODE_INTERNAL_THINKING_MODE", mode)
+    cmd = server_command(str(path), 8081)
+    assert "--cache-type-k" not in cmd and "--cache-type-v" not in cmd
+    assert "--reasoning" not in cmd
+    assert cmd[cmd.index("--reasoning-format") + 1] == "auto"
+    assert ("--chat-template-file" in cmd) == (mode == "off")
+    assert ("--chat-template-kwargs" in cmd) == (mode == "off")
+
+
+def test_inkling_filename_cannot_override_header(tmp_path, monkeypatch):
+    from localcode.ui.server_cmd import server_command
+
+    path = tmp_path / "Inkling-2-Mini-UD-IQ2_XXS.gguf"
+    _write_attention_header(path, "llama")
+    monkeypatch.setenv("LOCALCODE_INTERNAL_THINKING_MODE", "off")
+    cmd = server_command(str(path), 8081)
+    assert "--chat-template-file" not in cmd
+    assert "--reasoning" in cmd
+
+
+def test_renamed_north_keeps_context_guard_and_uses_launch_cache_for_sizing(tmp_path, monkeypatch):
+    path = tmp_path / "custom.gguf"
+    _write_attention_header(path, "cohere2moe")
+    gateway = LocalCodeRuntimeGateway(RuntimeConfig(kv_cache_type_k="q8_0", kv_cache_type_v="q8_0"))
+    monkeypatch.setattr(gateway, "_system_ram_gb", lambda: 16)
+    cmd = gateway.llama_server_command(str(path))
+    assert int(cmd[cmd.index("--ctx-size") + 1]) <= gateway._cohere_ctx_ceiling(16)
+    assert gateway._is_cohere_gguf(str(path))
+    assert gateway._effective_kv_dtypes(str(path)) == tuple(
+        cmd[cmd.index(flag) + 1] for flag in ("--cache-type-k", "--cache-type-v")
+    ) == ("q8_0", "q8_0")

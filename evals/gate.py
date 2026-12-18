@@ -14,6 +14,7 @@ Also lists tasks that regressed, improved, or are new, and the efficiency median
 """
 import argparse, json, math, statistics, sys
 from collections import defaultdict
+from fractions import Fraction
 
 ap = argparse.ArgumentParser(); ap.add_argument("baseline"); ap.add_argument("candidate")
 ap.add_argument("--min-drop", type=float, default=5.0); ap.add_argument("--se-mult", type=float, default=2.0); ap.add_argument("--set", default="regression")
@@ -58,7 +59,7 @@ def rows_of(path):
             nums = metrics.value if metrics and isinstance(metrics.value, dict) else {}
             status = (metrics.metadata or {}) if metrics else {}
             rows.append({**{k: (v if type(v) in (int, float) and math.isfinite(v) else None) for k, v in nums.items()},
-                         "on_battery": _on_battery(status, log),
+                         "input": s.input, "on_battery": _on_battery(status, log),
                          "runtime_failed": status.get("runtime_failed"), "timed_out": status.get("timed_out"),
                          "task": str(s.id), "model": log.eval.model, "trial": s.epoch,
                          "purpose": (s.metadata or {}).get("purpose"), "scorer": kind, "pass": passed})
@@ -95,6 +96,13 @@ try:
         return {(task, model, row["trial"], row.get("scorer")) for (task, model), rows in data.items() for row in rows}
     if not B or coverage(B) != coverage(C):
         raise ValueError("comparison requires identical, nonempty task/model/trial sets")
+    # The same task ID can be reused in a diagnostic with different instructions.
+    # Compare the prompts in memory without printing their contents.
+    def prompts(data):
+        return {(task, model, row["trial"]): row.get("input")
+                for (task, model), rows in data.items() for row in rows}
+    if prompts(B) != prompts(C):
+        raise ValueError("prompt mismatch between paired trials")
 except (OSError, ValueError, KeyError, TypeError, ImportError) as error:
     print(f"RESULT: BLOCKED (invalid evaluation input: {error})", file=sys.stderr)
     sys.exit(1)
@@ -152,9 +160,12 @@ for model in sorted({key[1] for key in common}):
     else:
         print("  total time including failures unavailable")
     if shared and all(type(t) in (int, float) and math.isfinite(t) and t > 0 for pair in shared for t in pair):
+        # Compare the recorded decimal seconds. Binary rounding can turn an
+        # exact tie into a strict improvement on both sums and paired ratios.
+        shared = [(Fraction(str(b)), Fraction(str(c))) for b, c in shared]
         baseline, candidate = map(sum, zip(*shared))
         ratio = statistics.median(c / b for b, c in shared)
-        print(f"  shared pass time {baseline:.1f}s -> {candidate:.1f}s, median paired change {ratio - 1:+.1%}")
+        print(f"  shared pass time {float(baseline):.1f}s -> {float(candidate):.1f}s, median paired change {float(ratio - 1):+.1%}")
         faster = candidate < baseline and ratio < 1
     else:
         print("  shared pass time unavailable")

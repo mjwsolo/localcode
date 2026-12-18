@@ -1,0 +1,165 @@
+diff --git a/packages/tui/src/component/dialog-integration.tsx b/packages/tui/src/component/dialog-integration.tsx
+index fdc046eff2..c4f065776b 100644
+--- a/packages/tui/src/component/dialog-integration.tsx
++++ b/packages/tui/src/component/dialog-integration.tsx
+@@ -1083,7 +1083,7 @@ function StringChoiceField(props: {
+             {(row, index) => (
+               <box onMouseUp={() => select(index())}>
+                 <text fg={fg(index())}>
+-                  {index() + 1}. {row.label}
++                  {row.label}
+                 </text>
+                 <Show when={row.description}>
+                   {(description) => (
+@@ -1096,7 +1096,6 @@ function StringChoiceField(props: {
+             )}
+           </For>
+           <box flexDirection="row" gap={1} onMouseUp={() => select(rows.length)}>
+-            <text fg={fg(rows.length)}>{rows.length + 1}.</text>
+             <Show
+               when={store.editing}
+               fallback={<text fg={fg(rows.length)}>{store.text || "Type your own answer"}</text>}
+@@ -1130,7 +1129,7 @@ function StringChoiceField(props: {
+           </box>
+           <Show when={!props.field.required}>
+             <text fg={fg(rows.length + 1)} onMouseUp={() => select(rows.length + 1)}>
+-              {rows.length + 2}. Skip
++              Skip
+             </text>
+           </Show>
+         </scrollbox>
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index 1e2c698280..4b456e312f 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -230,7 +230,6 @@ export function DialogLocalcodeModel() {
+         title={catalog.loading ? "Select a model · loading…" : "Select a model"}
+         placeholder="Search models…"
+         searchOnDemand
+-        numberWhenIdle
+         options={options()}
+ 
+         current={currentGroup()}
+diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
+index ad4e2d897f..7697599a7f 100644
+--- a/packages/tui/src/ui/dialog-select.tsx
++++ b/packages/tui/src/ui/dialog-select.tsx
+@@ -51,7 +51,6 @@ export interface DialogSelectProps<T> {
+   search?: (query: string) => readonly DialogSelectOption<T>[]
+   renderFilter?: boolean
+   searchOnDemand?: boolean
+-  numberWhenIdle?: boolean
+   locked?: boolean
+   preserveSelection?: boolean
+   actions?: DialogSelectAction<T>[]
+@@ -280,25 +279,13 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+ 
+   const dimensions = useTerminalDimensions()
+   const factRows = () => Math.min(props.facts?.length ?? 0, Math.max(1, Math.floor(dimensions().height / 3)))
+-  const limit = createMemo(() => Math.max(1, Math.min(8, dimensions().height - 8 - factRows())))
+-  // Under new designs an overflowing list gives its last row to a "…" indicator.
+-  const overflows = createMemo(() => rows() > limit())
++  const limit = createMemo(() => Math.max(1, Math.min(12, 8 + rows() - flat().length, dimensions().height - 6 - factRows())))
+   // Computed once here so per-row details do not each call useTerminalDimensions(),
+   // which registers one renderer resize listener per mounted row.
+   const detailsWidth = createMemo(() =>
+     dialogSelectContentWidth(dialog.inline ? dimensions().width : Math.min(dialogWidth(dialog.size), dimensions().width)),
+   )
+-  const [moreAbove, setMoreAbove] = createSignal(false)
+-  const [moreBelow, setMoreBelow] = createSignal(false)
+-  // At the bottom of the list the "…" row hands its row back to the list, so the dialog keeps its height.
+-  const ellipsis = () => overflows() && moreBelow()
+   const height = createMemo(() => Math.min(rows(), limit()))
+-  function updateMoreBelow() {
+-    if (!scroll || scroll.isDestroyed) return
+-    setMoreAbove(scroll.scrollTop > 0)
+-    setMoreBelow(scroll.scrollTop + scroll.viewport.height < scroll.scrollHeight)
+-  }
+-
+   const selected = createMemo(() => flat()[store.selected])
+   const detailView = () => {
+     const detail = selected()?.detail
+@@ -492,10 +479,6 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+     props.onSelect?.(option)
+   }
+ 
+-  // Keep digits available for queries like Q4 in searchable menus. A shortcut
+-  // only moves the cursor, so downloads and destructive actions still need Enter.
+-  const numbered = () => !searchVisible() && !props.locked &&
+-    (props.numberWhenIdle || (props.renderFilter === false && !props.bindings?.length && !actions().length))
+   const descColumn = createMemo(() => Math.min(Math.floor(dimensions().width * 0.52),
+     flat().reduce((n, o) => Math.max(n, Bun.stringWidth(o.title)), 0) + 2))
+   Keymap.createLayer(() => {
+@@ -563,12 +546,6 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+         ...(onDemand() && !searching() && !props.locked ? [{
+           bind: "/", title: "Search", group: "Dialog", run: () => setSearching(true),
+         }] : []),
+-        ...(numbered() ? flat().slice(0, 9).map((_, i) => ({
+-          bind: String(i + 1),
+-          title: "Focus item " + (i + 1),
+-          group: "Dialog",
+-          run: () => { moveTo(i, true); if (props.numberWhenIdle) submit() },
+-        })) : []),
+         ...visible.map((item) => ({
+           id: item.command,
+           // Resolved without a selection so moving through the list does not rebuild the layer.
+@@ -815,23 +792,15 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+             </Show>
+           }
+         >
+-          <Show when={overflows()}>
+-            <text fg={theme.text.muted}>{"  "}{moreAbove() ? "↑" : " "}</text>
+-          </Show>
+           <scrollbox
+             // Under new designs rows run edge to edge: a 1-cell gutter holds the selection bar on the left.
+             paddingLeft={0}
+             paddingRight={0}
+-            // LocalCode: no scrollbars. The thumb is drawn cell by cell and shows gaps between lines in some
+-            // terminals; the "more below" hint says when rows overflow, as in every other LocalCode dialog.
+             horizontalScrollbarOptions={{ visible: false }}
+             verticalScrollbarOptions={{ visible: false }}
+             scrollAcceleration={scrollAcceleration()}
+             ref={(r: ScrollBoxRenderable) => {
+               scroll = r
+-              r.verticalScrollBar.on("change", updateMoreBelow)
+-              r.content.on("resize", updateMoreBelow)
+-              r.viewport.on("resize", updateMoreBelow)
+             }}
+             maxHeight={height()}
+           >
+@@ -869,8 +838,6 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+                         >
+                           <DialogSelectRow
+                             descColumn={descColumn()}
+-                            ordinal={numbered() ? flat().indexOf(option) + 1 : undefined}
+-                            ordinalWidth={String(flat().length).length}
+                             title={option.title}
+                             titleView={option.titleView}
+                             footer={
+@@ -897,9 +864,6 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+               )}
+             </For>
+           </scrollbox>
+-          <Show when={overflows()}>
+-            <text fg={theme.text.muted}>{"  "}{ellipsis() ? "↓" : " "}</text>
+-          </Show>
+           {/* Reserved whenever any option has a detail, so the dialog does not resize as the selection moves. */}
+           <Show when={newDesigns() && flat().some((option) => option.detail !== undefined)}>
+             <box paddingTop={1} paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET} flexShrink={0}>
+@@ -964,8 +928,6 @@ function DialogSelectRow(props: {
+   gutter?: (color: RGBA) => JSX.Element
+   margin?: JSX.Element
+   descColumn: number
+-  ordinalWidth: number
+-  ordinal?: number
+   activeBackground?: RGBA
+   activeColor?: RGBA
+ }) {
+@@ -1017,7 +979,6 @@ function DialogSelectRow(props: {
+         overflow="hidden"
+         wrapMode="none"
+       >
+-        {props.ordinal ? String(props.ordinal).padStart(props.ordinalWidth) + ". " : ""}
+         {props.titleView ??
+           (props.truncateTitle === false
+             ? props.title

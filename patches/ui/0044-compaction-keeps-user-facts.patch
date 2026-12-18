@@ -1,0 +1,97 @@
+diff --git a/packages/core/src/session/compaction.ts b/packages/core/src/session/compaction.ts
+index 6de4730c3c..6836ab8adc 100644
+--- a/packages/core/src/session/compaction.ts
++++ b/packages/core/src/session/compaction.ts
+@@ -180,7 +180,7 @@ const SUMMARY_TEMPLATE = `You MUST use this format for your response (you may om
+ - [one or two brief sentences describing what the user is trying to accomplish]
+ 
+ ## Requirements
+-- [constraints, preferences, requirements, and scope boundaries stated by the user, or "(none)"]
++- [constraints, preferences, requirements, and scope boundaries stated by the user, and every specific fact or value the user gave or asked you to remember (names, numbers, hosts, ports, versions, code words), written out in full; or "(none)"]
+ 
+ ## Decisions
+ - [decisions already made and why, or "(none)"]
+@@ -210,6 +210,7 @@ List the files and directories, other than the current working directory, that a
+ const SUMMARY_RULES = `Rules:
+ - Keep each section concise. Use terse, single-line bullets, not prose paragraphs or nested lists.
+ - Prefer short references over detailed restatement. It is fine to leave out information the next agent can recover from the code or the files listed above.
++- That never applies to what the user stated or asked you to remember, even when a file also holds it: write each such fact and rule out in full, word for word, under Requirements. The next agent may be asked for it without opening any file.
+ - Preserve exact file paths, symbols, commands, error strings, URLs, and identifiers.
+ - Carry forward only user questions or requests that remain unanswered or require further action. Do not repeat ones that newer history has answered or resolved. Preserve exact wording when carrying one forward.
+ - Preserve consequential workflow state, including whether changes are uncommitted, committed, pushed, under review, or merged.
+@@ -241,7 +242,7 @@ export const buildPrompt = (update: boolean, legacy = false) => {
+           "The existing checkpoint was written with an earlier format that recorded far more detail than this one asks for. Rewrite it at the level of detail described below rather than carrying its detail forward. Keep its requirements, decisions, and open questions; they came from earlier conversation with the user.",
+         ]
+       : []),
+-    "Newer history always takes precedence over the existing checkpoint. Preserve previous information unless newer history clearly contradicts, supersedes, resolves, or makes it stale. If something is no longer relevant to continuing the work, you may remove it.",
++    "Newer history always takes precedence over the existing checkpoint. Preserve previous information unless newer history clearly contradicts, supersedes, resolves, or makes it stale. If something is no longer relevant to continuing the work, you may remove it, except facts and rules the user stated or asked you to remember: keep those word for word unless the user changed them.",
+     "Incorporate newer requirements, decisions, progress, and context. Reconcile Work State and Next Move: move completed work out of Active, remove resolved blockers and answered questions, and preserve unresolved or pending work.",
+     "Return only the updated Markdown sections. Do not reproduce the `<conversation-checkpoint>`, `<summary>`, or `<recent-context>` wrapper tags from the previous checkpoint.",
+     ...shared,
+@@ -1043,7 +1044,12 @@ const splitConversation = (messages: ReadonlyArray<SessionMessage.Info>, keep: n
+ const withoutTail = (request: LLMRequest, from: SessionMessage.ID | undefined) => {
+   const index = from === undefined ? -1 : request.messages.findIndex((message) => message.id === from)
+   if (index < 0) return request
+-  return { ...request, messages: request.messages.slice(0, index) }
++  // A compaction hook's guidance for the summary rides as trailing user messages that belong to no stored message.
++  // Cutting at the tail dropped them with it, so below about 106K tokens of window, where this history is what
++  // compaction sends, the summarizer never saw them.
++  let added = request.messages.length
++  while (added > index && request.messages[added - 1].role === "user" && request.messages[added - 1].id === undefined) added--
++  return { ...request, messages: [...request.messages.slice(0, index), ...request.messages.slice(Math.max(added, index))] }
+ }
+ 
+ const recentStart = (
+diff --git a/packages/core/test/session-compaction.test.ts b/packages/core/test/session-compaction.test.ts
+index 4e094b4260..4330217105 100644
+--- a/packages/core/test/session-compaction.test.ts
++++ b/packages/core/test/session-compaction.test.ts
+@@ -870,6 +870,48 @@ it.effect(
+     }),
+ )
+ 
++it.effect("summary compaction keeps a hook's trailing guidance when it sends the history before the tail", () =>
++  Effect.gen(function* () {
++    requests = []
++    const session = yield* insertSession(Session.ID.make("ses_compaction_older_guidance"))
++    const messages = [
++      ["older", 640_000],
++      ["latest", 120_000],
++    ].map(([label, size]) =>
++      SessionMessage.User.make({
++        id: SessionMessage.ID.create(),
++        type: "user",
++        text: `${label} ${"x".repeat(Number(size))}`,
++        time: { created: DateTime.makeUnsafe(0) },
++      }),
++    )
++    const hooks = yield* PluginHooks.Service
++    yield* hooks.register("session", "compaction", (event) =>
++      Effect.sync(() => {
++        event.messages = [...event.messages, Message.user([{ type: "text", text: "Keep the user's port word for word." }])]
++      }),
++    )
++
++    expect(yield* compactManually(session, messages)).toEqual({ status: "completed" })
++    expect(requests).toHaveLength(1)
++    expect(requests[0].messages).toHaveLength(3)
++    expect(requests[0].messages[0].content).toEqual([{ type: "text", text: messages[0].text }])
++    expect(requests[0].messages[1].content).toEqual([{ type: "text", text: "Keep the user's port word for word." }])
++    // The summary prompt, then the retained user messages the objective must account for.
++    const prompt = requests[0].messages[2].content
++    expect(prompt).toHaveLength(1)
++    expect(prompt[0]).toMatchObject({ type: "text" })
++    expect((prompt[0] as { text: string }).text.startsWith(SessionCompaction.buildPrompt(false))).toBe(true)
++  }),
++)
++
++test("summary rules keep what the user asked to remember even when a file holds it", () => {
++  for (const prompt of [SessionCompaction.buildPrompt(false), SessionCompaction.buildPrompt(true)]) {
++    expect(prompt).toContain("That never applies to what the user stated or asked you to remember")
++  }
++  expect(SessionCompaction.buildPrompt(true)).toContain("except facts and rules the user stated or asked you to remember")
++})
++
+ it.effect("compaction lowers the output limit when it sends a request it could not shrink", () =>
+   Effect.gen(function* () {
+     requests = []

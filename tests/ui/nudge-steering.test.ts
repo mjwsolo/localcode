@@ -124,16 +124,16 @@ test("the citation nudge says it is an automatic check the user never saw", asyn
   expect(text).toContain("Do not reply to it");
 });
 
-test("output paths outside the project and files still to be made are not called made-up citations", () => {
+test("output paths outside the project and files still to be made are not called made-up citations", async () => {
   const dir = tempDir("cites-out-");
   const home = tempDir("home-");
-  expect(missingCitations(dir, "I can save the capture to ~/Desktop/screenshot.png for you.", home)).toEqual([]);
-  expect(missingCitations(dir, "Output goes to /var/tmp/nowhere-xyz/report.pdf", home)).toEqual([]);
-  expect(missingCitations(dir, "I will create src/brand_new.py with the parser.", home)).toEqual([]);
-  expect(missingCitations(dir, "It would write the results in out/data.json", home)).toEqual([]);
+  expect(await missingCitations(dir, "I can save the capture to ~/Desktop/screenshot.png for you.", home)).toEqual([]);
+  expect(await missingCitations(dir, "Output goes to /var/tmp/nowhere-xyz/report.pdf", home)).toEqual([]);
+  expect(await missingCitations(dir, "I will create src/brand_new.py with the parser.", home)).toEqual([]);
+  expect(await missingCitations(dir, "It would write the results in out/data.json", home)).toEqual([]);
   // Still caught: a made-up project file, and an outside location cited with a line number.
-  expect(missingCitations(dir, "The parser lives in src/parser.py", home)).toEqual(["src/parser.py"]);
-  expect(missingCitations(dir, "/proc/pid/status:176-190", home)).toEqual(["/proc/pid/status"]);
+  expect(await missingCitations(dir, "The parser lives in src/parser.py", home)).toEqual(["src/parser.py"]);
+  expect(await missingCitations(dir, "/proc/pid/status:176-190", home)).toEqual(["/proc/pid/status"]);
 });
 
 test("a shell timeout under 1000 is read as seconds", async () => {
@@ -156,9 +156,10 @@ test("a refused piped check names the exact unpiped command to run", async () =>
   const h = await boot();
   await h.userMessage("check it");
   let message = "";
-  try { await h.before("bash", { command: "npm run build 2>&1 | tail -40" }); } catch (e: any) { message = e.message; }
+  // A plain `| tail -40` is run with pipefail instead (checkPipeline); a form too complex to rewrite is refused.
+  try { await h.before("bash", { command: "npm run build 2>&1 | tail -f" }); } catch (e: any) { message = e.message; }
   expect(message).toContain("Run exactly this instead, without piping: npm run build 2>&1\n");
-  const text = toolErrorText("shell", { type: "unknown", message }, { command: "npm run build 2>&1 | tail -40" });
+  const text = toolErrorText("shell", { type: "unknown", message }, { command: "npm run build 2>&1 | tail -f" });
   expect(text).toStartWith("The shell call was refused: this runs the project check through head, tail or another output filter");
   expect(text).toContain("npm run build 2>&1");
   expect(text).not.toContain("—");

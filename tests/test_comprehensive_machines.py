@@ -46,12 +46,12 @@ def test_small_ram_gets_smallest_model():
     assert catalog.recommend(8) is smallest
 
 
-def test_16gb_mac_gets_the_new_12b():
-    """The user's headline case: a 16 GB Mac should land on a model that
-    fits its ~55% budget — the Gemma 4 12B Q4 we just added."""
+def test_16gb_mac_gets_the_26b_q2():
+    """The user's headline case: a 16 GB Mac lands on Gemma 4 26B-A4B UD-IQ2_M, whose launch keeps
+    the model and its drafter on the GPU (28/28 regression tasks, 3x Qwen 3.8's speed on an M4)."""
     choice = catalog.recommend(16)
-    assert choice.size_gb <= 16 * 0.55
-    assert "12b" in choice.key
+    assert choice.key == "gemma-q2"
+    assert catalog._launch_fits(choice, 16)
 
 
 def test_large_ram_gets_a_large_model():
@@ -133,42 +133,54 @@ def test_no_promotion_on_non_mac():
 # ── apple_silicon_bandwidth_gbps chip table ─────────────────────────
 
 
-@pytest.mark.parametrize("brand,expected", [
+@pytest.mark.parametrize("brand,cores,expected", [
     # M1 family
-    ("Apple M1",           68.0),
-    ("Apple M1 Pro",      200.0),
-    ("Apple M1 Max",      400.0),
-    ("Apple M1 Ultra",    800.0),
+    ("Apple M1",            8,   68.0),
+    ("Apple M1 Pro",       16,  200.0),
+    ("Apple M1 Max",       24,  400.0),
+    ("Apple M1 Ultra",     64,  800.0),
     # M2 family
-    ("Apple M2",          100.0),
-    ("Apple M2 Pro",      200.0),
-    ("Apple M2 Max",      400.0),
-    ("Apple M2 Ultra",    800.0),
-    # M3 family — M3 Pro is 150, NOT 200 (regression vs M2 Pro)
-    ("Apple M3",          100.0),
-    ("Apple M3 Pro",      150.0),
-    ("Apple M3 Max",      400.0),
-    ("Apple M3 Ultra",    819.0),
+    ("Apple M2",           10,  100.0),
+    ("Apple M2 Pro",       19,  200.0),
+    ("Apple M2 Max",       30,  400.0),
+    ("Apple M2 Ultra",     76,  800.0),
+    # M3 family: M3 Pro is 150, NOT 200 (regression vs M2 Pro)
+    ("Apple M3",           10,  100.0),
+    ("Apple M3 Pro",       18,  150.0),
+    ("Apple M3 Max",       30,  300.0),   # binned: narrower bus
+    ("Apple M3 Max",       40,  400.0),
+    ("Apple M3 Ultra",     80,  819.0),
     # M4 family (no M4 Ultra released)
-    ("Apple M4",          120.0),
-    ("Apple M4 Pro",      273.0),
-    ("Apple M4 Max",      546.0),
+    ("Apple M4",           10,  120.0),
+    ("Apple M4 Pro",       20,  273.0),
+    ("Apple M4 Max",       32,  410.0),   # binned
+    ("Apple M4 Max",       40,  546.0),
     # M5 family
-    ("Apple M5",          153.0),
-    ("Apple M5 Pro",      307.0),
-    ("Apple M5 Max",      614.0),
-    ("Apple M5 Ultra",   1100.0),
+    ("Apple M5",           10,  153.0),
+    ("Apple M5 Pro",       16,  307.0),
+    ("Apple M5 Max",       32,  460.0),   # binned
+    ("Apple M5 Max",       40,  614.0),
+    ("Apple M5 Ultra",     80, 1228.0),
+    # Unreadable GPU core count on a Max: assume the bin (speed errs low)
+    ("Apple M5 Max",     None,  460.0),
 ])
-def test_bandwidth_table(brand, expected, monkeypatch):
-    """Each chip tier must map to its documented peak bandwidth."""
+def test_bandwidth_table(brand, cores, expected, monkeypatch):
+    """Each chip (and binned Max) must map to Apple's published bandwidth."""
     monkeypatch.setattr(perf.platform, "system", lambda: "Darwin")
-    monkeypatch.setattr(
-        perf.subprocess, "run",
-        lambda *a, **kw: type("R", (), {"stdout": brand, "returncode": 0})(),
-    )
+
+    def fake_run(cmd, *a, **kw):
+        if "ioreg" in cmd[0]:
+            out = f'  "gpu-core-count" = {cores}\n' if cores else ""
+        elif "hw.memsize" in cmd:
+            out = str(64 * 1024 ** 3)
+        else:
+            out = brand
+        return type("R", (), {"stdout": out, "returncode": 0})()
+
+    monkeypatch.setattr(perf.subprocess, "run", fake_run)
     result = perf.apple_silicon_bandwidth_gbps()
     assert result == expected, (
-        f"{brand}: expected {expected} GB/s, got {result} GB/s"
+        f"{brand} ({cores} GPU cores): expected {expected} GB/s, got {result} GB/s"
     )
 
 

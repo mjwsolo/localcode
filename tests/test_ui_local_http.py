@@ -9,7 +9,7 @@ from localcode.ui.http import bypass_local_proxies, local_urlopen
 def test_loopback_request_explicitly_disables_proxies(monkeypatch):
     calls = []
     monkeypatch.setenv('HTTP_PROXY', 'http://proxy.invalid:8080')
-    def build(handler):
+    def build(handler, *others):
         assert isinstance(handler, urllib.request.ProxyHandler) and handler.proxies == {}
         return SimpleNamespace(open=lambda request, timeout: calls.append((request, timeout)) or 'response')
     monkeypatch.setattr(urllib.request, 'build_opener', build)

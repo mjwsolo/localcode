@@ -214,59 +214,63 @@ def test_bad_url():
 
 # ── Test 7: Partial failure — one chunk fails ──
 @pytest.mark.usefixtures("loopback_listener")
-def test_partial_chunk_failure(monkeypatch):
+@pytest.mark.parametrize("persistent", [False, True])
+def test_partial_chunk_failure(monkeypatch, persistent):
+    """One failed chunk is fetched again (a 5xx mid-download is a hiccup, not the end); a chunk
+    that keeps failing stops the download without a final file, and the verified chunks stay
+    in the manifest for the next attempt."""
+    import json as _json
     monkeypatch.setattr("localcode.transfer.CHUNK_BYTES", 65536)
-    """Verify cleanup when one thread fails mid-download."""
-    test_data = b"X" * (1024 * 1024)  # 1MB
+    monkeypatch.setattr("localcode.transfer.CHUNK_BACKOFF_SECONDS", (0,))
+    test_data = bytes(range(256)) * 4096  # 1MB
     fail_count = [0]
 
     class FailingHandler(http.server.BaseHTTPRequestHandler):
-        def do_HEAD(self):
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(test_data)))
-            self.send_header("Accept-Ranges", "bytes")
-            self.end_headers()
-
         def do_GET(self):
             range_header = self.headers.get("Range", "")
-            if range_header.startswith("bytes="):
-                parts = range_header[6:].split("-")
-                start = int(parts[0])
-                # Fail the 3rd chunk request
+            parts = range_header[6:].split("-")
+            start = int(parts[0])
+            end = int(parts[1]) if parts[1] else len(test_data) - 1
+            if start == 3 * 65536:
                 fail_count[0] += 1
-                if fail_count[0] == 3:
+                if persistent or fail_count[0] == 1:
                     self.send_error(500, "Simulated failure")
                     return
-                end = int(parts[1]) if parts[1] else len(test_data) - 1
-                chunk = test_data[start:end + 1]
-                self.send_response(206)
-                self.send_header("Content-Length", str(len(chunk)))
-                self.send_header("Content-Range", f"bytes {start}-{end}/{len(test_data)}")
-                self.end_headers()
-                self.wfile.write(chunk)
+            chunk = test_data[start:end + 1]
+            self.send_response(206)
+            self.send_header("Content-Length", str(len(chunk)))
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(test_data)}")
+            self.send_header("ETag", '"v1"')
+            self.end_headers()
+            self.wfile.write(chunk)
 
         def log_message(self, format, *args):
             pass
 
-    server = http.server.HTTPServer(("127.0.0.1", 0), FailingHandler)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FailingHandler)
     port = server.server_address[1]
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
-
-    with tempfile.TemporaryDirectory() as tmpdir:
-        dest = Path(tmpdir) / "partial.bin"
-        try:
-            _download_parallel(f"http://127.0.0.1:{port}/file.bin", dest, num_threads=8)
-            print("  ✗ FAIL — should have raised on partial failure")
-            assert False
-        except OSError as e:
-            print(f"  Error (expected): {str(e)[:80]}")
-            assert not dest.exists(), "Partial file should be deleted"
-            print("  ✓ PASS")
-        finally:
-            server.shutdown()
-            server.server_close()
-            server_thread.join(timeout=5)
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            dest = Path(tmpdir) / "partial.bin"
+            url = f"http://127.0.0.1:{port}/file.bin"
+            if not persistent:
+                _download_parallel(url, dest, num_threads=4)
+                assert dest.read_bytes() == test_data
+                assert fail_count[0] == 2
+                return
+            with pytest.raises(OSError):
+                _download_parallel(url, dest, num_threads=1)
+            assert not dest.exists(), "a failed download never becomes the final file"
+            from localcode.transfer import CHUNK_ATTEMPTS
+            assert fail_count[0] == CHUNK_ATTEMPTS
+            saved = _json.loads(dest.with_name(dest.name + ".resume.json").read_text())
+            assert {"0", "1", "2"} <= set(saved["done"]), "verified chunks are kept"
+    finally:
+        server.shutdown()
+        server.server_close()
+        server_thread.join(timeout=5)
 
 
 # ── Test 8: download_model skips if file exists ──

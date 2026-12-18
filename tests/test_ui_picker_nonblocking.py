@@ -100,3 +100,46 @@ def test_recommended_quant_fit_matches_badge_with_drafter_and_vision(tmp_path, m
             rec = [q for q in out if q['recommended']]
             if any(q['fit'] == 'fits' for q in out):
                 assert rec and rec[0]['fit'] == 'fits', (g.key, ram)
+
+
+def test_picker_refresh_finished_before_cold_wait(tmp_path, monkeypatch):
+    """A fast worker can publish its result before the caller checks pending."""
+    sup = supervisor.Supervisor.__new__(supervisor.Supervisor)
+    sup.models_dir = tmp_path
+    sup.current = None
+    sup.ram_gb = 64
+    sup.bandwidth = 150
+    sup.state = {"state": "idle", "pct": None}
+    sup.active = {}
+    group = supervisor.MODEL_GROUPS[0]
+    monkeypatch.setattr(hf_quants, "_read_cache", lambda _: None)
+
+    def rows(g, refresh=False):
+        if refresh:
+            finished = threading.Event()
+            finished.set()
+            sup._quant_done = {g.hf_repo: finished}
+            sup._quant_pending = set()
+            return []
+        return [hf_quants.Quant("model-Q4_K_M.gguf", 3.0, "Q4_K_M", False)]
+
+    monkeypatch.setattr(sup, "_quant_rows", rows)
+    result = sup.quants(group.key)
+    assert not result["listing"]
+    assert "model-Q4_K_M.gguf" in [q["filename"] for q in result["quants"]]
+
+
+def test_downloaded_rows_report_missing_image_support(tmp_path, monkeypatch):
+    from localcode import models_catalog
+    sup = _cold_sup(tmp_path, monkeypatch, lambda _: [])
+    monkeypatch.setattr(models_catalog, 'model_dir', lambda: tmp_path / 'store')
+    g = next(g for g in supervisor.MODEL_GROUPS if g.mmproj_filename and g.drafter is None)
+    stem = g.hf_repo.rsplit('/', 1)[-1].removesuffix('-GGUF')
+    (tmp_path / f'{stem}-Q4_K_M.gguf').write_bytes(b'GGUF' + bytes(64))
+    rows = {q['filename']: q for q in sup.quants(g.key)['quants']}
+    row = rows[f'{stem}-Q4_K_M.gguf']
+    assert row['downloaded'] and row['vision_download_gb'] == round(g.mmproj_size_gb, 2) > 0
+    assert all(q['vision_download_gb'] == 0.0 for q in rows.values() if not q['downloaded'])
+    (tmp_path / g.mmproj_filename).write_bytes(b'GGUF')
+    rows = {q['filename']: q for q in sup.quants(g.key)['quants']}
+    assert rows[f'{stem}-Q4_K_M.gguf']['vision_download_gb'] == 0.0

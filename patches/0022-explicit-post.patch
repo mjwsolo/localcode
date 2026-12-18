@@ -1,0 +1,71 @@
+Adapted from https://huggingface.co/LoyalAI/loyal-6gb/blob/main/runtime/llama-cpp-explicit-post.patch (Apache-2.0). Graph and model changes only.
+
+diff --git a/src/llama-context.cpp b/src/llama-context.cpp
+index 322ecca1..eb835525 100644
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -81,6 +81,10 @@ static void llama_verify_hadamard_graph(
+             continue;
+         }
+         const ggml_tensor * src = unwrap(node->src[1]);
++        // explicit-post sign mode: the sign multiply follows the Hadamard, so look through it
++        if (src && src->op == GGML_OP_MUL) {
++            src = unwrap(src->src[0]);
++        }
+         const bool transformed = src && src->op == GGML_OP_MUL_MAT &&
+             ((const int32_t *) src->op_params)[1] == GGML_HINT_SRC0_IS_HADAMARD &&
+             src->src[0] == it->second.rot;
+diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
+index 70da9e36..d59c28cf 100644
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -1850,10 +1850,13 @@ ggml_tensor * llm_graph_context::build_hadamard_input(
+         x = ggml_cont(ctx0, ggml_permute(ctx0, x, 0, 2, 1, 3));
+         x = ggml_reshape_4d(ctx0, x, t.perm_hd*t.perm_nk*t.perm_rep, ne1, ne2, ne3);
+     }
+-    if (t.signs) {
++    if (t.signs && !hdmd->signs_after) {
+         x = ggml_mul(ctx0, x, t.signs);
+     }
+     x = llama_mul_mat_hadamard(ctx0, x, t.rot);
++    if (t.signs && hdmd->signs_after) {
++        x = ggml_mul(ctx0, x, t.signs); // explicit-post: W_f = W*H*D, so W*x = W_f*(D*(H*x))
++    }
+     res->set_hdmd_input(cur, t.rot, x);
+     return x;
+ }
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 629e3d67..c0918185 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -2328,14 +2328,15 @@ void llama_model_base::load_hparams_hadamard(llama_model_loader & ml) {
+         if (axis != "input-last-dimension") {
+             throw std::runtime_error(format("unsupported prism.hadamard.axis: %s", axis.c_str()));
+         }
+-        if (sign_mode != "identity" && sign_mode != "explicit") {
++        if (sign_mode != "identity" && sign_mode != "explicit" && sign_mode != "explicit-post") {
+             throw std::runtime_error(format("unsupported prism.hadamard.sign_mode: %s", sign_mode.c_str()));
+         }
+         if (weight_names.empty()) {
+             throw std::runtime_error("prism.hadamard.weight_names is empty");
+         }
+ 
+-        if (sign_mode == "explicit") {
++        hdmd.signs_after = sign_mode == "explicit-post";
++        if (sign_mode == "explicit" || sign_mode == "explicit-post") {
+             std::vector<int32_t> sign_widths;
+             std::vector<int32_t> sign_values;
+             ml.get_arr(LLM_KV_PRISM_HADAMARD_SIGN_WIDTHS, sign_widths);
+diff --git a/src/llama-model.h b/src/llama-model.h
+index 0f08d733..2da3a8f8 100644
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -795,6 +795,8 @@ struct llama_hadamard {
+ 
+     bool gdn_v_grouped = false;
+     bool tied_output = false;
++    // explicit-post: the signs multiply the input after the Hadamard (W_f = W*H*D), not before it
++    bool signs_after = false;
+ 
+     llama_hadamard_rotations rot; // folded weight -> activation transform
+     llama_hadamard_rotations inv; // latent lookup table -> inverse transform

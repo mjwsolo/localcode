@@ -33,7 +33,9 @@ The server is in your config from then on. In a session, `/mcps` lists the confi
 
 ## Import from other agents
 
-If you already use MCP servers in Claude Code, Codex or Cursor, bring them over. In a session, open `/mcps` and choose **+ Import from Claude Code, Codex or Cursor**: pick servers with Enter or a click, then press `i` to import them. Imported servers connect straight away; switch one off in `/mcps`. From the terminal:
+Open `/mcps` and choose **+ Import from Claude Code, Codex or Cursor**.
+Selecting a server imports it and connects immediately. Only select servers you trust.
+For a preview, use the terminal command with `--dry-run`.
 
 ```
 localcode mcp import                  # asks which ones

@@ -98,7 +98,7 @@ export function expectSnapshot(name, text) {
  * Open a session. opts.model false starts with no model loaded.
  * Returns { term, screen(), type(), key(), waitFor(), settle(), snap(), ws, close() }.
  */
-export async function open(name, { model = true, files, mockArgs = [], autoApprove = false, plugins = [], dump } = {}) {
+export async function open(name, { model = true, files, mockArgs = [], autoApprove = false, plugins = [], experimental = plugins.length > 0, minimalContext = false, dump } = {}) {
   const root = join("/tmp", `lce-${process.pid}-${name.replace(/\W+/g, "_")}`)
   rmSync(root, { recursive: true, force: true })
   const home = join(root, "home")
@@ -122,7 +122,11 @@ export async function open(name, { model = true, files, mockArgs = [], autoAppro
   // Plugins as /plugins installs them: the marker LocalCode writes (the app itself must already be on this Mac).
   for (const key of plugins) {
     mkdirSync(join(home, ".local/share/localcode/plugins", key), { recursive: true })
-    writeFileSync(join(home, ".local/share/localcode/plugins", key, "installed.json"), JSON.stringify({ version: "test", sha256: "", ours: false }))
+    writeFileSync(join(home, ".local/share/localcode/plugins", key, "installed.json"), JSON.stringify({ version: "test", sha256: "", ours: false, enabled: true }))
+  }
+  if (experimental) {
+    mkdirSync(join(home, ".config/localcode-agent"), { recursive: true })
+    writeFileSync(join(home, ".config/localcode-agent/cli.json"), JSON.stringify({experimental: {enabled: true}}))
   }
   if (autoApprove) {
     // The UI's own setting for auto-approve, as /permissions writes it.
@@ -135,7 +139,7 @@ export async function open(name, { model = true, files, mockArgs = [], autoAppro
   const cfg = join(home, "session.json")
   const gen = spawnSync(
     PYTHON,
-    ["-c", "import sys; from pathlib import Path; from localcode.ui.launch import write_config; write_config(Path(sys.argv[1]), port=int(sys.argv[2]), ctx=32768, alias=(sys.argv[3] or None))", cfg, String(mockPort), model ? "e2e-model" : ""],
+    ["-c", "import sys; from pathlib import Path; from localcode.ui.launch import runtime_env, write_config; write_config(Path(sys.argv[1]), port=int(sys.argv[2]), ctx=32768, alias=(sys.argv[3] or None)); print(runtime_env(Path(sys.argv[1]), int(sys.argv[2])).get('LOCALCODE_DIAGNOSTIC_PYTHON', ''))", cfg, String(mockPort), model ? "e2e-model" : ""],
     // Installed mode: no checkout on the path and a neutral cwd, so only the installed package can be imported.
     // The throwaway HOME here too: plugins this machine installed (computer use) must not reach the test config.
     { env: { ...process.env, HOME: home, PYTHONPATH: INSTALLED_PY ? "" : join(REPO, "src") }, cwd: INSTALLED_PY ? tmpdir() : undefined, encoding: "utf8" },
@@ -150,9 +154,11 @@ export async function open(name, { model = true, files, mockArgs = [], autoAppro
     XDG_CACHE_HOME: join(home, ".cache"),
     XDG_STATE_HOME: join(home, ".local/state"),
     LOCALCODE_CONFIG: cfg,
+    LOCALCODE_DIAGNOSTIC_PYTHON: gen.stdout.trim(),
     LOCALCODE_CONTROL_URL: `http://127.0.0.1:${mockPort}`,
     LOCALCODE_CONTROL_TOKEN: "e2e-token",
     LOCALCODE_TEST_HOME: home,
+    ...(minimalContext ? { LOCALCODE_CONTEXT: "minimal" } : {}),
     LOCALCODE_AGENT_RUN_DIR: join(home, "run"),
     OPENCODE_DISABLE_LSP_DOWNLOAD: "1",
     OPENCODE_DISABLE_CLAUDE_CODE_SKILLS: "1",
@@ -173,6 +179,12 @@ export async function open(name, { model = true, files, mockArgs = [], autoAppro
     term,
     ws,
     home,
+    headless(prompt) {
+      const run = spawnSync(UI_BIN, ["run", "--format", "json", "-m", "localcode/e2e-model", prompt],
+        { cwd: ws, env, encoding: "utf8", timeout: 30_000 })
+      if (run.status !== 0) throw run.error ?? new Error(run.stderr)
+      return run.stdout.trim().split("\n").map((line) => JSON.parse(line))
+    },
     /** Paths of every POST the mock saw (control and chat endpoints). */
     posts: async () => (await (await fetch(`http://127.0.0.1:${mockPort}/_log`)).json()),
     /** POST to the mock's control API, as another client (the CLI) would. */

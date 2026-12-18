@@ -35,6 +35,8 @@ REREAD_MAX_S = 60.0    # a cache miss (compaction, restart, model switch) may co
 DECODE_FLOOR = 0.5     # keep at least half of the short-prompt decode speed
 PP_MIN_CHUNK = 256     # prefill chunks smaller than this measure overhead, not speed
 TG_MIN_TOKENS = 16     # decode timings on fewer tokens are noise
+DECODE_WINDOW = 9      # recent median tracks changes in available power and workload
+DECODE_MIN_SAMPLES = 3  # one outlier cannot force compaction
 PRIOR_DEPTH_FACTOR = 0.6  # prefill at the budget depth is slower than the warm-up's cold prefill
 GRID = 16              # candidate budgets: n_ctx/16 steps
 FLOOR_DIV = 4          # never budget below n_ctx/4: the fixed prefix must fit with room to work
@@ -86,6 +88,11 @@ class TimingTable:
                 self.samples.append(Sample(n_tokens, d.get("pp_tps"), int(d.get("pp_n", 0)),
                                            d.get("tg_tps"), int(d.get("tg_n", 0))))
                 added += 1
+        if len(self.samples) > 512:
+            # Preserve the first large prefills used to estimate the fixed prefix.
+            early = [s for s in self.samples[:-384] if s.pp_n >= PP_MIN_CHUNK and s.pp_tps is not None]
+            self.samples[:] = early[:PREFIX_FIRST_N] + self.samples[-384:]
+            self.generation += 1
         if len(self._pending) > 512:  # a request whose release line never came
             for k in sorted(self._pending)[:-256]:
                 self._pending.pop(k, None)
@@ -146,11 +153,23 @@ def budget(n_ctx: int, reserve: int, samples: list[Sample], prior_pp_tps: float 
         return cap, info
 
     info["samples"] = len(samples)
-    short = [s.tg_tps for s in samples if s.tg_tps is not None and s.tg_n >= TG_MIN_TOKENS and s.n_tokens < n_ctx // 8]
-    if not short:
-        deep = sorted((s for s in samples if s.tg_tps is not None and s.tg_n >= TG_MIN_TOKENS), key=lambda s: s.n_tokens)
-        short = [s.tg_tps for s in deep[: max(1, len(deep) // 4)]] if deep else []
-    tg_short = float(median(short)) if short else None
+    # Pair each deep request with the recent shallow baseline at the time.
+    # A cool-start burst must not dominate a whole session, and new shallow
+    # requests must not retroactively change old depth comparisons.
+    usable = [s for s in samples if s.tg_tps and s.tg_n >= TG_MIN_TOKENS]
+    threshold = n_ctx // 8
+    if usable and all(s.n_tokens >= threshold for s in usable):
+        threshold = sorted(s.n_tokens for s in usable)[(len(usable) - 1) // 4] + 1
+    short: list[float] = []
+    deep_rates: list[tuple[int, float, float]] = []
+    tg_short = None
+    for s in usable:
+        if s.n_tokens < threshold:
+            short.append(s.tg_tps)
+            if len(short) >= DECODE_MIN_SAMPLES:
+                tg_short = median(short[-DECODE_WINDOW:])
+        elif tg_short:
+            deep_rates.append((s.n_tokens, s.tg_tps, s.tg_tps / tg_short))
     info["tg_short"] = round(tg_short, 1) if tg_short else None
 
     best = floor
@@ -165,8 +184,12 @@ def budget(n_ctx: int, reserve: int, samples: list[Sample], prior_pp_tps: float 
             info.update(limit="reread", at=c, reread_s=round(reread, 1), pp_tps=round(pp or 0, 1))
             break
         if tg_short:
-            tg = _near(samples, c, step, "tg_tps", "tg_n", TG_MIN_TOKENS)
-            if tg is not None and tg < decode_floor * tg_short:
+            # Unlike projected cold-read time, decode needs direct evidence
+            # near this depth. A single slow request should not evict the prefix.
+            radius = max(step, c // 4)
+            rates = [(speed, ratio) for depth, speed, ratio in deep_rates if abs(depth - c) <= radius][-DECODE_WINDOW:]
+            if len(rates) >= DECODE_MIN_SAMPLES and median(ratio for _, ratio in rates) < decode_floor:
+                tg = median(speed for speed, _ in rates)
                 info.update(limit="decode", at=c, tg_tps=round(tg, 1))
                 break
         best = c
@@ -193,15 +216,11 @@ def _snap(c: int, step: int, floor: int, cap: int) -> int:
     return min(cap, max(floor, c))
 
 
-# Longest single reply: a quarter of the context, up to this ceiling. A fixed 8192 cut off whole-file
-# writes (a ~22K-character page is ~8K tokens once JSON-escaped), so the Write call never ran.
-OUTPUT_CEILING = 32768
-
-
-def output_limit(n_ctx: int) -> int:
-    """Tokens one reply may use: a quarter of the context window, at most OUTPUT_CEILING. The runtime
-    applies the same quarter rule to the ceiling the launcher configures (provider/localcode.ts)."""
-    return min(OUTPUT_CEILING, max(1, n_ctx // 4))
+def reply_reserve(n_ctx: int) -> int:
+    """Room compaction keeps for one ordinary reply: 8192 tokens, or a quarter of
+    a small context. Not a reply limit: a reply may use all the room left in the
+    context, and the runtime stops one that only repeats itself."""
+    return min(8192, max(1, n_ctx // 4)) if n_ctx > 0 else 8192
 
 
 def step_reserve(n_ctx: int, output: int, tool_output_bytes: int) -> int:

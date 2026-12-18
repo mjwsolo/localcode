@@ -277,7 +277,11 @@ def test_detect_endpoint_masks_secrets(sup, home):
 def test_apply_endpoint_writes_enabled_and_reports_clash(sup, home):
     write_claude(home, {"fs": {"command": "npx", "args": ["srv"]}})
     ids = [i["id"] for i in sup.import_detect()["items"]]
-    res = sup.import_apply(ids)
+    row = sup.import_detect()["items"][0]
+    expected = {k: row[k] for k in ("source", "kind", "name")}
+    assert "error" in sup.import_apply(ids, {**expected, "name": "changed"})
+    assert "error" in sup.import_apply(["-1"])
+    res = sup.import_apply(ids, expected)
     assert res["ok"] and res["servers"] == ["fs"] and res["backup"] is None
     assert json.loads(cfg_path(home).read_text())["mcp"]["fs"]["enabled"] is True
     again = sup.import_apply(ids)

@@ -1,0 +1,168 @@
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index e28449eab6..5e74360582 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -102,10 +102,6 @@ export function quantMarker(q: { recommended: boolean }, isMax: boolean) {
+ }
+ const pctLabel = (pct: number | null | undefined) => (pct != null ? `${Math.round(pct)}%` : "…")
+ 
+-// Esc on the quant list steps back to the model list. The dialog's onClose also fires when we
+-// replace or clear it ourselves, so a flag says whether to step back.
+-let escapeStepsBack = true
+-
+ /** Re-fetch a resource every second while a download runs, so rows show live progress. */
+ function pollWhileDownloading(refetch: () => void, listing = () => false) {
+   onMount(() => {
+@@ -257,28 +253,11 @@ export function DialogLocalcodeModel() {
+ 
+ /** Open a model's size list; esc steps back to the list it was opened from. */
+ function openQuants(dialog: ReturnType<typeof useDialog>, g: Group, back: () => void) {
+-  hfEscapeStepsBack = false
+-  escapeStepsBack = true
+-  dialog.replace(
+-    () => <DialogLocalcodeQuant group={g} />,
+-    () => {
+-      // The stack pops after this callback, so reopen on the next tick.
+-      if (escapeStepsBack) setTimeout(back, 0)
+-    },
+-  )
++  dialog.replace(() => <DialogLocalcodeQuant group={g} onBack={back} />)
+ }
+ 
+-// Esc on the Hugging Face results steps back to the search box (same flag scheme as escapeStepsBack).
+-let hfEscapeStepsBack = true
+-
+ function openHfResults(dialog: ReturnType<typeof useDialog>, query: string) {
+-  hfEscapeStepsBack = true
+-  dialog.replace(
+-    () => <DialogHfResults query={query} />,
+-    () => {
+-      if (hfEscapeStepsBack) setTimeout(() => dialog.replace(() => <DialogHfSearch query={query} />), 0)
+-    },
+-  )
++  dialog.replace(() => <DialogHfResults query={query} />)
+ }
+ 
+ type HfResult = {
+@@ -310,6 +289,7 @@ export function DialogHfSearch(props: { query?: string }) {
+   return (
+     <DialogPrompt
+       title="Search Hugging Face"
++      closeToChat
+       description={() => <text>Model name, for example: granite, qwen coder, mistral</text>}
+       value={props.query ?? ""}
+       placeholder="Model name"
+@@ -379,7 +359,7 @@ export function DialogHfResults(props: { query: string }) {
+     <DialogSelect<string>
+       title={found.loading ? `Hugging Face · “${props.query}” · searching…` : `Hugging Face · “${props.query}”`}
+       placeholder="Filter results…"
+-      onBack={() => dialog.clear()}
++      onBack={() => dialog.replace(() => <DialogHfSearch query={props.query} />)}
+       options={options()}
+       emptyView={
+         <text fg={theme.text.muted}>
+@@ -437,7 +417,7 @@ export function DialogSwitchModel(props: { model: string; quant: string; onChoos
+   )
+ }
+ 
+-export function DialogLocalcodeQuant(props: { group: Group }) {
++export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void }) {
+   const data = useData()
+   const location = useLocation()
+   const dialog = useDialog()
+@@ -539,8 +519,6 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+       })
+       return
+     }
+-    // Moving on to a confirmation step, not leaving: do not reopen the model list.
+-    escapeStepsBack = false
+     dialog.replace(() => (
+       <DialogConfirm
+         title={`Download ${props.group.display_name} · ${q.label}?`}
+@@ -555,7 +533,6 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+   const busy = () => data.session.active().length > 0
+ 
+   function select(q: Quant) {
+-    escapeStepsBack = false
+     // A no-op selection can be acknowledged during an active reply. The supervisor verifies
+     // liveness before returning already_loaded.
+     if (q.current && lastStatus()?.state === "ready" && lastStatus()?.current === q.alias) {
+@@ -724,7 +701,7 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+       fallback={
+         <DialogSelect
+           title={props.group.display_name}
+-          onBack={() => dialog.clear()}
++          onBack={props.onBack}
+           options={[]}
+           renderFilter={false}
+           emptyView={<text fg={theme.text.muted} wrapMode="word">{quants.error || quants()?.error
+@@ -737,7 +714,7 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+       <DialogSelect<string>
+         title={quants.loading ? `${props.group.display_name} · loading…` : props.group.display_name}
+         placeholder="Search versions…"
+-        onBack={() => dialog.clear()}
++        onBack={props.onBack}
+         onMove={(option) => setSelected(option.value)}
+         categoryLabel={(category) => `${category.padEnd(nameWidth())}${"Size".padEnd(10)}${showHeadroom() ? "Free RAM" : ""}`}
+         onFilter={() => setSelected(undefined)}
+diff --git a/packages/tui/src/ui/dialog-prompt.tsx b/packages/tui/src/ui/dialog-prompt.tsx
+index 3513b61470..d0f37d1c2d 100644
+--- a/packages/tui/src/ui/dialog-prompt.tsx
++++ b/packages/tui/src/ui/dialog-prompt.tsx
+@@ -28,6 +28,7 @@ export type DialogPromptProps = {
+   busyText?: string
+   actions?: DialogPromptAction[]
+   onConfirm?: (value: string) => void
++  closeToChat?: boolean
+   onCancel?: () => void
+ }
+ 
+@@ -135,7 +136,7 @@ export function DialogPrompt(props: DialogPromptProps) {
+           title={props.title}
+           description={props.subtitle}
+           onClose={() => {
+-            if (!props.busy) (props.onCancel ?? dialog.clear)()
++            if (!props.busy) (props.closeToChat ? dialog.clear : props.onCancel ?? dialog.clear)()
+           }}
+         />
+       }
+diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
+index 9b927e44ab..3e7bc85506 100644
+--- a/packages/tui/src/ui/dialog-select.tsx
++++ b/packages/tui/src/ui/dialog-select.tsx
+@@ -562,7 +562,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+         ...(props.onBack && !store.filter && !props.locked
+           ? [{ bind: "left", title: "Back", group: "Dialog", run: () => props.onBack?.() }]
+           : []),
+-        ...(props.onCancel
++        ...(props.onCancel || props.onBack
+           ? [
+               {
+                 bind: "escape",
+@@ -573,7 +573,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+                     renderer.clearSelection()
+                     return
+                   }
+-                  props.onCancel?.()
++                  ;(props.onCancel ?? props.onBack)?.()
+                 },
+               },
+             ]
+@@ -720,7 +720,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+                   title={props.title}
+                   titleView={props.titleView}
+                   description={props.description}
+-                  onClose={props.onCancel}
++                  onClose={props.onBack ? dialog.clear : props.onCancel}
+                 />
+                 <Show when={props.facts?.length}>
+                   <scrollbox maxHeight={Math.max(1, Math.floor(dimensions().height / 3))} scrollX={false}>
+@@ -737,7 +737,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+               </>
+             }
+           >
+-            <DialogHeader titleView={searchInput()} gap={2} onClose={props.onCancel} />
++            <DialogHeader titleView={searchInput()} gap={2} onClose={props.onBack ? dialog.clear : props.onCancel} />
+           </Show>
+         </box>
+       }
