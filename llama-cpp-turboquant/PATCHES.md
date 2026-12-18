@@ -1031,7 +1031,51 @@ table is CPU-mapped, as on every model), 56 tok/s decode and 635 tok/s pp512,
 tool calls and an 11K-token needle answered correctly, and Qwen 3.8
 and Gemma 4 12B give byte-identical greedy output to the unpatched server. The tokenizer matches a
 pure-Python rank BPE on the real 262144-entry vocab on 8/8 test texts. **Delete
-it** when upstream supports Mistral 5, and convert the catalog to that GGUF.
+it** once the catalog points at a `nemochonk` GGUF (upstream supports the
+architecture under that name since PR 35028; see 0048).
+
+### `0048-nemochonk.patch` - NemoChonk in the upstream `nemochonk` layout
+
+`src/models/nemochonk.cpp` (new), `src/models/models.h`, `src/llama-arch.*`,
+`src/llama-model.*`, `src/llama-hparams.*`, `src/llama-graph.*`,
+`src/llama-context.cpp`, `tools/mtmd/mtmd-{image,impl,model}*`. Upstream merged
+NemoChonk Nano and Flash as `nemochonk` (PR 35028, `80ca635e1`, 2026-12-17),
+475 commits after our pin; most public NemoChonk GGUFs use that layout (40
+blocks, one per mixer, KV heads 0 on the GDP blocks, standard Tekken BPE with
+merges, chat template in the file). This patch is the C++ half of that PR as
+merged, plus the loader half of open PR 35052 (`nextn_flags`), so a GGUF with the
+MTP head in the same file drafts with `--spec-type draft-mtp` and no `-md`. A
+separate MTP GGUF (`mtp-*.gguf`, PR 35028's default export) loads with `-md`.
+What upstream has that 0047 had as well: DSA top-k indexer through
+`llama_memory_hybrid_idx` (upstream verified retrieval to 128K), MTP, the wide
+residual, latent MoE. What upstream adds: the vision projector (mtmd resize; our
+catalog does not pass an mmproj yet) and the Flash configuration.
+
+Resolutions against the pin and 0047: `llama_arch_supports_save` has no `CLEF2`
+here; the kv-rows opt-out (`auto_fkvr`) is a separate `if` after the fkvr block
+(our pin has no k-pool term); `create_memory` keeps 0047's `needs_mem_idx` line
+and ORs `LLM_ARCH_NEMOCHONK` in at its three uses; `build_attn` takes the
+optional indexer mask. None of the shared changes alter other models:
+`relu_clamp` defaults to 0 (plain ReLU) and `router_bias_on_logits` to false. Each
+of 0047 and 0048 reverses alone (`tests/test_nemochonk.py`).
+Not taken: PR 35025 (recurrent replay in the GDP layers, open). It touches
+`llm_build_delta_net_base` and `llama-memory-recurrent.cpp`, shared with Qwen 3.5
+to 3.8, for +5% at one draft token; take it with the bump if it merges.
+
+Live (static Metal build, APEX I-Mini quant, 39.5 GB, LocalCode's launch flags,
+no MTP file on disk): 41/41 layers on Metal, only the 432 MiB embedding table
+CPU-mapped; 52-55 tok/s on fresh code and 51-53 on a file rewrite (greedy, 3
+runs each), 604-640 tok/s prefill at 1-8K, needles correct at 11K and 33K
+tokens, a tool call parsed from the GGUF's template. The `mistral5` file on the
+same build: byte-identical greedy output to a build without 0048. Qwen 3.8 27B
+and Gemma 4 12B (no drafting): byte-identical greedy output to the same tree
+built without 0048. (Gemma 4 12B also differs from the older committed binary on
+one prompt, with or without 0048: a build difference, not this patch.) MTP on a
+`nemochonk` file is not measured here: no separate or single-file MTP quant fit
+on the test disk. LocalCode drafts 1 token for `nemochonk` (upstream measured 1
+faster than 3 without PR 35025).
+**Delete it** at the bump that reaches `80ca635e1`; move the catalog to a
+`nemochonk` GGUF first, then 0047 can go too.
 
 ## Retired at the 2026-10-27 bump
 

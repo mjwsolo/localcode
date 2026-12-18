@@ -238,8 +238,12 @@ def _log_disconnect_context(stage: str, error: Any, *, mid_stream: bool = False)
 # drafts poorly on fresh text, so it only rides with a drafter. Every drafted
 # token is verified by the target model.
 COPY_DRAFT = ",ngram-mod"
-# Model-specific in-GGUF MTP draft lengths, selected by paired generation runs.
-_MTP_DRAFT_N_MAX = {"mistral5": 2}
+# Model-specific MTP draft lengths, selected by paired generation runs.
+# NemoChonk in the upstream layout (`nemochonk`): a rejected draft restores a recurrent-state
+# checkpoint, and upstream measured 1 draft token faster than 3 (llama.cpp PR 35025); 2 is unmeasured.
+_MTP_DRAFT_N_MAX = {"mistral5": 2, "nemochonk": 1}
+# A separate MTP GGUF for these models drafts without ngram-mod, like their built-in head.
+_MTP_NO_NGRAM_ARCHS = frozenset({"mistral5", "nemochonk"})
 
 # Standalone prompt lookup uses a separate length field per algorithm.
 # Mixed vendor + lookup configurations keep the vendor's own draft length.
@@ -622,9 +626,13 @@ class LocalCodeRuntimeGateway:
             # `Drafter`: Gemma 4 MTP heads, Qwen 3.6 / Muse DFlash). Downloaded
             # with the model; only used when the file is present and complete.
             drafter, path = installed
-            cmd.extend(["--model-draft", str(path), "--spec-type", drafter.spec_type + COPY_DRAFT])
+            architecture = self._gguf_architecture(model_path)
+            copy = "" if architecture in _MTP_NO_NGRAM_ARCHS else COPY_DRAFT
+            cmd.extend(["--model-draft", str(path), "--spec-type", drafter.spec_type + copy])
             if drafter.spec_type == "draft-mtp":
-                cmd.extend(["--spec-draft-n-max", str(self.config.llama_cpp_mtp_draft)])
+                # NemoChonk's separate MTP GGUF keeps its own measured length (above).
+                n_max = _MTP_DRAFT_N_MAX.get(architecture, self.config.llama_cpp_mtp_draft)
+                cmd.extend(["--spec-draft-n-max", str(n_max)])
             elif drafter.spec_type == "draft-dspark":
                 # Keep Inkling's tested width independent of the MTP setting.
                 cmd.extend(["--spec-draft-n-max", "3"])
@@ -956,6 +964,8 @@ class LocalCodeRuntimeGateway:
                                 found["ssm_conv"] = v
                             elif k.endswith(".hybrid_layer_pattern") and isinstance(v, str):
                                 found["hybrid_layer_pattern"] = v
+                            elif k.endswith(".ssm.group_count") and isinstance(v, int):
+                                found["ssm_groups"] = v
                             elif ".gdp." in k and isinstance(v, int):
                                 found["gdp_" + k.rsplit(".", 1)[-1]] = v
                             elif k == "tokenizer.chat_template" and isinstance(v, str):
@@ -1013,6 +1023,16 @@ class LocalCodeRuntimeGateway:
                                 # per GDP block: an s x s state per value head and the conv tail of q, k and v (f32)
                                 per_layer = s * s * v_h + (conv - 1) * (qk_h * qk_d * (1 + nh) + v_h * v_d * nh)
                                 meta["recurrent_state_bytes"] = blocks.count("M") * per_layer * 4
+                            elif architecture == "nemochonk":
+                                # upstream layout: one block per mixer, KV heads 0 on the Gated DeltaProduct blocks
+                                meta["has_chat_template"] = bool(found.get("has_chat_template"))
+                                gdp = sum(1 for h in (heads_list or [])[: n_layers - meta["n_mtp_layers"]] if h == 0)
+                                h, d = found.get("ssm_groups", 0), found.get("ssm_state", 0)
+                                inner, conv = found.get("ssm_inner", 0), found.get("ssm_conv", 4)
+                                # per block: a square d x d state per head (values padded to d) and the conv tail
+                                # of q, the 3 Householder keys and values (f32)
+                                per_layer = d * d * h + (conv - 1) * (h * d + 3 * (h * d + inner))
+                                meta["recurrent_state_bytes"] = gdp * per_layer * 4
         except Exception:
             meta = None
         cache[path] = meta
