@@ -3,6 +3,17 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- /models shows how each model speeds up its replies: "Auto draft" (a drafter that comes with the model), "Built-in MTP" (the model's own prediction head), "Block decoding" (DiffusionGemma) or "No drafter". It appears on each row and under the list of a model's files. Takes effect with the next UI build.
+- The bundled server can run Qwen 4 with a DFlash drafter trained on its mixed attention input, chosen by a flag in the drafter file. No model in the catalog uses this yet: a Qwen 4 DFlash2 drafter tested this way was faster on single replies but slower on a full agent task than the current one, so Qwen 4 keeps its MTP drafter. Takes effect with the next server build.
+
+### Fixed
+
+- A model's drafter file is downloaded only when this Mac will actually use it, meaning the model and the drafter fit on the GPU together. Before, a model that loads partly on the CPU (where LocalCode always leaves the drafter out) still downloaded it.
+
 ## 0.6.0rc4 - 2026-12-18
 
 ### Changed

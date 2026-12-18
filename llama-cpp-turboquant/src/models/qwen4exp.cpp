@@ -505,7 +505,8 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
     ggml_build_forward_expand(gf, res_hc);
 
     for (int il = 0; il < n_layer; ++il) {
-        if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
+        const bool capture = (size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il];
+        if (capture && !cparams.embeddings_hc_mixed) {
             res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
             cb(res->t_layer_inp[il], "layer_inp", il);
             ggml_build_forward_expand(gf, res->t_layer_inp[il]);
@@ -523,6 +524,13 @@ llama_model_qwen4exp::graph::graph(const llm_graph_params & params) :
                 model.layers[il].hc_attn_down_inject,
                 il);
         ggml_tensor * cur = attn_mix.cur;
+
+        if (capture && cparams.embeddings_hc_mixed) {
+            // Snapshot before attention can reuse the mixed tensor in place.
+            res->t_layer_inp[il] = ggml_cont(ctx0, cur);
+            cb(res->t_layer_inp[il], "layer_inp", il);
+            ggml_build_forward_expand(gf, res->t_layer_inp[il]);
+        }
 
         ggml_build_forward_expand(gf, cur);
 

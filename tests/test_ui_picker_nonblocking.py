@@ -7,6 +7,67 @@ from localcode import hf_quants
 from localcode.ui import supervisor
 
 
+def test_drafting_status_is_explicit_for_every_family():
+    expected = {
+        "gemma-4-12b": "Auto draft",
+        "qwen-4-35b-a3b": "Auto draft",
+        "inkling-2-mini": "Auto draft",
+        "diffusiongemma-26b-a4b": "Block decoding",
+        "qwen-3.8-27b": "Built-in MTP",
+        "nemochonk-nano": "Built-in MTP",
+        "north-mini-code-1.0": "No drafter",
+        "kolibri-1": "No drafter",
+        "flint-1.1": "No drafter",
+        "deepseek-v4.1-flash": "No drafter",
+    }
+    groups = {group.key: group for group in supervisor.MODEL_GROUPS}
+    assert {key: supervisor._drafting_label(groups[key]) for key in expected} == expected
+    assert supervisor._BUILT_IN_MTP_GROUPS <= set(groups)
+
+
+def test_catalog_and_quant_picker_expose_drafting_status(tmp_path, monkeypatch):
+    from localcode import models_catalog
+
+    sup = _cold_sup(tmp_path, monkeypatch, lambda _: [])
+    sup.proc = None
+    sup._rec_repo = lambda: None
+    sup._current_repo = lambda: None
+    monkeypatch.setattr(models_catalog, "model_dir", lambda: tmp_path / "store")
+    catalog = {group["key"]: group for group in sup.catalog()["groups"]}
+    # Every catalog family says how it drafts; community rows without a family leave it blank.
+    assert all("drafting" in catalog[g.key] for g in supervisor.MODEL_GROUPS if g.key in catalog)
+    assert catalog["gemma-4-12b"]["drafting"] == "Auto draft"
+    assert catalog["kolibri-1"]["drafting"] == "No drafter"
+    assert sup.quants("north-mini-code-1.0")["drafting"] == "No drafter"
+    assert sup.quants("diffusiongemma-26b-a4b")["drafting"] == "Block decoding"
+
+
+def test_drafter_download_needs_a_gpu_plan_that_keeps_the_drafter(tmp_path, monkeypatch):
+    from localcode import placement
+
+    sup = _cold_sup(tmp_path, monkeypatch, lambda _: [])
+    group = next(g for g in supervisor.MODEL_GROUPS if g.key == "gemma-4-12b")
+    model = tmp_path / "gemma.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setattr(placement, "layout_for_file", lambda _: object())
+    calls = []
+
+    def fake_plan(layout, ram_gb, filename, **kwargs):
+        calls.append(kwargs["drafter_gb"])
+        return SimpleNamespace(where="gpu", fit="tight", drafter=True)
+
+    monkeypatch.setattr(placement, "plan", fake_plan)
+    assert sup._drafter_fits(group, model.name, group.drafter)  # "tight" still launches the drafter
+    assert calls[-1] == group.drafter.size_gb
+    monkeypatch.setattr(placement, "plan", lambda *a, **k: SimpleNamespace(where="gpu", fit="fits", drafter=False))
+    assert not sup._drafter_fits(group, model.name, group.drafter)
+    monkeypatch.setattr(placement, "plan", lambda *a, **k: SimpleNamespace(where="split", fit="fits", drafter=True))
+    assert not sup._drafter_fits(group, model.name, group.drafter)
+    monkeypatch.setattr(placement, "layout_for_file", lambda _: None)
+    assert not sup._drafter_fits(group, model.name, group.drafter)
+    assert not sup._drafter_fits(group, model.name, None)
+
+
 def test_quant_picker_returns_before_slow_network_metadata(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
     monkeypatch.setenv('LOCALCODE_HOME', str(tmp_path))

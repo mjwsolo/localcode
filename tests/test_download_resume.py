@@ -291,6 +291,7 @@ def test_requested_download_repairs_only_incomplete_drafters(tmp_path, monkeypat
     path = s.models_dir / "drafter.gguf"
     path.write_bytes(b"x" * size)
     g.drafter = SimpleNamespace(local_path=path, size_bytes=4)
+    s._drafter_fits = lambda group, filename, drafter: True  # placement is tested in test_ui_picker_nonblocking
     _, download = _finishing_download(s.models_dir)
     monkeypatch.setattr(module.bootstrap, "download_model", download)
     repairs = []

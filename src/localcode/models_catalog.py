@@ -48,7 +48,7 @@ class Drafter:
     filename: str          # local name (unique across families)
     hf_repo: str           # repo that ships it (may differ from the model's)
     hf_filename: str       # path inside that repo
-    spec_type: str         # llama-server --spec-type: "draft-mtp" | "draft-dflash" | "draft-dspark"
+    spec_type: str         # llama-server --spec-type: "draft-mtp" | "draft-dflash" | "draft-dflash2" | "draft-dspark"
     size_gb: float
     size_bytes: int        # exact, from the HF API (download completeness)
     sha256: str            # verified after download
@@ -116,6 +116,9 @@ DRAFTER_MUSE = Drafter(
 # this file at 4 tokens 105 / 78 / 86 (49-78% accepted). 3 tokens was ~4% faster, within
 # noise of the shared default, so it keeps llama_cpp_mtp_draft. Output differs from no-drafter
 # only at near-tie tokens, the same places the in-GGUF layer already differs.
+# A DFlash2 block drafter for Qwen4 (reads the attention input after the hyper-connection mix,
+# patches/0027) won a small single-turn codegen set but lost a LocalCode agent run (same 8/8
+# pass rate, 231 s vs 177 s), so the MTP file stays the default.
 DRAFTER_QWEN4 = Drafter(
     filename="mtp-Qwen4-35B-A3B-Q8_0.gguf", hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
     hf_filename="MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf", spec_type="draft-mtp",

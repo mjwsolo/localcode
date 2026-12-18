@@ -1469,6 +1469,13 @@ void llama_context::set_embeddings_nextn(bool value, bool masked) {
     }
 }
 
+void llama_context::set_embeddings_hc_mixed(bool value) {
+    if (cparams.embeddings_hc_mixed != value) {
+        cparams.embeddings_hc_mixed = value;
+        sched_need_reserve = true;
+    }
+}
+
 void llama_context::set_embeddings_layer_inp(uint32_t lid, bool enable) {
     LLAMA_LOG_DEBUG("%s: lid = %d, enable = %d\n", __func__, lid, enable);
 
@@ -4865,6 +4872,10 @@ void llama_set_embeddings_layer_inp_dev(llama_context * ctx, bool value) {
 
 bool llama_supports_embd_row(const llama_context * ctx) {
     return ctx->supports_embd_row();
+}
+
+void llama_set_embeddings_hc_mixed(llama_context * ctx, bool value) {
+    ctx->set_embeddings_hc_mixed(value);
 }
 
 void llama_set_embeddings_layer_inp(llama_context * ctx, uint32_t lid, bool value) {

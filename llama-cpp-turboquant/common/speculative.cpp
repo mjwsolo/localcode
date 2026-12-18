@@ -1114,6 +1114,12 @@ protected:
             }
         }
 
+        // The GGUF layer ids already point to the next layer's input.
+        // Only opt in for drafters that specify the post-mix representation.
+        char feature[32] = {};
+        const int32_t feature_len = llama_model_meta_val_str(model_dft, "dflash.target_feature", feature, sizeof(feature));
+        llama_set_embeddings_hc_mixed(ctx_tgt, feature_len == 8 && std::string(feature) == "hc_mixed");
+
         // turn on extraction of the target layers' input embeddings
         for (uint32_t k = 0; k < target_layer_ids_n; ++k) {
             llama_set_embeddings_layer_inp(ctx_tgt, (uint32_t) target_layer_ids[k], true);
