@@ -128,6 +128,8 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
         pass
     mode = os.environ.get("LOCALCODE_INTERNAL_THINKING_MODE") or cfg.runtime.internal_thinking_mode or "off"
     from localcode.thinking import thinking_mode_on
+    if _is_nemochonk(gguf, choice):
+        control = "effort_low"
     if control in ("server", "chat_template") and not thinking_mode_on(mode):
         cmd += ["--reasoning", "off", "--reasoning-budget", "0"]
     from localcode.hf_community import repo_for_file
@@ -136,6 +138,17 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
         template = _community_template(Path(gguf), thinking=thinking_mode_on(mode))
         if template:
             cmd += ["--chat-template", template]
+    if control == "effort_low":
+        # NemoChonk / Mistral 5: the GGUF's template reads `reasoning_effort`
+        # (low, high or max; default high) and ignores enable_thinking, and the
+        # model has no "off" level. `--reasoning off --reasoning-budget 0` left
+        # it at high effort with its thought cut at zero tokens, so the thought
+        # leaked into the reply and looped ("written, authored, oriented, ...").
+        # Thinking off asks for "low", as the packaged v15 template used to;
+        # the parser stays on so the short thought goes to reasoning_content.
+        if not thinking_mode_on(mode):
+            cmd += ["--chat-template-kwargs", '{"reasoning_effort":"low"}']
+        cmd += ["--reasoning-format", "auto"]
     if control == "reasoning_effort":
         # The template reads its own `reasoning_effort` (Inkling 2: "none" to
         # "max", default "high") and ignores enable_thinking, so `--reasoning
@@ -427,3 +440,10 @@ if __name__ == "__main__":
         gguf, port = sys.argv[1], int(sys.argv[2])
         alias = sys.argv[3] if len(sys.argv) > 3 else None
         print("\n".join(server_command(gguf, port, alias)))
+
+
+def _is_nemochonk(gguf, choice) -> bool:
+    """NemoChonk / Mistral 5 GGUF, from the catalog or opened from Hugging Face."""
+    if choice is not None and getattr(choice, "architecture", None) in ("nemochonk", "mistral5"):
+        return True
+    return "nemochonk" in Path(gguf).name.lower()
