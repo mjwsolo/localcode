@@ -240,11 +240,47 @@ def _log_disconnect_context(stage: str, error: Any, *, mid_stream: bool = False)
 COPY_DRAFT = ",ngram-mod"
 # Model-specific in-GGUF MTP draft lengths, selected by paired generation runs.
 _MTP_DRAFT_N_MAX = {"mistral5": 2}
-_MTP_NO_NGRAM_ARCHS = frozenset({"mistral5"})
+
+# Standalone prompt lookup uses a separate length field per algorithm.
+# Mixed vendor + lookup configurations keep the vendor's own draft length.
+NGRAM_LENGTH_FLAGS = {
+    "ngram-simple": "--spec-ngram-simple-size-m",
+    "ngram-map-k": "--spec-ngram-map-k-size-m",
+    "ngram-map-k4v": "--spec-ngram-map-k4v-size-m",
+    "ngram-mod": "--spec-ngram-mod-n-max",
+}
+NGRAM_SIMPLE_MATCH = "--spec-ngram-simple-size-n"
 
 
-# Context checkpoints the server keeps for sliding-window models (--ctx-checkpoints).
+def _explicit_spec_args(kind: str, length: int) -> list[str]:
+    args = ["--spec-type", kind]
+    if kind not in NGRAM_LENGTH_FLAGS:
+        return args + ["--spec-draft-n-max", str(length)]
+    if not 1 <= length <= 1024:
+        raise ValueError("N-gram draft length must be between 1 and 1024.")
+    # common_ngram_simple_draft rejects every proposal shorter than the
+    # lookup window (12 by default), including when M itself is smaller.
+    if kind == "ngram-simple" and length < 12:
+        args.extend([NGRAM_SIMPLE_MATCH, str(length)])
+    return args + [NGRAM_LENGTH_FLAGS[kind], str(length)]
+
+
+# Context checkpoints the server keeps for sliding-window and hybrid models
+# (--ctx-checkpoints). Each one is a full copy of the sliding-window cache or
+# recurrent state (86.5 MiB on Qwen 4 35B), taken at the end of a prompt. With 4,
+# a side request or a second chat pushed out the checkpoint the main chat needed
+# and the next turn re-read the whole prompt (416 evictions and ~166 s of re-reads
+# in one day's log). The count is sized from memory: about 2% of RAM, 4 to 16.
 SWA_CHECKPOINT_COPIES = 4
+MAX_CHECKPOINT_COPIES = 16
+CHECKPOINT_RAM_SHARE = 0.02
+
+def kv_shift_supported(cmd: list[str], checkpoint_bytes: int) -> bool:
+    """Whether llama-server keeps --cache-reuse and --context-shift for this launch. Both move
+    cached tokens to new positions, and the server switches both off with an image projector
+    and for caches it cannot shift: hybrid/recurrent (Qwen 3.5+) and sliding-window (Gemma 4)
+    models, i.e. the ones that need context checkpoints (``checkpoint_bytes`` > 0)."""
+    return "--mmproj" not in cmd and not checkpoint_bytes
 
 def _kv_layers(n_layers: int, n_kv_heads: int, head_dim: int, value_head_dim: int, found: dict) -> list[tuple[int, int, int, bool]]:
     """(kv_heads, key_dim, value_dim, sliding) for every layer that keeps a KV cache.
@@ -267,7 +303,14 @@ def _kv_layers(n_layers: int, n_kv_heads: int, head_dim: int, value_head_dim: in
         h = heads[i % len(heads)] if heads else n_kv_heads
         if h <= 0:
             continue
-        sliding = bool(pattern[i % len(pattern)]) if pattern and found.get("sliding_window") else False
+        sliding = False
+        if found.get("sliding_window"):
+            if isinstance(pattern, int) and pattern >= 0:
+                # llama_hparams::set_swa_pattern, with dense-first families shifted one block.
+                offset = 0 if found.get("dense_first") else 1
+                sliding = pattern == 0 or (i + offset) % pattern != 0
+            elif isinstance(pattern, list) and pattern:
+                sliding = bool(pattern[i % len(pattern)])
         kd = found.get("head_dim_swa", head_dim) if sliding else head_dim
         vd = found.get("value_head_dim_swa", value_head_dim) if sliding else value_head_dim
         out.append((h, kd, vd, sliding))
@@ -544,35 +587,25 @@ class LocalCodeRuntimeGateway:
         else:
             # Default GPU mode
             cmd.extend(["--load-mode", "mmap", "-ngl", "999"])
-        # KV cache compression (asymmetric: q8_0 K + turbo4 V recommended)
-        ctk = self.config.kv_cache_type_k
-        ctv = self.config.kv_cache_type_v
-        # turbo2 is a VALUE type only. Two bits per key leaves each key about a
-        # third off its true direction, which attention cannot absorb: measured
-        # perplexity roughly doubles, identically on the CPU reference and on
-        # Metal (llama-cpp-turboquant/PATCHES.md). Keys fall back to q8_0.
-        if (ctk or "").lower() == "turbo2":
-            ctk = "q8_0"
-        if self._kv_f16_only(model_path):
-            ctk = ctv = "f16"
+        # Use the same per-model policy as the context and memory planner.
+        ctk, ctv = self._effective_kv_dtypes(model_path)
         if ctk and ctk != "f16":
             cmd.extend(["--cache-type-k", ctk])
         if ctv and ctv != "f16":
             cmd.extend(["--cache-type-v", ctv])
-        # Prefix-cache reuse: llama-server already reuses the longest common
-        # prefix of the KV cache per slot, so an unchanged system-prompt prefix
-        # is free across turns. But this agent mutates mid-context (compaction,
-        # read/write redaction in agent/context.py) which shifts every token
-        # after the edit point and defeats naive prefix matching. --cache-reuse
-        # lets llama-server salvage KV chunks AFTER such a gap instead of
-        # re-prefilling the whole tail — directly cuts time-to-first-token on
-        # turns that follow a compaction. 0 disables.
-        if self.config.llama_cpp_cache_reuse and self.config.llama_cpp_cache_reuse > 0:
+        # --cache-reuse N salvages KV chunks after a gap in the prompt (a
+        # compaction or a rewritten turn) by shifting them into place. The
+        # server turns it off for any launch with an image projector and for
+        # any cache it cannot shift: hybrid/recurrent models (Qwen 3.5+) and
+        # sliding-window ones (Gemma 4). Every launch in a day of 16 GB logs
+        # printed "cache_reuse is not supported ... it will be disabled", so
+        # pass it only to a plain-attention, text-only launch where it works;
+        # elsewhere a gap is a re-read from the last checkpoint before it.
+        if (self.config.llama_cpp_cache_reuse and self.config.llama_cpp_cache_reuse > 0
+                and kv_shift_supported(cmd, self._checkpoint_bytes(model_path))):
             cmd.extend(["--cache-reuse", str(self.config.llama_cpp_cache_reuse)])
         # Speculative decoding (mutual exclusion: draft model > lookup > ngram).
-        # Speculative decoding is LOSSLESS — every drafted token is verified
-        # against the real model, so output is identical, just faster.
-        # `--draft-max` was removed upstream (2026); the flag is `--spec-draft-n-max`.
+        # The target verifies proposals. Speed depends on acceptance and workload.
         spec_type = (self.config.llama_cpp_spec_type or "").strip()
         if self.config.llama_cpp_draft_model:
             draft_path = self.config.llama_cpp_draft_model
@@ -582,19 +615,23 @@ class LocalCodeRuntimeGateway:
             # Prompt lookup decoding: matches n-grams from input in output (2-4x on edits)
             cmd.extend(["--lookup-cache-dynamic", "/tmp/localcode-lookup.bin"])
         elif spec_type and spec_type != "none":
-            cmd.extend(["--spec-type", spec_type,
-                        "--spec-draft-n-max", str(self.config.llama_cpp_draft_max)])
+            cmd.extend(_explicit_spec_args(spec_type, self.config.llama_cpp_draft_max))
         elif (not spec_type and self.config.llama_cpp_mtp_draft > 0
-              and self._catalog_drafter_path(model_path) is not None):
+              and (installed := self._catalog_drafter_path(model_path)) is not None):
             # A vendor-trained drafter shipped with the model (catalog
             # `Drafter`: Gemma 4 MTP heads, Qwen 3.6 / Muse DFlash). Downloaded
             # with the model; only used when the file is present and complete.
-            drafter, path = self._catalog_drafter_path(model_path)
+            drafter, path = installed
             cmd.extend(["--model-draft", str(path), "--spec-type", drafter.spec_type + COPY_DRAFT])
             if drafter.spec_type == "draft-mtp":
-                # A DFlash drafter emits a whole block per step; its length is
-                # the drafter's own. MTP drafts token by token: 4 measured best.
                 cmd.extend(["--spec-draft-n-max", str(self.config.llama_cpp_mtp_draft)])
+            elif drafter.spec_type == "draft-dspark":
+                # Keep Inkling's tested width independent of the MTP setting.
+                cmd.extend(["--spec-draft-n-max", "3"])
+            elif drafter.spec_type == "draft-dflash":
+                # Qwen3.6 and Muse have 16 positions, but the server defaults to 3
+                # proposals. Seven beat 15 on both the code and prose probes.
+                cmd.extend(["--spec-draft-n-max", "7"])
         elif (not spec_type and self.config.llama_cpp_mtp_draft > 0
               and self._gguf_mtp_layers(model_path) > 0):
             # The model ships its own multi-token-prediction head(s)
@@ -607,12 +644,15 @@ class LocalCodeRuntimeGateway:
             # `llama_cpp_spec_type = "none"` or `llama_cpp_mtp_draft = 0`
             # turns it off. Models without the metadata are untouched.
             # Mistral 5 Nano: paired Apple Silicon runs found two draft tokens
-            # faster than one in both fresh-code and rewrite tasks. MTP-only
-            # also beat MTP + ngram-mod; generated outputs were byte-identical.
+            # faster than one in both fresh-code and rewrite tasks.
+            # No ngram-mod beside an embedded/grafted MTP head: on Qwen 3.8 it
+            # reduced accepted drafts and cost 15-22% decode speed on measured
+            # rewrite/code prompts, and MTP-only also beat MTP + ngram-mod on
+            # Mistral 5 (byte-identical outputs). Keep it for external drafters
+            # with separate workload wins, not here.
             architecture = self._gguf_architecture(model_path)
             n_max = _MTP_DRAFT_N_MAX.get(architecture, self.config.llama_cpp_mtp_draft)
-            spec = "draft-mtp" + ("" if architecture in _MTP_NO_NGRAM_ARCHS else COPY_DRAFT)
-            cmd.extend(["--spec-type", spec, "--spec-draft-n-max", str(n_max)])
+            cmd.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", str(n_max)])
         # Otherwise NO speculative decoding. An empty `llama_cpp_spec_type`
         # means OFF — NOT a cue to fall back to in-context n-gram decoding.
         # The previous default here emitted `--spec-type ngram-mod`, which
@@ -653,7 +693,11 @@ class LocalCodeRuntimeGateway:
         # (_compact_messages in agent.py) is the primary defence, but when
         # a turn's own payload blows past the budget mid-decode, shifting is
         # the safety net. Cost is effectively zero (only fires on overflow).
-        cmd.extend(["--context-shift"])
+        # Like --cache-reuse, the server switches it off ("KV cache shifting is
+        # not supported for this context") for multimodal launches and for
+        # hybrid and sliding-window caches, so it is passed only where it works.
+        if kv_shift_supported(cmd, self._checkpoint_bytes(model_path)):
+            cmd.extend(["--context-shift"])
         # No --defrag-thold: llama.cpp v1.0 removed the flag (the server rejects
         # it at startup). The KV cache no longer needs a defragmentation pass.
         # SSM context checkpoints — critical for hybrid-memory models like
@@ -694,33 +738,13 @@ class LocalCodeRuntimeGateway:
         # prompt eval loses the checkpoint prefix-reuse speedup — a slowdown, not
         # a crash. Reversible/tunable via LOCALCODE_CTX_CHECKPOINTS (a positive
         # int forces that count at every tier; "0" force-disables).
-        _ckpt_ctx = self._target_num_ctx(model_path=model_path)
-        _ckpt_override = os.environ.get("LOCALCODE_CTX_CHECKPOINTS")
-        if _ckpt_override is not None and _ckpt_override.strip().lstrip("-").isdigit():
-            _ckpts = str(max(0, int(_ckpt_override)))
-        elif _ckpt_ctx >= 262144:
-            _ckpts = "0"   # disabled — see -9 crash mitigation above
-        elif _ckpt_ctx >= 131072:
-            _ckpts = "4"
-        elif _ckpt_ctx >= 65536:
-            _ckpts = "8"
-        elif _ckpt_ctx >= 32768:
-            _ckpts = "16"
-        else:
-            _ckpts = "32"
-        from .model_config import SMALL_MAC_MAX_CHECKPOINTS, SMALL_MAC_MAX_RAM_GB
-        if (_ckpt_override is None and _ckpts != "0" and self._system_ram_gb() <= SMALL_MAC_MAX_RAM_GB
-                and int(_ckpts) > SMALL_MAC_MAX_CHECKPOINTS):
-            _ckpts = str(SMALL_MAC_MAX_CHECKPOINTS)
-        if _ckpts == "0":
-            # Explicitly request zero rolling snapshots; omit the cadence flag
-            # (moot with checkpoints off) so nothing triggers a serialization.
-            cmd.extend(["--ctx-checkpoints", "0"])
-        else:
-            cmd.extend([
-                "--ctx-checkpoints", _ckpts,
-                "--checkpoint-min-step", "2048",
-            ])
+        self._apply_checkpoints(cmd, model_path)
+        # Host prompt cache (--cache-ram): when a request diverges from what a
+        # slot holds, the server parks the slot's state so a return to that
+        # conversation is a copy, not a re-read. Its 8 GiB default ignores the
+        # Mac; size it from the memory free now (localcode.prompt_cache). The
+        # supervisor sizes it again, with the disk tier, right before launch.
+        self.apply_prompt_cache(cmd, model_path)
         # Single slot, disable fit check (we manage memory via sysctl)
         cmd.extend(["-np", "1", "-fit", "off"])
         # Tuned launch params: a stored model-opt recommendation applies first,
@@ -841,16 +865,13 @@ class LocalCodeRuntimeGateway:
     from .model_config import KV_DTYPE_BYTES as _KV_DTYPE_BYTES
 
     def _effective_kv_dtypes(self, model_path: str | None) -> tuple[str, str]:
-        """The KV (K, V) dtypes the server is ACTUALLY launched with for this
-        model — not just config, which can disagree with the launch path.
-        The cohere2moe stock path ignores --cache-type and runs uncompressed
-        f16; every other path uses the configured types (default f16)."""
-        if self._is_cohere_gguf(model_path) or self._kv_f16_only(model_path):
+        """Cache types shared by launch and sizing on the bundled server."""
+        if self._is_inkling_gguf(model_path):
             return ("f16", "f16")
         k = (getattr(self.config, "kv_cache_type_k", "") or "f16").lower()
         v = (getattr(self.config, "kv_cache_type_v", "") or "f16").lower()
         if k == "turbo2":
-            k = "q8_0"  # Matches the launcher's value-only TurboQuant2 policy.
+            k = "q8_0"  # Two-bit keys hurt attention quality. Turbo2 is value-only.
         return (k, v)
 
     def _gguf_kv_meta(self, model_path: str | None = None) -> dict | None:
@@ -876,7 +897,8 @@ class LocalCodeRuntimeGateway:
             if _Path(path).is_file():
                 with open(path, "rb") as f:
                     if f.read(4) == b"GGUF":
-                        f.read(4); f.read(8)
+                        f.read(4)
+                        n_tensors, = struct.unpack("<Q", f.read(8))
                         n_kv, = struct.unpack("<Q", f.read(8))
                         _S = {0: "<B", 1: "<b", 2: "<H", 3: "<h", 4: "<I",
                               5: "<i", 6: "<f", 7: "<?", 10: "<Q", 11: "<q", 12: "<d"}
@@ -916,6 +938,8 @@ class LocalCodeRuntimeGateway:
                                 found["kv_heads_list"] = [int(x) for x in v]
                             elif k.endswith(".attention.sliding_window_pattern") and isinstance(v, list):
                                 found["swa_pattern"] = [bool(x) for x in v]
+                            elif k.endswith(".attention.sliding_window_pattern") and isinstance(v, int):
+                                found["swa_pattern"] = v
                             elif k.endswith(".attention.sliding_window") and isinstance(v, int):
                                 found["sliding_window"] = v
                             elif k.endswith(".attention.key_length_swa") and isinstance(v, int):
@@ -936,6 +960,21 @@ class LocalCodeRuntimeGateway:
                                 found["gdp_" + k.rsplit(".", 1)[-1]] = v
                             elif k == "tokenizer.chat_template" and isinstance(v, str):
                                 found["has_chat_template"] = 1
+                        if found.get(".nextn_predict_layers"):
+                            # Some re-packed files keep the MTP count in their metadata but drop the head's
+                            # tensors; the server then aborts at load ("MTP block missing nextn.eh_proj").
+                            # Count MTP only when its tensors are really there.
+                            has_nextn = False
+                            for _ in range(min(n_tensors, 100_000)):
+                                name = _rs()
+                                n_dims, = struct.unpack("<I", f.read(4))
+                                f.read(8 * n_dims + 4 + 8)
+                                # Mistral 5 (ds4 GGUFs) stores its MTP block as mtp.<name> (patch 0047 renames it at load).
+                                if ".nextn." in name or name.startswith("mtp."):
+                                    has_nextn = True
+                                    break
+                            if not has_nextn:
+                                found[".nextn_predict_layers"] = 0
                         n_layers = found.get(".block_count")
                         n_heads = found.get(".attention.head_count")
                         heads_list = found.get("kv_heads_list")
@@ -954,6 +993,9 @@ class LocalCodeRuntimeGateway:
                                 # the GGUF (Qwen 3.6+/3.8 `nextn_predict_layers`).
                                 "n_mtp_layers": found.get(".nextn_predict_layers", 0),
                             }
+                            found["dense_first"] = architecture in {"cohere2moe", "laguna", "smallthinker", "modern-bert"}
+                            if architecture in {"muse-glimmer", "cohere2moe", "laguna"}:
+                                found.setdefault("swa_pattern", 4)
                             meta["layers"] = _kv_layers(n_layers, n_kv_heads, head_dim, meta["value_head_dim"], found)
                             if found.get("sliding_window"):
                                 meta["sliding_window"] = found["sliding_window"]
@@ -981,33 +1023,13 @@ class LocalCodeRuntimeGateway:
         on disk with its exact size, else None."""
         try:
             from pathlib import Path as _P
-            from .models_catalog import by_filename, MODEL_GROUPS, choice_for_quant
-            name = _P(str(model_path or "")).name
-            from .models_catalog import CHOICES
-            choice = by_filename(name)
-            drafter = getattr(choice, "drafter", None) if choice is not None else None
-            # A curated entry without a drafter drafts with its own head (or not at all): no group fallback.
-            if drafter is None and not any(c is choice for c in CHOICES):
-                # a browsed quant of a group that ships a drafter
-                for g in MODEL_GROUPS:
-                    if getattr(g, "drafter", None) is not None and self._gguf_in_group(name, g):
-                        drafter = g.drafter
-                        break
-            if drafter is None:
-                return None
-            path = drafter.local_path
-            if not path.is_file() or path.stat().st_size != drafter.size_bytes:
-                return None
-            return drafter, path
+            from .models_catalog import by_filename, installed_drafter_path
+            choice = by_filename(_P(str(model_path or "")).name)
+            drafter = getattr(choice, "drafter", None)
+            path = installed_drafter_path(drafter)
+            return (drafter, path) if path else None
         except Exception:
             return None
-
-    @staticmethod
-    def _gguf_in_group(name: str, group) -> bool:
-        """Does a (browsed) quant filename belong to this group's repo listing?
-        Cheap heuristic on the repo's model name prefix."""
-        stem = group.hf_repo.split("/", 1)[-1].removesuffix("-GGUF").lower()
-        return name.lower().startswith(stem.lower())
 
     def _gguf_architecture(self, model_path: str | None = None) -> str:
         """`general.architecture` of the GGUF, "" when the file can't be read."""
@@ -1018,7 +1040,28 @@ class LocalCodeRuntimeGateway:
         GGUF, 0 when there are none or the file can't be read."""
         meta = self._gguf_kv_meta(model_path)
         try:
-            return int((meta or {}).get("n_mtp_layers", 0) or 0)
+            count = int((meta or {}).get("n_mtp_layers", 0) or 0)
+            if count <= 0 or not model_path or meta.get("architecture") not in ("qwen35", "qwen35moe"):
+                return count
+            # Some conversions retain nextn_predict_layers after stripping the
+            # draft tensors. Building a graph with no eh_proj aborts llama-server.
+            from pathlib import Path
+            from .gguf_header import read_header
+            from .split_gguf import shard_paths
+            block = int(meta["n_layers"]) - count
+            required = {f"blk.{block}.nextn.{name}.weight" for name in ("eh_proj", "enorm", "hnorm")}
+            for path in shard_paths(Path(model_path)):
+                with path.open("rb") as f:
+                    def fetch(start, end):
+                        f.seek(start)
+                        return f.read(end - start)
+                    header = read_header(fetch, path.stat().st_size)
+                required.difference_update(t.name for t in header.tensors)
+                if not required:
+                    return count
+            return 0
+        except (KeyError, OSError):
+            return 0
         except (TypeError, ValueError):
             return 0
 
@@ -1068,24 +1111,111 @@ class LocalCodeRuntimeGateway:
             v_bytes = max(v_bytes, layers * vd * self._KV_DTYPE_BYTES["q8_0"])
         return meta["n_kv_heads"] * (k_bytes + v_bytes)
 
-    def _kv_fixed_bytes(self, model_path: str | None = None, *, dtypes: tuple[str, str] | None = None) -> int:
-        """Cache bytes that do not grow with the context: sliding-window layers hold
-        their window plus one batch, hybrid models hold a recurrent state, and each
-        context checkpoint keeps a copy of that state. 0 for plain attention models."""
+    def _apply_checkpoints(self, cmd: list[str], model_path: str | None) -> None:
+        """Use the final context and microbatch even after placement or tuning changed them."""
+        for flag in ("--ctx-checkpoints", "--checkpoint-min-step"):
+            if flag in cmd:
+                i = cmd.index(flag)
+                del cmd[i:i + 2]
+        _ckpt_ctx = int(cmd[cmd.index("--ctx-size") + 1])
+        _ckpt_override = os.environ.get("LOCALCODE_CTX_CHECKPOINTS")
+        if _ckpt_override is not None and _ckpt_override.strip().lstrip("-").isdigit():
+            _ckpts = str(max(0, int(_ckpt_override)))
+        elif _ckpt_ctx >= 262144:
+            _ckpts = "0"   # disabled — see -9 crash mitigation above
+        elif self._checkpoint_bytes(model_path):
+            # Sliding-window and hybrid models: as many as the memory share allows.
+            _ckpts = str(self._checkpoint_copies(model_path))
+        elif _ckpt_ctx >= 131072:
+            _ckpts = "4"
+        elif _ckpt_ctx >= 65536:
+            _ckpts = "8"
+        elif _ckpt_ctx >= 32768:
+            _ckpts = "16"
+        else:
+            _ckpts = "32"
+        from .model_config import SMALL_MAC_MAX_CHECKPOINTS, SMALL_MAC_MAX_RAM_GB
+        if (_ckpt_override is None and _ckpts != "0" and self._system_ram_gb() <= SMALL_MAC_MAX_RAM_GB
+                and int(_ckpts) > SMALL_MAC_MAX_CHECKPOINTS):
+            _ckpts = str(SMALL_MAC_MAX_CHECKPOINTS)
+        if _ckpts == "0":
+            # Explicitly request zero rolling snapshots; omit the cadence flag
+            # (moot with checkpoints off) so nothing triggers a serialization.
+            cmd.extend(["--ctx-checkpoints", "0"])
+        else:
+            cmd.extend([
+                "--ctx-checkpoints", _ckpts,
+                "--checkpoint-min-step", "2048",
+            ])
+
+    def apply_prompt_cache(self, cmd: list[str], model_path: str | None, signature: str | None = None) -> list[str]:
+        """Size the prompt cache tiers for this launch from the memory and disk free now and the
+        launch's own footprint (localcode.prompt_cache); with ``signature`` the disk tier is on."""
+        from . import prompt_cache
+        from .model_config import KV_FIT_RESERVE_FRACTION, KV_FIT_RESERVE_GB
+        total = self._system_ram_gb() * 1024 ** 3
+        ctx = int(cmd[cmd.index("--ctx-size") + 1]) if "--ctx-size" in cmd else 0
+        bpt = self._kv_bytes_per_token(model_path) or 0.0
+        weights = self._model_file_bytes(model_path)
+        if "--shard" in cmd:
+            from .qwen38_head import HEAD_FILE, HEAD_KV_BYTES, HEAD_SIZE
+            if os.path.basename(cmd[cmd.index("--shard") + 1]) == HEAD_FILE:
+                weights += HEAD_SIZE
+                bpt += HEAD_KV_BYTES
+        for flag in ("--mmproj", "--model-draft"):
+            if flag in cmd:
+                try:
+                    weights += os.path.getsize(cmd[cmd.index(flag) + 1])
+                except OSError:
+                    pass
+        footprint = weights + int(bpt * ctx) + self._kv_fixed_bytes(model_path)
+        reserve = max(KV_FIT_RESERVE_GB * 1024 ** 3, int(total * KV_FIT_RESERVE_FRACTION))
+        # The smallest state worth keeping in RAM: a prompt as long as the checkpoint spacing.
+        step = int(cmd[cmd.index("--checkpoint-min-step") + 1]) if "--checkpoint-min-step" in cmd else ctx // 16
+        min_state = int(bpt * step) + self._checkpoint_bytes(model_path)
+        return prompt_cache.apply(cmd, footprint_bytes=footprint, ram_total_bytes=total, reserve_bytes=reserve,
+                                  min_state_bytes=min_state, signature=signature)
+
+    def _checkpoint_bytes(self, model_path: str | None = None, *, dtypes: tuple[str, str] | None = None) -> int:
+        """Size of one context checkpoint: the recurrent state of a hybrid model, or the
+        sliding-window layers' window plus one batch. 0 for plain attention models."""
         meta = self._gguf_kv_meta(model_path)
         if not meta:
             return 0
         if meta.get("recurrent_state_bytes"):
-            # Hybrid models: the recurrent state, plus a copy per context checkpoint.
-            return int(meta["recurrent_state_bytes"] * (1 + SWA_CHECKPOINT_COPIES))
+            return int(meta["recurrent_state_bytes"])
         if not meta.get("layers") or not meta.get("sliding_window"):
             return 0
         kt, vt = dtypes or self._effective_kv_dtypes(model_path)
         kb = self._KV_DTYPE_BYTES.get(kt) or self._KV_DTYPE_BYTES["f16"]
         vb = self._KV_DTYPE_BYTES.get(vt) or self._KV_DTYPE_BYTES["f16"]
-        rows = meta["sliding_window"] + 2048
+        # llama-kv-cache-iswa.cpp uses the physical microbatch and pads to 256.
+        ubatch = getattr(self, "_launch_ubatch", None) or min(512, self._effective_llama_batch_size(model_path))
+        rows = ((meta["sliding_window"] + ubatch + 255) // 256) * 256
         per_row = sum(h * (k * kb + v * vb) for h, k, v, sliding in meta["layers"] if sliding)
-        return int(per_row * rows * (1 + SWA_CHECKPOINT_COPIES))
+        return int(per_row * rows)
+
+    def _checkpoint_copies(self, model_path: str | None = None) -> int:
+        """Context checkpoints to keep: about CHECKPOINT_RAM_SHARE of RAM, 4 to 16 copies,
+        and at most SMALL_MAC_MAX_CHECKPOINTS on small Macs."""
+        from .model_config import SMALL_MAC_MAX_CHECKPOINTS, SMALL_MAC_MAX_RAM_GB
+        one = self._checkpoint_bytes(model_path)
+        ram = self._system_ram_gb()
+        if not one or ram <= SMALL_MAC_MAX_RAM_GB:
+            return min(SWA_CHECKPOINT_COPIES, SMALL_MAC_MAX_CHECKPOINTS)
+        fit = int(ram * 1024**3 * CHECKPOINT_RAM_SHARE // one)
+        return max(SWA_CHECKPOINT_COPIES, min(MAX_CHECKPOINT_COPIES, fit))
+
+    def _kv_fixed_bytes(self, model_path: str | None = None, *, dtypes: tuple[str, str] | None = None) -> int:
+        """Cache bytes that do not grow with the context: sliding-window layers hold
+        their window plus one batch, hybrid models hold a recurrent state, and each
+        context checkpoint keeps a copy of that state. 0 for plain attention models."""
+        one = self._checkpoint_bytes(model_path, dtypes=dtypes)
+        if not one:
+            return 0
+        override = os.environ.get("LOCALCODE_CTX_CHECKPOINTS", "").strip()
+        copies = max(0, int(override)) if override.lstrip("-").isdigit() else self._checkpoint_copies(model_path)
+        return one * (1 + copies)
 
     def _model_file_bytes(self, model_path: str | None = None) -> int:
         """Bytes of the model that load into memory: every shard, less tables the server reads from
@@ -1104,7 +1234,7 @@ class LocalCodeRuntimeGateway:
         except Exception:
             return 0
 
-    def _kv_aware_ctx_ceiling(self, model_path: str | None, ram_gb: int, offloaded_bytes: int = 0) -> int:
+    def _kv_aware_ctx_ceiling(self, model_path: str | None, ram_gb: int, offloaded_bytes: int | None = None) -> int:
         """Largest context whose KV cache fits in RAM beside the weights, with
         headroom for the OS, the app, and compute activations. Returns a large
         sentinel (no clamp) when KV size isn't confidently computable, so the
@@ -1118,6 +1248,8 @@ class LocalCodeRuntimeGateway:
             return CTX_NO_CLAMP_SENTINEL
         total = ram_gb * (1024 ** 3)
         # Experts left on the CPU (localcode.placement) page in from the file, so they do not count.
+        if offloaded_bytes is None:
+            offloaded_bytes = self._offloaded_bytes
         weights = self._model_file_bytes(model_path) - offloaded_bytes
         # Reserve the larger of 3 GB or 15% of RAM for OS + app + activations.
         reserve = max(KV_FIT_RESERVE_GB * 1024 ** 3, int(total * KV_FIT_RESERVE_FRACTION))
@@ -1162,13 +1294,17 @@ class LocalCodeRuntimeGateway:
     def _is_large_local_gguf(self, model_path: str | None = None) -> bool:
         return self._is_large_qwen_gguf(model_path) or self._is_large_gemma_gguf(model_path)
 
-    def _kv_f16_only(self, model_path: str | None = None) -> bool:
-        """True for models whose attention is faster AND smaller with an f16
+    def _is_inkling_gguf(self, model_path: str | None = None) -> bool:
+        """Identify Inkling even after a rename. Its attention benefits from an f16
         KV cache. Inkling 2's banded attention has no quantized-cache kernel:
         a q8_0 cache is converted to f16 in a scratch buffer on every chunk.
         Measured at 128K context: 6.2 GB of scratch against 0.9 GB, 3.3 GB
         less memory in total, and prompts read 2x faster at 32K tokens
         (313 -> 646 tok/s) and 1.3x faster on an empty context."""
+        arch = (self._gguf_kv_meta(model_path) or {}).get("architecture")
+        if arch:
+            return arch == "inkling2_loop"
+        # Catalog-only planning can run before the weights are downloaded.
         try:
             from pathlib import Path
             from localcode.models_catalog import by_filename
@@ -1178,17 +1314,10 @@ class LocalCodeRuntimeGateway:
         return choice is not None and choice.architecture == "inkling2_loop"
 
     def _is_cohere_gguf(self, model_path: str | None = None) -> bool:
-        """True for the cohere2moe (North-Mini-Code) model.
-
-        This model is served by the STOCK PR-#24260 llama-server, NOT the
-        TurboQuant fork — so it gets f16 KV (no q8_0-K / turbo4-V
-        compression) and no -fit/ctx-checkpoint memory management. Combined
-        with its 500K trained context and UNCONDITIONAL reasoning (every
-        turn emits a long <think> preamble), it needs its own conservative
-        context + generation caps so a single long turn can't grow the KV
-        cache until the OS OOM-kills the server. Detection is architecture-
-        based (catalog), with a name fallback for unreadable/renamed files.
-        """
+        """Apply North's conservative context caps even to renamed weights."""
+        arch = (self._gguf_kv_meta(model_path) or {}).get("architecture")
+        if arch:
+            return arch in ("cohere2moe", "cohere2_moe")
         try:
             from .models_catalog import by_filename as _bf
             from pathlib import Path as _P
@@ -1264,6 +1393,8 @@ class LocalCodeRuntimeGateway:
         if self.config.provider == "llama_cpp":
             return [m.get("id", "") for m in data.get("data", []) if m.get("id")]
         return [m["name"] for m in data.get("models", []) if "name" in m]
+
+    _offloaded_bytes = 0
 
     def _target_num_ctx(
         self,

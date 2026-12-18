@@ -1,0 +1,40 @@
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index a5de794206..9517c3a782 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -173,7 +173,7 @@ export function DialogLocalcodeModel() {
+     g.vision === "download" ? "Images +" + (g.vision_size_gb ?? 0).toFixed(1) + " GB" :
+       g.vision === "included" || g.vision === "ready" ? "Images" : "",
+     g.recommended ? "Recommended" : "",
+-    section(g) && onDisk(g) && !g.current ? "Installed" : "",
++    onDisk(g) && !g.current ? "Installed" : "",
+   ].filter(Boolean).join(" · ")
+   const section = (g: Group) => (g.section === "community" || (!g.section && g.community) ? 1 : 0)
+ 
+@@ -185,21 +185,23 @@ export function DialogLocalcodeModel() {
+         title: g.display_name,
+         searchText: g.maker,
+         description: state(g),
+-        category: section(g) ? "Community" : onDisk(g) ? "On this Mac" : "Available",
++        // Supported: the catalog's models (downloaded ones first, marked Installed). Community: other makers and
++        // versions, each checked before it is listed. Hugging Face search: everything else. Settings: the models folder.
++        category: section(g) ? "Community" : "Supported",
+         onSelect: () => openQuants(dialog, g, () => dialog.replace(() => <DialogLocalcodeModel />)),
+       })),
+     {
+       value: "__hf_search__",
+       title: "Search Hugging Face…",
+       description: "",
+-      category: "Manage",
++      category: "Hugging Face search",
+       onSelect: () => dialog.replace(() => <DialogHfSearch />),
+     },
+     {
+       value: "__models_dir__",
+       title: "Models folder",
+       description: compactPath(catalog()?.models_dir ?? ""),
+-      category: "Manage",
++      category: "Settings",
+       onSelect: () =>
+         dialog.replace(() => (
+           <DialogModelsDir

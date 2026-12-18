@@ -1,49 +1,128 @@
-/**
- * The cached prompt prefix must stay byte-identical across the things that happen inside a turn:
- * a LocalCode nudge, a screenshot in a tool result, and the plateau stop. Each test drives the real
- * server plugin's request hooks (the exact messages and tools sent to the model) and checks that the
- * earlier request is an unchanged prefix of the next one. Any rewrite of an earlier turn, or a change
- * to the tool list, makes llama-server re-read the conversation from its system-prompt checkpoint.
- */
-import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+// The cached prompt prefix: what LocalCode sends must only grow at the end, except in rare, large
+// steps. Also: LocalCode writes nothing of its own into the user's project folder.
+import { expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import plugin, { textOnlyRequest } from "../../src/localcode/ui/plugin/server";
-import { approxTokens, leanBoundary, leanMessages, MEDIA_TOKENS, pruneCandidates } from "../../src/localcode/ui/plugin/context";
-import LocalcodePluginDefault from "../../src/localcode/ui/plugin/localcode";
+import { isTurnStart, leanBoundary, leanMessages, leanMinimum, turnStartIndices } from "../../src/localcode/ui/plugin/context";
+import Plugin, { projectStateDir } from "../../src/localcode/ui/plugin/localcode";
+import server, { splitSessionInstructions, stableTools, withSessionContext } from "../../src/localcode/ui/plugin/server";
 
-const { SAME_CALL_STOP_AFTER } = LocalcodePluginDefault as any;
-const directories: string[] = [];
-afterAll(() => { for (const directory of directories) rmSync(directory, { recursive: true, force: true }); });
+const typed = (text: string) => ({ role: "user", metadata: { localcode: { turn: true } }, content: [{ type: "text", text }] });
+const turn = (n: number, size: number) => [
+  typed("request " + n),
+  { role: "assistant", content: [{ type: "reasoning", text: "thinking " + n }, { type: "tool-call", id: "c" + n, name: "shell", input: { command: "seq " + n } }] },
+  { role: "tool", content: [{ type: "tool-result", id: "c" + n, name: "shell", result: { type: "text", value: String(n).repeat(size) } }] },
+  { role: "assistant", content: [{ type: "text", text: "done " + n }] },
+];
+const conversation = (turns: number, size: number) => Array.from({ length: turns }, (_, i) => turn(i + 1, size)).flat();
+const sent = (messages: any[], minimum: number) => leanMessages(messages, false, { minimum }).map((m) => JSON.stringify(m));
 
-let mode: string | undefined;
-beforeEach(() => { mode = process.env.LOCALCODE_CONTEXT; process.env.LOCALCODE_CONTEXT = "minimal"; });
-afterEach(() => { if (mode === undefined) delete process.env.LOCALCODE_CONTEXT; else process.env.LOCALCODE_CONTEXT = mode; });
+test("a follow-up keeps the earlier turns byte-identical until a large enough step", () => {
+  const minimum = 20_000;
+  let previous: string[] = [];
+  const breaks: number[] = [];
+  for (let turns = 1; turns <= 12; turns++) {
+    const now = sent(conversation(turns, 3000), minimum);
+    // The first changed message: anything before it is reused from the cache.
+    const changed = previous.findIndex((m, i) => m !== now[i]);
+    if (changed >= 0) breaks.push(turns);
+    previous = now;
+  }
+  // ~3,000 characters saved per turn: one step every 7 turns, not one per message.
+  expect(breaks.length).toBeGreaterThan(0);
+  expect(breaks.length).toBeLessThanOrEqual(2);
+});
 
-function fakeRuntime(budget?: { context: number; input: number; output: number }) {
-  const directory = mkdtempSync(join(tmpdir(), "localcode-prefix-"));
-  directories.push(directory);
-  const sessionHooks = new Map<string, (event: any) => Promise<void> | void>();
-  const toolHooks = new Map<string, (event: any) => Promise<void> | void>();
-  const tools: any[] = [];
+test("the last two turns are never abbreviated, and a step once taken never moves", () => {
+  const messages = conversation(6, 9000);
+  const boundary = leanBoundary(messages, { minimum: 1 });
+  const starts = turnStartIndices(messages);
+  expect(boundary).toBe(starts.at(-2));
+  const lean = leanMessages(messages, false, { minimum: 1 });
+  expect(lean.at(-2).content[0].result.value).toHaveLength(9000);          // current turn
+  expect(lean[starts.at(-2)! + 2].content[0].result.value).toHaveLength(9000); // previous turn
+  expect(lean[2].content[0].result.value.length).toBeLessThanOrEqual(800);  // older
+  expect(lean[1].content.some((p: any) => p.type === "reasoning")).toBe(false);
+  // More turns: every earlier abbreviated message stays exactly as it was.
+  const more = sent(conversation(9, 9000), 1);
+  const before = sent(messages, 1);
+  for (let i = 0; i < boundary; i++) expect(more[i]).toBe(before[i]);
+});
+
+test("the step size follows the input budget in powers of two", () => {
+  expect(leanMinimum(0)).toBe(8192 * 4);
+  expect(leanMinimum(24_000)).toBe(2048 * 4);
+  expect(leanMinimum(25_000)).toBe(leanMinimum(24_000));
+  expect(leanMinimum(100_000)).toBe(8192 * 4);
+});
+
+test("a message typed mid-turn continues that turn; one queued after the answer starts a new one", () => {
+  const big = "r".repeat(5000);
+  const messages = [
+    typed("fix it"),
+    { role: "assistant", content: [{ type: "tool-call", id: "c1", name: "read", input: { path: "a.py" } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "c1", name: "read", result: { type: "text", value: big } }] },
+    { role: "user", metadata: { localcode: { mid: "m2" } }, content: [{ type: "text", text: "also the readme" }] },
+    { role: "assistant", content: [{ type: "text", text: "Done." }] },
+    { role: "user", metadata: { localcode: { mid: "m3" } }, content: [{ type: "text", text: "and then the tests" }] },
+  ];
+  expect(isTurnStart(messages[3], true, messages[2])).toBe(false);
+  expect(isTurnStart(messages[5], true, messages[4])).toBe(true);
+  expect(turnStartIndices(messages)).toEqual([0, 5]);
+  expect(leanMessages(messages.slice(0, 4), false, { keep: 1, minimum: 0 })[2].content[0].result.value).toBe(big);
+});
+
+test("per-session instructions leave the system message and lead the first user message", () => {
+  const system = [
+    { type: "text", text: "You are localcode." },
+    { type: "text", text: "Today's date: X\n\nenv: /a\n\nproject rules", metadata: { experimental: { instructions: [
+      { key: "core/date", text: "Today's date: X" },
+      { key: "core/environment", text: "env: /a" },
+      { key: "core/instructions", text: "project rules" },
+    ] } } },
+  ];
+  const split = splitSessionInstructions(system);
+  expect(split.system.map((p) => p.text)).toEqual(["You are localcode.", "project rules"]);
+  expect(split.session).toBe("Today's date: X\n\nenv: /a");
+  const messages = withSessionContext([typed("hello"), { role: "assistant", content: [] }, typed("again")], split.session);
+  expect(messages[0].content[0].text).toBe("Today's date: X\n\nenv: /a\n\n");
+  expect(messages[0].content[1].text).toBe("hello");
+  expect(messages[2].content).toHaveLength(1);
+  // Without instruction metadata nothing moves.
+  expect(splitSessionInstructions([{ type: "text", text: "plain" }])).toEqual({ system: [{ type: "text", text: "plain" }], session: "" });
+});
+
+test("tools keep the session's first order; tools that arrive later go at the end", () => {
+  const order: string[] = [];
+  const first = stableTools({ edit: 1, read: 2, shell: 3 }, order);
+  expect(Object.keys(first)).toEqual(["edit", "read", "shell"]);
+  // The runtime sorts by name, so computer_* would land first.
+  const later = stableTools({ computer_click: 4, edit: 1, read: 2, shell: 3 }, order);
+  expect(Object.keys(later)).toEqual(["edit", "read", "shell", "computer_click"]);
+  const off = stableTools({ edit: 1, read: 2, shell: 3 }, order);
+  expect(Object.keys(off)).toEqual(["edit", "read", "shell"]);
+  expect(Object.keys(stableTools({ computer_click: 4, edit: 1, read: 2, shell: 3 }, order))).toEqual(["edit", "read", "shell", "computer_click"]);
+});
+
+function runtime() {
+  const directory = mkdtempSync(join(tmpdir(), "prefix-adapter-"));
+  writeFileSync(join(directory, "a.py"), "x = 1\n");
+  const sessionHooks = new Map<string, (event: any) => any>();
+  const toolHooks = new Map<string, (event: any) => any>();
   const queue: any[] = [];
   let wake: (() => void) | undefined;
   const ctx = {
     location: { directory },
     rpc: { async register() { return { events: { async emit() {} } }; } },
-    model: { async list() { return { data: budget ? [{ providerID: "localcode", id: "m", limit: budget }] : [] }; } },
-    tool: {
-      async transform(fn: (editor: any) => void) { fn({ add: (tool: any) => tools.push(tool) }); },
-      async hook(name: string, fn: any) { toolHooks.set(name, fn); },
-    },
+    tool: { async transform(fn: any) { fn({ add() {} }); }, async hook(name: string, fn: any) { toolHooks.set(name, fn); } },
+    model: { async list() { return []; } },
     session: {
       async hook(name: string, fn: any) { sessionHooks.set(name, fn); },
       async get() { return { agent: "build" }; },
       async synthetic() {},
       async interrupt() {},
     },
-    storage: undefined,
     event: {
       subscribe({ signal }: { signal: AbortSignal }) {
         return { async *[Symbol.asyncIterator]() {
@@ -55,131 +134,106 @@ function fakeRuntime(budget?: { context: number; input: number; output: number }
       },
     },
   };
-  return { ctx, sessionHooks, toolHooks, publish(event: any) { queue.push(event); wake?.(); } };
+  return { ctx, directory, sessionHooks, toolHooks, publish(event: any) { queue.push(event); wake?.(); } };
 }
+const settle = async (until: () => boolean) => { for (let i = 0; i < 100 && !until(); i++) await Bun.sleep(10); };
 
-const SYSTEM = [{ type: "text", text: "You are a coding agent." }];
-const TOOLS = () => ({
-  read: { description: "Read a file", input: { type: "object", properties: { path: { type: "string" } } } },
-  shell: { description: "Run a command", input: { type: "object", properties: { command: { type: "string" } } } },
-});
-const user = (text: string) => ({ role: "user", content: [{ type: "text", text }] });
-const nudge = (text: string) => ({ role: "user", content: text, metadata: { localcode: { nudge: true } } });
-const call = (id: string, name = "read") => ({ role: "assistant", content: [{ type: "tool-call", id, name, input: { path: `${id}.py` } }] });
-const output = (id: string, value: string, name = "read") => ({ role: "tool", content: [{ type: "tool-result", id, name, result: { type: "text", value } }] });
-// A 1280x800 PNG screenshot is a few hundred kilobytes of base64.
-const screenshot = (id: string) => ({ role: "tool", content: [{ type: "tool-result", id, name: "read", result: { type: "content", value: [
-  { type: "text", text: "Image read successfully" },
-  { type: "media", mediaType: "image/png", data: "iVBORw0KGgo".repeat(30_000) },
-] } }] });
-
-/** Run one request through the plugin's context hook and return what would be sent. */
-async function send(runtime: ReturnType<typeof fakeRuntime>, messages: any[], sessionID = "ses") {
-  const event: any = { sessionID, agent: "build", model: { providerID: "localcode", id: "m" }, system: structuredClone(SYSTEM), tools: TOOLS(), messages: structuredClone(messages), options: {} };
-  await runtime.sessionHooks.get("context")!(event);
-  return { system: JSON.stringify(event.system), tools: JSON.stringify(event.tools), messages: event.messages.map((message: any) => JSON.stringify(message)) };
-}
-
-/** The earlier request is a byte-identical prefix of the later one: same system, same tools, same leading messages. */
-function expectPrefix(earlier: Awaited<ReturnType<typeof send>>, later: Awaited<ReturnType<typeof send>>) {
-  expect(later.system).toBe(earlier.system);
-  expect(later.tools).toBe(earlier.tools);
-  expect(later.messages.length).toBeGreaterThanOrEqual(earlier.messages.length);
-  expect(later.messages.slice(0, earlier.messages.length)).toEqual(earlier.messages);
-}
-
-test("a screenshot costs its image tokens, not its base64 length", () => {
-  const shot = screenshot("s1");
-  expect(JSON.stringify(shot).length).toBeGreaterThan(300_000);
-  expect(approxTokens(shot)).toBeLessThan(MEDIA_TOKENS + 100);
-  expect(approxTokens({ type: "text", text: "x".repeat(4000) })).toBeGreaterThanOrEqual(1000);
-});
-
-test("a nudge does not move the abbreviation boundary or the pruning window", () => {
-  const history = [user("turn 1"), call("c1"), output("c1", "x".repeat(12_000)), user("turn 2"), call("c2"), output("c2", "y".repeat(40_000))];
-  const before = leanBoundary(history, 0, 1024);
-  expect(before).toBe(3);
-  const withNudge = [...history, nudge("No new progress for 6 steps.")];
-  expect(leanBoundary(withNudge, before, 1024)).toBe(before);
-  // The current turn's own tool output is kept whole after the nudge.
-  expect(leanMessages(withNudge, false, before)[5].content[0].result.value.length).toBe(40_000);
-  // The nudge is not a turn: turn 2's output stays inside the last two turns and is not pruned.
-  expect(pruneCandidates(withNudge, { protect: 1000, minimum: 1000 }, new Set(["c1"]))).toEqual([]);
-});
-
-test("the prefix is byte-identical before and after a nudge", async () => {
-  const runtime = fakeRuntime({ context: 16384, input: 8192, output: 4096 });
-  const dispose = await plugin.setup(runtime.ctx);
+test("typed while the agent works: marked as mid-turn, and the turn's gates are not reset", async () => {
+  const rt = runtime();
+  const dispose = await server.setup(rt.ctx);
   try {
-    const history = [user("turn 1"), call("c1"), output("c1", "x".repeat(12_000)), user("turn 2"), call("c2"), output("c2", "y".repeat(12_000))];
-    const first = await send(runtime, history);
-    const second = await send(runtime, [...history, nudge("No new progress for 6 steps. Finish now.")]);
-    expectPrefix(first, second);
-    // and the steps after the nudge keep it
-    const third = await send(runtime, [...history, nudge("No new progress for 6 steps. Finish now."), call("c3"), output("c3", "z".repeat(12_000))]);
-    expectPrefix(second, third);
-  } finally {
-    await dispose();
-  }
+    const prompt = rt.sessionHooks.get("prompt")!;
+    const first = { sessionID: "ses", messageID: "m1", prompt: { text: "fix it" }, metadata: {}, delivery: "steer" };
+    await prompt(first);
+    expect(first.metadata).toEqual({ localcode: { turn: true } });
+    rt.publish({ type: "session.execution.started", created: Date.now(), data: { sessionID: "ses" } });
+    await Bun.sleep(30);
+    const steer = { sessionID: "ses", messageID: "m2", prompt: { text: "also the readme" }, metadata: {}, delivery: "steer" };
+    await prompt(steer);
+    expect(steer.metadata).toEqual({ localcode: { mid: "m2" } });
+    rt.publish({ type: "session.execution.succeeded", data: { sessionID: "ses" } });
+    await Bun.sleep(30);
+    const next = { sessionID: "ses", messageID: "m3", prompt: { text: "thanks" }, metadata: {}, delivery: "steer" };
+    await prompt(next);
+    expect(next.metadata).toEqual({ localcode: { turn: true } });
+  } finally { await dispose(); }
 });
 
-test("the prefix is byte-identical across a screenshot turn and the next user message", async () => {
-  const runtime = fakeRuntime();
-  const dispose = await plugin.setup(runtime.ctx);
+test("a session leaves nothing new in the project folder except the user's own files", async () => {
+  const rt = runtime();
+  const dispose = await server.setup(rt.ctx);
   try {
-    const history = [user("look at the page"), call("s1"), screenshot("s1"), { role: "assistant", content: [{ type: "text", text: "The button is misaligned." }] }];
-    const first = await send(runtime, history);
-    const second = await send(runtime, [...history, user("fix it")]);
-    expectPrefix(first, second);
-  } finally {
-    await dispose();
-  }
-});
-
-test("the stop keeps the tool list and only asks the server for a text answer", async () => {
-  const runtime = fakeRuntime();
-  const dispose = await plugin.setup(runtime.ctx);
-  try {
-    await runtime.sessionHooks.get("prompt")!({ sessionID: "ses", messageID: "m1", prompt: { text: "what is the price" }, metadata: {} });
-    const history = [user("what is the price"), call("w1", "websearch"), output("w1", "No results", "websearch")];
-    const first = await send(runtime, history);
-    // The same search with the same result until LocalCode stops the task.
-    const search = { tool: "websearch", sessionID: "ses", input: { query: "price" } };
-    for (let i = 0; i < SAME_CALL_STOP_AFTER; i++) {
-      await runtime.toolHooks.get("execute.after")!({ ...search, status: "completed", result: { content: [{ type: "text", text: "No results" }] } });
-      runtime.publish({ type: "session.step.ended", id: `step-${i}`, data: { sessionID: "ses", finish: "tool-calls" } });
-      await Bun.sleep(5);
+    const prompt = rt.sessionHooks.get("prompt")!;
+    await prompt({ sessionID: "ses", messageID: "m1", prompt: { text: "fix it" }, metadata: {} });
+    const event = { sessionID: "ses", agent: "build", model: { providerID: "localcode", id: "m" }, system: [{ type: "text", text: "sys" }],
+      messages: [typed("fix it")], tools: { read: { description: "r", input: {} }, shell: { description: "s", input: {} } } };
+    await rt.sessionHooks.get("context")!(event);
+    const before = rt.toolHooks.get("execute.before")!;
+    const after = rt.toolHooks.get("execute.after")!;
+    for (const command of ["pytest | tail -1", "echo hi"]) {
+      const call = { tool: "shell", sessionID: "ses", agent: "build", input: { command } };
+      await before(call);
+      await after({ ...call, status: "completed", result: { content: "ok", metadata: { exit: 0 } } });
     }
-    await expect(runtime.toolHooks.get("execute.before")!(search)).rejects.toThrow("stopped");
-
-    const stopped = await send(runtime, history);
-    expectPrefix(first, stopped);
-    expect(stopped.messages).toHaveLength(first.messages.length + 1);
-    expect(stopped.messages.at(-1)).toContain("LocalCode stopped this task");
-
-    // The HTTP body gets tool_choice "none"; tools stay in it.
-    const body = JSON.stringify({ model: "m", messages: [], tools: [{ type: "function", function: { name: "read" } }] });
-    const http: any = { sessionID: "ses", kind: "primary", request: new Request("http://127.0.0.1:1/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json" }, body }) };
-    await runtime.sessionHooks.get("http.request")!(http);
-    const sent = JSON.parse(await http.request.text());
-    expect(sent.tool_choice).toBe("none");
-    expect(sent.tools).toHaveLength(1);
-    // Another session, or a side request, is left alone.
-    for (const other of [{ sessionID: "other", kind: "primary" }, { sessionID: "ses", kind: "title" }]) {
-      const request = new Request("http://127.0.0.1:1/v1/chat/completions", { method: "POST", body });
-      const event: any = { ...other, request };
-      await runtime.sessionHooks.get("http.request")!(event);
-      expect(event.request).toBe(request);
-    }
-  } finally {
-    await dispose();
-  }
+    await rt.toolHooks.get("execute.before")!({ tool: "read", sessionID: "ses", agent: "build", input: { path: "/nowhere/" + rt.directory + "/a.py" } }).catch(() => {});
+    rt.publish({ type: "session.execution.succeeded", data: { sessionID: "ses" } });
+    await settle(() => existsSync(projectStateDir(rt.directory)));
+    expect(readdirSync(rt.directory)).toEqual(["a.py"]);
+    // State and the log live per user instead.
+    expect(projectStateDir(rt.directory).startsWith(process.env.XDG_DATA_HOME!)).toBe(true);
+    expect(readdirSync(projectStateDir(rt.directory)).length).toBeGreaterThan(0);
+  } finally { await dispose(); }
 });
 
-test("a text-only body sets tool_choice none and leaves tool-less bodies alone", () => {
-  expect(JSON.parse(textOnlyRequest(JSON.stringify({ tools: [{ type: "function" }], tool_choice: "auto" }))!)).toEqual({ tools: [{ type: "function" }], tool_choice: "none" });
-  expect(textOnlyRequest(JSON.stringify({ messages: [] }))).toBeUndefined();
-  expect(textOnlyRequest(JSON.stringify({ tools: [] }))).toBeUndefined();
-  expect(textOnlyRequest(JSON.stringify({ tools: [{}], tool_choice: "none" }))).toBeUndefined();
-  expect(textOnlyRequest("not json")).toBeUndefined();
+test("a passing check stays valid after a non-code edit, and goes stale after a code edit", () => {
+  const { progressOf, newProgressMemory } = Plugin as any;
+  const mem = newProgressMemory();
+  progressOf({ tool: "bash", args: { command: "pytest -q" }, output: "3 passed in 0.12s", metadata: { exit: 0 } }, mem, "/p");
+  expect(mem.lastCheckPassed).toBe(true);
+  progressOf({ tool: "edit", args: { filePath: "README.md" }, metadata: { diff: "a" } }, mem, "/p");
+  expect(mem.lastCheckPassed).toBe(true);
+  progressOf({ tool: "edit", args: { filePath: "app.py" }, metadata: { diff: "b" } }, mem, "/p");
+  expect(mem.lastCheckPassed).toBe(null);
+});
+
+test("minimal environment shortens only identical roots and leaves other instructions alone", () => {
+  const text = "  Working directory: /repo/a b\n  Workspace root folder: /repo/a b"
+  const split = (value: string, minimal: boolean, key = "core/environment") =>
+    splitSessionInstructions([{ metadata: { experimental: { instructions: [{ key, text: value }] } } }], minimal).session
+  expect(split(text, true)).toBe("  Working directory: . (workspace root)\n  Absolute path: /repo/a b")
+  expect(split(text, false)).toBe(text)
+  expect(split(text, true, "core/date")).toBe(text)
+  expect(split(text + "-other", true)).toBe(text + "-other")
+  expect(split(text.replace("a b\n", "a b/src\n"), true)).toBe(text.replace("a b\n", "a b/src\n"))
+})
+
+test("same-model compaction retains the coding turn's read allowance and history prefix", async () => {
+  const rt = runtime();
+  const model = { providerID: "localcode", id: "coding" };
+  const original = process.env.LOCALCODE_CONTEXT;
+  process.env.LOCALCODE_CONTEXT = "minimal";
+  const dispose = await server.setup({ ...rt.ctx, model: { list: async () => [{ ...model, limit: { input: 131072 } }] } });
+  try {
+    const request = (selected = model) => {
+      const messages = [...turn(0, 4000), ...turn(1, 40000), ...turn(2, 6000), ...turn(3, 6000)];
+      messages[1].content[1].name = "read";
+      messages[2].content[0].name = "read";
+      return { sessionID: "prefix", agent: "build", model: selected, system: [], messages, tools: {} };
+    };
+    const coding = request();
+    const summary = request();
+    await rt.sessionHooks.get("context")!(coding);
+    await rt.sessionHooks.get("compaction")!(summary);
+    expect(coding.messages[2].content[0].result.value.length).toBe(4000);
+    expect(coding.messages[6].content[0].result.value.length).toBeLessThan(1000);
+    expect(summary.messages[2].content[0].result.value.length).toBe(4000);
+    expect(JSON.stringify(summary.messages.slice(0, coding.messages.length))).toBe(JSON.stringify(coding.messages));
+    const other = request({ ...model, id: "small" });
+    await rt.sessionHooks.get("compaction")!(other);
+    expect(other.messages[2].content[0].result.value.length).toBeLessThan(1000);
+  } finally {
+    if (original === undefined) delete process.env.LOCALCODE_CONTEXT;
+    else process.env.LOCALCODE_CONTEXT = original;
+    await dispose();
+  }
 });

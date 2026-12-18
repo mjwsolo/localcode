@@ -49,7 +49,9 @@ def test_corrupt_preference_can_be_replaced(tmp_path):
     assert ports.preferred_port() is None
 
 
-def test_dead_or_unhealthy_model_never_reports_ready():
+def test_dead_or_unhealthy_model_never_reports_ready(monkeypatch):
+    from localcode.ui import supervisor as sv
+    monkeypatch.setattr(sv, "STATUS_CACHE_S", 0.0)   # every poll probes (the 1 s reuse is in test_ui_status_cache)
     sup = Supervisor.__new__(Supervisor)
     sup.state = {"state": "ready"}
     sup.proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])

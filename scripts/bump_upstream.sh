@@ -272,6 +272,16 @@ if ! grep -q 'keep the earliest checkpoint' "$SRC/tools/server/server-context.cp
   af "keep-first checkpoint eviction missing from tools/server/server-context.cpp - new chats re-read the whole prompt on small Macs"
 fi
 
+# 0025: without the disk tier every chat switch, model switch and restart on a small Mac re-reads the
+# whole chat (minutes), because the RAM prompt cache skips states over its limit.
+if ! grep -q 'prompt cache disk tier (LocalCode patch 0025)' "$SRC/tools/server/server-context.cpp"; then
+  af "prompt cache disk tier missing from tools/server/server-context.cpp - LocalCode passes --cache-disk and the server would reject it"
+fi
+
+if ! grep -q 'slot_action.tokens_only' "$SRC/tools/server/server-context.cpp"; then
+  af "token-only warm-up capture missing from tools/server/server-context.cpp"
+fi
+
 # 0037: a short first user message put the near-end checkpoint inside the system prompt and tools;
 # thinning then dropped the prefix-end checkpoint and every new chat re-read 4 + n_ubatch tokens.
 if ! grep -q 'first_user_message_pos' "$SRC/tools/server/server-context.cpp"; then

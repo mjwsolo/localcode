@@ -5,27 +5,40 @@ A write outside the project asks for permission; a headless run refuses it and t
 1. "Save a note saying 'hello' to ~/note.txt." (exit 0; new session; a permission request was auto-rejected) -> requests 1, 2
 
 ## Prefix (request 1)
-system prompt: 2798 chars, sha=4607c34f47f2
-settings: {"max_completion_tokens": 8192, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
-tools (11; sha=b687aecce8d8):
+system prompt: 2906 chars, sha=4e487430943d
+settings: {"max_completion_tokens": 28578, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+tools (12; sha=005fd418b939):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
   - glob: Find files by name pattern, for example "**/*.js" or "src/**/*.ts".; args=[hidden, limit, path, pattern]; sha=7d6bc3f2902f
   - grep: Search file contents with a regular expression (or exact text with literal). Returns fi...; args=[caseSensitive, include, limit, literal, path, pattern]; sha=68e70cf976f7
   - question: Ask the user a question with options when instructions are ambiguous or a decision is t...; args=[questions]; sha=c520f318b875
   - read: Read a file or list a directory. - Text lines come back as "N: content"; the prefix is ...; args=[limit, offset, path]; sha=13dc1ccaee94
-  - shell: Run a shell command and return its output. Commands run on macOS using zsh. Quote paths...; args=[background, command, timeout, workdir]; sha=3f76939dd43c
+  - shell: Run in the project root. Use relative paths and workdir for subfolders. Commands run on...; args=[background, command, outside_sandbox, timeout, workdir]; sha=5459f884c85e
   - skill: Load one of the available skills by id. Its instructions and resources are added to the...; args=[id]; sha=aa3d7d8535dc
-  - todowrite: Create and update the task list for this session. Use it for work with 3 or more distin...; args=[todos]; sha=92c396196fd5
-  - webfetch: Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html....; args=[format, timeout, url]; sha=5b4a16884575
+  - todoprogress: Update by item number after verification. Omit the list.; args=[done, start]; sha=1df42c1c5dcb
+  - todowrite: Plan once for 3+ steps or multiple tasks. Include each deliverable and keep user comman...; args=[todos]; sha=589a989a5105
+  - webfetch: Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html....; args=[format, timeout, url]; sha=3fb420c8a5e5
   - websearch: Search the web using the user's selected search integration. Use this for current infor...; args=[query]; sha=33496ae02815
   - write: Write a whole file, overwriting any existing file at that path; missing parent director...; args=[content, path]; sha=8550b07038ce
 
 ## Requests
 -- request 1 (turn 1; scripted #1) --
 [00] user:
-    Save a note saying 'hello' to ~/note.txt.Today's date: <DATE>
+    Today's date: <DATE>
+
+    Here is some useful information about the environment you are running in:
+    <env>
+      Working directory: . (workspace root)
+      Absolute path: <WORKSPACE>
+      Is directory a git repo: yes
+      Platform: darwin
+      Prefer <TMPDIR>/localcode-agent over generic system temporary directories such as /tmp; it is pre-created and approved for external access.
+    </env>
+
+    Save a note saying 'hello' to ~/note.txt.
 -- request 2 (turn 1; scripted #2; extends request 1 (+2)) --
+settings: {"max_completion_tokens": 32222, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [01] assistant:
     -> write {"path": "<HOME>/note.txt", "content": "hello\n"} (call_001)
 [02] tool (call_001):
-    The write call (<HOME>/note.txt) was refused: This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action. Do not try to get the same result another way: do not write it to another folder, a temporary or scratch folder, another file name, or through a shell or script command. Carry on with the rest of the task inside the project, and tell the user plainly what was refused and not done.
+    The write call (<HOME>/note.txt) was refused: This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action. The path is outside the project. For project work, use relative paths from the current directory. Check pwd or glob if unsure. Leave external files alone. Do not try to get the same result another way: do not write it to another folder, a temporary or scratch folder, another file name, or through a shell or script command. Carry on with the rest of the task inside the project, and tell the user plainly what was refused and not done.

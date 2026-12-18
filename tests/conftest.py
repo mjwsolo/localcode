@@ -21,6 +21,13 @@ if "LOCALCODE_AGENT_RUN_DIR" not in os.environ:
     import tempfile
     os.environ["LOCALCODE_AGENT_RUN_DIR"] = tempfile.mkdtemp(prefix="localcode-test-run-")
 
+# Saved chat states (localcode.prompt_cache) go to a throwaway folder too, never the user's data dir.
+import tempfile as _tempfile
+import localcode.prompt_cache as _prompt_cache
+_prompt_cache.real_cache_root = _prompt_cache.cache_root
+_prompt_cache_dir = Path(_tempfile.mkdtemp(prefix="localcode-test-prompt-cache-"))
+_prompt_cache.cache_root = lambda: _prompt_cache_dir
+
 from localcode.config import (
     AppConfig,
     LoggingConfig,
@@ -59,7 +66,7 @@ def tmp_repo(tmp_path: Path) -> Path:
     return repo
 
 
-_DOWNLOAD_TARGETS = {"_download_worker", "_select_worker", "_run_download", "_warmup_worker"}
+_DOWNLOAD_TARGETS = {"_download_worker", "_resume_worker", "_select_worker", "_run_download", "_warmup_worker"}
 
 
 @pytest.fixture(autouse=True)

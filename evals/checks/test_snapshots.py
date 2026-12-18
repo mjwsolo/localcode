@@ -110,7 +110,22 @@ def test_same_system_prompt_as_a_first_turn(runs, name):
     if SCENARIOS[name].own_system_prompt:
         pytest.skip("this scenario declares its own system prompt")
     ref, res = normalised_system(_run(runs, "first_turn")), normalised_system(_run(runs, name))
+    if SCENARIOS[name].vision:
+        # webfetch says what an image URL returns, which depends on whether the loaded model sees
+        # images (UI patch 0045). Fixed for a model, so it never changes within a session's prefix.
+        res = (res[0], _without_image_note(res[1])); ref = (ref[0], _without_image_note(ref[1]))
     assert fingerprint(res) == fingerprint(ref), (ref, res)
+
+
+_IMAGE_NOTES = (" This model cannot see images, so fetching an image URL shows nothing.",
+                " An image URL returns the picture for you to look at; pages end with a list of their image URLs.")
+
+
+def _without_image_note(tools):
+    text = json.dumps(tools)
+    for note in _IMAGE_NOTES:
+        text = text.replace(note, "")
+    return json.loads(text)
 
 
 def _user_text(message) -> str:
@@ -130,7 +145,10 @@ def test_todos_survive_continue_and_nudge_once_per_turn(runs, name):
     assert len(nudges) == 1, [_user_text(m)[:80] for m in nudges]
     first2 = by_n[turn2["requests"][0]]["messages"]
     asked = [m for m in first2 if m["role"] == "user" and _user_text(m).startswith("Now do the rest.")]
-    assert asked and "YOUR OPEN TODOS" in _user_text(asked[-1]), _user_text(asked[-1]) if asked else first2[-1]
+    assert asked
+    continued = _user_text(asked[-1])
+    assert "\n\nOPEN TODOS FROM AN EARLIER REQUEST" in continued
+    assert "2. [ ] Add sub(a, b)" in continued and "3. [ ] Run the tests" in continued
 
 
 @pytest.mark.parametrize("name", ["compaction"])
@@ -141,7 +159,7 @@ def test_compaction_keeps_user_facts_and_the_date(runs, name):
     bodies = [r["body"] for r in res["requests"]]
     summary = [b for b in bodies if any("Summary guidance from LocalCode" in _user_text(m) for m in b["messages"])]
     assert summary and "Copy word for word" in json.dumps(summary[0])
-    after = [b for b in bodies if "<conversation-checkpoint>" in _user_text(b["messages"][1])]
+    after = [b for b in bodies if b["messages"][1]["role"] == "user" and "<conversation-checkpoint>" in _user_text(b["messages"][1]).splitlines()]
     assert after, "no request after the compaction"
     assert all("Today's date: " in _user_text(b["messages"][1]) for b in after)
 

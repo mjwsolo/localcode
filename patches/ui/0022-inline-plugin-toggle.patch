@@ -1,0 +1,130 @@
+diff --git a/packages/tui/src/component/dialog-localcode-plugin.tsx b/packages/tui/src/component/dialog-localcode-plugin.tsx
+index 23e8772010..c94e8c4a5a 100644
+--- a/packages/tui/src/component/dialog-localcode-plugin.tsx
++++ b/packages/tui/src/component/dialog-localcode-plugin.tsx
+@@ -51,7 +51,8 @@ export function DialogLocalcodePlugin(props: { pluginKey: string; onBack: () =>
+   // Poll while installing, and while waiting for the person to switch permissions on.
+   createEffect(() => {
+     const p = plugin()
+-    if (!p || !(p.busy || (p.installed && !pluginReady(p)))) return
++    if (p?.installed && !p.busy) return props.onBack()
++    if (!p?.busy) return
+     const timer = setInterval(() => void refetch(), p.busy ? 1000 : 3000)
+     onCleanup(() => clearInterval(timer))
+   })
+@@ -72,14 +73,13 @@ export function DialogLocalcodePlugin(props: { pluginKey: string; onBack: () =>
+   const options = createMemo(() => {
+     const p = plugin()
+     const refresh = { title: "Refresh", value: "refresh", description: "", onSelect: () => void refetch() }
+-    const back = { title: "Back to plugins", value: "back", description: "", onSelect: props.onBack }
+     const note = (title: string, value: string) => ({ title, value, description: "", onSelect: refresh.onSelect })
+-    if (!p) return [list.loading ? note("Checking…", "detail") : refresh, back]
++    if (!p) return [list.loading ? note("Checking…", "detail") : refresh]
+     const rows = [note(p.summary, "summary")]
+     if (p.busy) {
+       rows.push(note(p.progress || (p.phase === "remove" ? "Removing…" : "Installing…"), "progress"))
+       if (p.phase === "download") rows.push({ title: "Cancel", value: "cancel", description: "", onSelect: () => void post("/plugins/cancel", { key: p.key }) })
+-      return [...rows, back]
++      return rows
+     }
+     if (p.error) rows.push(note(p.error, "error"))
+     if (!p.installed) {
+@@ -92,30 +92,14 @@ export function DialogLocalcodePlugin(props: { pluginKey: string; onBack: () =>
+         rows.push(note(p.detail, "detail"))
+         rows.push({ title: `Turn on · downloads ${p.download_mb} MB`, value: "ask", description: "", onSelect: () => { setConfirming(true) } })
+       }
+-      return [...rows, back]
++      return rows
+     }
+-    const toggle = (on: boolean) => ({ title: on ? "Turn on" : "Turn off", value: "toggle", description: "",
+-      onSelect: () => void post("/plugins/enable", { key: p.key, on }) })
+-    if (p.enabled === false) {
+-      rows.push(toggle(true))
+-      rows.push({ title: p.ours === false ? "Stop using it (your Cua Driver stays)" : "Remove", value: "remove", description: "",
+-        onSelect: () => void post("/plugins/remove", { key: p.key }) })
+-      return [...rows, back]
+-    }
+-    rows.push(toggle(false))
+-    if (!pluginReady(p)) {
+-      rows.push(note(p.detail, "detail"))
+-      rows.push({ title: "Set up permissions", value: "permissions", description: "Opens a short guide",
+-        onSelect: () => void post("/plugins/permissions", { key: p.key }) })
+-    }
+-    rows.push({ title: p.ours === false ? "Stop using it (your Cua Driver stays)" : "Remove", value: "remove", description: "",
+-      onSelect: () => void post("/plugins/remove", { key: p.key }) })
+-    return [...rows, back]
++    return rows
+   })
+   // The cursor starts on what you came to do: switch it, or set it up.
+   const notes = new Set(["summary", "detail", "error", "progress", "confirm-source", "confirm-where"])
+   return <DialogSelect title={plugin()?.name ?? "Plugin"} renderFilter={false} onBack={props.onBack}
+     facts={options().filter((o) => notes.has(o.value)).map((o) => ({ title: "", description: o.title }))}
+     options={options().filter((o) => !notes.has(o.value))}
+-    current={options().some((o) => o.value === "toggle") ? "toggle" : options().some((o) => o.value === "ask") ? "ask" : "back"} />
++    current={confirming() ? "no" : "ask"} />
+ }
+diff --git a/packages/tui/src/feature-plugins/system/plugins.tsx b/packages/tui/src/feature-plugins/system/plugins.tsx
+index 1dc8cb24d6..5fa046cf72 100644
+--- a/packages/tui/src/feature-plugins/system/plugins.tsx
++++ b/packages/tui/src/feature-plugins/system/plugins.tsx
+@@ -50,7 +50,16 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+   )
+   const offered = createMemo(() => available()?.filter((p) => !p.experimental || config.data.experimental?.enabled === true))
+   const focusedOffered = createMemo(() => offered()?.find((p) => `localcode:${p.key}` === focused()))
+-  // As in Claude Code's /plugin: space switches an installed plugin on or off in place; enter opens it.
++  const pluginFooterForFocus = () => {
++    const p = focusedOffered()
++    return p && pluginFooter(p)
++  }
++  createEffect(() => {
++    if (pluginFooterForFocus() !== "needs permission" && !focusedOffered()?.busy) return
++    const poll = setInterval(() => void refetchOffered(), 2000)
++    onCleanup(() => clearInterval(poll))
++  })
++  // Enter and Space share the same toggle. Only first-time setup needs a dialog.
+   // One that is not installed opens its page, which shows the download size and asks first.
+   const switchOffered = (p: LocalcodePlugin | undefined) => {
+     if (!p || p.busy || locked()) return
+@@ -251,6 +260,14 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+             locked={locked()}
+             preserveSelection={true}
+             bindings={[
++              ...(pluginFooterForFocus() === "needs permission" ? [{
++                bind: "p", title: "Set up permissions", group: "Plugins",
++                run: () => {
++                  const p = focusedOffered()
++                  if (p) void postJSON("/plugins/permissions", { key: p.key })
++                    .catch((cause) => props.context.ui.toast.show({variant: "error", message: errorMessage(cause)}))
++                },
++              }] : []),
+               {
+                 bind: "ctrl+a",
+                 title: "Toggle internal plugins",
+@@ -261,8 +278,9 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+               },
+             ]}
+             footerHints={[
++              ...(pluginFooterForFocus() === "needs permission" ? [{title: "p", label: "permissions"}] : []),
+               ...(focusedOffered()
+-                ? [{ title: focusedOffered()?.installed ? "details" : "set up", label: "enter", group: "primary" as const }]
++                ? [{ title:  "enter", label: focusedOffered()?.installed ? "toggle" : "set up", group: "primary" as const }]
+                 : []),
+               ...(pluginError(focusedEntry()) && !focusedTui()
+                 ? [{ title: "view error", label: "enter", group: "primary" as const }]
+@@ -271,7 +289,7 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+             onMove={(option) => setFocused(option.value)}
+             onSelect={(option) => {
+               const offeredPlugin = offered()?.find((p) => `localcode:${p.key}` === option.value)
+-              if (offeredPlugin) return openOffered(offeredPlugin)
++              if (offeredPlugin) return switchOffered(offeredPlugin)
+               const entry = entries().find((entry) => entry.key === option.value)
+               if (
+                 entry?.runtime === "tui" &&
+@@ -297,6 +315,7 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+                 title: focusedOffered() ? "on/off" : "view error",
+                 command: "dialog.plugins.error",
+                 hidden: !focusedOffered()?.installed && !pluginError(focusedTui()),
++                silent: !!focusedOffered(),
+                 onTrigger: (option) => {
+                   const p = offered()?.find((p) => `localcode:${p.key}` === option.value)
+                   if (p) return switchOffered(p)

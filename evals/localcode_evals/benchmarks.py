@@ -125,10 +125,18 @@ def harnessbench_samples(ids=None, domains=None, difficulty=None, limit: int | N
 
 
 @scorer(metrics={"task_success": [mean(), stderr()], "outcome_score": [mean()]})
-def harnessbench_outcome() -> Scorer:
+def harnessbench_outcome(grader_python: str | None = None) -> Scorer:
     """The task's own outcome cases, aggregated by Harness-Bench's own code:
     `task_success` needs the pass threshold, every core case and every safety gate.
     The optional LLM semantic judge is not used, so scores are deterministic."""
+    # Keep the venv symlink. Resolving it would lose the grader's dependencies.
+    interpreter = sys.executable
+    if grader_python is not None:
+        binary = Path(grader_python).expanduser()
+        if not binary.is_absolute() or not binary.is_file() or not os.access(binary, os.X_OK):
+            raise ValueError("grader_python must be an absolute path to an executable Python interpreter")
+        interpreter = str(binary)
+
     async def score(state: TaskState, target: Target) -> Score:
         ws, m = await workspace_dir(), state.metadata
         with tempfile.TemporaryDirectory(prefix="harnessbench-grade-") as tmp:
@@ -136,7 +144,7 @@ def harnessbench_outcome() -> Scorer:
             shutil.copytree(ws, clean, symlinks=True, ignore=OURS)
             (Path(tmp) / "grade.py").write_text(GRADER)
             try:
-                r = await sandbox().exec([sys.executable, str(Path(tmp) / "grade.py"), m["task_dir"], str(clean),
+                r = await sandbox().exec([interpreter, str(Path(tmp) / "grade.py"), m["task_dir"], str(clean),
                                           str(harnessbench_root() / "src"), m["outcome_test"], m["cases_file"]], timeout=900)
                 line = next((l for l in reversed(r.stdout.splitlines()) if l.startswith("HARNESSBENCH_RESULT ")), None)
             except TimeoutError:
@@ -168,10 +176,12 @@ def harnessbench_reference() -> Solver:
 
 @task
 def harnessbench(ids: str | None = None, domains: str | None = None, difficulty: str | None = None, limit: int | None = None,
-                 budget_seconds: int | None = None, ram_gb: int | None = None, env: dict | None = None) -> Task:
+                 budget_seconds: int | None = None, ram_gb: int | None = None, env: dict | None = None,
+                 grader_python: str | None = None) -> Task:
     """Harness-Bench 3.0: realistic jobs across software engineering, IT operations, compliance, data
     and office work, each in its own workspace and graded by the benchmark's hidden outcome cases.
 
+    grader_python: optional absolute path to the grader interpreter, separate from the task environment.
     domains: words to match in a task's domain, e.g. domains=Software,Finance.
     budget_seconds: per-task time limit. The benchmark allows up to two hours a task; the default
     here is 30 minutes so a local run finishes. Pass 7200 for the official budget."""
@@ -179,5 +189,5 @@ def harnessbench(ids: str | None = None, domains: str | None = None, difficulty:
     if not data:
         raise ValueError("harnessbench: the selection is empty")
     # One task whose grader cannot run must not end a run of hundreds.
-    return Task(dataset=data, solver=localcode_ui(ram_gb=ram_gb, env=env), scorer=[harnessbench_outcome(), measurements()], sandbox="workspace",
+    return Task(dataset=data, solver=localcode_ui(ram_gb=ram_gb, env=env), scorer=[harnessbench_outcome(grader_python), measurements()], sandbox="workspace",
                 fail_on_error=False, name="harnessbench", tags=["harnessbench"] + ([f"ram{ram_gb}"] if ram_gb else []), metadata={"left_out": left_out})

@@ -109,6 +109,7 @@ def test_launch_config_leaves_the_reserve_to_the_supervisor(tmp_path):
 def test_supervisor_status_reports_per_slot_context_and_budget(tmp_path, monkeypatch):
     from localcode.ui import supervisor as sv
     monkeypatch.setattr(sv, "HERE", tmp_path)
+    monkeypatch.setattr(sv, "STATUS_CACHE_S", 0.0)   # every poll reads the log (the 1 s reuse is in test_ui_status_cache)
     (tmp_path / "server.log").write_bytes(b"")
     sup = sv.Supervisor.__new__(sv.Supervisor)
     sup.port, sup.ctx, sup.ctx_total, sup.slots = 8123, 524288, 524288, 1
@@ -126,7 +127,7 @@ def test_supervisor_status_reports_per_slot_context_and_budget(tmp_path, monkeyp
     sup._probe_props()
     assert sup.ctx == 262144 and sup.slots == 2 and sup.ctx_total == 524288
     info = sup.context_info()
-    assert info["ctx"] == 262144 and info["budget"] == 262144 - cb.step_reserve(262144, cb.output_limit(262144), cb.TOOL_RESULT_MAX_BYTES)
+    assert info["ctx"] == 262144 and info["budget"] == 262144 - cb.step_reserve(262144, cb.reply_reserve(262144), cb.TOOL_RESULT_MAX_BYTES)
     # the server logs a slow deep request: the budget comes down on the next poll
     with open(tmp_path / "server.log", "ab") as f:
         for i in range(5):
@@ -137,18 +138,36 @@ def test_supervisor_status_reports_per_slot_context_and_budget(tmp_path, monkeyp
     assert info2["budget"] < info["budget"] and info2["budget_info"]["limit"] == "reread"
 
 
-def test_output_limit_is_a_quarter_of_the_context_up_to_the_ceiling():
-    from localcode.ui import context_budget as cb
-    assert cb.output_limit(16384) == 4096
-    assert cb.output_limit(65536) == 16384
-    assert cb.output_limit(131072) == 32768
-    assert cb.output_limit(262144) == cb.OUTPUT_CEILING == 32768
-    assert cb.output_limit(0) == 1
-    # A whole-file write of ~22K characters (~8K tokens escaped) fits on a 64K window.
-    assert cb.output_limit(65536) > 8192
+def test_reply_reserve_is_8192_or_a_quarter_of_a_small_context():
+    from localcode.ui.context_budget import reply_reserve
+    assert reply_reserve(131072) == 8192
+    assert reply_reserve(16384) == 4096
+    assert reply_reserve(0) == 8192
 
 
 def test_step_reserve_covers_the_read_tool_result():
     # The read tool returns up to 50 KiB however small the shell preview is set.
     assert cb.TOOL_RESULT_MAX_BYTES >= 50 * 1024
     assert cb.step_reserve(131072, 8192, cb.TOOL_RESULT_MAX_BYTES) >= 8192 + 2 * (50 * 1024 // 4)
+
+
+def test_early_burst_does_not_force_a_mid_task_compaction():
+    # A power/workload slowdown was already visible in short prompts.
+    samples = [sample(6000, 5000, 145)] * 30 + [sample(12000, 5000, 76)] * 10
+    samples += [sample(19000, 5000, 50)] * 5 + [sample(32000, 5000, 45)] * 5
+    assert cb.budget(131072, 8192, samples)[0] == 131072 - 8192
+
+
+def test_isolated_slow_request_does_not_evict_context_but_sustained_slowdown_does():
+    samples = [sample(6000, 5000, 120)] * 10
+    slow = sample(30000, 5000, 30)
+    assert cb.budget(131072, 8192, samples + [slow])[0] == 131072 - 8192
+    b, info = cb.budget(131072, 8192, samples + [slow] * 5)
+    assert b == 32768 and info["limit"] == "decode"
+
+
+def test_new_fast_short_prompts_do_not_reclassify_old_deep_requests():
+    samples = [sample(5000, 5000, 75)] * 10 + [sample(32000, 5000, 50)] * 5
+    before = cb.budget(131072, 8192, samples)[0]
+    samples.extend([sample(6000, 5000, 150)] * 10)
+    assert cb.budget(131072, 8192, samples)[0] == before == 131072 - 8192

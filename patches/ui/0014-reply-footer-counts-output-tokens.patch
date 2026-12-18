@@ -1,0 +1,245 @@
+diff --git a/packages/cli/src/services/remote-access.ts b/packages/cli/src/services/remote-access.ts
+index 534f146a5f..feabd57677 100644
+--- a/packages/cli/src/services/remote-access.ts
++++ b/packages/cli/src/services/remote-access.ts
+@@ -168,9 +168,10 @@ const BLOCKED_ANY_METHOD = [
+   /^\/api\/pair(\/|$)/,
+   /^\/api\/debug(\/|$)/,
+   /^\/api\/experimental\/persistent-pty\/handoff$/,
++  // Listing credentials returns their secret values (MCP OAuth tokens among them): never to a phone.
++  /^\/api\/credential(\/|$)/,
+ ]
+ const BLOCKED_WRITES = [
+-  /^\/api\/credential(\/|$)/,
+   /^\/api\/plugin(\/|$)/,
+   /^\/api\/experimental\/mcp(\/|$)/,
+   /^\/api\/integration(\/|$)/,
+@@ -535,10 +536,11 @@ export function make(input: {
+     const method = (req.method ?? "GET").toUpperCase()
+     const readOnly = method === "GET" || method === "HEAD"
+ 
++    // GET only: a link preview's HEAD would use up the one-time pairing code before the phone opens it.
+     const connect = rawPath.match(/^\/auth\/connect\/([A-Za-z0-9_-]{16,64})$/)
+-    if (connect && readOnly) return redeem(req, res, connect[1]!)
++    if (connect && method === "GET") return redeem(req, res, connect[1]!)
+     const waiting = rawPath.match(/^\/auth\/wait\/([A-Za-z0-9_-]{16,64})$/)
+-    if (waiting && readOnly) return wait(req, res, waiting[1]!)
++    if (waiting && method === "GET") return wait(req, res, waiting[1]!)
+ 
+     // No service worker on the phone: whatever registers at this origin is replaced by one that removes itself and
+     // every cache, so a worker planted while sharing was off cannot serve the next session.
+diff --git a/packages/cli/test/remote-access.test.ts b/packages/cli/test/remote-access.test.ts
+index 981f631b3a..0f313075ab 100644
+--- a/packages/cli/test/remote-access.test.ts
++++ b/packages/cli/test/remote-access.test.ts
+@@ -449,7 +449,8 @@ describe("requests", () => {
+   test("reads and normal writes still reach the server", async () => {
+     const { cookie } = await pairDevice()
+     const get = (path: string) => fetch(`${base}${path}`, { headers: { cookie } }).then((r) => r.status)
+-    expect(await get("/api/credential")).toBe(200)
++    // Listing credentials returns their secret values: a phone never gets it.
++    expect(await get("/api/credential")).toBe(403)
+     expect(await get("/api/config")).toBe(200)
+     const post = (path: string) =>
+       fetch(`${base}${path}`, { method: "POST", headers: { cookie, origin: base }, body: "{}" }).then((r) => r.status)
+diff --git a/packages/core/src/plugin/provider/localcode-tools.ts b/packages/core/src/plugin/provider/localcode-tools.ts
+index 83871fa79d..87d4e80cbd 100644
+--- a/packages/core/src/plugin/provider/localcode-tools.ts
++++ b/packages/core/src/plugin/provider/localcode-tools.ts
+@@ -24,7 +24,7 @@ const LEAN: Readonly<Record<string, Lean>> = {
+         .join(" "),
+     parameters: {
+       workdir: "Working directory (default: the project directory). Use this instead of cd.",
+-      timeout: "Milliseconds; 0 disables it. Default 120000 in the foreground, none in the background.",
++      timeout: "Milliseconds (default 120000). A foreground command still running at its timeout moves to the background and you are notified when it ends; use background: true for servers.",
+       background: "Return at once and get notified when it ends (dev servers, long builds). Do not add &.",
+     },
+   },
+diff --git a/packages/core/src/plugin/provider/localcode.ts b/packages/core/src/plugin/provider/localcode.ts
+index 3d265293eb..9421899ee4 100644
+--- a/packages/core/src/plugin/provider/localcode.ts
++++ b/packages/core/src/plugin/provider/localcode.ts
+@@ -175,11 +175,16 @@ export function localToolSchema(input: JsonSchema.JsonSchema, full = LocalContex
+ }
+ 
+ const slotCache = new Map<string, { n: number; at: number }>()
+-async function slotCount(url: string) {
++async function slotCount(url: string, authorization?: string | null) {
+   const root = new URL(url).origin
+   const hit = slotCache.get(root)
+   if (hit && Date.now() - hit.at < 60_000) return hit.n
+-  const n = await fetch(root + "/slots", { signal: AbortSignal.timeout(1000) })
++  // /slots needs the server's API key: without it every call was refused, the count read as 1 and
++  // side requests were never pinned off the conversation's slot.
++  const n = await fetch(root + "/slots", {
++    signal: AbortSignal.timeout(1000),
++    headers: authorization ? { authorization } : undefined,
++  })
+     .then(async (response) => {
+       if (!response.ok) return 1
+       const json: unknown = await response.json()
+@@ -276,7 +281,7 @@ export const LocalCodeProviderPlugin = define({
+           const body = yield* Effect.promise(() => event.request.clone().text())
+           if (!body) return
+           const lifted = liftThoughtBanForImages(body)
+-          const slots = event.kind === "primary" ? 1 : yield* Effect.promise(() => slotCount(event.request.url))
++          const slots = event.kind === "primary" ? 1 : yield* Effect.promise(() => slotCount(event.request.url, event.request.headers.get("authorization")))
+           const next = pinSideRequest(lifted, slots)
+           if (next === body) return
+           const headers = new Headers(event.request.headers)
+@@ -287,8 +292,14 @@ export const LocalCodeProviderPlugin = define({
+     )
+ 
+     if (!controlURL()) return
++    // A missed /status poll (a 1.5 s timeout while the supervisor is busy) is not "no model": dropping
++    // the status for one poll reset the context limit, image input and the chosen thinking level.
++    let misses = 0
+     const refresh = Effect.fn("LocalCodeProvider.refresh")(function* () {
+-      const status = loaded(yield* Effect.promise(readStatus))
++      const raw = yield* Effect.promise(readStatus)
++      if (raw === undefined && state.status !== undefined && ++misses < 3) return
++      if (raw !== undefined) misses = 0
++      const status = loaded(raw)
+       const key = JSON.stringify(status ?? null)
+       if (key === state.key) return
+       state.key = key
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index fb8590c5be..e354959925 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -151,10 +151,13 @@ export function DialogLocalcodeModel() {
+   const theme = useTheme()
+   const dimensions = useTerminalDimensions()
+   onMount(() => dialog.setSize("large"))
++  // A failed fetch resolves to an error, never rejects: reading a rejected resource throws, and the
++  // memos below read it at once, which took the whole UI to its error screen (one missed poll during a
++  // download, or the model service restarting while the picker was open).
+   const [catalog, { refetch }] = createResource(() =>
+-    getJSON<{ ram_gb: number; current: string | null; groups: Group[]; models_dir?: string; experimental?: boolean }>(
++    getJSON<{ ram_gb: number; current: string | null; groups: Group[]; models_dir?: string; experimental?: boolean; error?: string }>(
+       "/catalog",
+-    ),
++    ).catch((e) => ({ ram_gb: 0, current: null, groups: [] as Group[], error: String(e?.message ?? e) })),
+   )
+   pollWhileDownloading(() => void refetch())
+   // A memo, so the cursor moves only when the loaded model really changes: the list
+@@ -224,14 +227,14 @@ export function DialogLocalcodeModel() {
+ 
+   return (
+     <Show
+-      when={!catalog.error}
++      when={!catalog.error && !catalog()?.error}
+       fallback={
+         <DialogSelect
+           title="Model service not running"
+           options={[]}
+           emptyView={
+             <text>
+-              The localcode model service is not answering ({String(catalog.error)}). Press esc, then exit and run
++              The localcode model service is not answering ({String(catalog.error ?? catalog()?.error)}). Press esc, then exit and run
+               localcode again.
+             </text>
+           }
+@@ -459,7 +462,14 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+       vision_size_gb?: number
+       community?: boolean
+       error?: string
+-    }>(`/quants?group=${encodeURIComponent(props.group.key)}`),
++    }>(`/quants?group=${encodeURIComponent(props.group.key)}`).catch((e) => ({
++      group: props.group.key,
++      display_name: props.group.display_name,
++      maker: "",
++      ram_gb: 0,
++      quants: [] as Quant[],
++      error: String(e?.message ?? e),
++    })),
+   )
+   pollWhileDownloading(
+     () => void refetch(),
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+index 64e7562553..995049899f 100644
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -102,6 +102,7 @@ import {
+   resolvePart,
+   sessionRowID,
+   turnDuration,
++  turnOutputTokens,
+   type CacheUsage,
+   type PartRef,
+   type SessionRow,
+@@ -1900,12 +1901,13 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
+     turnDuration(props.message, messages(), ctx.messageIndex(props.message.id), ctx.legacyTurns()),
+   )
+   const interrupted = createMemo(() => props.message.error?.message === "Step interrupted")
+-  // How many tokens this reply used (prompt, cached prompt and output together). The speed details are in /bench.
++  // How many tokens the model wrote for this reply, across every step of the turn. The prompt it
++  // read is not counted: the instructions and tool list alone are about 6K, so counting them made
++  // a one-line answer read as thousands of tokens. The speed details are in /bench.
+   const speed = createMemo(() => {
+-    const t = props.message.tokens
+-    if (!t || config.data.session?.tps === false) return undefined
+-    const total = t.input + t.output + t.reasoning + t.cache.read + t.cache.write
+-    return total > 0 ? `${total.toLocaleString("en-US")} tokens` : undefined
++    if (config.data.session?.tps === false) return undefined
++    const output = turnOutputTokens(props.message, messages(), ctx.messageIndex(props.message.id), ctx.legacyTurns())
++    return output > 0 ? `${output.toLocaleString("en-US")} tokens` : undefined
+   })
+   return (
+     <>
+diff --git a/packages/tui/src/routes/session/rows.ts b/packages/tui/src/routes/session/rows.ts
+index ed8c0ad183..a4901753e9 100644
+--- a/packages/tui/src/routes/session/rows.ts
++++ b/packages/tui/src/routes/session/rows.ts
+@@ -476,6 +476,22 @@ export function turnTokensPerSecond(
+   return output / (duration / 1_000)
+ }
+ 
++/** Tokens the model wrote for one turn: output and reasoning of every step, not the prompt it read. */
++export function turnOutputTokens(
++  message: SessionMessageAssistant,
++  messages: SessionMessageInfo[],
++  position?: number,
++  legacy = legacyTurns(messages),
++) {
++  const index = position ?? messages.findIndex((item) => item.id === message.id)
++  const end = index === -1 ? messages.length : index + 1
++  const start = inputIndex(messages, end, legacy)
++  return messages
++    .slice(start + 1, end)
++    .filter((item): item is SessionMessageAssistant => item.type === "assistant")
++    .reduce((total, step) => total + (step.tokens?.output ?? 0) + (step.tokens?.reasoning ?? 0), 0)
++}
++
+ export function legacyTurns(messages: SessionMessageInfo[]) {
+   return !messages.some((message) => message.type === "idle")
+ }
+diff --git a/packages/tui/test/cli/tui/session-rows.test.ts b/packages/tui/test/cli/tui/session-rows.test.ts
+index 290d0a2643..12314e5900 100644
+--- a/packages/tui/test/cli/tui/session-rows.test.ts
++++ b/packages/tui/test/cli/tui/session-rows.test.ts
+@@ -9,6 +9,7 @@ import {
+   reduceSessionRows as reduceRows,
+   sessionRowID,
+   turnDuration,
++  turnOutputTokens,
+   turnTokensPerSecond,
+   type SessionRow,
+ } from "../../../src/routes/session/rows"
+@@ -744,3 +745,16 @@ function assistant(id: string, content: SessionMessageAssistant["content"]): Ses
+ function pending() {
+   return { status: "streaming" as const, input: "" }
+ }
++
++test("counts the tokens the model wrote across the turn, not the prompt it read", () => {
++  const first = assistant("assistant-1", [])
++  first.tokens = { input: 6_300, output: 20, reasoning: 5, cache: { read: 0, write: 0 } }
++  const final = assistant("assistant-2", [])
++  final.tokens = { input: 40, output: 16, reasoning: 0, cache: { read: 6_300, write: 0 } }
++  const messages: SessionMessageInfo[] = [
++    { type: "user", id: "user-1", text: "u ok", time: { created: 1_000 } },
++    first,
++    final,
++  ]
++  expect(turnOutputTokens(final, messages)).toBe(41)
++})

@@ -156,7 +156,7 @@ def test_score_drop_beyond_margin_blocks_but_within_margin_passes():
     prev = run([1, 1, 1, 1], 100)
     assert not release_eval.compare(prev, run([1, 1, 1, 0.6], 100))["ok"]  # mean drops 0.10
     assert release_eval.compare(prev, run([1, 1, 1, 0.9], 100))["ok"]      # mean drops 0.025
-    assert release_eval.compare(prev, run([1, 1, 1, 0.6], 100), score_margin=0.2)["ok"]
+    assert not release_eval.compare(prev, run([1, 1, 1, 0.6], 100), score_margin=0.2)["ok"]
 
 
 def test_more_than_25_percent_slower_blocks():
@@ -251,9 +251,14 @@ def test_release_eval_dry_run_prints_both_runs_and_runs_nothing(tmp_path):
     r = eval_script(tmp_path, "--model", "m", "--models-dir", str(models), "--previous", "0.5.40", "--work", str(tmp_path / "w"), "--dry-run")
     assert r.returncode == 0, r.stderr
     out = r.stdout
-    assert out.count("inspect eval localcode_evals/harnessbench") == 2
+    assert out.count("inspect eval localcode_evals/harnessbench") == 4
+    assert "grader_python=" not in out
+    grading = eval_script(tmp_path, "--model", "m", "--models-dir", str(models), "--previous", "0.5.40",
+                          "--grader-python", "/opt/grader/bin/python", "--dry-run")
+    assert grading.returncode == 0, grading.stderr
+    assert grading.stdout.count("-T grader_python=/opt/grader/bin/python") == 4
     assert "localcode==0.5.40" in out and "002-monorepo-affected-build" in out and "120-http-cookie-jar-policy-repair" in out
-    assert out.index("== candidate ==") < out.index("== previous ==")
+    assert re.findall(r"^== (.+) ==$", out, re.M) == ["candidate", "previous", "previous-2", "candidate-2", "comparison"]
     for line in (l for l in out.splitlines() if l.startswith("+ env")):
         assert "LOCALCODE_HOME=" in line and "HOME=" in line and "LOCALCODE_MODEL_DIR=" in line
     assert not (tmp_path / "w/logs-candidate").exists() and not (tmp_path / "w/previous-venv").exists()
@@ -274,25 +279,35 @@ def test_release_eval_end_to_end_with_stubbed_inspect(tmp_path):
         'while [ $# -gt 0 ]; do [ "$1" = "--log-dir" ] && dir="$2"; shift; done\n'
         'mkdir -p "$dir"\n'
         'case "$dir" in\n'
-        f'  *logs-candidate) cat {tmp_path}/cand.json > "$dir/run.json" ;;\n'
+        f'  *logs-candidate*) cat {tmp_path}/cand.json > "$dir/run.json" ;;\n'
         f'  *) cat {tmp_path}/prev.json > "$dir/run.json" ;;\n'
         'esac\n')
     (stub / "inspect").chmod(0o755)
-    (tmp_path / "prev.json").write_text(json.dumps(run([1, 1, 1], 100)))
+    def measured(data):
+        for row in data["tasks"].values():
+            row.update(model="m", on_battery=False, completion_recorded=True)
+        return json.dumps(data)
 
-    def go(cand, name):
-        (tmp_path / "cand.json").write_text(json.dumps(cand))
+    (tmp_path / "prev.json").write_text(measured(run([1, 1, 1], 100)))
+
+    def go(cand, name, tasks="t0,t1,t2"):
+        (tmp_path / "cand.json").write_text(measured(cand))
         return eval_script(tmp_path, "--model", "m", "--models-dir", str(models), "--previous-venv", str(prev_venv), "--work", str(tmp_path / name),
-                           path_extra=f"{stub}{os.pathsep}")
+                           "--tasks", tasks, path_extra=f"{stub}{os.pathsep}")
 
     ok = go(run([1, 1, 1], 110), "w1")
     assert ok.returncode == 0, ok.stdout + ok.stderr
     assert "RESULT: ok" in ok.stdout and (tmp_path / "w1/comparison.json").is_file()
     assert (tmp_path / "w1/previous-repo/src/localcode").is_symlink()
+    assert json.loads((tmp_path / "w1/comparison.json").read_text())["speed_tasks"] == 6
+    assert go(run([1, 1, 1], 110), "w1").returncode == 2
     worse = go(run([1, 0, 0], 100), "w2")
     assert worse.returncode == 1 and "BLOCKED" in worse.stdout
     slow = go(run([1, 1, 1], 200), "w3")
     assert slow.returncode == 1 and "slower" in slow.stdout
+    missing = go(run([1, 1, 1], 90), "w4", "t0,t1,t2,t3")
+    assert missing.returncode == 2 and "missing tasks ['t3']" in missing.stderr
+    assert not (tmp_path / "w4/logs-previous").exists()
 
 
 def test_speed_is_compared_only_on_like_for_like_tasks():
@@ -301,7 +316,184 @@ def test_speed_is_compared_only_on_like_for_like_tasks():
     # A task the candidate solves and the previous release gave up on takes
     # longer for a good reason: not a slowdown.
     fixed = E.compare(run(a=(0.2, False, 100.0)), run(a=(0.8, True, 190.0)))
-    assert fixed["ok"] and fixed["slowdown"] is None
+    assert not fixed["ok"] and fixed["slowdown"] is None  # no comparable speed evidence
     # Same outcome, much slower: blocked.
     slow = E.compare(run(a=(1.0, True, 100.0), b=(0.2, False, 50.0)), run(a=(1.0, True, 200.0), b=(0.8, True, 60.0)))
     assert not slow["ok"] and slow["speed_tasks"] == 1 and any("slower" in r for r in slow["reasons"])
+
+
+def test_fast_failures_do_not_mask_slower_successes_in_gate():
+    prev, cand = run([1, 0], 100), run([1, 0], 10)
+    cand["tasks"]["t0"]["wall_s"] = 150
+    result = release_eval.compare(prev, cand)
+    assert result["slowdown"] == pytest.approx(0.5)
+    assert result["successful_pairs"] == {"tasks": 1, "previous_s": 100, "candidate_s": 150, "slowdown": 0.5}
+    assert "100.0s → 150.0s   time change +50.0%" in release_eval.render(result)
+    assert not result["ok"]
+    assert any("passed both runs" in reason for reason in result["reasons"])
+    assert release_eval.compare(prev, cand, max_slowdown=0.5)["ok"]
+    cand["tasks"]["t0"]["wall_s"] = 125
+    assert release_eval.compare(prev, cand)["ok"]
+
+
+def test_completion_time_requires_the_same_verified_success():
+    result = release_eval.compare(run([1, 0, 0], 90), run([0, 1, 0], 10))
+    assert result["successful_pairs"]["tasks"] == 0
+    assert result["successful_pairs"]["slowdown"] is None
+    assert "No task passed both runs" in release_eval.render(result)
+    prev = run([1, 1], 30)
+    prev["tasks"]["t0"]["error"] = True
+    assert release_eval.compare(prev, run([1, 1], 20))["successful_pairs"]["tasks"] == 1
+
+
+@pytest.mark.parametrize("bad", [None, 0, -1, True, float("nan"), float("inf")])
+def test_incomplete_success_times_never_produce_a_speed_claim(bad):
+    cand = run([1, 1], 15)
+    cand["tasks"]["t0"]["wall_s"] = bad
+    result = release_eval.compare(run([1, 1], 30), cand)
+    assert result["successful_pairs"]["slowdown"] is None
+    assert "Missing or invalid timing" in release_eval.render(result)
+    assert not result["ok"]
+    assert result["slowdown"] is None
+
+
+def fake_inspect(monkeypatch, tmp_path, *, metadata=None, success=1.0, wall=20.0):
+    from types import SimpleNamespace
+    sample = SimpleNamespace(id="repair", error=None, scores={
+        "harnessbench_outcome": SimpleNamespace(value={"outcome_score": 0.9, "task_success": success}),
+        "measurements": SimpleNamespace(value={"wall_s": wall}, metadata=metadata),
+    })
+    log = SimpleNamespace(status="success", samples=[sample])
+    monkeypatch.setitem(sys.modules, "inspect_ai.log", SimpleNamespace(read_eval_log=lambda path: log))
+    (tmp_path / "first.eval").touch()
+
+
+@pytest.mark.parametrize("flag", ["runtime_failed", "timed_out"])
+def test_incomplete_attempt_cannot_be_a_fast_success(tmp_path, monkeypatch, flag):
+    fake_inspect(monkeypatch, tmp_path, metadata={flag: True})
+    row = release_eval.summarize_log(tmp_path)["tasks"]["repair"]
+    assert row["score"] == 0.9 and row["error"] and not row["passed"]
+    prev, cand = run([0, 1], 100), run([0, 1], 100)
+    cand["tasks"]["t0"] = row
+    result = release_eval.compare(prev, cand)
+    assert result["speed_tasks"] == 1 and result["slowdown"] == 0
+    assert not result["ok"] and result["candidate"]["errors"] == 1
+    assert not result["fixed"] and not result["regressed"]
+
+
+def test_summary_rejects_duplicate_attempts_instead_of_picking_last(tmp_path, monkeypatch):
+    fake_inspect(monkeypatch, tmp_path)
+    (tmp_path / "second.eval").touch()
+    with pytest.raises(release_eval.Incomparable, match="duplicate"):
+        release_eval.summarize_log(tmp_path)
+
+
+def test_invalid_flags_and_boolean_times_cannot_imply_success(tmp_path, monkeypatch):
+    fake_inspect(monkeypatch, tmp_path, success="false", wall=True)
+    row = release_eval.summarize_log(tmp_path)["tasks"]["repair"]
+    assert row["error"] and not row["passed"] and row["wall_s"] is None
+
+
+@pytest.mark.parametrize("field,value", [("passed", "false"), ("error", "no"), ("score", float("nan"))])
+def test_invalid_summary_cannot_win_release_comparison(field, value):
+    candidate = run([1], 1)
+    candidate["tasks"]["t0"][field] = value
+    with pytest.raises(release_eval.Incomparable):
+        release_eval.compare(run([1], 100), candidate)
+
+
+def test_generation_counts_only_matched_successes(tmp_path, monkeypatch):
+    fake_inspect(monkeypatch, tmp_path, metadata={"usage_tokens": {"output": 1000, "input": 4000}})
+    row = release_eval.summarize_log(tmp_path)["tasks"]["repair"]
+    prev, cand = run([1, 1, 0], 20), run([1, 0, 0], 20)
+    prev["tasks"]["t0"] = row
+    cand["tasks"]["t0"]["output_tokens"] = 800
+    result = release_eval.compare(prev, cand)
+    assert result["generation"] == {"previous": 1000, "candidate": 800}
+    assert "1,000 → 800 (-20.0%)" in release_eval.render(result)
+
+
+@pytest.mark.parametrize("invalid", [None, True, 0, -1, 0.5, float("nan")])
+def test_incomplete_usage_never_claims_a_reduction(invalid):
+    prev, cand = run([1, 1], 20), run([1, 1], 20)
+    for sample in (prev, cand):
+        for row in sample["tasks"].values():
+            row["output_tokens"] = 500
+    cand["tasks"]["t1"]["output_tokens"] = invalid
+    result = release_eval.compare(prev, cand)
+    assert not result["generation"] and result["ok"]
+    assert "Output tokens" not in release_eval.render(result)
+
+
+def test_decode_cost_weights_by_time_on_matched_successes_only(tmp_path, monkeypatch):
+    fake_inspect(monkeypatch, tmp_path, metadata={"server_requests": [
+        {"decode_tokens": 100, "decode_ms": 1000}, {"decode_tokens": 100, "decode_ms": 3000}]})
+    previous, candidate = run([1, 0], 20), run([1, 0], 20)
+    previous["tasks"]["t0"] = release_eval.summarize_log(tmp_path)["tasks"]["repair"]
+    candidate["tasks"]["t0"].update(decode_tokens=120, decode_ms=2000)
+    result = release_eval.compare(previous, candidate)
+    assert result["decode"]["previous"] == {"seconds": 4, "tps": 50}
+    assert "4.0s → 2.0s   50.0 → 60.0 tok/s" in release_eval.render(result)
+    candidate["tasks"]["t0"]["decode_ms"] = None
+    assert not release_eval.compare(previous, candidate)["decode"]
+
+
+def test_missing_request_timings_suppress_the_whole_estimate():
+    valid = {"decode_tokens": 100, "decode_ms": 2000}
+    for invalid in [None, {}, {"decode_ms": 12}, {**valid, "decode_ms": 0}, {**valid, "decode_tokens": True}]:
+        assert not release_eval._decode_totals([valid, invalid])
+
+
+def test_all_failures_cannot_clear_speed_gate():
+    result = release_eval.compare(run([0, 0], 100), run([0, 0], 1))
+    assert not result["ok"] and result["speed_tasks"] == 0 and result["slowdown"] is None
+
+
+def test_more_partial_credit_does_not_cover_lost_success():
+    result = release_eval.compare(run([1, 1, 0], 100), run([1, .79, .79], 1))
+    assert result["score_drop"] < 0 and not result["ok"]
+    assert "fewer verified passes" in result["reasons"][0]
+
+
+def test_rounds_preserve_pairing_and_require_equal_coverage():
+    first, second = run([1, 0], 100), run([0, 1], 10)
+    result = release_eval.compare(release_eval.paired_rounds(first, second),
+                                  release_eval.paired_rounds(second, first))
+    assert not result["ok"] and result["speed_tasks"] == 0
+    with pytest.raises(release_eval.Incomparable):
+        release_eval.paired_rounds(first, run([1], 10))
+
+
+@pytest.mark.parametrize("key,other", [("model", "different"), ("on_battery", True)])
+def test_unmatched_setup_is_incomparable(key, other):
+    a, b = run([1], 100), run([1], 10)
+    for data in (a, b):
+        data["tasks"]["t0"].update(model="m", on_battery=False, completion_recorded=True)
+    b["tasks"]["t0"][key] = other
+    with pytest.raises(release_eval.Incomparable, match=key):
+        release_eval.compare(a, b)
+
+
+@pytest.mark.parametrize("key", ["model", "on_battery", "completion_recorded"])
+def test_release_requires_complete_evidence(key):
+    data = run([1], 100)
+    row = data["tasks"]["t0"]
+    row.update(model="m", on_battery=False, completion_recorded=True)
+    del row[key]
+    with pytest.raises(release_eval.Incomparable):
+        release_eval.check_release_run(data)
+
+
+def test_only_one_round_of_shared_success_is_insufficient():
+    data = release_eval.paired_rounds(run([1], 100), run([0], 100))
+    result = release_eval.compare(data, data)
+    assert not result["ok"] and "round 2" in result["reasons"][0]
+
+
+def test_incomplete_inspect_log_cannot_supply_success(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    (tmp_path / "partial.eval").touch()
+    log = SimpleNamespace(status="cancelled", samples=[object()])
+    monkeypatch.setitem(sys.modules, "inspect_ai.log", SimpleNamespace(read_eval_log=lambda path: log))
+    with pytest.raises(release_eval.Incomparable, match="incomplete"):
+        release_eval.summarize_log(tmp_path)

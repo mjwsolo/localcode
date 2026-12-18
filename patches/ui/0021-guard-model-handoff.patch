@@ -1,0 +1,36 @@
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+index ef5e5e66a8..3b8483edce 100644
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -55,6 +55,7 @@ import {
+   controlFetch,
+   controlUrl,
+   lastStatus,
++  LOCALCODE_PROVIDER_ID,
+   modelChanging,
+   modelLoaded,
+   queuedModelName,
+@@ -1373,7 +1374,14 @@ export function Prompt(props: PromptProps) {
+     }
+     const agent = local.agent.current()
+     if (!agent) return false
+-    if (modelChanging()) {
++    // The provider and the status bar poll separately. Never commit the launch
++    // placeholder (or a previous alias) while the catalog catches up.
++    const selection = local.model.selection()
++    const waitingForCatalog = controlUrl() && modelLoaded() &&
++      (!selection || (selection.providerID === LOCALCODE_PROVIDER_ID &&
++        (selection.modelID === "__pending__" || selection.modelID !== lastStatus()?.current ||
++          !local.model.available(selection))))
++    if (modelChanging() || waitingForCatalog) {
+       toast.show({
+         variant: "info",
+         title: "Model changing…",
+@@ -1381,7 +1389,6 @@ export function Prompt(props: PromptProps) {
+       })
+       return false
+     }
+-    const selection = local.model.selection()
+     if (!selection || !modelLoaded()) {
+       void promptModelWarning()
+       return false

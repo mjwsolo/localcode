@@ -124,3 +124,39 @@ test("a prompt reference copied into a file path loses its @ when the file exist
     await fs.rm(directory, { recursive: true, force: true })
   }
 })
+
+test("restore a missing leading slash only on unambiguous in-project reads", async () => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), "localcode-leading-"))
+  const directory = path.join(parent, "workspace")
+  try {
+    await fs.mkdir(path.join(directory, "tests"), { recursive: true })
+    await fs.symlink(parent, path.join(directory, "outside"))
+    const root = await fs.realpath(directory)
+    const ref = root.slice(1) + "/tests"
+    const hooks = await LocalcodePlugin({ client: {}, directory } as any)
+    const before = async (tool: string, value: string) => {
+      const out = { args: { path: value } }
+      await hooks["tool.execute.before"]!({ tool } as any, out)
+      return out.args.path
+    }
+    for (const tool of ["read", "grep", "glob"]) expect(await before(tool, ref)).toBe(root + "/tests")
+    for (const tool of ["write", "edit", "multiedit"]) expect(await before(tool, ref)).toBe(ref)
+    for (const value of ["tests", ref + "/missing", ref + "/../tests", root.slice(1) + "/outside"]) {
+      expect(await before("read", value)).toBe(value)
+    }
+    await fs.writeFile(path.join(directory, "tests/app.py"), "original")
+    for (const tool of ["write", "edit", "multiedit"]) {
+      for (const file of ["app.py", "new.py"]) {
+        await expect(before(tool, ref + "/" + file)).rejects.toThrow("tests/" + file)
+      }
+      const outside = root.slice(1) + "/outside/file"
+      expect(await before(tool, outside)).toBe(outside)
+      expect(await before(tool, "tests/app.py")).toBe("tests/app.py")
+    }
+    await fs.mkdir(path.join(directory, ref), { recursive: true })
+    expect(await before("write", ref + "/app.py")).toBe(ref + "/app.py")
+    expect(await before("read", ref)).toBe(ref)
+  } finally {
+    await fs.rm(parent, { recursive: true, force: true })
+  }
+})

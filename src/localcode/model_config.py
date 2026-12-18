@@ -138,7 +138,7 @@ SMALL_MAC_MAX_CHECKPOINTS = 4
 KV_DTYPE_BYTES: dict[str, float] = {
     "f32": 4.0, "f16": 2.0, "bf16": 2.0,
     "q8_0": 1.0625, "q8_1": 1.125,
-    "q5_1": 0.875, "q5_0": 0.8125,
+    "q5_1": 24 / 32, "q5_0": 22 / 32,
     "q4_1": 0.625, "q4_0": 0.5625,
     # Actual block storage from ggml-common.h, including scale/norm fields.
     "turbo2": 34 / 128, "turbo3": 50 / 128, "turbo4": 68 / 128,
@@ -209,43 +209,68 @@ COMPACT_THRESHOLD_FRACTION = 0.70
 
 
 # ─────────────────────────────────────────────────────────────────────
-# Per-chip memory bandwidth (performance.py)
+# Per-chip memory bandwidth and GPU size (localcode.chip)
 # ─────────────────────────────────────────────────────────────────────
 #
-# Approx peak unified-memory bandwidth (GB/s) keyed on (generation, tier).
-# Decode speed on Apple Silicon is bandwidth-bound, so this is the primary
-# speed lever. Apple's advertised spec values where published, else closest
-# verified third-party measurement. The M3 Pro is a known regression vs M2 Pro
-# (150 vs 200 GB/s) — explicit values avoid a base×multiplier table silently
-# overstating it.
+# Peak unified-memory bandwidth (GB/s) keyed on (generation, tier), the
+# full-chip figure. Decode speed on Apple Silicon is bandwidth-bound, so this
+# is the primary speed lever. Every figure is Apple's published spec, checked
+# 2026-12-15 against:
+#   M1/M2/M3/M4 tiers: Apple newsroom launch posts and support.apple.com tech
+#     specs (e.g. support.apple.com/117736 for the M3 Pro/Max MacBook Pro);
+#   M5/M5 Pro/M5 Max: apple.com/macbook-pro/specs and the Mar 2026 newsroom;
+#   M5 Ultra and M6: apple.com/mac-studio/specs and the Aug 2026 newsroom
+#     ("1.2TB/s"; 2 x 614.4 = 1228), MacRumors 2026-10-27 for the M6 split;
+#   cross-check: llama.cpp discussion #4167 (per-chip bandwidth + llama-bench).
+# The M3 Pro is a known regression vs M2 Pro (150 vs 200 GB/s): explicit
+# values avoid a base x multiplier table silently overstating it.
 BANDWIDTH_FALLBACK_GBPS = 150.0  # non-Apple / unparseable brand strings
-APPLE_GENERATIONS: tuple[str, ...] = ("m1", "m2", "m3", "m4", "m5")
+APPLE_GENERATIONS: tuple[str, ...] = ("m1", "m2", "m3", "m4", "m5", "m6")
 APPLE_SILICON_BANDWIDTH_GBPS: dict[tuple[str, str], float] = {
-    # M1 family
-    ("m1", "ultra"): 800.0,   # Apple spec: 800 GB/s
-    ("m1", "max"):   400.0,   # Apple spec: 400 GB/s
-    ("m1", "pro"):   200.0,   # Apple spec: 200 GB/s
-    ("m1", "base"):   68.0,   # Apple spec:  68 GB/s (LPDDR4X; notable outlier)
-    # M2 family
-    ("m2", "ultra"): 800.0,   # Apple spec: 800 GB/s
-    ("m2", "max"):   400.0,   # Apple spec: 400 GB/s
-    ("m2", "pro"):   200.0,   # Apple spec: 200 GB/s
-    ("m2", "base"):  100.0,   # Apple spec: 100 GB/s
-    # M3 family — M3 Pro regressed to 150 GB/s (vs 200 on M2 Pro)
-    ("m3", "ultra"): 819.0,   # Apple spec: 819 GB/s
-    ("m3", "max"):   400.0,   # Apple spec: 400 GB/s (16-core GPU config)
-    ("m3", "pro"):   150.0,   # Apple spec: 150 GB/s (↓ from M2 Pro's 200)
-    ("m3", "base"):  100.0,   # Apple spec: 100 GB/s
-    # M4 family — significant bandwidth uplift at Pro/Max tiers
-    # (No M4 Ultra was released.)
-    ("m4", "max"):   546.0,   # Apple spec: 546 GB/s (40-core GPU)
-    ("m4", "pro"):   273.0,   # Apple spec: 273 GB/s
-    ("m4", "base"):  120.0,   # Apple spec: 120 GB/s
-    # M5 family
-    ("m5", "ultra"): 1100.0,  # Expected ~1100 GB/s (unreleased; 2× M5 Max)
-    ("m5", "max"):   614.0,   # Apple spec: 614 GB/s
-    ("m5", "pro"):   307.0,   # Apple spec: 307 GB/s
-    ("m5", "base"):  153.0,   # Apple spec: 153 GB/s
+    ("m1", "base"):    68.0,   # 68.25 GB/s, LPDDR4X
+    ("m1", "pro"):    200.0,
+    ("m1", "max"):    400.0,   # 24- and 32-core GPU alike
+    ("m1", "ultra"):  800.0,
+    ("m2", "base"):   100.0,
+    ("m2", "pro"):    200.0,
+    ("m2", "max"):    400.0,   # 30- and 38-core GPU alike
+    ("m2", "ultra"):  800.0,
+    ("m3", "base"):   100.0,
+    ("m3", "pro"):    150.0,   # down from M2 Pro's 200
+    ("m3", "max"):    400.0,   # 40-core GPU; the 30-core bin is 300 (below)
+    ("m3", "ultra"):  819.0,
+    ("m4", "base"):   120.0,
+    ("m4", "pro"):    273.0,
+    ("m4", "max"):    546.0,   # 40-core GPU; the 32-core bin is 410 (below)
+    # No M4 Ultra was made: chip.py uses 2 x M4 Max if one is ever reported.
+    ("m5", "base"):   153.0,
+    ("m5", "pro"):    307.0,   # 16- and 20-core GPU alike
+    ("m5", "max"):    614.0,   # 40-core GPU; the 32-core bin is 460 (below)
+    ("m5", "ultra"): 1228.0,   # Apple: "1.2TB/s", 64- and 80-core GPU alike
+    ("m6", "base"):   170.0,   # 24/32 GB models; 16 GB models are 153 (below)
+}
+# Binned chips with a narrower memory bus: (gen, tier) -> (largest GPU core
+# count of the bin, its bandwidth). When the GPU core count cannot be read,
+# chip.py assumes the bin, so a speed estimate errs low, never high.
+APPLE_SILICON_BINNED_GBPS: dict[tuple[str, str], tuple[int, float]] = {
+    ("m3", "max"): (30, 300.0),   # 14-core CPU / 30-core GPU
+    ("m4", "max"): (32, 410.0),   # 14-core CPU / 32-core GPU
+    ("m5", "max"): (32, 460.0),   # 18-core CPU / 32-core GPU
+}
+# Chips whose bandwidth depends on the memory fitted: (gen, tier) ->
+# (RAM GB at or below which, bandwidth).
+APPLE_SILICON_SMALL_RAM_GBPS: dict[tuple[str, str], tuple[int, float]] = {
+    ("m6", "base"): (16, 153.0),
+}
+# Smallest GPU core count sold per (gen, tier). Used only when the real count
+# cannot be read (or a chip is emulated), so the prompt-speed estimate errs low.
+APPLE_SILICON_MIN_GPU_CORES: dict[tuple[str, str], int] = {
+    ("m1", "base"): 7,  ("m1", "pro"): 14, ("m1", "max"): 24, ("m1", "ultra"): 48,
+    ("m2", "base"): 8,  ("m2", "pro"): 16, ("m2", "max"): 30, ("m2", "ultra"): 60,
+    ("m3", "base"): 8,  ("m3", "pro"): 14, ("m3", "max"): 30, ("m3", "ultra"): 60,
+    ("m4", "base"): 8,  ("m4", "pro"): 16, ("m4", "max"): 32,
+    ("m5", "base"): 8,  ("m5", "pro"): 16, ("m5", "max"): 32, ("m5", "ultra"): 64,
+    ("m6", "base"): 8,
 }
 
 
@@ -253,13 +278,31 @@ APPLE_SILICON_BANDWIDTH_GBPS: dict[tuple[str, str], float] = {
 # tok/s estimate inputs (models_catalog.estimate_decode_tok_s)
 # ─────────────────────────────────────────────────────────────────────
 #
-# Apple Silicon realises ~65-75% of advertised peak bandwidth during decode.
-DECODE_REALIZED_BW_FRACTION = 0.70
-# Per-token compute floor (seconds): MoE routing/dispatch (~8 ms) is higher
-# than dense (~2 ms), so dense stays more bandwidth-bound. is_moe := frac < 0.5.
+#   seconds per token = bytes read per token / (peak GB/s x fraction) + overhead
+#
+# Fitted on llama.cpp discussion #4167 (Llama 7B at F16, Q8_0 and Q4_0 on 34
+# Apple chip configurations, M1 to M6): fraction 0.88 and 4 ms give an RMS
+# error of 8% on the non-Ultra chips and 4% (max 9%) on chips at or below
+# 200 GB/s. M1-M3 Ultras run 10-40% slower than this (the die-to-die link);
+# M5 Pro/Max/Ultra 15-25% faster (newer llama.cpp in that table). On this
+# M5 Max (40-core) llama-bench runs the fit is within 5% for the dense
+# Qwen 3.8 27B Q4 (28.5 measured) and Gemma 4 12B Q4 (59 measured).
+DECODE_REALIZED_BW_FRACTION = 0.88
+# MoE routing and expert dispatch cost ~8 ms a token on top of the reads
+# (M5 Max: Qwen 3.6 Q4 95-100 and Q8 77-87 tok/s, Gemma 26B IQ3_S 81-83,
+# Qwen 3.6 IQ2_M 77-84; M2 Ultra: Qwen3 30B-A3B
+# Q8 79, gpt-oss 120B 86, from llama.cpp's benches/mac-m2-ultra). is_moe := active/total < 0.5.
 DECODE_MOE_ACTIVE_FRAC_THRESHOLD = 0.5
 DECODE_COMPUTE_OVERHEAD_MOE_S = 0.008
-DECODE_COMPUTE_OVERHEAD_DENSE_S = 0.002
+DECODE_COMPUTE_OVERHEAD_DENSE_S = 0.004
+# Prompt reading is compute-bound: tok/s = K[gen] x GPU cores / B params,
+# K from #4167's pp512 (Llama 7B Q4_0, tok/s x 6.74 B / GPU cores): M1 ~105,
+# M2 ~118, M3 ~126, M4 ~148, M5 ~520 (the GPU neural accelerators), M6 ~555.
+# For a MoE, B params = sqrt(total x active): fitted on the M5 Max, where
+# Qwen 3.6 35B-A3B reads 2036 (Q4, pp4096) and 2106 (Q8, pp8192) tok/s.
+PREFILL_TOKS_PER_CORE_B: dict[str, float] = {
+    "m1": 105.0, "m2": 118.0, "m3": 126.0, "m4": 148.0, "m5": 520.0, "m6": 555.0,
+}
 
 
 # ─────────────────────────────────────────────────────────────────────

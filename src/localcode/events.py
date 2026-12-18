@@ -213,6 +213,22 @@ def _resolve_path() -> Path:
         return _cached_path
 
 
+# Events about this Mac rather than the project the user has open: a model download failing its
+# checksum happens wherever LocalCode was started, and must not leave a .localcode folder (and an
+# events.jsonl) inside whatever repository the terminal was in. They go to ~/.localcode/events.jsonl.
+MACHINE_EVENTS = frozenset({"download_integrity_fail"})
+MACHINE_EVENT_PREFIXES = ("download_",)
+
+
+def machine_event(event_type: str) -> bool:
+    return event_type in MACHINE_EVENTS or event_type.startswith(MACHINE_EVENT_PREFIXES)
+
+
+def _machine_path() -> Path:
+    from .paths import global_state_dir
+    return global_state_dir() / "events.jsonl"
+
+
 def emit(event_type: str, **fields: Any) -> None:
     """Append one structured event to `.localcode/events.jsonl`.
 
@@ -267,7 +283,7 @@ def emit(event_type: str, **fields: Any) -> None:
         except Exception:
             return
     try:
-        path = _resolve_path()
+        path = _machine_path() if machine_event(event_type) else _resolve_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as f:
             f.write(line + "\n")

@@ -3,8 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import LocalcodePlugin from "../../src/localcode/ui/plugin/localcode";
-import { withSessionDate } from "../../src/localcode/ui/plugin/server";
-import { forgetUserRecord, loadSession, recordReplies, recordUserText, renderUserRecord, saveSession, sessionDate, sweepUserRecords, userRecordLimit, withUserRecord } from "../../src/localcode/ui/plugin/session-state";
+import { splitSessionInstructions, withSessionContext } from "../../src/localcode/ui/plugin/server";
+import { forgetUserRecord, recordReplies, recordUserText, renderUserRecord, sweepUserRecords, userRecordLimit, withUserRecord } from "../../src/localcode/ui/plugin/session-state";
 
 const dirs: string[] = [];
 afterAll(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
@@ -45,8 +45,8 @@ describe("open todos survive a new process (run --continue)", () => {
     // The next turn runs in a new process, as `localcode-ui run --continue` does.
     const second = await proc(dir);
     const added = await second.user("Now do the rest.");
-    expect(added.join("\n")).toContain("YOUR OPEN TODOS");
-    expect(added.join("\n")).toContain("- [ ] Add sub(a, b)");
+    expect(added.join("\n")).toContain("OPEN TODOS FROM AN EARLIER REQUEST");
+    expect(added.join("\n")).toContain("2. [ ] Add sub(a, b)");
     await second.tool("read", { filePath: join(dir, "calc.py") });
     await second.idle();
     expect(second.prompts).toHaveLength(1);
@@ -59,10 +59,10 @@ describe("open todos survive a new process (run --continue)", () => {
     await first.user("go");
     await first.todos(PLAN.map((t) => ({ ...t, status: "completed" })));
     const second = await proc(dir);
-    expect((await second.user("thanks")).join("\n")).not.toContain("YOUR OPEN TODOS");
+    expect((await second.user("thanks")).join("\n")).not.toContain("OPEN TODOS FROM AN EARLIER REQUEST");
     const other = await proc(dir);
     const out = { parts: [{ type: "text", text: "hi" }] };
-    saveSession(dir, "ses_1", { todos: PLAN });
+    first.hooks["localcode.saveSession"]("ses_1", { todos: PLAN });
     await other.hooks["chat.message"]({ sessionID: "ses_other" }, out);
     expect(out.parts).toHaveLength(1);
   });
@@ -73,9 +73,9 @@ describe("open todos survive a new process (run --continue)", () => {
     await first.user("go");
     await first.todos(PLAN);
     await first.hooks.event({ event: { type: "session.error", properties: { sessionID: first.sid, error: { name: "MessageAbortedError" } } } });
-    expect(loadSession(dir, first.sid).todos).toEqual([]);
+    expect(first.hooks["localcode.loadSession"](first.sid).todos).toEqual([]);
     const second = await proc(dir);
-    expect((await second.user("go on")).join("\n")).not.toContain("YOUR OPEN TODOS");
+    expect((await second.user("go on")).join("\n")).not.toContain("OPEN TODOS FROM AN EARLIER REQUEST");
   });
 });
 
@@ -103,41 +103,16 @@ describe("the open-todo nudge respects a narrowed scope for the rest of the turn
   });
 });
 
-describe("today's date stays out of the cached prefix", () => {
-  const SYSTEM = "You are localcode.\n\n# Your Model\n- Name: m\n\nToday's date: Thu Dec 17 2026\n\nHere is some useful information about the environment you are running in:\n<env>\n</env>";
-
-  test("the system prompt is byte-identical whatever the date", async () => {
-    const hooks: any = await (LocalcodePlugin as any)({ client: {}, directory: tempDir() });
-    const a = { system: [SYSTEM] };
-    const b = { system: [SYSTEM.replace("Thu Dec 17 2026", "Fri Dec 18 2026")] };
-    await hooks["experimental.chat.system.transform"]({ agent: "build" }, a);
-    await hooks["experimental.chat.system.transform"]({ agent: "build" }, b);
-    expect(a.system).toEqual(b.system);
-    expect(a.system[0]).not.toContain("Today's date");
-    expect(a.system[0]).toContain("- Name: m\n\nHere is some useful information");
-  });
-
-  test("the session's start date rides at the end of the first user message, the same bytes every request", () => {
-    const dir = tempDir();
-    const date = sessionDate(dir, "ses_d");
-    expect(sessionDate(dir, "ses_d")).toBe(date);
-    saveSession(dir, "ses_d", { date: "Wed Dec 16 2026" });
-    expect(sessionDate(dir, "ses_d")).toBe("Wed Dec 16 2026");
-    const messages = [
-      { role: "user", content: [{ type: "text", text: "first" }] },
-      { role: "assistant", content: [{ type: "text", text: "ok" }] },
-      { role: "user", content: [{ type: "text", text: "second" }] },
-    ];
-    const once = withSessionDate(messages, "Wed Dec 16 2026");
-    const again = withSessionDate(messages, "Wed Dec 16 2026");
-    expect(JSON.stringify(once)).toBe(JSON.stringify(again));
-    expect(once[0].content.at(-1)).toEqual({ type: "text", text: "Today's date: Wed Dec 16 2026", metadata: { localcode: true } });
-    expect(once[2]).toBe(messages[2]);
-    expect(messages[0].content).toHaveLength(1);
-    // After a compaction the checkpoint is the first user message, and the date goes there.
-    const compacted = withSessionDate([{ role: "user", content: "<conversation-checkpoint>...</conversation-checkpoint>" }], "Wed Dec 16 2026");
-    expect(compacted[0].content.map((p: any) => p.text)).toEqual(["<conversation-checkpoint>...</conversation-checkpoint>", "Today's date: Wed Dec 16 2026"]);
-  });
+test("the runtime date stays out of the shared prefix and reaches the first user message", () => {
+  const split = (date: string) => splitSessionInstructions([{ metadata: { experimental: { instructions: [
+    { key: "core/date", text: date }, { key: "core/base", text: "rules" },
+  ] } } }]);
+  const a = split("Wed Dec 16 2026");
+  expect(a.system).toEqual(split("Thu Dec 17 2026").system);
+  expect(JSON.stringify(a.system)).not.toContain("Dec");
+  const messages = [{ role: "user", content: "hello" }];
+  expect(JSON.stringify(withSessionContext(messages, a.session))).toContain("Wed Dec 16 2026");
+  expect(messages[0].content).toBe("hello");
 });
 
 test("compaction guidance asks for user-given facts word for word, not file pointers", async () => {

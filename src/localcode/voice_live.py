@@ -106,7 +106,10 @@ class CodingModel:
             return False
         try:
             req = urllib.request.Request(self.url + "/progress", headers={"X-Localcode-Token": self.token})
-            with urllib.request.urlopen(req, timeout=0.4) as r:
+            # Never through an inherited proxy: it would receive the control token
+            # and, unable to reach loopback, make busy() always report idle.
+            from localcode.ui.http import local_urlopen
+            with local_urlopen(req, timeout=0.4) as r:
                 return json.load(r).get("phase") in ("reading", "generating")
         except Exception:  # noqa: BLE001
             return False

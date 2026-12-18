@@ -1,0 +1,217 @@
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index 2f889100db..954314f032 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -57,6 +57,7 @@ import {
+   controlUrl,
+   lastStatus,
+   LOCALCODE_PROVIDER_ID,
++  modelName,
+   pendingImportHint,
+   watchSupervisor,
+   type Download,
+@@ -787,17 +788,17 @@ function App() {
+         toast.show({
+           variant: "success",
+           title: "Download finished",
+-          message: st?.current ? `${dl.model} is ready. Open /models to switch to it.` : `${dl.model} is ready. Loading it now…`,
++          message: st?.current ? `${modelName(dl.model)} is ready. Open /models to switch to it.` : `${modelName(dl.model)} is ready. Loading it now…`,
+           duration: 15_000,
+         })
+         if (!st?.current) autoLoad = dl.model
+       } else if (dl.state === "error") {
+-        toast.show({ variant: "error", title: "Download failed", message: `${dl.model}: ${dl.detail ?? "unknown error"}`, duration: 15_000 })
++        toast.show({ variant: "error", title: "Download failed", message: `${modelName(dl.model)}: ${dl.detail ?? "unknown error"}`, duration: 15_000 })
+       }
+     }
+     if (autoLoad && st?.state === "ready" && st.current === autoLoad) {
+       local.model.set({ providerID: LOCALCODE_PROVIDER_ID, modelID: autoLoad }, { recent: true })
+-      toast.show({ variant: "success", title: "Model loaded", message: autoLoad })
++      toast.show({ variant: "success", title: "Model loaded", message: modelName(autoLoad) })
+       autoLoad = undefined
+     }
+   })
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index e354959925..1b21ae0075 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -31,6 +31,7 @@ import {
+   postJSON,
+   setLastStatus,
+   lastStatus,
++  modelName,
+   setQueuedModel,
+   LOCALCODE_PROVIDER_ID,
+   type Status,
+@@ -592,7 +593,7 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+ 
+   function queue(q: Quant, keepHistory: boolean, sessionID?: string) {
+     dialog.clear()
+-    const label = `${props.group.display_name} · ${q.label}`
++    const label = modelName(q.alias)
+     setQueuedModel(undefined)
+     const queued = modelChangeQueue.request(busy, () => {
+       setQueuedModel(undefined)
+@@ -627,14 +628,7 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+       if (!r.ok || res.error) throw new Error(res.error ?? `HTTP ${r.status}`)
+       if (res.background) {
+         void refreshSupervisor()
+-        toast.show({
+-          variant: "info",
+-          title: `${props.group.display_name} · ${q.label}`,
+-          message: lastStatus()?.current
+-            ? "Downloading. Keep working."
+-            : "Downloading. It loads as soon as it's ready.",
+-          duration: 8000,
+-        })
++        toast.show({ variant: "info", message: "Model downloading" })
+         return
+       }
+       if (res.already_loaded) {
+@@ -649,14 +643,13 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+       toast.show({ variant: "error", title: "Model switch failed", message: String(e) })
+       return
+     }
+-    const label = `${props.group.display_name} · ${q.label}`
+-    toast.show({
+-      variant: "info",
+-      title: label,
+-      message: q.downloaded ? "Loading…" : `Downloading from huggingface.co/${props.group.hf_repo}…`,
+-      duration: 60_000,
+-    })
+-    let last = ""
++    const label = modelName(q.alias)
++    if (q.downloaded) {
++      toast.show({ variant: "info", title: label, message: "Loading…", duration: 60_000 })
++    } else {
++      toast.show({ variant: "info", message: "Model downloading" })
++    }
++    let last = q.downloaded ? "" : "downloading"
+     const started = Date.now()
+     let shown = started
+     let ready = 0
+@@ -695,12 +688,12 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+         return
+       }
+       setLastStatus(st)
+-      const line =
+-        st.state === "downloading"
+-          ? `Downloading… ${st.pct != null ? Math.round(st.pct) + "%" : ""}`
+-          : st.state === "loading"
+-            ? "Loading into memory…"
+-            : st.state
++      if (st.state === "downloading") {
++        if (last !== "downloading") toast.show({ variant: "info", message: "Model downloading" })
++        last = "downloading"
++        return
++      }
++      const line = st.state === "loading" ? "Loading into memory…" : st.state
+       if (st.state === "ready") {
+         if (st.model !== q.alias) {
+           clearInterval(timer)
+diff --git a/packages/tui/src/component/dialog-status.tsx b/packages/tui/src/component/dialog-status.tsx
+index 72caa0e813..90486f9344 100644
+--- a/packages/tui/src/component/dialog-status.tsx
++++ b/packages/tui/src/component/dialog-status.tsx
+@@ -4,7 +4,7 @@ import { useData } from "../context/data"
+ import { useClient } from "../context/client"
+ import { LspRpc } from "@opencode/schema/lsp-rpc"
+ import { For, Match, Switch, Show, createMemo, createResource } from "solid-js"
+-import { controlUrl, lastStatus, supervisorLine } from "../util/localcode"
++import { controlUrl, lastStatus, modelName, supervisorLine } from "../util/localcode"
+ 
+ export function DialogStatus() {
+   const data = useData()
+@@ -32,7 +32,7 @@ export function DialogStatus() {
+           Model{" "}
+           <span style={{ fg: theme.text.muted }}>
+             {supervisorLine() ??
+-              `${lastStatus()?.current}${lastStatus()?.ctx ? ` · ${lastStatus()!.ctx!.toLocaleString()} token context` : ""}`}
++              `${modelName(lastStatus()?.current ?? "None")}${lastStatus()?.ctx ? ` · ${lastStatus()!.ctx!.toLocaleString()} token context` : ""}`}
+           </span>
+         </text>
+       </Show>
+diff --git a/packages/tui/src/component/logo.tsx b/packages/tui/src/component/logo.tsx
+index c70abae31e..e6a0b489fe 100644
+--- a/packages/tui/src/component/logo.tsx
++++ b/packages/tui/src/component/logo.tsx
+@@ -66,7 +66,8 @@ export function Logo() {
+   const model = createMemo<string>((previous) => {
+     if (!controlUrl()) return local.model.catalogReady ? modelName(local.model.parsed().model) : previous
+     const st = lastStatus()
+-    if (st?.state === "loading" || st?.state === "downloading") return `Loading ${st.model ?? "model"}…`
++    if (st?.state === "loading") return `Loading ${modelName(st.model ?? "model")}…`
++    if (st?.state === "downloading") return "Model downloading"
+     // A first download: its progress is in the footer, so the header only says nothing is loaded yet.
+     if (!st?.current && backgroundDownload(st)) return "No model loaded yet"
+     if (!st?.current) return "No model loaded · /models"
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+index eb99f091fe..ef5e5e66a8 100644
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -1824,6 +1824,11 @@ export function Prompt(props: PromptProps) {
+   const localModelLabel = createMemo(() => {
+     if (!controlUrl()) return undefined
+     const queued = queuedModelName() ? ` · queued: ${queuedModelName()}` : ""
++    const status = lastStatus()
++    if (status?.state === "downloading" && status.model) {
++      const progress = status.pct == null ? "" : ` ${Math.round(status.pct)}%`
++      return `Downloading ${modelName(status.model)}${progress}${queued}`
++    }
+     if (modelChanging()) return "Model changing…" + queued
+     if (benchRunning()) return BENCH_BLOCK_NOTE
+     const dl = backgroundDownload(lastStatus())
+@@ -2180,7 +2185,7 @@ export function Prompt(props: PromptProps) {
+                       // A single agent (Build only) needs no label.
+                       agent={store.mode === "shell" || local.agent.list().length > 1 ? agentLabel() : ""}
+                       auto={local.permission.mode === "autoaccept"}
+-                      model={(localModelLabel() ?? promptDisplay().modelLabel).replace(promptDisplay().modelLabel, modelName(promptDisplay().modelLabel))}
++                      model={localModelLabel() ?? modelName(promptDisplay().modelLabel)}
+                       provider={promptDisplay().providerLabel === "localcode" ? "" : promptDisplay().providerLabel}
+                       variant={promptDisplay().variant}
+                       muted={!!muted()}
+diff --git a/packages/tui/src/util/localcode.ts b/packages/tui/src/util/localcode.ts
+index 1a60830085..1b0e3c6c08 100644
+--- a/packages/tui/src/util/localcode.ts
++++ b/packages/tui/src/util/localcode.ts
+@@ -122,11 +122,11 @@ export function supervisorLine() {
+   if (!st) return "Model service not running"
+   const queued = queuedModel()
+   if (queued) return `Queued: ${queued}`
+-  if (st.state === "downloading") return `Downloading ${st.model ?? "model"}${st.pct != null ? ` ${Math.round(st.pct)}%` : "…"}`
+-  if (st.state === "loading") return `Loading ${st.model ?? "model"}…`
++  if (st.state === "downloading") return `Downloading ${modelName(st.model ?? "model")}${st.pct != null ? ` ${Math.round(st.pct)}%` : "…"}`
++  if (st.state === "loading") return `Loading ${modelName(st.model ?? "model")}…`
+   if (st.state === "error") return `Model error: ${st.detail ?? "unknown"}`
+   const dl = backgroundDownload(st)
+-  if (dl) return `Downloading ${dl.model} ${downloadProgress(dl)}${st.current ? " · you can keep working" : ""}`
++  if (dl) return `Downloading ${modelName(dl.model)} ${downloadProgress(dl)}${st.current ? " · you can keep working" : ""}`
+   return undefined
+ }
+ 
+@@ -141,7 +141,7 @@ export async function refreshSupervisor() {
+ export function modelName(id: string) {
+   // Already a readable name (catalog display names have spaces): leave it alone.
+   if (/\s/.test(id.trim())) return id
+-  const base = id.replace(/\.gguf$/i, "").split("/").pop() ?? id
++  const base = id.replace(/(?:-\d{5}-of-\d{5})?\.gguf$/i, "").split("/").pop() ?? id
+   const quant = base.match(/[-_.](?:UD-)?I?Q(\d)(?:_[A-Z0-9]+)*$/i)
+   // ISTA-DASLab's GSQ-RCO quants are listed as "<model> ISTA" in /models; say the same here.
+   const rest = (quant ? base.slice(0, quant.index) : base).replace(/-GSQ-RCO$/i, "-ISTA")
+diff --git a/packages/tui/test/util/model-name.test.ts b/packages/tui/test/util/model-name.test.ts
+index 1d2be5da5c..b1a91cecfb 100644
+--- a/packages/tui/test/util/model-name.test.ts
++++ b/packages/tui/test/util/model-name.test.ts
+@@ -1,6 +1,12 @@
+ import { expect, test } from "bun:test"
+ import { modelName } from "../../src/util/localcode"
+ 
++test("compact labels include partial quant suffixes and split GGUF downloads", () => {
++  expect(modelName("Qwen4-35B-A3B-UD-Q4_K_X")).toBe("Qwen 4 35B (Q4)")
++  expect(modelName("org/Qwen3.8-27B-UD-IQ2_XXS-00001-of-00003.gguf")).toBe("Qwen 3.8 27B (Q2)")
++  expect(modelName("Gemma 4 12B (Q5)")).toBe("Gemma 4 12B (Q5)")
++})
++
+ test("model files read the way /models names them", () => {
+   expect(modelName("gemma-4-12b-it-UD-Q5_K_XL")).toBe("Gemma 4 12B (Q5)")
+   expect(modelName("Qwen4-35B-A3B-UD-Q4_K_XL")).toBe("Qwen 4 35B (Q4)")

@@ -1,0 +1,10 @@
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -277,7 +277,6 @@
+     <DialogPrompt
+       title="Search Hugging Face"
+       closeToChat
+-      description={() => <text>Model name, for example: granite, qwen coder, mistral</text>}
+       value={props.query ?? ""}
+       placeholder="Model name"
+       onConfirm={(value) => {

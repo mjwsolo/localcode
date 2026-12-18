@@ -43,15 +43,34 @@ supervisor, so an old process cannot silently keep the previous behavior active.
 | `~/.local/state/localcode-agent/` | Prompt history and the last model you chose |
 | `~/.cache/localcode-agent/` | The interface's cache; safe to delete |
 | `~/.localcode/` | `config.toml` for the launcher, and its own small cache |
-| `<project>/.localcode-agent/` | Per-project state: `localcode-plugin.log` (why the agent was nudged, stopped, or had a path corrected) and project skills |
+| `~/.local/share/localcode-agent/prompt-cache/` | Saved chat states, so a long chat continues without being re-read after another chat, a model switch or a restart (see below). Owner-only files; safe to delete |
+| `~/.local/share/localcode-agent/projects/<id>/` | Per-project state, one folder per project: `localcode-plugin.log` (why the agent was nudged, stopped, or had a path corrected), the session's plan and workspace snapshot |
+| `<project>/.localcode-agent/` | Project skills and settings, only if you create them |
 
-Sessions are not stored in the project. The launcher writes nothing into your project; the runtime keeps a little per-project state in `.localcode-agent/`, which you can add to `.gitignore`.
+Nothing LocalCode records is stored in your project: sessions, state and logs live under your home folder, so `git add .` never picks them up.
+
+### Saved chat states
+
+LocalCode can resume a long chat faster by reusing work the model already did. When you
+switch chats or restart the model, the server looks for a saved state that matches the start
+of the conversation. Savings depend on the match, model and drive speed.
+
+LocalCode sizes the cache automatically at launch. The RAM budget is half the estimated
+space left after the model and macOS reserve. If a state won't fit, LocalCode can save it
+on disk. The disk budget for a launch is a quarter of the space above a 10% free-space
+reserve. With too little room, LocalCode skips the save and processes the chat again as needed.
+
+**Saved states can reveal chat text.** LocalCode stores them in owner-only files under
+`~/.local/share/localcode-agent/prompt-cache/` or the corresponding absolute
+`$XDG_DATA_HOME` location. LocalCode normally keeps the two most recent launch folders.
+Deleting a chat can leave its cached state on disk until eviction. To clear all saved
+states, stop the model server and delete the prompt-cache folder.
 
 To watch a session as it runs:
 
 ```
 tail -f ~/.local/share/localcode-agent/run/server.log
-tail -f .localcode-agent/localcode-plugin.log
+tail -f ~/.local/share/localcode-agent/projects/*/localcode-plugin.log
 ```
 
 ## `LOCALCODE.md`

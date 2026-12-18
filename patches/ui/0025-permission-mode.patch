@@ -1,0 +1,188 @@
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index 00c149172e..892342987e 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -80,7 +80,7 @@ import { PermissionProvider } from "./context/permission"
+ import { DialogModel } from "./component/dialog-model"
+ import { DialogMcp } from "./component/dialog-mcp"
+ import { DialogStatus } from "./component/dialog-status"
+-import { DialogConfig } from "./component/dialog-config"
++import { DialogConfig, DialogPermissions } from "./component/dialog-config"
+ import { DialogDebug } from "./component/dialog-debug"
+ import { DialogHighlights } from "./component/dialog-highlights"
+ import { claim } from "./util/highlights"
+@@ -1179,7 +1179,7 @@ function App() {
+         title: "Permission preferences",
+         slash: { name: "permissions" },
+         run: () => {
+-          dialog.replace(() => <DialogConfig current="session.permissions" />)
++          dialog.replace(() => <DialogPermissions />)
+         },
+         category: "System",
+       },
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index 1298bc84a1..024437be6b 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -180,7 +180,7 @@ export const settings: Setting[] = [
+     title: "Permissions",
+     category: "Session",
+     path: ["session", "permissions"],
+-    description: "Whether permission requests ask you or auto accept",
++    description: "Auto accept routine project requests. Sensitive actions still ask.",
+     default: "prompt",
+     values: ["prompt", "autoaccept"],
+     labels: ["prompt", "auto accept"],
+@@ -627,3 +627,38 @@ export function DialogConfig(props: { current?: string }) {
+     />
+   )
+ }
++
++export function DialogPermissions() {
++  const config = useConfig()
++  const dialog = useDialog()
++  const toast = useToast()
++  const [saving, setSaving] = createSignal(false)
++  const options = [
++    { value: "prompt" as const, title: "Ask", description: "Review permission requests" },
++    { value: "autoaccept" as const, title: "Auto accept", description: "Routine project requests only" },
++  ]
++  return (
++    <DialogSelect
++      title="Permissions"
++      renderFilter={false}
++      footerHints={[]}
++      options={options}
++      current={config.data.session.permissions}
++      onSelect={async ({ value }) => {
++        if (saving()) return
++        setSaving(true)
++        try {
++          await config.update((draft) => {
++            draft.session ??= {}
++            draft.session.permissions = value
++          })
++          dialog.clear()
++        } catch (error) {
++          toast.error(error)
++        } finally {
++          setSaving(false)
++        }
++      }}
++    />
++  )
++}
+diff --git a/packages/tui/src/context/permission.tsx b/packages/tui/src/context/permission.tsx
+index 6d7462c121..0720a1d5ae 100644
+--- a/packages/tui/src/context/permission.tsx
++++ b/packages/tui/src/context/permission.tsx
+@@ -10,6 +10,9 @@ export const { use: usePermission, provider: PermissionProvider } = createSimple
+     const args = useArgs()
+     const config = useConfig()
+     return {
++      get sandbox() {
++        return config.data.session.sandbox !== false
++      },
+       get mode(): PermissionMode {
+         return args.auto ? "autoaccept" : config.data.session.permissions
+       },
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+index 39bc63e129..9b490c0a5d 100644
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -210,7 +210,7 @@ export function Session(props: {
+   })
+   // Auto-approve never answers a request to leave the sandbox: it always needs a person.
+   const promptedPermissions = createMemo(() =>
+-    local.permission.mode === "autoaccept" ? permissions().filter((request) => !autoApproves(request)) : permissions(),
++    local.permission.mode === "autoaccept" ? permissions().filter((request) => !autoApproves(request, local.permission.sandbox)) : permissions(),
+   )
+   const forms = createMemo(() => {
+     const global = data.session.form.list("global", location()) ?? []
+@@ -270,7 +270,7 @@ export function Session(props: {
+   createEffect(() => {
+     if (local.permission.mode !== "autoaccept") return
+     permissions().forEach((request) => {
+-      if (!autoApproves(request)) return
++      if (!autoApproves(request, local.permission.sandbox)) return
+       if (autoApproved.has(request.id)) return
+       autoApproved.add(request.id)
+       void data.session.permission
+@@ -2627,7 +2627,7 @@ function useToolPermission(part: () => SessionMessageAssistantTool | undefined)
+   const local = useLocal()
+   return createMemo(() => {
+     const request = data.session.permission.list(ctx.sessionID)?.[0]
+-    if (local.permission.mode === "autoaccept" && (!request || autoApproves(request))) return false
++    if (local.permission.mode === "autoaccept" && (!request || autoApproves(request, local.permission.sandbox))) return false
+     return request?.source?.type === "tool" && request.source.id === part()?.id
+   })
+ }
+diff --git a/packages/tui/src/util/localcode-menu.ts b/packages/tui/src/util/localcode-menu.ts
+index bd41f40466..d110ebcf02 100644
+--- a/packages/tui/src/util/localcode-menu.ts
++++ b/packages/tui/src/util/localcode-menu.ts
+@@ -6,7 +6,7 @@
+  * and tests/e2e checks the menu against this list.
+  */
+ // Minimal on purpose: a command that only opens a setting is left to /settings, and one that repeats another command
+-// is left to that one. Not offered: /permissions, /themes, /project-context (all in /settings), /thinking (Settings, Thinking), /vision (image support downloads with a vision model, and pasting an image offers it when missing), /speak (ask LocalCode to read something aloud), /help (the footer and Settings say what each key does), /undo (ctrl+x u and the message menu still undo), /status (the footer shows the model and context, /mcps the servers), /show-sidebar (the sidebar shows itself
++// is left to that one. Not offered: /themes, /project-context (all in /settings), /thinking (Settings, Thinking), /vision (image support downloads with a vision model, and pasting an image offers it when missing), /speak (ask LocalCode to read something aloud), /help (the footer and Settings say what each key does), /undo (ctrl+x u and the message menu still undo), /status (the footer shows the model and context, /mcps the servers), /show-sidebar (the sidebar shows itself
+ // when the window is wide enough; ctrl+x b still toggles it), /import (the import row
+ // in /mcps and /skills), /clear (/new); hidden for now: decisions mode (/decide, /mode) and /diff.
+ export const LOCALCODE_MENU: ReadonlySet<string> = new Set([
+@@ -23,6 +23,7 @@ export const LOCALCODE_MENU: ReadonlySet<string> = new Set([
+   "rename",
+   "resume",
+   "server",
++  "permissions",
+   "settings",
+   "skills",
+ ])
+diff --git a/packages/tui/src/util/permission.ts b/packages/tui/src/util/permission.ts
+index 6c3a2b0142..e5e676a2eb 100644
+--- a/packages/tui/src/util/permission.ts
++++ b/packages/tui/src/util/permission.ts
+@@ -1,12 +1,16 @@
+ export const UNSANDBOXED_ACTION = "shell.unsandboxed"
+ 
+-/** Requests auto-approve never answers: leaving the shell sandbox, and any tool reaching
+- * outside the project. Auto-approve once let the write tool replace ~/.zshrc right after
+- * the sandbox had blocked the same write in the shell and the person had said no. */
+-const NEEDS_A_PERSON = new Set([UNSANDBOXED_ACTION, "external_directory", "edit.protected"])
+-
+-/** Whether auto-approve may answer a request. */
+-export const autoApproves = (request: { readonly action: string }) => !NEEDS_A_PERSON.has(request.action)
++// Default to manual approval for new actions, including third-party MCP tools.
++// Ordinary project commands already run without a prompt. Keep install prompts
++// manual even when a command also contains an otherwise routine shell action.
++const INSTALL = /\b(?:install|reinstall)\b|\bnpm\s+i\s+(?:-g|--global)\b/i
++export function autoApproves(request: { readonly action: string; readonly resources?: readonly unknown[] }, sandbox = true) {
++  if (request.action === "shell") {
++    return sandbox && !!request.resources?.length &&
++      request.resources.every(command => typeof command === "string" && !INSTALL.test(command))
++  }
++  return request.action === "edit" || request.action === "doom_loop"
++}
+ 
+ import { Locale } from "./locale"
+ import { canonicalToolName, finiteNumber, webSearchProviderLabel } from "./tool-display"
+diff --git a/packages/tui/test/sandbox-permission.test.ts b/packages/tui/test/sandbox-permission.test.ts
+index 96ca4b1a86..ed0b2de700 100644
+--- a/packages/tui/test/sandbox-permission.test.ts
++++ b/packages/tui/test/sandbox-permission.test.ts
+@@ -7,7 +7,14 @@ describe("leaving the sandbox", () => {
+     expect(autoApproves({ action: UNSANDBOXED_ACTION })).toBe(false)
+     // Outside the project (e.g. ~/.zshrc through the write tool) always asks a person.
+     expect(autoApproves({ action: "external_directory" })).toBe(false)
+-    for (const action of ["shell", "edit", "doom_loop"]) expect(autoApproves({ action })).toBe(true)
++    for (const action of ["computer_click", "server_action", "edit.protected", "read", "shell"])
++      expect(autoApproves({ action })).toBe(false)
++    const shell = { action: "shell", resources: ["pwd"] }
++    expect(autoApproves(shell)).toBe(true)
++    expect(autoApproves(shell, false)).toBe(false)
++    for (const install of ["pip install x", "npm i -g tool", "brew reinstall x"])
++      expect(autoApproves({ ...shell, resources: ["pwd", install] })).toBe(false)
++    for (const action of ["edit", "doom_loop"]) expect(autoApproves({ action })).toBe(true)
+   })
+ 
+   test("the prompt shows the command and what was blocked", () => {

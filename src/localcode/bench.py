@@ -76,7 +76,9 @@ def summarize_run(t_start: float, t_first: float | None, t_end: float, *,
     win when present; otherwise fall back to wall-clock arithmetic."""
     usage = usage or {}
     timings = timings or {}
-    first = t_first if t_first is not None else t_end
+    if t_first is None or chunks < 1:
+        raise ValueError("No generated text in benchmark response")
+    first = t_first
     ttft = max(first - t_start, 1e-9)
     prompt_tokens = int(timings.get("prompt_n") or usage.get("prompt_tokens") or 0)
     completion = int(timings.get("predicted_n") or usage.get("completion_tokens") or chunks)
@@ -88,7 +90,9 @@ def summarize_run(t_start: float, t_first: float | None, t_end: float, *,
     if timings.get("predicted_per_second"):
         gen = float(timings["predicted_per_second"])
     else:
-        gen = max(completion - 1, 0) / max(t_end - first, 1e-9)
+        if t_end <= first or completion < 2 or chunks < 2:
+            raise ValueError("Insufficient generation timing data")
+        gen = (completion - 1) / (t_end - first)
     return RunResult(prompt_total or prompt_tokens, completion, ttft, prefill, gen)
 
 
@@ -209,10 +213,10 @@ def _headers(key: str) -> dict[str, str]:
     return h
 
 
-def wait_healthy(base: str, proc, deadline_s: float = HEALTH_TIMEOUT_S) -> bool:
+def wait_healthy(base: str, proc, deadline_s: float = HEALTH_TIMEOUT_S, *, watch=None) -> bool:
     from localcode.ui.http import local_urlopen
     end = time.monotonic() + deadline_s
-    while time.monotonic() < end:
+    while (watch.progressing() if watch is not None else time.monotonic() < end):
         if proc.poll() is not None:
             return False
         try:
@@ -267,17 +271,25 @@ def stream_request(base: str, key: str, model: str, prompt: str, timeout: float 
         if cancel:
             cancel.resp = resp
         try:
+            if cancel:
+                cancel.check()
+            complete = False
             for raw in resp:
+                if cancel:
+                    cancel.check()
                 line = raw.decode("utf-8", "replace").strip()
                 if not line.startswith("data:"):
                     continue
                 data = line[5:].strip()
                 if data == "[DONE]":
+                    complete = True
                     break
                 try:
                     obj = json.loads(data)
-                except ValueError:
-                    continue
+                except ValueError as exc:
+                    raise ValueError("Malformed benchmark stream") from exc
+                if obj.get("error"):
+                    raise RuntimeError("Server returned a benchmark error")
                 if obj.get("timings"):
                     timings = obj["timings"]
                 if obj.get("usage"):
@@ -288,6 +300,8 @@ def stream_request(base: str, key: str, model: str, prompt: str, timeout: float 
                         chunks += 1
                         if t_first is None:
                             t_first = time.monotonic()
+            if not complete:
+                raise RuntimeError("Incomplete benchmark stream")
         except Exception:
             if cancel and cancel.cancelled:
                 raise Cancelled() from None  # the close() from cancel() surfaces as a read error
@@ -316,6 +330,8 @@ class ModelReport:
     load_s: float | None = None          # server start until it answers /health
     first_reply_s: float | None = None   # first short reply after loading (one-off GPU setup)
     warnings: list[str] = field(default_factory=list)
+    cpu_limit_pct: int = 100
+    throughput_drift: bool = False
 
     @classmethod
     def from_json(cls, d: dict) -> "ModelReport":
@@ -333,10 +349,12 @@ class ModelReport:
         r.load_s = d.get("load_s")
         r.first_reply_s = d.get("first_reply_s")
         r.warnings = list(d.get("warnings") or [])
+        r.cpu_limit_pct = int(d.get("cpu_limit_pct", 100))
+        r.throughput_drift = bool(d.get("throughput_drift"))
         return r
 
     def to_json(self) -> dict:
-        return {"model": self.name, "status": self.status, "reason": self.reason, "context": self.ctx,
+        return {"model": self.name, "cpu_limit_pct": self.cpu_limit_pct, "throughput_drift": self.throughput_drift, "status": self.status, "reason": self.reason, "context": self.ctx,
                 "sizes": {str(k): v for k, v in self.sizes.items()}, "skipped_sizes": self.skipped_sizes,
                 "peak_memory_mb": self.peak_memory_mb, "memory_source": self.memory_source,
                 "load_buffers_mb": self.load_buffers_mb, "load_s": self.load_s,
@@ -383,7 +401,8 @@ def bench_model(path: Path, runs: int, *, progress=print) -> ModelReport:
     sampler = MemorySampler(proc.pid)
     try:
         sampler.start()
-        if not wait_healthy(base, proc):
+        from localcode.ui.supervisor import LoadWatch, _size_bytes
+        if not wait_healthy(base, proc, watch=LoadWatch(port, log, _size_bytes(path))):
             report.status, report.reason = "failed", "the model server did not become ready"
             return report
         report.load_s = round(time.monotonic() - t_launch, 1)
@@ -418,7 +437,7 @@ def measure(report: ModelReport, base: str, key: str, name: str, sizes: list[int
     for size in sizes:
         res = []
         for n in range(runs):
-            progress(f"  {name}: ~{size // 1024}K prompt, run {n + 1}/{runs}")
+            progress(f"  ~{size // 1024}K prompt, run {n + 1}/{runs}")
             r = stream_request(base, key, name, synthetic_prompt(size, f"{size}-{n}-{time.time_ns()}"), cancel=cancel)
             res.append(r)
             if on_step:
@@ -434,7 +453,11 @@ def measure(report: ModelReport, base: str, key: str, name: str, sizes: list[int
             "gen_tps": median([r.gen_tps for r in res]),
             "gen_range": spread([r.gen_tps for r in res]),
         }
-    report.warnings += throttle_flags(series, before, thermal_snapshot())
+        drift = throttle_flags([r.gen_tps for r in res], 100, 100)
+        report.throughput_drift |= bool(drift)
+        report.warnings.extend(f"{size // 1024}K {w}" for w in drift)
+    report.cpu_limit_pct = min(before, thermal_snapshot())
+    report.warnings += throttle_flags([], before, report.cpu_limit_pct)
     return warm_s
 
 
@@ -480,7 +503,9 @@ def bench_via_session(control_port: int, token: str, runs: int, sizes: tuple[int
     from localcode.ui.auth import control_headers
     url = f"http://127.0.0.1:{control_port}/bench"
     hdr = {**control_headers(token), "Content-Type": "application/json"}
-    body = json.dumps({"runs": runs, "sizes": list(sizes)}).encode()
+    import uuid
+    request_id = uuid.uuid4().hex
+    body = json.dumps({"runs": runs, "sizes": list(sizes), "request_id": request_id}).encode()
     try:
         with local_urlopen(urllib.request.Request(url, data=body, headers=hdr, method="POST"), timeout=10) as r:
             json.load(r)
@@ -495,11 +520,15 @@ def bench_via_session(control_port: int, token: str, runs: int, sizes: tuple[int
     while time.monotonic() < end:
         with local_urlopen(urllib.request.Request(url, headers=control_headers(token)), timeout=10) as r:
             st = json.load(r)
+        if st.get("request_id", request_id) != request_id:
+            raise Cancelled("Benchmark was replaced")
         if st.get("progress") and st["progress"] != last:
             last = st["progress"]
             progress(last)
         if st.get("state") == "done":
             return ModelReport.from_json(st["report"])
+        if st.get("state") == "cancelled":
+            raise Cancelled("Benchmark cancelled")
         if st.get("state") == "error":
             raise RuntimeError(st.get("error") or "benchmark failed")
         time.sleep(poll_s)
@@ -699,6 +728,16 @@ def _size_stat(sizes: dict, size: int, key: str):
     return s.get(key)
 
 
+def _history_metrics(sizes, data, warnings):
+    limit = data.get("cpu_limit_pct", 100)
+    drift = data.get("throughput_drift", False)
+    legacy = any(any(word in w.lower() for word in ("throttl", "slowed", "cpu speed limit")) for w in warnings)
+    return {"sizes": sizes, "gen_32k": _size_stat(sizes, 32768, "gen_tps"),
+            "prefill_32k": _size_stat(sizes, 32768, "prefill_tps"),
+            "cpu_limit_pct": limit, "throughput_drift": drift,
+            "throttled": limit < 100 or drift or legacy}
+
+
 def load_history() -> list[dict]:
     """Every saved successful model run, newest first. Nothing is merged or deduplicated."""
     rows: list[dict] = []
@@ -725,7 +764,7 @@ def load_history() -> list[dict]:
                 "gen_1k": _size_stat(sizes, 1024, "gen_tps"), "gen_8k": _size_stat(sizes, 8192, "gen_tps"),
                 "peak_memory_mb": m.get("peak_memory_mb"), "load_s": m.get("load_s"),
                 "first_reply_s": m.get("first_reply_s"), "warnings": warnings,
-                "throttled": any("throttl" in w.lower() or "slowed" in w.lower() for w in warnings),
+                **_history_metrics(sizes, m, warnings),
                 "on_battery": bool(data.get("on_battery")) or any("battery" in w for w in warnings),
             })
     rows.sort(key=lambda r: (r["date"], r["id"]), reverse=True)
@@ -740,7 +779,10 @@ def delete_run(run_id: str) -> bool:
     try:
         data = json.loads(path.read_text())
         models = data["models"]
-        models.pop(int(idx))
+        if not isinstance(models[int(idx)], dict) or models[int(idx)].get("status") == "deleted":
+            return False
+        # Leave a tombstone so older clients cannot delete a different row.
+        models[int(idx)] = {"status": "deleted"}
     except (OSError, ValueError, KeyError, IndexError, TypeError):
         return False
     if any(isinstance(m, dict) and m.get("status", "ok") == "ok" for m in models):
@@ -769,6 +811,8 @@ def mismatch_reasons(cur: dict, other: dict) -> list[str]:
         out.append("this run on battery")
     if cur.get("throttled") and not other.get("throttled"):
         out.append("this run throttled")
+    if cur.get("context") != other.get("context"):
+        out.append("different context")
     if cur.get("machine") != other.get("machine"):
         out.append("other machine")
     return out
@@ -788,9 +832,14 @@ def compare_with_history(cur: dict, history: list[dict]) -> list[dict]:
             best[h["model"]] = h
     picks += [dict(h, relation="best run") for h in sorted(best.values(), key=lambda h: -(h.get("gen_1k") or 0))]
     for p in picks:
-        p["delta"] = {"gen_pct": _pct(cur.get("gen_1k"), p.get("gen_1k")),
-                      "prefill_pct": _pct(cur.get("prefill_1k"), p.get("prefill_1k")),
-                      "ttft_pct": _pct(cur.get("ttft_s"), p.get("ttft_s"), True),
+        shared = sorted(set(cur.get("sizes", {})) & set(p.get("sizes", {})), key=int)
+        size = int(shared[0]) if shared else 1024
+        def metric(row, key, legacy):
+            return _size_stat(row.get("sizes", {}), size, key) if shared else row.get(legacy)
+        p["delta"] = {"prompt_size": size,
+                      "gen_pct": _pct(metric(cur, "gen_tps", "gen_1k"), metric(p, "gen_tps", "gen_1k")),
+                      "prefill_pct": _pct(metric(cur, "prefill_tps", "prefill_1k"), metric(p, "prefill_tps", "prefill_1k")),
+                      "ttft_pct": _pct(metric(cur, "ttft_s", "ttft_s"), metric(p, "ttft_s", "ttft_s"), True),
                       "load_pct": _pct(cur.get("load_s"), p.get("load_s"), True)}
         p["mismatch"] = mismatch_reasons(cur, p)
     return picks
@@ -809,7 +858,7 @@ def current_row(report: ModelReport, data: dict, run_id: str = "") -> dict:
             "gen_1k": _size_stat(sizes, 1024, "gen_tps"), "gen_8k": _size_stat(sizes, 8192, "gen_tps"),
             "peak_memory_mb": report.peak_memory_mb, "load_s": report.load_s,
             "first_reply_s": report.first_reply_s, "warnings": warnings,
-            "throttled": any("throttl" in w.lower() or "slowed" in w.lower() for w in warnings),
+            **_history_metrics(sizes, report.to_json(), warnings),
             "on_battery": bool(data.get("on_battery"))}
 
 
@@ -840,12 +889,13 @@ def _f(v, nd=1) -> str:
 def render_history(rows: list[dict]) -> str:
     if not rows:
         return "No saved benchmark results yet. Run /bench in LocalCode or `localcode bench`."
-    head = ["Date", "LocalCode", "Model", "Machine", "TTFT s", "Prefill 1K", "Prefill 8K", "Gen 1K", "Gen 8K", "Mem GB", "Notes"]
+    head = ["Date", "LocalCode", "Model", "Machine", "TTFT s", "Prefill 1K", "Prefill 8K", "Prefill 32K", "Gen 1K", "Gen 8K", "Gen 32K", "Mem GB", "Notes"]
     table = [head]
     for r in rows:
         notes = [n for n, on in (("throttled", r["throttled"]), ("battery", r["on_battery"])) if on]
         table.append([r["date"][:16].replace("T", " "), r["version"], r["model"], r["machine"], _f(r["ttft_s"], 2),
-                      _f(r["prefill_1k"], 0), _f(r["prefill_8k"], 0), _f(r["gen_1k"]), _f(r["gen_8k"]),
+                      _f(r["prefill_1k"], 0), _f(r["prefill_8k"], 0), _f(r.get("prefill_32k"), 0),
+                      _f(r["gen_1k"]), _f(r["gen_8k"]), _f(r.get("gen_32k")),
                       _f(r["peak_memory_mb"] / 1024 if r["peak_memory_mb"] else None), ", ".join(notes)])
     widths = [max(len(str(row[i])) for row in table) for i in range(len(head))]
     lines = ["  ".join(str(c).ljust(widths[i]) for i, c in enumerate(row)).rstrip() for row in table]
@@ -884,7 +934,7 @@ def _bench_session(args, session, say, input_fn) -> int:
         print(f"localcode bench: {exc}", file=sys.stderr)
         return 1
     data = build_json([report], args.runs, [warn] if warn else [])
-    saved = save_results(data)
+    # The session supervisor already saved this benchmark.
     if args.json == "-":
         print(json.dumps(data, indent=2))
     else:

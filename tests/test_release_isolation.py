@@ -14,10 +14,16 @@ internal_thinking_mode = "on"
 
 
 def command(gguf: Path) -> list[str]:
-    return gate.server_command(str(gguf), 8123, "m")
+    cmd = gate.server_command(str(gguf), 8123, "m")
+    if "--slot-save-path" in cmd:   # the warm-up's folder sits under each home by design
+        cmd[cmd.index("--slot-save-path") + 1] = "<run>/slots"
+    return cmd
 
 
 def test_hostile_real_home_config_does_not_change_the_gate_command(tmp_path, monkeypatch):
+    # Only the home/config should vary between launches. Live free memory
+    # can change --cache-ram even with identical configuration.
+    monkeypatch.setattr("localcode.prompt_cache.free_ram_bytes", lambda: 48 * 1024**3)
     models = tmp_path / "models"
     models.mkdir()
     gguf = models / "tiny.gguf"

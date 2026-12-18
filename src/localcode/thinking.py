@@ -60,6 +60,15 @@ def next_task_stage_after_tool(
     return stage
 
 
+_ON_WORDS = frozenset({"1", "true", "yes", "on"})
+
+
+def thinking_mode_on(mode) -> bool:
+    """Whether an internal thinking mode setting forces thinking on. One
+    definition for every reader (the per-turn policy and the server command)."""
+    return str(mode or "").strip().lower() in _ON_WORDS
+
+
 def should_use_thinking(
     runtime_mode: str,
     internal_thinking_mode: str,
@@ -79,7 +88,7 @@ def should_use_thinking(
     policy = (internal_thinking_mode or "").strip().lower()
     if policy in {"0", "false", "no", "off", "none", ""}:
         return False
-    if policy in {"1", "true", "yes", "on"}:
+    if thinking_mode_on(policy):
         # `on` FORCES thinking on every round — it respects the user's explicit
         # opt-in and never second-guesses it by stage. Stage is inferred from the
         # last completed action, not what the next round must decide, so a round

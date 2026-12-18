@@ -80,3 +80,28 @@ def test_settings_row_route_writes_the_report_to_the_desktop(tmp_path, monkeypat
         assert body["text"] == path.read_text() and str(tmp_path) not in body["text"]
     finally:
         httpd.shutdown()
+
+
+def test_redaction_covers_every_credential_format_and_network_name():
+    pem = "-----BEGIN OPENSSH " "PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH " "PRIVATE KEY-----"
+    secrets = {
+        "basic": "Authorization: Basic dXNlcjpwYXNzd29yZA==",
+        "github_pat": "github_pat_" "11ABCDEFG0123456789_abcdefghijklmnopqrstuvwxyz",
+        "ghu": "ghu_" "abcdefghijklmnopqrstuvwxyz0123",
+        "ghr": "ghr_" "abcdefghijklmnopqrstuvwxyz0123",
+        "aws": "AKIA" "IOSFODNN7EXAMPLE",
+        "jwt": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N",
+        "google": "AIza" "SyA1234567890abcdefghijklmnopqrstuv",
+        "npm": "npm_" "abcdefghijklmnopqrstuvwxyz0123456789",
+        "ipv6": "2001:db8:85a3::8a2e:370:7334",
+        "linklocal": "fe80::1c2b:3cff:fe4d:5e6f%en0",
+        "tailnet": "my-mac.tail1234.ts.net",
+    }
+    raw = "\n".join(list(secrets.values()) + [pem, "at 12:30:45 on ::1"])
+    out = support_report.redact(raw, home="/Users/alice", names=[])
+    for label, value in secrets.items():
+        assert value not in out, label
+    assert "dXNlcjpwYXNzd29yZA" not in out and "Basic" not in out
+    assert "b3BlbnNzaC1rZXktdjEAAAAA" not in out
+    assert "tail1234" not in out and "fe80" not in out
+    assert "12:30:45" in out and "::1" in out    # clock times and loopback stay

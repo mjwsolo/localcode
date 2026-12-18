@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from .split_gguf import is_extra_shard, is_first_shard, split_complete
+from .split_gguf import is_extra_shard, is_first_shard, split_complete, total_bytes
 
 _SKIP = {'.git', 'node_modules', '.venv', 'venv', '__pycache__', 'dist', 'build', 'voice'}
 
@@ -28,13 +28,12 @@ def search_roots(models_dir: Path) -> list[Path]:
     return list(dict.fromkeys(path.expanduser().absolute() for path in roots))
 
 
-def model_files(models_dir: Path) -> dict[str, Path]:
-    """Configured directory wins duplicates; nested snapshots and symlinks work.
+def _walk(models_dir: Path):
+    """Every usable model file under the search roots as (name, path), configured directory first.
 
     Search only model directories, never the whole user home. Bound traversal
     and do not follow directory symlinks; file symlinks are ordinary weights.
     """
-    found: dict[str, Path] = {}
     for root in search_roots(models_dir):
         if not root.is_dir():
             continue
@@ -54,12 +53,42 @@ def model_files(models_dir: Path) -> dict[str, Path]:
                     continue
                 path = Path(directory) / name
                 if path.is_file() and (not is_first_shard(name) or split_complete(path)):
-                    found.setdefault(name, path)
+                    yield name, path
+
+
+def model_files(models_dir: Path) -> dict[str, Path]:
+    """Configured directory wins duplicates; nested snapshots and symlinks work."""
+    found: dict[str, Path] = {}
+    for name, path in _walk(models_dir):
+        found.setdefault(name, path)
     return found
 
 
-def find_model(filename: str, models_dir: Path) -> Path | None:
+def _catalog_size(filename: str) -> int | None:
+    """Exact bytes of a curated catalog file (every shard for a split), when pinned."""
+    try:
+        from .models_catalog import CHOICES
+    except Exception:  # noqa: BLE001
+        return None
+    return next((c.size_bytes for c in CHOICES if c.filename == filename and c.size_bytes), None)
+
+
+def _size_matches(path: Path, size_bytes: int) -> bool:
+    try:
+        return total_bytes(path) == size_bytes
+    except OSError:
+        return False
+
+
+def find_model(filename: str, models_dir: Path, size_bytes: int | None = None) -> Path | None:
+    """A file named ``filename`` in the models dir or another app's model folder. When its exact
+    size is known (``size_bytes``, else the catalog's pin), a same-named file of another size is
+    not it: an older upload under the same name, or another app's partial."""
+    size_bytes = size_bytes or _catalog_size(filename)
     direct = models_dir / filename
-    if direct.is_file():
+    if direct.is_file() and (not size_bytes or _size_matches(direct, size_bytes)):
         return direct
-    return model_files(models_dir).get(filename)
+    if not size_bytes:
+        return model_files(models_dir).get(filename)
+    return next((path for name, path in _walk(models_dir)
+                 if name == filename and _size_matches(path, size_bytes)), None)

@@ -42,8 +42,8 @@ jobs:
           set -e
           echo "result=$rc" >> "$GITHUB_OUTPUT"
           # Only the expected source and runtime artifacts may reach the writer.
-          git add -N -- llama-cpp-turboquant patches/PINNED_UPSTREAM src/localcode/bin/llama-server src/localcode/bin/localcode-ui src/localcode/ui/FORK_COMMIT src/localcode/ui/UPSTREAM_COMMIT
-          git diff --binary -- llama-cpp-turboquant patches/PINNED_UPSTREAM src/localcode/bin/llama-server src/localcode/bin/localcode-ui src/localcode/ui/FORK_COMMIT src/localcode/ui/UPSTREAM_COMMIT > "$RUNNER_TEMP/candidate.patch"
+          git add -N -- llama-cpp-turboquant patches/PINNED_UPSTREAM src/localcode/bin/llama-server src/localcode/bin/localcode-ui src/localcode/bin/localcode-web.bin src/localcode/ui/FORK_COMMIT src/localcode/ui/UI_BUILD.json src/localcode/ui/UPSTREAM_COMMIT
+          git diff --binary -- llama-cpp-turboquant patches/PINNED_UPSTREAM src/localcode/bin/llama-server src/localcode/bin/localcode-ui src/localcode/bin/localcode-web.bin src/localcode/ui/FORK_COMMIT src/localcode/ui/UI_BUILD.json src/localcode/ui/UPSTREAM_COMMIT > "$RUNNER_TEMP/candidate.patch"
           tail -n 40 "$RUNNER_TEMP/build.log"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -98,12 +98,12 @@ jobs:
           fi
           # The build executed upstream code. Never trust its artifact to edit
           # workflows/scripts or run anything in this job with write privileges.
-          git apply --include='llama-cpp-turboquant/*' --include='patches/PINNED_UPSTREAM' --include='src/localcode/bin/llama-server' --include='src/localcode/bin/localcode-ui' --include='src/localcode/ui/FORK_COMMIT' --include='src/localcode/ui/UPSTREAM_COMMIT' candidate/candidate.patch
+          git apply --include='llama-cpp-turboquant/*' --include='patches/PINNED_UPSTREAM' --include='src/localcode/bin/llama-server' --include='src/localcode/bin/localcode-ui' --include='src/localcode/bin/localcode-web.bin' --include='src/localcode/ui/FORK_COMMIT' --include='src/localcode/ui/UI_BUILD.json' --include='src/localcode/ui/UPSTREAM_COMMIT' candidate/candidate.patch
           branch="automation/$KIND-$GITHUB_RUN_ID"
           git checkout -b "$branch"
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add llama-cpp-turboquant patches/PINNED_UPSTREAM src/localcode/bin src/localcode/ui/FORK_COMMIT src/localcode/ui/UPSTREAM_COMMIT
+          git add llama-cpp-turboquant patches/PINNED_UPSTREAM src/localcode/bin src/localcode/ui/FORK_COMMIT src/localcode/ui/UI_BUILD.json src/localcode/ui/UPSTREAM_COMMIT
           git diff --cached --quiet && exit 0
           git commit -m "$KIND: verified upstream build candidate"
           # No stored checkout credential; the token exists only in this step.

@@ -1,0 +1,76 @@
+diff --git a/packages/core/src/plugin/provider/localcode.ts b/packages/core/src/plugin/provider/localcode.ts
+index 9421899ee4..0413cecab4 100644
+--- a/packages/core/src/plugin/provider/localcode.ts
++++ b/packages/core/src/plugin/provider/localcode.ts
+@@ -30,11 +30,16 @@ export type Thinking = {
+ 
+ const controlURL = () => (process.env.LOCALCODE_CONTROL_URL ?? process.env.OPENCODE_CONTROL_URL ?? "").replace(/\/$/, "")
+ 
+-/** The supervisor's control API requires the session token on every request. */
++/**
++ * The supervisor's control API requires the session token on every request; it is sent whenever the launcher set
++ * one. Without one the request is still made, as LocalCode's plugin makes it: the supervisor refuses it, and a
++ * control server that needs no token (a test harness) answers. Skipping it made the provider list every model as
++ * text-only while the plugin, which read the same status, saw a vision model, so an attached image was refused.
++ */
+ export async function readStatus(): Promise<Status | undefined> {
+   const base = controlURL()
+-  const token = process.env.LOCALCODE_CONTROL_TOKEN ?? process.env.OPENCODE_CONTROL_TOKEN
+-  if (!base || !token) return undefined
++  const token = process.env.LOCALCODE_CONTROL_TOKEN ?? process.env.OPENCODE_CONTROL_TOKEN ?? ""
++  if (!base) return undefined
+   try {
+     const response = await fetch(base + "/status", {
+       headers: { "x-localcode-token": token },
+diff --git a/packages/core/src/session/model-request.ts b/packages/core/src/session/model-request.ts
+index aea3440a02..d040501871 100644
+--- a/packages/core/src/session/model-request.ts
++++ b/packages/core/src/session/model-request.ts
+@@ -195,7 +195,17 @@ const replaceMedia = (
+       case "system":
+         return message
+       case "user": {
+-        const content = message.content.map((part) => (part.type === "media" ? media(part) : part))
++        // A replacement after text starts its own paragraph: an OpenAI-compatible request joins a user message's
++        // text parts with nothing between them, which glued the note onto the end of the prompt.
++        const content: Array<ContentPart> = []
++        for (const part of message.content) {
++          const next = part.type === "media" ? media(part) : part
++          content.push(
++            next !== part && next.type === "text" && content.at(-1)?.type === "text"
++              ? Message.text(`\n\n${next.text}`)
++              : next,
++          )
++        }
+         return sameParts(content, message.content) ? message : new UserMessage({ ...message, content })
+       }
+       case "assistant": {
+diff --git a/packages/core/test/session-compaction.test.ts b/packages/core/test/session-compaction.test.ts
+index a2dc1ad5cb..4e094b4260 100644
+--- a/packages/core/test/session-compaction.test.ts
++++ b/packages/core/test/session-compaction.test.ts
+@@ -530,7 +530,8 @@ it.effect("auto compaction estimates current content against the buffered prompt
+     for (const [modalities, tokens, fallback] of [
+       [["text", "image"], 92_040, 1_520],
+       [["text", "pdf"], 93_042, 2_021],
+-      [["text"], 89_082, 41],
++      // The unreadable-media note starts its own paragraph, one token more than when it was glued on.
++      [["text"], 89_083, 42],
+     ] as const) {
+       const selected = {
+         ...grown,
+diff --git a/packages/core/test/session-model-request.test.ts b/packages/core/test/session-model-request.test.ts
+index a39ed2a1c9..177feafbc1 100644
+--- a/packages/core/test/session-model-request.test.ts
++++ b/packages/core/test/session-model-request.test.ts
+@@ -19,8 +19,8 @@ describe("SessionModelRequest.unsupportedParts", () => {
+ 
+     expect(messages[0]?.content).toEqual([
+       Message.text("Describe these files"),
+-      Message.text('ERROR: Cannot read "logo.png" (this model does not support image input). Inform the user.'),
+-      Message.text('ERROR: Cannot read "document.pdf" (this model does not support pdf input). Inform the user.'),
++      Message.text('\n\nERROR: Cannot read "logo.png" (this model does not support image input). Inform the user.'),
++      Message.text('\n\nERROR: Cannot read "document.pdf" (this model does not support pdf input). Inform the user.'),
+     ])
+   })
+ 

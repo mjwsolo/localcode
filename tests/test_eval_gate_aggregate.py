@@ -88,6 +88,17 @@ def test_task_speed_requires_matched_power_per_trial(tmp_path):
         assert "power mismatch" in result.stdout
 
 
+def test_task_speed_decimal_tie_is_not_a_win(tmp_path):
+    # Real paired timings. Binary addition makes the candidate look faster
+    # by one ULP even though both sets total exactly 29.8 seconds.
+    base = [("m", 1, True, 16.0), ("m", 2, True, 13.8)]
+    candidate = [("m", 1, True, 16.4), ("m", 2, True, 13.4)]
+    result = _task_speed(tmp_path, base, candidate)
+    assert result.returncode == 1
+    assert "shared pass time 29.8s -> 29.8s" in result.stdout
+    assert _task_speed(tmp_path, base, [candidate[0], ("m", 2, True, 13.3)]).returncode == 0
+
+
 def test_failed_attempts_count_toward_cost_but_never_prove_a_speedup(tmp_path):
     base = [("m", 1, True, 30), ("m", 2, False, 100)]
     result = _task_speed(tmp_path, base, [("m", 1, True, 31), ("m", 2, False, 2)])

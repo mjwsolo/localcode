@@ -93,14 +93,15 @@ def test_store_roundtrip_and_fork_mismatch(tmp_path, monkeypatch):
     assert not f.exists()
 
 
-def test_disabled_by_env(monkeypatch):
-    monkeypatch.setenv("LOCALCODE_PROMPT_WARMUP", "0")
-    assert not warmup.enabled()
-    monkeypatch.delenv("LOCALCODE_PROMPT_WARMUP")
-    monkeypatch.delenv("LOCALCODE_CONTEXT", raising=False)
-    assert not warmup.enabled()
-    monkeypatch.setenv("LOCALCODE_CONTEXT", "full")
+def test_enabled_in_every_context_mode(monkeypatch):
+    monkeypatch.delenv("LOCALCODE_PROMPT_WARMUP", raising=False)
+    for mode in ("minimal", "full"):
+        monkeypatch.setenv("LOCALCODE_CONTEXT", mode)
+        assert warmup.enabled()
+    monkeypatch.delenv("LOCALCODE_CONTEXT")
     assert warmup.enabled()
+    monkeypatch.setenv("LOCALCODE_PROMPT_WARMUP", "0")   # the test suite's fixed launch commands
+    assert not warmup.enabled()
 
 
 def test_capture_does_not_cross_context_profiles_or_replay_legacy_history(tmp_path, monkeypatch):
@@ -212,3 +213,215 @@ def test_start_warmup_resets_readiness_even_when_prefetch_disabled(monkeypatch):
     sup._start_warmup("new-model")
     assert sup._context_ready is False
     assert sup._warm_status == "disabled"
+
+
+# ---- cut at the first user message --------------------------------------------
+
+QWEN_HEADER = "<|im_end|>\n<|im_start|>user\n"
+
+
+def _qwen_template(body):
+    sys_text, user_text = (m["content"] for m in body["messages"])
+    return {"prompt": f"<|im_start|>system\n{sys_text}{QWEN_HEADER}{user_text}<|im_end|>\n"}
+
+
+def _pieces(*parts):
+    """A fake vocabulary: token i is pieces[i]; returns (tokens, detokenize)."""
+    pieces = list(parts)
+    return list(range(len(pieces))), (lambda ids: "".join(pieces[i] for i in ids))
+
+
+def test_user_header_from_the_models_template():
+    assert warmup.user_header(_qwen_template) == QWEN_HEADER
+    assert warmup.user_header(lambda body: {"prompt": "no markers"}) is None
+    # A template that drops the system role has nothing usable between the markers.
+    assert warmup.user_header(lambda body: {"prompt": body["messages"][1]["content"]}) is None
+
+
+def test_user_start_cuts_before_the_users_text():
+    toks, detok = _pieces("<|im_start|>", "system\n", "You are LocalCode.", "# Tools ...", "<|im_end|>", "\n",
+                          "<|im_start|>", "user\n", "Fix", " the bug", "<|im_end|>")
+    cut = warmup.user_start(_qwen_template, detok, toks)
+    assert detok(toks[:cut]).endswith("<|im_start|>user\n")
+    assert "Fix" not in detok(toks[:cut])
+
+
+def test_user_start_drops_a_token_that_also_carries_user_text():
+    toks, detok = _pieces("<|im_start|>", "system\nS", "<|im_end|>", "\n", "<|im_start|>", "user\nFix", " it")
+    cut = warmup.user_start(_qwen_template, detok, toks)
+    assert cut == 5 and "Fix" not in detok(toks[:cut])
+
+
+def test_user_start_none_without_a_user_message():
+    toks, detok = _pieces("<|im_start|>", "system\nS", "<|im_end|>")
+    assert warmup.user_start(_qwen_template, detok, toks) is None
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_capture_keeps_only_the_prefix(tmp_path, monkeypatch, legacy):
+    monkeypatch.setenv("LOCALCODE_AGENT_RUN_DIR", str(tmp_path))
+    pieces = ["<|im_start|>", "system\n"] + ["x"] * 600 + ["<|im_end|>", "\n", "<|im_start|>", "user\n", "secret", " words"]
+    def post(port, path, body, timeout):
+        if path.startswith("/slots/"):
+            assert body["tokens_only"] is True
+            target = tmp_path / "slots" / body["filename"]
+            assert target.suffix == ".tokens"
+            if legacy:
+                _slot_file(target.parent, list(range(len(pieces)))).rename(target)
+            else:
+                target.write_bytes(struct.pack(f"<III{len(pieces)}I", 0x3154434C, 1, len(pieces), *range(len(pieces))))
+            return {}
+        if path == "/apply-template":
+            return _qwen_template(body)
+        return {"content": "".join(pieces[i] for i in body["tokens"])}
+    (tmp_path / "slots").mkdir()
+    monkeypatch.setattr(warmup, "_post", post)
+    toks = warmup.capture(8123, 0)
+    assert len(toks) == len(pieces) - 2
+    assert not list((tmp_path / "slots").glob("warm-*"))   # the state file never stays
+
+
+def test_capture_refuses_without_a_user_boundary(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALCODE_AGENT_RUN_DIR", str(tmp_path))
+    (tmp_path / "slots").mkdir()
+    def post(port, path, body, timeout):
+        if path.startswith("/slots/"):
+            _slot_file(tmp_path / "slots", list(range(700))).rename(tmp_path / "slots" / body["filename"])
+            return {}
+        if path == "/apply-template":
+            return _qwen_template(body)
+        return {"content": "x" * len(body["tokens"])}
+    monkeypatch.setattr(warmup, "_post", post)
+    with pytest.raises(ValueError):
+        warmup.capture(8123, 0)
+
+
+def test_old_captures_are_deleted(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALCODE_AGENT_RUN_DIR", str(tmp_path))
+    warmup.store("model", list(range(700)))
+    f = tmp_path / "warm" / "model.json"
+    data = json.loads(f.read_text()); data["prefix_revision"] = "lean-v1"; f.write_text(json.dumps(data))
+    assert warmup.load("model") is None and not f.exists()
+
+
+# ---- saved prefix state ---------------------------------------------------------
+
+def test_launch_signature_ignores_per_launch_values(tmp_path):
+    a = ["bin", "--model", "m.gguf", "--port", "1", "--api-key", "k1", "--alias", "x", "--ctx-size", "65536"]
+    b = ["bin", "--model", "m.gguf", "--port", "2", "--api-key", "k2", "--alias", "x", "--ctx-size", "65536"]
+    c = ["bin", "--model", "m.gguf", "--port", "2", "--api-key", "k2", "--alias", "x", "--ctx-size", "32768"]
+    assert warmup.launch_signature(a) == warmup.launch_signature(b) != warmup.launch_signature(c)
+
+
+class _FakeServer:
+    """Slot save/restore against files in the slot dir, like llama-server's endpoints."""
+
+    def __init__(self, tmp_path, held):
+        self.dir, self.held, self.busy, self.n_prompt = tmp_path / "slots", list(held), False, len(held)
+        self.dir.mkdir(exist_ok=True)
+
+    def post(self, port, path, body, timeout):
+        f = self.dir / body["filename"]
+        if "action=save" in path:
+            assert "tokens_only" not in body
+            _slot_file(self.dir, self.held).rename(f)
+            return {"n_saved": len(self.held)}
+        restored = warmup.parse_slot_tokens(f)
+        return {"n_restored": len(restored), "timings": {"restore_ms": 812.0}}
+
+    def slots(self, port):
+        return [{"id": 0, "is_processing": self.busy, "n_prompt_tokens": self.n_prompt}]
+
+
+def test_prefix_state_save_then_restore(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALCODE_AGENT_RUN_DIR", str(tmp_path))
+    toks = list(range(700))
+    srv = _FakeServer(tmp_path, toks)
+    monkeypatch.setattr(warmup, "_post", srv.post)
+    monkeypatch.setattr(warmup, "slots", srv.slots)
+    assert not warmup.state_matches("m", "sig", toks)
+    warmup.save_state(8123, "m", toks, "sig")
+    assert warmup.state_matches("m", "sig", toks)
+    assert not warmup.state_matches("m", "other-launch", toks)
+    assert not warmup.state_matches("m", "sig", toks[:-1])
+    srv.n_prompt = 0
+    assert warmup.slot_is_fresh(8123)
+    assert warmup.restore_state(8123, "m", toks) == 812.0
+    with pytest.raises(OSError):
+        warmup.restore_state(8123, "m", toks[:-1])   # a different prompt is refused
+    warmup.forget("m")
+    assert not list((tmp_path / "slots").glob("prefix-m*"))
+
+
+def test_prefix_state_never_keeps_a_user_turn(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALCODE_AGENT_RUN_DIR", str(tmp_path))
+    toks = list(range(700))
+    srv = _FakeServer(tmp_path, toks + [9, 9, 9])   # the user's turn got in first
+    monkeypatch.setattr(warmup, "_post", srv.post)
+    monkeypatch.setattr(warmup, "slots", srv.slots)
+    with pytest.raises(ValueError):
+        warmup.save_state(8123, "m", toks, "sig")
+    assert not list((tmp_path / "slots").glob("prefix-*"))
+    srv.busy = True
+    with pytest.raises(OSError):
+        warmup.save_state(8123, "m", toks, "sig")
+    assert not warmup.slot_is_fresh(8123)
+
+
+def test_prefix_states_kept_for_recent_models_only(tmp_path, monkeypatch):
+    import os
+    monkeypatch.setenv("LOCALCODE_AGENT_RUN_DIR", str(tmp_path))
+    toks = list(range(700))
+    srv = _FakeServer(tmp_path, toks)
+    monkeypatch.setattr(warmup, "_post", srv.post)
+    monkeypatch.setattr(warmup, "slots", srv.slots)
+    for i, alias in enumerate(("a", "b", "c")):
+        warmup.save_state(8123, alias, toks, "sig")
+        for q in (tmp_path / "slots").glob(f"prefix-{alias}.*"):
+            os.utime(q, (1000 + i, 1000 + i))
+    names = sorted(q.name for q in (tmp_path / "slots").glob("prefix-*"))
+    assert names == ["prefix-b.bin", "prefix-b.json", "prefix-c.bin", "prefix-c.json"]
+
+
+@pytest.mark.parametrize("changed", [0, 1, 2, 3])
+def test_state_signature_tracks_all_weight_files(tmp_path, changed):
+    files = [tmp_path / name for name in (
+        "m-00001-of-00002.gguf", "m-00002-of-00002.gguf", "vision.gguf", "draft.gguf")]
+    for path in files:
+        path.write_bytes(b"old")
+    cmd = ["bin", "--model", str(files[0]), "--mmproj", str(files[2]), "--model-draft", str(files[3])]
+    before = warmup.launch_signature(cmd)
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"new")
+    replacement.replace(files[changed])
+    assert warmup.launch_signature(cmd) != before
+
+
+def test_interrupted_save_drops_partial_state(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALCODE_AGENT_RUN_DIR", str(tmp_path))
+    toks = list(range(700))
+    srv = _FakeServer(tmp_path, toks)
+    monkeypatch.setattr(warmup, "slots", srv.slots)
+    monkeypatch.setattr(warmup, "_post", srv.post)
+    warmup.save_state(8123, "m", toks, "sig")
+
+    def interrupted(port, path, body, timeout):
+        (srv.dir / body["filename"]).write_bytes(b"partial")
+        raise TimeoutError
+
+    monkeypatch.setattr(warmup, "_post", interrupted)
+    with pytest.raises(TimeoutError):
+        warmup.save_state(8123, "m", toks, "sig")
+    assert not list(srv.dir.glob("prefix-*"))
+
+@pytest.mark.parametrize("version,count", [(2, 1), (1, 0), (1, 2), (1, 0xffffffff)])
+def test_bad_token_capture_is_deleted(tmp_path, monkeypatch, version, count):
+    monkeypatch.setattr(warmup, "slot_save_dir", lambda: tmp_path)
+
+    def post(port, path, body, timeout):
+        (tmp_path / body["filename"]).write_bytes(struct.pack("<IIII", 0x3154434C, version, count, 5))
+
+    monkeypatch.setattr(warmup, "_post", post)
+    with pytest.raises(ValueError, match="invalid token capture"):
+        warmup.capture(1, 0)
+    assert not list(tmp_path.iterdir())

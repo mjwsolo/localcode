@@ -16,7 +16,7 @@ def test_diffusiongemma_catalog_entry_uses_release_gguf() -> None:
     assert choice.name == "Gemma 4 Diffusion 26B-A4B (Q4)"
     assert choice.hf_repo == "unsloth/diffusiongemma-26B-A4B-it-GGUF"
     assert choice.filename == "diffusiongemma-26B-A4B-it-Q4_K_M.gguf"
-    assert choice.size_gb == 15.7
+    assert choice.size_gb == 16.81
     assert choice.active_params == "4B (adaptive diffusion MoE)"
     assert choice.architecture == "diffusion_gemma"
     assert choice.license == "Apache 2.0"
@@ -73,6 +73,7 @@ def test_north_mini_code_profile_and_aliases() -> None:
 # mmproj sidecar; this is the contract the runtime relies on.
 _EXPECTED_VISION = {
     "gemma": True,
+    "gemma-q2": True,
     "gemma-12b": True,
     "gemma-12b-bf16": True,
     "qwen": True,
@@ -93,6 +94,7 @@ _EXPECTED_VISION = {
     "qwen4-q2": True,
     "qwen4-iq2xs": True,
     "deepseek-v4-flash": True,
+    "deepseek-v4.1-flash": True,
     "inkling-2-mini": True,
     "inkling-2-mini-q8": True,
     "openjev": True,
@@ -324,14 +326,17 @@ def test_drafters_are_pinned_and_attached_to_every_quant_of_their_model():
     from localcode.models_catalog import CHOICES, DRAFTERS, MODEL_GROUPS, choice_for_quant
 
     for d in DRAFTERS:
-        assert d.spec_type in {"draft-mtp", "draft-dflash"}
+        assert d.spec_type in {"draft-mtp", "draft-dflash", "draft-dspark"}
         assert len(d.sha256) == 64 and d.size_bytes > 100_000_000
         assert abs(d.size_bytes / 1e9 - d.size_gb) < 0.05
         assert "/" not in d.filename  # local name is flat and unique
     assert len({d.filename for d in DRAFTERS}) == len(DRAFTERS)
     with_drafter = {c.key: c.drafter.filename for c in CHOICES if c.drafter}
     assert with_drafter == {
+        "inkling-2-mini": "dspark-Inkling-2-Mini-Q8_0.gguf",
+        "inkling-2-mini-q8": "dspark-Inkling-2-Mini-Q8_0.gguf",
         "gemma": "mtp-gemma-4-26B-A4B-it-Q8_0.gguf", "gemma-q8": "mtp-gemma-4-26B-A4B-it-Q8_0.gguf",
+        "gemma-q2": "mtp-gemma-4-26B-A4B-it-Q8_0.gguf",
         "gemma-12b": "mtp-gemma-4-12b-it-Q8_0.gguf", "gemma-12b-bf16": "mtp-gemma-4-12b-it-Q8_0.gguf",
         "qwen": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf", "qwen-q8": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf",
         "muse-glimmer": "dflash2-Muse-Glimmer-30B-Q4_K_M.gguf",

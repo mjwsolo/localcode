@@ -5,7 +5,26 @@ Repeated calls are observations, not proof that a call was unnecessary.
 """
 import hashlib
 import json
+from pathlib import Path
 import re
+
+
+def tool_evidence(tool, state):
+    """Keep attempted commands in the local grader log only, including blocked attempts."""
+    args = state.get("input")
+    command = args.get("command") if tool in ("shell", "bash") and isinstance(args, dict) else None
+    failure = None
+    if state.get("status") == "error":
+        msg = str(state.get("error", ""))
+        if "rejected permission" in msg or msg.startswith(
+            "This non-interactive run cannot ask the user for permission, so the request was rejected."
+        ):
+            failure = "rejected"
+        elif msg.startswith("SYSTEM:") or "LocalCode" in msg or "head, tail" in msg:
+            failure = "guarded"
+        else:
+            failure = "invalid"
+    return failure, command if isinstance(command, str) else None
 
 
 def _median(xs):
@@ -13,7 +32,14 @@ def _median(xs):
     return None if not xs else (xs[len(xs) // 2] if len(xs) % 2 else (xs[len(xs) // 2 - 1] + xs[len(xs) // 2]) / 2)
 
 
-def summarize(events, server_log):
+def summarize(events, server_log, *, workspace=None):
+    # Count only the workspace prefix in tool paths and simple leading cd
+    # commands. Do not inspect file bodies, or store the path or command.
+    prefixes = ()
+    if workspace is not None:
+        root = Path(workspace).absolute()
+        prefixes = tuple(str(p) + "/" for p in {root, root.resolve()} if p.parent != p)
+    prefix_bytes = 0
     calls, seen, repeats, failures, durations = {}, set(), 0, 0, []
     tool_seconds, slowest = {}, []
     tokens = {k: 0 for k in ('input', 'output', 'cache_read', 'cache_write')}
@@ -42,6 +68,18 @@ def summarize(events, server_log):
             seen_ids.add(identity)
         tool = part.get('tool', 'unknown')
         calls[tool] = calls.get(tool, 0) + 1
+        args = state.get("input")
+        if prefixes and isinstance(args, dict):
+            value = None
+            if tool in ("read", "write", "edit", "glob", "grep"):
+                value = args.get("path") or args.get("filePath")
+            elif tool in ("shell", "bash"):
+                value = args.get("workdir")
+                command = args.get("command")
+                if not value and isinstance(command, str) and command.startswith("cd "):
+                    value = command[3:].lstrip().lstrip("\"'")
+            if isinstance(value, str):
+                prefix_bytes += next((len(prefix.encode()) for prefix in prefixes if value.startswith(prefix)), 0)
         # Compare in memory; never serialize potentially sensitive arguments.
         signature = hashlib.sha256(json.dumps([tool, state.get('input')], sort_keys=True).encode()).digest()
         repeats += signature in seen
@@ -58,7 +96,17 @@ def summarize(events, server_log):
         prefix = 'prefill' if kind.startswith('prompt') else 'decode'
         requests.setdefault(task, {})[prefix + '_ms'] = float(ms)
         requests[task][prefix + '_tokens'] = int(count)
+    # llama-server prints these after eval time, only when proposals were made.
+    # Preserve the reported verification length: the acceptance fraction alone
+    # rewards shorter drafts even if fewer tokens commit per verification.
+    draft = (r'task\s+(\d+)\s*\|\s*draft acceptance\s*=\s*[\d.]+\s*'
+             r'\(\s*(\d+) accepted /\s*(\d+) generated\), mean len\s*=\s*(\d+\.\d+)')
+    for task, accepted, generated, length in re.findall(draft, server_log):
+        if task in requests and 0 <= int(accepted) <= int(generated) and int(generated):
+            requests[task].update(draft_accepted=int(accepted), draft_generated=int(generated),
+                                  mean_verification_length=float(length))
     return {
+        'workspace_prefix_bytes': prefix_bytes if prefixes else None,
         'usage_tokens': tokens if usage_seen else None,
         'tool_calls_by_name': calls, 'tool_seconds_by_name': tool_seconds,
         'slowest_tool_calls': [[t, round(d, 1)] for d, t in sorted(slowest, reverse=True)[:5]], 'repeated_tool_calls': repeats,

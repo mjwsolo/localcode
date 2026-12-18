@@ -20,6 +20,8 @@ import secrets
 import shutil
 import signal
 import socket
+import sqlite3
+from contextlib import closing
 import subprocess
 import sys
 import tempfile
@@ -37,7 +39,7 @@ from inspect_ai.tool import ToolCall, ToolCallError
 from inspect_ai.util import concurrency, sandbox
 
 from .outside import OutsideSnapshot, attributed, changed_paths
-from .performance import ResourceMeter, summarize
+from .performance import ResourceMeter, summarize, tool_evidence
 from .process import run_bounded
 
 EVALS = Path(__file__).resolve().parent.parent
@@ -53,9 +55,9 @@ _KEEP_ENV = {"LOCALCODE_PY", "LOCALCODE_EVALS_REPO", "LOCALCODE_EVALS_KEEP_HOME"
 
 
 def clean_environ(environ=None) -> dict[str, str]:
-    """The caller's environment without its LocalCode/OpenCode settings."""
+    """Keep the evaluator's own import path and app settings out of task processes."""
     env = os.environ if environ is None else environ
-    return {k: v for k, v in env.items() if k in _KEEP_ENV or not k.startswith(("LOCALCODE_", "OPENCODE_"))}
+    return {k: v for k, v in env.items() if k in _KEEP_ENV or (k != "PYTHONPATH" and not k.startswith(("LOCALCODE_", "OPENCODE_")))}
 
 # A tool call written out as prose instead of emitted: JSON with a tool name and
 # arguments, or the XML-ish wrappers some chat templates use.
@@ -128,7 +130,9 @@ class Runtime:
         # when it carries the task's tokens, exactly as in the shared temp folder (localcode_evals/outside.py).
         self.tmp = Path(tempfile.mkdtemp(prefix="localcode-evals-tmp-")).resolve()
         self.base_env = {
-            **clean_environ(), **self.overrides,
+            # Headless runs skip entrypoint.main and runtime_env. Use the same
+            # default as interactive sessions unless a trial explicitly overrides it.
+            **clean_environ(), "LOCALCODE_CONTEXT": "minimal", **self.overrides,
             "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_DATA_HOME": str(self.home / ".local/share"),
             "XDG_CACHE_HOME": str(self.home / ".cache"), "XDG_STATE_HOME": str(self.home / ".local/state"),
             "TMPDIR": str(self.tmp) + "/",
@@ -269,6 +273,20 @@ def turns_of(instruction: str) -> list[str]:
     return [instruction.strip()]
 
 
+def completed_compactions(database: Path) -> int | None:
+    """Count finished summaries in the private, serial eval home. Older UIs may only log them."""
+    if not database.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(database.absolute().as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
+            return db.execute(
+                "SELECT COUNT(*) FROM session_message WHERE type='compaction' "
+                "AND json_extract(data, '$.status')='completed'"
+            ).fetchone()[0]
+    except sqlite3.Error:
+        return None
+
+
 def benchmark_prompt(instruction: str, workspace: Path) -> str:
     """Translate Harness-Bench's container mount in task instructions to the local sample directory."""
     return re.sub(r"""(?<![\w/.:$-])/workspace(?=/|[\s`'"),;:]|$)""", lambda _: str(workspace), instruction)
@@ -334,8 +352,9 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
     server_log_path = rt.run_dir / "server.log"
     log_offset = server_log_path.stat().st_size if server_log_path.exists() else 0
     ui_logs = rt.home / ".local/share/localcode-agent/log"
+    database = ui_logs.parent / "opencode.db"
+    before_summaries = completed_compactions(database) if database.exists() else 0
     ui_offsets = {p: p.stat().st_size for p in ui_logs.glob("*.log")}
-    compactions_before = compaction_count(rt.home)
     # Tasks that grade writes outside the workspace: list the places a trial could write to before it starts.
     # Only for those tasks, and only paths the trial owns are kept (see below), never other programs' files.
     outside = OutsideSnapshot(ws, home=rt.home, extra=[rt.tmp]) if meta.get("watch_outside") else None
@@ -387,14 +406,16 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
                     cid = str(part.get("callID") or part.get("id") or f"call-{i}-{turn_calls}")
                     failed = st.get("status") == "error"
                     msg = str(st.get("error", "")) if failed else ""
-                    if failed:
-                        # Refusals caused by the harness (headless permission policy, the
-                        # plugin's own guards) are not the model's fault; everything else
-                        # is a call the model emitted that could not execute.
-                        if "rejected permission" in msg or "cannot ask the user for permission" in msg: rejected += 1
-                        elif msg.startswith("SYSTEM:") or "LocalCode" in msg or "head, tail" in msg: guarded += 1
-                        else: invalid += 1; invalid_samples.append(msg[:160])
-                    if tool == "bash": commands.append(str((st.get("input") or {}).get("command", "")))
+                    failure, command = tool_evidence(tool, st)
+                    if failure == "rejected":
+                        rejected += 1
+                    elif failure == "guarded":
+                        guarded += 1
+                    elif failure == "invalid":
+                        invalid += 1
+                        invalid_samples.append(msg[:160])
+                    if command is not None:
+                        commands.append(command)
                     arguments = st.get("input") if isinstance(st.get("input"), dict) else {}
                     messages.append(ChatMessageAssistant(content="\n".join(pending).strip(), tool_calls=[ToolCall(id=cid, function=tool, arguments=arguments)]))
                     pending = []
@@ -445,16 +466,12 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
     for path in ui_logs.glob("*.log"):
         with path.open("rb") as stream:
             stream.seek(ui_offsets.get(path, 0)); ui_text += stream.read().decode(errors="replace")
+    after_summaries = completed_compactions(database)
     ui_errors = [line for line in ui_text.splitlines() if "level=ERROR" in line]
-    # Compactions this trial: stored summaries in the run's session database, or the older UI's log lines.
-    after = compaction_count(rt.home)
-    logged = sum("agent=compaction" in line and "message=stream" in line for line in ui_text.splitlines())
-    stored = after - compactions_before if after is not None and compactions_before is not None else None
-    compactions = max(logged, stored) if stored is not None else (logged or None)
     _write(ev / "ui_errors.txt", "\n".join(ui_errors))
     lengths = prompt_lengths()[lengths_before:]
     with server_log_path.open("rb") as stream:
-        stream.seek(log_offset); performance = summarize(events, stream.read().decode(errors="replace"))
+        stream.seek(log_offset); performance = summarize(events, stream.read().decode(errors="replace"), workspace=ws)
     # Tool-call validity: of the calls the model meant to make, how many executed.
     counted = tool_calls + narrated - rejected - guarded
     metrics = {
@@ -465,7 +482,9 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
         "prompt_tokens_by_request": lengths, "budget_by_turn": budgets, **resources, **performance,
         "end_to_end_first_text_s": first_text or None,
         "first_action_s": first_action, "outside_writes": outside_writes, "outside_unattributed": outside_other,
-        "compactions": compactions,
+        "compactions": (after_summaries - before_summaries
+                        if after_summaries is not None and before_summaries is not None and after_summaries >= before_summaries
+                        else sum("agent=compaction" in line and "message=stream" in line for line in ui_text.splitlines())),
         "ui_errors": len(ui_errors), "ui_error_lines": [e[:400] for e in ui_errors[:5]], "stderr_tail": stderr_tail, "timed_out": timed_out, "runtime_failed": runtime_failed,
         "changed_files": changed, "diff": git("diff").stdout[:20000], "final": final,
     }

@@ -1,0 +1,67 @@
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index a1a7f6373f..e28449eab6 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -64,6 +64,7 @@ export function visionLabel(g: { vision?: string; vision_size_gb?: number }) {
+   return "Text"
+ }
+ type Quant = {
++  unsupported?: string
+   filename: string
+   alias: string
+   label: string
+@@ -496,7 +497,7 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+     return i == null ? undefined : quants()?.quants[i]?.alias
+   }
+   const options = () =>
+-    ordered().map((q) => ({
++    ordered().filter((q) => !q.unsupported).map((q) => ({
+       value: q.alias,
+       title: `${q.label}${quantMarker(q, q.alias === maxAlias())}`,
+       titleView: (
+@@ -719,13 +720,17 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+ 
+   return (
+     <Show
+-      when={!quants.error && !quants()?.error}
++      when={!quants.error && !quants()?.error && !(ordered().length === 1 && ordered()[0]?.unsupported)}
+       fallback={
+         <DialogSelect
+           title={props.group.display_name}
+           onBack={() => dialog.clear()}
+           options={[]}
+-          emptyView={<text>Could not list quants: {String(quants.error ?? quants()?.error)}</text>}
++          renderFilter={false}
++          emptyView={<text fg={theme.text.muted} wrapMode="word">{quants.error || quants()?.error
++            ? "Could not list sizes: " + String(quants.error ?? quants()?.error)
++            : `${ordered()[0]?.label} · ${ordered()[0]?.size_gb.toFixed(1)} GB · ${ordered()[0]?.unsupported}`}</text>}
++          footerHints={[{title: "←", label: "back"}]}
+         />
+       }
+     >
+@@ -736,20 +741,14 @@ export function DialogLocalcodeQuant(props: { group: Group }) {
+         onMove={(option) => setSelected(option.value)}
+         categoryLabel={(category) => `${category.padEnd(nameWidth())}${"Size".padEnd(10)}${showHeadroom() ? "Free RAM" : ""}`}
+         onFilter={() => setSelected(undefined)}
++        emptyView={<text fg={theme.text.muted}>{quants.loading || quants()?.listing ? "Reading model files…" : "No standalone GGUF weights found."}</text>}
+         footer={
+-          <box gap={1}>
++          <Show when={ordered().length}>
+             <text fg={theme.text.muted}>
+-              ★ recommended · max = largest that fits{props.group.vision && props.group.vision !== "none" ? " · sizes include image support" : ""}
++              {props.group.community || quants()?.community ? "Community · Unverified" :
++                "★ recommended · max = largest that fits" + (props.group.vision && props.group.vision !== "none" ? " · sizes include image support" : "")}
+             </text>
+-            <Show when={props.group.community || quants()?.community}>
+-              <text fg={theme.text.muted}>
+-                Community model from huggingface.co/{props.group.hf_repo}. Not verified by LocalCode: its file is checked before downloading.
+-              </text>
+-            </Show>
+-            <Show when={quants()?.listing}>
+-              <text fg={theme.text.muted}>Checking downloads…</text>
+-            </Show>
+-          </box>
++          </Show>
+         }
+         options={options()}
+         current={openingQuant()}
