@@ -146,3 +146,26 @@ def test_catalog_models_are_never_checked(home, monkeypatch):
     sup = Supervisor.__new__(Supervisor)
     sup.download = None
     assert sup._community_update(MODEL_GROUPS[0], SimpleNamespace(filename="x-Q4_K_M.gguf", shards=())) is None
+
+
+def test_download_progress_is_one_figure_over_every_file():
+    from localcode.ui.supervisor import _CombinedProgress
+    p = _CombinedProgress({"": 8.0, "drafter: ": 0.0, "image support: ": 2.0})
+    seen = [p.pct("", n) for n in (0, 50, 100)] + [p.pct("image support: ", n) for n in (0, 50, 100)]
+    assert seen == [0, 40, 80, 80, 90, 100]
+    # A late or repeated low figure never moves it back.
+    assert p.pct("", 10) == 100 and p.pct("", None) == 100
+
+
+def test_select_download_reports_combined_progress(home, monkeypatch, tmp_path):
+    """The weights reach 100 %, then the projector: the footer figure keeps rising instead of restarting."""
+    from types import SimpleNamespace
+    from localcode.ui import supervisor as supmod
+    sup = supmod.Supervisor.__new__(supmod.Supervisor)
+    sup.models_dir = tmp_path
+    g = SimpleNamespace(community=False, sidecars=(), mmproj_filename="mm.gguf", mmproj_size_gb=1.0, drafter=None,
+                        hf_repo="x/y", key="k")
+    monkeypatch.setattr(sup, "_vision_missing", lambda *a: True)
+    monkeypatch.setattr(sup, "_drafter_fits", lambda *a: False)
+    p = sup._download_parts(g, "m-Q4_K_M.gguf", SimpleNamespace(filename="m-Q4_K_M.gguf", size_gb=3.0, shards=()))
+    assert [p.pct("", 100), p.pct("image support: ", 0), p.pct("image support: ", 100)] == [75, 75, 100]

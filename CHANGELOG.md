@@ -32,7 +32,11 @@ All notable changes to LocalCode will be documented here. The format follows
 
 - When Hugging Face limits downloads (HTTP 429), downloads wait as long as it asks (up to a minute at a time) and try again, and search, model listings and file checks say "Hugging Face is limiting downloads right now, try again in a few minutes" instead of saying the model is not available.
 - A model that fails to load because of a GPU (Metal) error now says so in plain words, with what to try, instead of a generic failure.
+<<<<<<< HEAD
 - The server build includes llama.cpp's image decoding sources again; the last update left them out and the server build failed.
+=======
+- A model that downloads more than one file (the weights in parts, a drafter, image support) now shows one download figure over all of them. It used to reach 100% for the weights and start again at 0% for the next file, which looked like the download had restarted.
+>>>>>>> e1cbabf4 (Downloads: one progress figure over weights, drafter and image support)
 
 ## 0.6.0rc6 - 2026-12-18
 
