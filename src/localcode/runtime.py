@@ -691,12 +691,6 @@ class LocalCodeRuntimeGateway:
         # Honor the GGUF's embedded jinja chat template (Unsloth Apr-2026 GGUFs ship
         # the corrected Gemma 4 template that fixes tool-call special-token round-tripping)
         cmd.extend(["--jinja"])
-        # Mistral 5 GGUFs (ds4 format) carry no chat template; the packaged one renders the v15 format.
-        meta = self._gguf_kv_meta(model_path) or {}
-        if meta.get("architecture") == "mistral5" and not meta.get("has_chat_template"):
-            from pathlib import Path as _P
-            template = _P(__file__).parent / "ui" / "templates" / "mistral5.jinja"
-            cmd.extend(["--chat-template-file", str(template)])
         # Enable context shifting so sessions that exceed our ctx-size degrade
         # gracefully instead of hard-crashing the request. llama.cpp's
         # `--context-shift` updates RoPE frequencies of existing tokens and

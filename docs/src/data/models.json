@@ -648,6 +648,20 @@
         "experimental": false
       },
       {
+        "name": "NemoChonk Nano 95B-A7B (Q2)",
+        "base": "NemoChonk Nano 95B-A7B",
+        "quant": "Q2",
+        "total": "95B",
+        "active": "about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "95B total MoE, top-10 of 512 experts + 1 shared",
+        "file": "NemoChonk-Nano-95B-A7B-Preview-IQ2_M.gguf",
+        "size": 37.0,
+        "maker": "Mistral",
+        "logo": null,
+        "experimental": false
+      },
+      {
         "name": "Qwen 3.6 35B-A3B (Q8)",
         "base": "Qwen 3.6 35B-A3B",
         "quant": "Q8",
@@ -894,6 +908,20 @@
         "experimental": false
       },
       {
+        "name": "NemoChonk Nano 95B-A7B (Q2)",
+        "base": "NemoChonk Nano 95B-A7B",
+        "quant": "Q2",
+        "total": "95B",
+        "active": "about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "95B total MoE, top-10 of 512 experts + 1 shared",
+        "file": "NemoChonk-Nano-95B-A7B-Preview-IQ2_M.gguf",
+        "size": 37.0,
+        "maker": "Mistral",
+        "logo": null,
+        "experimental": false
+      },
+      {
         "name": "Qwen 3.6 35B-A3B (Q8)",
         "base": "Qwen 3.6 35B-A3B",
         "quant": "Q8",
@@ -943,8 +971,8 @@
         "active": "about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
         "kind": "MoE",
         "detail": "95B total MoE, top-10 of 512 experts + 1 shared",
-        "file": "NemoChonk-Nano-95B-A7B-Preview-MC-MXFP4-Q8_0.gguf",
-        "size": 55.2,
+        "file": "NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf",
+        "size": 59.9,
         "maker": "Mistral",
         "logo": null,
         "experimental": false
@@ -1168,6 +1196,20 @@
         "experimental": false
       },
       {
+        "name": "NemoChonk Nano 95B-A7B (Q2)",
+        "base": "NemoChonk Nano 95B-A7B",
+        "quant": "Q2",
+        "total": "95B",
+        "active": "about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "95B total MoE, top-10 of 512 experts + 1 shared",
+        "file": "NemoChonk-Nano-95B-A7B-Preview-IQ2_M.gguf",
+        "size": 37.0,
+        "maker": "Mistral",
+        "logo": null,
+        "experimental": false
+      },
+      {
         "name": "Qwen 3.6 35B-A3B (Q8)",
         "base": "Qwen 3.6 35B-A3B",
         "quant": "Q8",
@@ -1231,8 +1273,8 @@
         "active": "about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
         "kind": "MoE",
         "detail": "95B total MoE, top-10 of 512 experts + 1 shared",
-        "file": "NemoChonk-Nano-95B-A7B-Preview-MC-MXFP4-Q8_0.gguf",
-        "size": 55.2,
+        "file": "NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf",
+        "size": 59.9,
         "maker": "Mistral",
         "logo": null,
         "experimental": false
