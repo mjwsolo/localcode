@@ -28,7 +28,7 @@ GPU_WORKING_SET_SMALL_FRACTION = 2 / 3
 GPU_WORKING_SET_LARGE_FRACTION = 0.75
 # Metal's own recommendedMaxWorkingSetSize, read on real Macs of these sizes
 # (stock settings). Used instead of the fraction when such a Mac is emulated.
-# 16: a 16 GB M4 on macOS 15.6 reports 12 GiB (2026-12-17), not the 2/3 (10.67 GiB) once assumed.
+# 16: a 16 GB Mac on macOS 15.6 reports 12 GiB (2026-12-17), not the 2/3 (10.67 GiB) once assumed.
 # A real Mac always uses its own value; this only sets what an emulated 16 GB Mac gets.
 GPU_WORKING_SET_MEASURED_GB = {16: 12.0, 128: 107.52}
 # Kept free inside the working set.
@@ -42,7 +42,7 @@ GB_PER_GIB = (1 << 30) / 1e9
 # prefix; the first match wins.
 RUNTIME_OVERHEAD: tuple[tuple[str, float, float], ...] = (
     ("gemma-4-12b", 2.2, 0.0),
-    # Measured 2026-12-17 on a 16 GB M4 with the bundled llama-server's own Metal allocation log, 64K
+    # Measured 2026-12-17 on a 16 GB Mac with the bundled llama-server's own Metal allocation log, 64K
     # window, q8_0 cache, -ub 512: KV 839 MiB, compute 424 MiB, the MTP drafter's compute 413 MiB
     # (it attends over the whole window), the image projector's compute 151 MiB: 1.9 GB beyond the
     # files. Context checkpoints (106 MiB each) are host memory, not GPU. The earlier 2.9 was over by
