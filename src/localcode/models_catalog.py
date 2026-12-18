@@ -110,14 +110,14 @@ DRAFTER_MUSE = Drafter(
 # Qwen4's quants carry an MTP layer, but Unsloth retrained it on 2026-12-07 and ships the new head
 # as a separate file (their B200 test: mean accepted length 2.51 -> 3.07; 1.31x -> 1.63x decode).
 # The file beats the layer inside the quants we pin, and it saves re-downloading a 25 GB shard.
-# Needs patches/0018 (upstream #33778) for the head's input norm. Measured on Apple Silicon,
+# Needs upstream #33778 (in the pinned llama.cpp) for the head's input norm. Measured on Apple Silicon,
 # UD-Q4_K_XL, greedy, fresh server per prompt (code / file edit / long-context answer):
 # no drafter 69 / 72 / 71 tok/s; in-GGUF layer at 4 tokens 95 / 73 / 74 (34-52% accepted);
 # this file at 4 tokens 105 / 78 / 86 (49-78% accepted). 3 tokens was ~4% faster, within
 # noise of the shared default, so it keeps llama_cpp_mtp_draft. Output differs from no-drafter
 # only at near-tie tokens, the same places the in-GGUF layer already differs.
 # A DFlash2 block drafter for Qwen4 (reads the attention input after the hyper-connection mix,
-# patches/0027) won a small single-turn codegen set but lost a LocalCode agent run (same 8/8
+# upstream `dflash.target_feature_tap`, formerly patch 0027) won a small single-turn codegen set but lost a LocalCode agent run (same 8/8
 # pass rate, 231 s vs 177 s), so the MTP file stays the default.
 DRAFTER_QWEN4 = Drafter(
     filename="mtp-Qwen4-35B-A3B-Q8_0.gguf", hf_repo="unsloth/Qwen4-35B-A3B-GGUF",

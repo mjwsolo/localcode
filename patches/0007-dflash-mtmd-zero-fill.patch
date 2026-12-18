@@ -1,8 +1,8 @@
 diff --git a/common/speculative.cpp b/common/speculative.cpp
-index db54aef53..82f107abb 100644
+index 79ca8d56b..0482ecfab 100644
 --- a/common/speculative.cpp
 +++ b/common/speculative.cpp
-@@ -1213,6 +1213,44 @@ public:
+@@ -1242,6 +1242,44 @@ public:
  
          const int32_t n_ubatch = (int32_t) llama_n_ubatch(ctx_dft);
  

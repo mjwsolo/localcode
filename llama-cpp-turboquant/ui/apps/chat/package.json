@@ -1,6 +1,6 @@
 {
 	"name": "@ggml-org/llama-chat",
-	"version": "0.4.0",
+	"version": "0.5.0",
 	"description": "Llama Chat, the chat app for llama.cpp. Run it with npx @ggml-org/llama-chat against any llama-server.",
 	"keywords": [
 		"llama.cpp",
@@ -86,7 +86,9 @@
 		"@internationalized/date": "3.12.2",
 		"@lezer/highlight": "1.2.5",
 		"@lucide/svelte": "1.46.0",
-		"@modelcontextprotocol/sdk": "1.32.1",
+		"@modelcontextprotocol/client": "2.4.0",
+		"@modelcontextprotocol/node": "2.1.2",
+		"@modelcontextprotocol/server": "2.4.0",
 		"@playwright/test": "1.56.1",
 		"@storybook/addon-a11y": "10.6.6",
 		"@storybook/addon-docs": "10.6.6",
@@ -110,7 +112,7 @@
 		"bits-ui": "2.18.1",
 		"clsx": "2.1.1",
 		"dexie": "4.4.3",
-		"dompurify": "3.5.1",
+		"dompurify": "3.4.17",
 		"eslint": "10.14.0",
 		"eslint-config-prettier": "10.1.8",
 		"eslint-plugin-perfectionist": "5.13.0",
@@ -153,7 +155,7 @@
 		"unist-util-visit": "5.1.0",
 		"uuid": "13.0.2",
 		"vaul-svelte": "1.0.0-next.7",
-		"vite": "8.4.4",
+		"vite": "8.3.6",
 		"vite-plugin-devtools-json": "1.1.2",
 		"vitest": "4.1.12",
 		"vitest-browser-svelte": "2.1.1"
@@ -165,8 +167,7 @@
 			"html-encoding-sniffer": "6.0.0"
 		},
 		"katex": "0.19.0",
-		"minimatch": "11.0.8",
-		"cross-spawn": "7.1.2",
+		"minimatch": "11.0.5",
 		"postcss-selector-parser": "7.1.6",
 		"sharp": "0.35.5",
 		"valibot": "1.4.2"

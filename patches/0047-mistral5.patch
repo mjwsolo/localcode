@@ -12,10 +12,10 @@ existing gated delta net op as n_householder sub-steps per token. The MTP head
 Drop when upstream llama.cpp supports Mistral 5 (draft PR 35025).
 ---
 diff --git a/src/llama-arch.cpp b/src/llama-arch.cpp
-index fe3dc513..5d1aa589 100644
+index 2b3a06d07..59b0c2cbe 100644
 --- a/src/llama-arch.cpp
 +++ b/src/llama-arch.cpp
-@@ -193,6 +193,7 @@ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
+@@ -198,6 +198,7 @@ static const std::map<llm_arch, const char *> LLM_ARCH_NAMES = {
      { LLM_ARCH_INKLING2,         "inkling2"         },
      { LLM_ARCH_INKLING2_LOOP,    "inkling2_loop"    },
      { LLM_ARCH_DOMYN_EDGE,       "domynedge"        },
@@ -23,7 +23,7 @@ index fe3dc513..5d1aa589 100644
      { LLM_ARCH_UNKNOWN,          "(unknown)"        },
  };
  
-@@ -908,6 +909,37 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
+@@ -919,6 +920,37 @@ static const std::map<llm_tensor, const char *> LLM_TENSOR_NAMES = {
      { LLM_TENSOR_VISEXP_FFN_UP,                          "blk.%d.vis_up" },
      { LLM_TENSOR_INDEXER_K_NORM,                         "blk.%d.indexer.k_norm" },
      { LLM_TENSOR_INDEXER_PROJ,                           "blk.%d.indexer.proj" },
@@ -61,7 +61,7 @@ index fe3dc513..5d1aa589 100644
      { LLM_TENSOR_INDEXER_ATTN_K,                         "blk.%d.indexer.attn_k" },
      { LLM_TENSOR_INDEXER_ATTN_Q_B,                       "blk.%d.indexer.attn_q_b" },
      { LLM_TENSOR_INDEXER_Q_PROJ,                         "blk.%d.indexer.q_proj" },
-@@ -1285,6 +1317,37 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
+@@ -1299,6 +1331,37 @@ static const std::map<llm_tensor, llm_tensor_info> LLM_TENSOR_INFOS = {
      {LLM_TENSOR_VISEXP_FFN_UP,              {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
      {LLM_TENSOR_INDEXER_K_NORM,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
      {LLM_TENSOR_INDEXER_PROJ,               {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
@@ -99,7 +99,7 @@ index fe3dc513..5d1aa589 100644
      {LLM_TENSOR_INDEXER_ATTN_K,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
      {LLM_TENSOR_INDEXER_ATTN_Q_B,           {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
      {LLM_TENSOR_INDEXER_Q_PROJ,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
-@@ -1533,6 +1596,7 @@ bool llm_arch_is_hybrid(const llm_arch & arch) {
+@@ -1551,6 +1614,7 @@ bool llm_arch_is_hybrid(const llm_arch & arch) {
          case LLM_ARCH_ZONOS3:
          case LLM_ARCH_INKLING2:
          case LLM_ARCH_INKLING2_LOOP:
@@ -108,10 +108,10 @@ index fe3dc513..5d1aa589 100644
          default:
              return false;
 diff --git a/src/llama-arch.h b/src/llama-arch.h
-index afd94aac..ed6eacc7 100644
+index dcb01b7f0..2457ba63f 100644
 --- a/src/llama-arch.h
 +++ b/src/llama-arch.h
-@@ -197,6 +197,7 @@ enum llm_arch {
+@@ -202,6 +202,7 @@ enum llm_arch {
      LLM_ARCH_INKLING2,
      LLM_ARCH_INKLING2_LOOP,
      LLM_ARCH_DOMYN_EDGE,
@@ -119,7 +119,7 @@ index afd94aac..ed6eacc7 100644
      LLM_ARCH_UNKNOWN,
  };
  
-@@ -899,6 +900,37 @@ enum llm_tensor {
+@@ -910,6 +911,37 @@ enum llm_tensor {
      LLM_TENSOR_VISEXP_FFN_UP,
      LLM_TENSOR_INDEXER_K_NORM,
      LLM_TENSOR_INDEXER_PROJ,
@@ -158,10 +158,10 @@ index afd94aac..ed6eacc7 100644
      LLM_TENSOR_INDEXER_ATTN_Q_B,
      LLM_TENSOR_INDEXER_Q_PROJ,
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 10f79f77..6e1c476b 100644
+index 6e98941f2..b3bc7160c 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -367,6 +367,10 @@ llama_context::llama_context(
+@@ -422,6 +422,10 @@ llama_context::llama_context(
              LLAMA_LOG_INFO("%s: LLAMA_KV_ROWS_DISABLE set, disabling kv_rows\n", __func__);
              cparams.auto_fkvr = false;
          }
@@ -173,10 +173,10 @@ index 10f79f77..6e1c476b 100644
  
      if (model.moe_stream() && hparams.n_expert_used_max() > 0) {
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index 6cdf7746..dd37e097 100644
+index 92887a3cc..7ede01d73 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -2307,6 +2307,15 @@ ggml_tensor * llm_graph_context::build_ffn(
+@@ -2342,6 +2342,15 @@ ggml_tensor * llm_graph_context::build_ffn(
                  cur = ggml_sqr(ctx0, cur);
                  cb(cur, "ffn_sqr(relu)", il);
              } break;
@@ -192,7 +192,7 @@ index 6cdf7746..dd37e097 100644
          case LLM_FFN_SWIGLU:
              {
                  cur = ggml_swiglu(ctx0, cur);
-@@ -2720,6 +2729,16 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2809,6 +2818,16 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
                      cur = ggml_sqr(ctx0, cur);
                      cb(cur, "ffn_moe_relu_sqr", il);
                  } break;
@@ -210,10 +210,10 @@ index 6cdf7746..dd37e097 100644
                  GGML_ABORT("fatal error");
          }
 diff --git a/src/llama-graph.h b/src/llama-graph.h
-index 4406399c..3686a774 100644
+index aff0481c5..2d2609321 100644
 --- a/src/llama-graph.h
 +++ b/src/llama-graph.h
-@@ -69,6 +69,7 @@ enum llm_ffn_op_type : int {
+@@ -70,6 +70,7 @@ enum llm_ffn_op_type : int {
      LLM_FFN_REGLU,
      LLM_FFN_SWIGLU_OAI_MOE,
      LLM_FFN_SITU,           // kimi-k3
@@ -222,10 +222,10 @@ index 4406399c..3686a774 100644
  
  enum llm_ffn_gate_type {
 diff --git a/src/llama-hparams.cpp b/src/llama-hparams.cpp
-index 807f7987..2226b2f6 100644
+index e4337486f..a50b5e839 100644
 --- a/src/llama-hparams.cpp
 +++ b/src/llama-hparams.cpp
-@@ -226,6 +226,12 @@ uint32_t llama_hparams::n_embd_r() const {
+@@ -230,6 +230,12 @@ uint32_t llama_hparams::n_embd_r() const {
          return 2 * (ssm_d_conv - 1) * n_cca_qk;
      }
  
@@ -238,7 +238,7 @@ index 807f7987..2226b2f6 100644
      if (n_embd_head_kda != 0) {
          // for Kimi KDA layers
          // Conv state for Q, K, V: 3 * (d_conv - 1) * n_head * head_dim
-@@ -254,6 +260,12 @@ uint32_t llama_hparams::n_embd_s() const {
+@@ -263,6 +269,12 @@ uint32_t llama_hparams::n_embd_s() const {
          return n_embd_v_gqa() / 2;
      }
  
@@ -252,10 +252,10 @@ index 807f7987..2226b2f6 100644
          // for Kimi KDA layers
          // Full recurrent state: head_dim * head_dim * n_head
 diff --git a/src/llama-hparams.h b/src/llama-hparams.h
-index bc93fe59..eb06aea3 100644
+index fcaef3fe2..96644afc1 100644
 --- a/src/llama-hparams.h
 +++ b/src/llama-hparams.h
-@@ -220,6 +220,18 @@ struct llama_hparams {
+@@ -224,6 +224,18 @@ struct llama_hparams {
  
      // for Kimi Linear KDA
      uint32_t n_embd_head_kda = 0;
@@ -275,10 +275,10 @@ index bc93fe59..eb06aea3 100644
  
      // for ZAYA1 CCA layers: q + k channels in the conv state
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 76fd7582..ed919eaf 100644
+index 90ab8b65f..93da072f1 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -337,6 +337,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
+@@ -344,6 +344,8 @@ static llama_model * llama_model_mapping(llm_arch arch, const llama_model_params
              return new llama_model_inkling2(params);
          case LLM_ARCH_INKLING2_LOOP:
              return new llama_model_inkling2_loop(params);
@@ -287,16 +287,16 @@ index 76fd7582..ed919eaf 100644
          case LLM_ARCH_LFM2:
              return new llama_model_lfm2(params);
          case LLM_ARCH_LFM2MOE:
-@@ -3421,7 +3423,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+@@ -3732,7 +3734,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
                      // only the sparse-attention architectures use llama_memory_hybrid_idx
                      // a null filter_idx means the GGUF has no indexer tensors
                      llama_memory_hybrid::layer_filter_cb filter_idx  = nullptr;
--                    const bool needs_mem_idx = (arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_KIMI_K31);
-+                    const bool needs_mem_idx = (arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_KIMI_K31 || arch == LLM_ARCH_MISTRAL5);
+-                    const bool needs_mem_idx = (arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_KIMI_K31 || arch == LLM_ARCH_NEMOCHONK);
++                    const bool needs_mem_idx = (arch == LLM_ARCH_QWEN4EXP || arch == LLM_ARCH_KIMI_K31 || arch == LLM_ARCH_NEMOCHONK || arch == LLM_ARCH_MISTRAL5);
                      if (arch == LLM_ARCH_KIMI_K31) {
                          // DSA layers keep a K-only MLA cache plus a per-token indexer key cache,
                          // the KDA layers stay recurrent
-@@ -3434,6 +3436,28 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+@@ -3745,6 +3747,28 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
                          filter_idx = [&](uint32_t il) {
                              return il < hparams.n_layer() && !hparams.is_recr(il) && hparams.is_indexer_full(il);
                          };
@@ -325,7 +325,7 @@ index 76fd7582..ed919eaf 100644
                      } else if (arch == LLM_ARCH_FALCON_H1 || arch == LLM_ARCH_INKLING2 || arch == LLM_ARCH_INKLING2_LOOP || arch == LLM_ARCH_ZAYA1) {
                          filter_attn = [&](uint32_t) { return true; };
                          filter_recr = [&](uint32_t) { return true; };
-@@ -3815,6 +3839,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
+@@ -4146,6 +4170,7 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
          case LLM_ARCH_INKLING2:
          case LLM_ARCH_INKLING2_LOOP:
          case LLM_ARCH_KOKORO:
@@ -334,10 +334,10 @@ index 76fd7582..ed919eaf 100644
  
          // use what we call a normal RoPE, operating on pairs of consecutive head values
 diff --git a/src/llama-model.h b/src/llama-model.h
-index 7ec82934..f78aa737 100644
+index c583de6d7..65acf0ae4 100644
 --- a/src/llama-model.h
 +++ b/src/llama-model.h
-@@ -578,6 +578,25 @@ struct llama_layer {
+@@ -581,6 +581,25 @@ struct llama_layer {
      struct ggml_tensor * ffn_routed_up   = nullptr; // latent MoE: n_expert_latent -> n_embd
      struct ggml_tensor * ffn_routed_norm = nullptr;
  
@@ -363,7 +363,7 @@ index 7ec82934..f78aa737 100644
      // DSA (deepseek sparse attention)
      struct ggml_tensor * indexer_k_norm   = nullptr;
      struct ggml_tensor * indexer_k_norm_b = nullptr;
-@@ -852,6 +871,7 @@ struct llama_model {
+@@ -861,6 +880,7 @@ struct llama_model {
  
      struct ggml_tensor * output_norm     = nullptr;
      struct ggml_tensor * output_res_score = nullptr; // kimi-k3: final cross-layer residual mix
@@ -372,10 +372,10 @@ index 7ec82934..f78aa737 100644
      struct ggml_tensor * output_norm_b   = nullptr;
      struct ggml_tensor * output          = nullptr;
 diff --git a/src/llama-vocab.cpp b/src/llama-vocab.cpp
-index 8e327761..42c03d44 100644
+index bb84eda36..e3db613b1 100644
 --- a/src/llama-vocab.cpp
 +++ b/src/llama-vocab.cpp
-@@ -2168,6 +2168,11 @@ struct llama_vocab::impl {
+@@ -2220,6 +2220,11 @@ struct llama_vocab::impl {
      std::deque<std::string> bpe_rank_strs; // stable backing storage for bpe_ranks keys
      std::unordered_map<bpe_rank_key, int, pair_hash> bpe_ranks;
  
@@ -387,7 +387,7 @@ index 8e327761..42c03d44 100644
      // set of all tokens that cause "end of generation"
      std::set<llama_token> special_eog_ids;
  
-@@ -2341,7 +2346,11 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
+@@ -2393,7 +2398,11 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
              const bool is_kimi_k2 = (tokenizer_pre == "kimi-k2");
  
              // read bpe merges and populate bpe ranks
@@ -400,7 +400,7 @@ index 8e327761..42c03d44 100644
                  if (!is_kimi_k2) {
                      throw std::runtime_error("cannot find tokenizer merges in model file\n");
                  }
-@@ -2626,6 +2635,13 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
+@@ -2681,6 +2690,13 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
              } else if (
                  tokenizer_pre == "jais") {
                  pre_type = LLAMA_VOCAB_PRE_TYPE_JAIS;
@@ -414,7 +414,7 @@ index 8e327761..42c03d44 100644
              } else if (
                  tokenizer_pre == "tekken" ||
                  tokenizer_pre == "pixtral") {
-@@ -2907,6 +2923,22 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
+@@ -2963,6 +2979,22 @@ void llama_vocab::impl::load(llama_model_loader & ml, const LLM_KV & kv) {
      }
      GGML_ASSERT(id_to_token.size() == token_to_id.size());
  
@@ -437,7 +437,7 @@ index 8e327761..42c03d44 100644
      // hybriddna: the marker suffix kept k-mer ids distinct in token_to_id; erase
      // it from id_to_token so the k-mers detokenize to the bare DNA sequence. The
      // k-mers are the block right after <oov>, so only scan from there.
-@@ -4630,6 +4662,18 @@ int llama_vocab::find_bpe_rank(std::string_view token_left, std::string_view tok
+@@ -4693,6 +4725,18 @@ int llama_vocab::find_bpe_rank(std::string_view token_left, std::string_view tok
      GGML_ASSERT(token_left.find(' ')  == std::string_view::npos);
      GGML_ASSERT(token_right.find(' ') == std::string_view::npos);
  
@@ -458,7 +458,7 @@ index 8e327761..42c03d44 100644
          return -1;
 diff --git a/src/models/mistral5.cpp b/src/models/mistral5.cpp
 new file mode 100644
-index 00000000..41db9d8b
+index 000000000..41db9d8b7
 --- /dev/null
 +++ b/src/models/mistral5.cpp
 @@ -0,0 +1,688 @@
@@ -1151,10 +1151,10 @@ index 00000000..41db9d8b
 +    ggml_build_forward_expand(gf, out);
 +}
 diff --git a/src/models/models.h b/src/models/models.h
-index ded29606..e916af11 100644
+index 42b56e230..c12ca0625 100644
 --- a/src/models/models.h
 +++ b/src/models/models.h
-@@ -3445,6 +3445,34 @@ struct llama_model_kimi_k3 : public llama_model_base {
+@@ -3525,6 +3525,34 @@ struct llama_model_kimi_k3 : public llama_model_base {
  };
  
  // Kimi-K3.1: Kimi-K3 with a lightning indexer and top-k sparse attention on the full-attention layers

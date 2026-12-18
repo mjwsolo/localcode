@@ -5,7 +5,7 @@ instead, so every new chat re-read 4 + n_ubatch tokens on hybrid and
 sliding-window models.
 
 diff --git a/common/chat.h b/common/chat.h
-index 576a76d..925a85e 100644
+index de313f00c..4e307d7ba 100644
 --- a/common/chat.h
 +++ b/common/chat.h
 @@ -191,6 +191,15 @@ struct common_chat_msg_spans {
@@ -25,38 +25,38 @@ index 576a76d..925a85e 100644
          for (auto it = spans.rbegin(); it != spans.rend(); ++it) {
              if (it->role == COMMON_CHAT_ROLE_USER) {
 diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
-index bb0ef83..b98dcdb 100644
+index e59b27936..5f1de8093 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -2774,15 +2774,25 @@ private:
+@@ -2990,7 +2990,18 @@ private:
      void create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, llama_pos pos_min, llama_pos pos_max) {
          const int id_task = slot.task->id;
  
+-        // the checkpoints of the current task, of the last min-step tokens and the oldest one are kept
 +        // the checkpoint at the start of the first user message holds the system prompt and tools,
 +        // the prefix every new chat shares (LocalCode patch 0037). The near-end checkpoint of a
-+        // short first message lands inside that prefix, a little earlier, and thinning kept that
-+        // one instead, so each new chat re-read 4 + n_ubatch tokens. The prefix end is never thinned
-+        // and is the checkpoint kept at capacity. Earlier checkpoints remain and are evicted first.
++        // short first message lands inside that prefix, a little earlier, and thinning could keep
++        // that one instead, so each new chat re-read 4 + n_ubatch tokens. The prefix end is never
++        // thinned and is the checkpoint kept at capacity. Earlier checkpoints are evicted first.
 +        const int32_t pos_prefix = slot.task->params.message_spans.first_user_message_pos();
 +        const auto is_prefix_end = [pos_prefix](const common_prompt_checkpoint & c) {
 +            return pos_prefix > 0 && c.n_tokens == pos_prefix;
 +        };
 +
-         // evict checkpoints within min-step of a previous checkpoint, unless they were
--        // created by the current task
-+        // created by the current task or end the shared prefix
-         // only when the list is full, otherwise short prompts keep just the oldest checkpoint
-         int64_t last = -1;
-         for (auto it = slot.prompt.checkpoints.begin();
-                 slot.prompt.checkpoints.size() + 1 >= (size_t) params_base.n_ctx_checkpoints &&
-                 it != slot.prompt.checkpoints.end(); ) {
-             const auto & cur = **it;
--            if (cur.id_task != id_task && last >= 0 && cur.n_tokens <= last + params_base.checkpoint_min_step) {
-+            if (cur.id_task != id_task && !is_prefix_end(cur) && last >= 0 && cur.n_tokens <= last + params_base.checkpoint_min_step) {
-                 SLT_TRC(slot, "erasing context checkpoint too close to an earlier one (pos_min = %d, pos_max = %d, n_tokens = %" PRId64 ", size = %.3f MiB)\n",
-                         cur.pos_min, cur.pos_max, cur.n_tokens, (float) cur.size() / 1024 / 1024);
++        // the checkpoints of the current task, of the last min-step tokens, the oldest one and the
++        // one that ends the shared prefix are kept
+         // before the last min-step tokens, only the newest checkpoint of every min-step span is kept
+         {
+             const int64_t n_tokens_new = slot.prompt.n_tokens() - n_tokens_cur;
+@@ -3002,6 +3013,7 @@ private:
  
-@@ -2811,9 +2821,17 @@ private:
+                 const bool keep =
+                     cur.id_task == id_task ||
++                    is_prefix_end(cur) ||
+                     it == slot.prompt.checkpoints.begin() ||
+                     cur.n_tokens + params_base.checkpoint_min_step >= n_tokens_new ||
+                     cur.n_tokens + params_base.checkpoint_min_step <= next;
+@@ -3035,9 +3047,17 @@ private:
              // make room for the new checkpoint, if needed
              // keep the earliest checkpoint (the end of the system prompt and tools, where every
              // new conversation and every rewrite of the history diverges) and evict the next

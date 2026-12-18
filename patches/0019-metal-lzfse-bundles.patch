@@ -1,32 +1,32 @@
 diff --git a/ggml/src/ggml-metal/CMakeLists.txt b/ggml/src/ggml-metal/CMakeLists.txt
-index a359ac8f..8941a187 100644
+index 1ac1f3c83..d4f26e78a 100644
 --- a/ggml/src/ggml-metal/CMakeLists.txt
 +++ b/ggml/src/ggml-metal/CMakeLists.txt
 @@ -16,6 +16,7 @@ ggml_add_backend_library(ggml-metal
                          )
-
+ 
  target_link_libraries(ggml-metal PRIVATE
 +                      compression
                        ${FOUNDATION_LIBRARY}
                        ${METAL_FRAMEWORK}
                        ${METALKIT_FRAMEWORK}
 diff --git a/ggml/src/ggml-metal/ggml-metal-device.m b/ggml/src/ggml-metal/ggml-metal-device.m
-index 7ea50610..fa7827cf 100644
+index 815a16db7..755525c4f 100644
 --- a/ggml/src/ggml-metal/ggml-metal-device.m
 +++ b/ggml/src/ggml-metal/ggml-metal-device.m
 @@ -7,6 +7,8 @@
  #import "ggml-metal-common.h"
-
+ 
  #include <Foundation/Foundation.h>
 +#include <CommonCrypto/CommonDigest.h>
 +#include <compression.h>
-
+ 
  #include <Metal/Metal.h>
-
-@@ -453,6 +455,39 @@ static bool ggml_metal_library_compile_all(
+ 
+@@ -455,6 +457,39 @@ static bool ggml_metal_library_compile_all(
      return path_lib;
  }
-
+ 
 +#if GGML_METAL_EMBED_LIBRARY
 +// LCMETAL2 wraps an LCMETAL1 bundle with its little-endian length and SHA-256.
 +// Return owned data, or nil to let the caller compile its embedded sources.
@@ -62,8 +62,8 @@ index 7ea50610..fa7827cf 100644
 +
  ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
      id<MTLDevice> device = ggml_metal_device_get_obj(dev);
-
-@@ -547,9 +582,9 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+ 
+@@ -549,9 +584,9 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
          // Bundle layout (scripts/build_metallibs.py): "LCMETAL1", u32 count, then per
          // kind: u32 name length, name, u64 size, metallib bytes. One library per kind,
          // exactly like the runtime compile, so kernels are routed the same way.
@@ -75,7 +75,7 @@ index 7ea50610..fa7827cf 100644
              const uint8_t * b = bundle.bytes;
              const size_t n = bundle.length;
              size_t off = 8;
-@@ -565,7 +600,7 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
+@@ -567,7 +602,7 @@ ggml_metal_library_t ggml_metal_library_init(ggml_metal_device_t dev) {
                  NSString * kname = [[NSString alloc] initWithBytes:b + off length:len encoding:NSUTF8StringEncoding];
                  off += len;
                  memcpy(&size, b + off, 8); off += 8;

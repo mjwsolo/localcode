@@ -28,9 +28,14 @@ def test_a_server_without_the_disk_tier_gets_none(tmp_path, monkeypatch):
                    min_state_bytes=MiB, signature="sig")
     assert "--cache-disk" not in cmd and "--cache-ram" in cmd
     new = tmp_path / "llama-server-new"
-    new.write_text("#!/bin/sh\necho '--cache-disk-keep-free-mib N'\n")
+    new.write_text("#!/bin/sh\necho '--cache-disk-max-size N --cache-disk-keep-free-mib N'\n")
     new.chmod(0o755)
     assert pc.server_has_disk_tier(str(new)) and not pc.server_has_disk_tier(str(old))
+    # the pre-upstream disk tier (--cache-disk-mib) would reject --cache-disk-max-size
+    pre = tmp_path / "llama-server-pre"
+    pre.write_text("#!/bin/sh\necho '--cache-disk-mib N --cache-disk-keep-free-mib N'\n")
+    pre.chmod(0o755)
+    assert not pc.server_has_disk_tier(str(pre))
 
 GiB = 1024 ** 3
 MiB = 1024 ** 2
@@ -81,12 +86,13 @@ def test_apply_sets_both_tiers_in_a_private_folder_per_launch(tmp_path, monkeypa
     assert d.startswith(str(tmp_path / "data" / "localcode-agent" / "prompt-cache"))
     assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
     assert stat.S_IMODE(os.stat(pc.cache_root()).st_mode) == 0o700
-    assert int(cmd[cmd.index("--cache-disk-mib") + 1]) == (400 * GiB // 4) // MiB
+    assert int(cmd[cmd.index("--cache-disk-max-size") + 1]) == (400 * GiB // 4) // MiB
+    assert "--cache-disk-mib" not in cmd
     assert int(cmd[cmd.index("--cache-disk-keep-free-mib") + 1]) == 100 * GiB // MiB
     # applying again replaces the values instead of adding flags
     pc.apply(cmd, footprint_bytes=4 * GiB, ram_total_bytes=16 * GiB, reserve_bytes=3 * GiB,
              min_state_bytes=100 * MiB, signature="sig-a")
-    assert all(cmd.count(f) == 1 for f in pc.FLAGS)
+    assert all(cmd.count(f) == 1 for f in pc.FLAGS if f != "--cache-disk-mib")
     # another launch gets another folder
     other = ["llama-server"]
     pc.apply(other, footprint_bytes=4 * GiB, ram_total_bytes=16 * GiB, reserve_bytes=3 * GiB,
@@ -122,7 +128,7 @@ def test_launch_signature_ignores_cache_sizes_and_follows_the_model_file(tmp_pat
     model = tmp_path / "m.gguf"
     model.write_bytes(b"x")
     a = ["bin", "--model", str(model), "--cache-ram", "0", "--cache-disk", "/a", "--cache-disk-mib", "1"]
-    b = ["bin", "--model", str(model), "--cache-ram", "512", "--cache-disk-mib", "9", "--cache-disk-keep-free-mib", "3"]
+    b = ["bin", "--model", str(model), "--cache-ram", "512", "--cache-disk-max-size", "9", "--cache-disk-keep-free-mib", "3"]
     assert warmup.launch_signature(a) == warmup.launch_signature(b)
     model.write_bytes(b"xy")   # a different file under the same name
     assert warmup.launch_signature(a) != warmup.launch_signature(b + ["--ctx-size", "1"])

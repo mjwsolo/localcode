@@ -5,10 +5,10 @@ one), and a looped model (Inkling 2) finds the stream layer that owns a layer's 
 them again under a later graph layer index. See PATCHES.md.
 
 diff --git a/src/llama-graph.cpp b/src/llama-graph.cpp
-index f2e2635a..255931b9 100644
+index cb5b59753..92887a3cc 100644
 --- a/src/llama-graph.cpp
 +++ b/src/llama-graph.cpp
-@@ -2596,6 +2596,16 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
+@@ -2632,6 +2632,16 @@ ggml_tensor * llm_graph_context::build_moe_ffn(
      // MoE expert streaming: make the selected experts cache-resident and remap the ids fed to the
      //   expert GEMMs to cache slots; the routing itself (weights, scales, biases) keeps the original ids
      llama_moe_stream_layer * msl = mstream ? mstream->layer(il) : nullptr;
@@ -26,10 +26,10 @@ index f2e2635a..255931b9 100644
          msl = nullptr; // a different expert group of the same layer (e.g. grovemoe chexps), not streamed
      }
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index a1303614..85b42b2b 100644
+index 98d5b05e5..90ab8b65f 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -1833,16 +1833,16 @@ static bool llama_moe_stream_is_exps(llm_tensor tensor) {
+@@ -1876,16 +1876,16 @@ static bool llama_moe_stream_is_exps(llm_tensor tensor) {
  // like select_weight_buft, but only consider each device's default buffer type: extra buffer
  //   types (e.g. CPU weight repacking) may not support the partial writes that slot-wise expert
  //   cache updates require
@@ -49,7 +49,7 @@ index a1303614..85b42b2b 100644
  }
  
  static bool llama_moe_stream_is_exps_name(const std::string & name) {
-@@ -2677,26 +2677,64 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM
+@@ -2736,26 +2736,64 @@ ggml_tensor * llama_model_base::create_tensor(llama_model_loader & ml, const LLM
          }
  
          // per-expert dequantization scales (<name>.scale / .input_scale) are indexed by the GEMM ids inside
@@ -122,7 +122,7 @@ index a1303614..85b42b2b 100644
      }
      ggml_tensor * t = ml.create_tensor(
 diff --git a/src/llama-moe-stream.cpp b/src/llama-moe-stream.cpp
-index 61fbbb29..cdc9a016 100644
+index 61fbbb296..cdc9a0162 100644
 --- a/src/llama-moe-stream.cpp
 +++ b/src/llama-moe-stream.cpp
 @@ -188,7 +188,7 @@ ggml_tensor * llama_moe_stream::create_cache_tensor(
@@ -188,7 +188,7 @@ index 61fbbb29..cdc9a016 100644
          lk.lock();
  
 diff --git a/src/llama-moe-stream.h b/src/llama-moe-stream.h
-index a81a4e27..d857b3db 100644
+index a81a4e274..d857b3dba 100644
 --- a/src/llama-moe-stream.h
 +++ b/src/llama-moe-stream.h
 @@ -71,6 +71,7 @@ struct llama_moe_stream_layer {

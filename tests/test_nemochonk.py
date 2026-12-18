@@ -1,12 +1,9 @@
-"""NemoChonk in the upstream `nemochonk` layout (patch 0048, ported from llama.cpp PR 35028 + the
-single-file MTP loader of PR 35052): the patch is carried and guarded next to 0047 (`mistral5`), both
-architectures are listed as loadable, and the runtime sizes the recurrent state and KV cache from the
-standard GGUF keys."""
+"""NemoChonk in the upstream `nemochonk` layout (llama.cpp PRs 35028 + 35052, upstream since the
+2026-12-18 bump; patch 0048 carried them before): the vendored tree has it and the bump script guards
+it next to 0047 (`mistral5`), both architectures are listed as loadable, and the runtime sizes the
+recurrent state and KV cache from the standard GGUF keys."""
 import json
-import re
-import shutil
 import struct
-import subprocess
 from pathlib import Path
 
 import pytest
@@ -14,7 +11,7 @@ import pytest
 from localcode.runtime import LocalCodeRuntimeGateway, RuntimeConfig
 
 ROOT = Path(__file__).resolve().parents[1]
-PATCH = ROOT / "patches" / "0048-nemochonk.patch"
+VENDOR = ROOT / "llama-cpp-turboquant"
 # NemoChonk Nano as published: 40 blocks, 8 of them NoPE MQA (one KV head), the rest Gated DeltaProduct
 KV_HEADS = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
             0, 0, 0, 1, 0, 0, 0]
@@ -85,24 +82,12 @@ def test_both_architectures_are_loadable():
     assert "nemochonk" in archs and "mistral5" in archs
 
 
-def test_patch_is_recorded_and_guarded():
-    text = PATCH.read_text()
-    files = set(re.findall(r"^diff --git a/(\S+)", text, re.M))
-    for f in ("src/models/nemochonk.cpp", "src/llama-model.cpp", "src/llama-arch.cpp", "src/llama-graph.cpp",
-              "src/llama-context.cpp", "tools/mtmd/mtmd-image.cpp"):
-        assert f in files
-    assert text.isascii()
+def test_upstream_support_is_vendored_and_guarded():
+    assert (VENDOR / "src/models/nemochonk.cpp").is_file()
+    assert "LLM_ARCH_NEMOCHONK" in (VENDOR / "src/llama-model.cpp").read_text()
     # single-file MTP (PR 35052): the head loads from the target GGUF when it carries one
-    assert "nextn_flags(ml)" in text
+    assert "nextn_flags(ml)" in (VENDOR / "src/models/nemochonk.cpp").read_text()
+    assert not (ROOT / "patches" / "0048-nemochonk.patch").exists()
     bump = (ROOT / "scripts/bump_upstream.sh").read_text()
     assert "LLM_ARCH_NEMOCHONK" in bump and "src/models/nemochonk.cpp" in bump
     assert "0048-nemochonk.patch" in (ROOT / "llama-cpp-turboquant/PATCHES.md").read_text()
-
-
-@pytest.mark.skipif(shutil.which("git") is None or not (ROOT / ".git").exists(), reason="needs a git checkout")
-@pytest.mark.parametrize("name", ["0047-mistral5.patch", "0048-nemochonk.patch"])
-def test_vendored_tree_carries_each_patch_on_its_own(name):
-    # 0048 keeps off the lines 0047 edits, so either reverses alone and the two rebase independently
-    r = subprocess.run(["git", "apply", "--check", "-R", "--directory=llama-cpp-turboquant", str(ROOT / "patches" / name)],
-                       cwd=ROOT, capture_output=True, text=True)
-    assert r.returncode == 0, r.stderr

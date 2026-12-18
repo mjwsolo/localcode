@@ -12,12 +12,14 @@ Two tiers, both sized at every launch from this Mac, never from literals:
   reserve are taken from what is free now. When that cannot hold even a short
   prompt's state it is 0: a RAM cache that makes the Mac swap costs more than
   it saves. On a 16 GB Mac running a 27B model it is 0.
-- Disk (--cache-disk, patch 0025): states that do not fit in RAM, are evicted
-  from it, or are in a slot when the server stops are written to files and
-  restored when a request shares their prefix, also after a restart, a model
-  switch or a crash-free stop. It may hold a share of the free space above a
-  floor that is always left free; the server checks the floor again before
-  every write and deletes the least recently used states to stay under both.
+- Disk (upstream --cache-disk plus patch 0025): states that do not fit in RAM,
+  are evicted from it, or are in a slot when the server stops are written to
+  files and restored when a request shares their prefix, also after a restart,
+  a model switch or a crash-free stop. It may hold a share of the free space
+  above a floor that is always left free (--cache-disk-max-size); the server
+  checks the floor again before every write (--cache-disk-keep-free-mib, patch
+  0025) and deletes the least recently used states to stay under both. With
+  --cache-ram 0 the disk tier holds every state (patch 0025).
 
 The files hold processed chat content. They live only in LocalCode's data dir
 (XDG_DATA_HOME aware), in an owner-only folder keyed by the exact model file and
@@ -46,7 +48,8 @@ DISK_KEEP_FREE_SHARE = 0.10
 # Cache folders kept: the current launch and the one before it (switching between two models).
 KEEP_LAUNCHES = 2
 
-FLAGS = ("--cache-ram", "--cache-disk", "--cache-disk-mib", "--cache-disk-keep-free-mib")
+# --cache-disk-mib is the flag of the pre-upstream disk tier; still stripped from old commands.
+FLAGS = ("--cache-ram", "--cache-disk", "--cache-disk-max-size", "--cache-disk-mib", "--cache-disk-keep-free-mib")
 
 
 def cache_root() -> Path:
@@ -67,7 +70,7 @@ def ram_tier_mib(free_bytes: int, footprint_bytes: int, reserve_bytes: int, min_
 
 
 def disk_tier_mib(free_bytes: int, capacity_bytes: int, own_bytes: int = 0) -> tuple[int, int]:
-    """(--cache-disk-mib, --cache-disk-keep-free-mib) for a volume with ``free_bytes`` free of
+    """(--cache-disk-max-size, --cache-disk-keep-free-mib) for a volume with ``free_bytes`` free of
     ``capacity_bytes``, where the tier already holds ``own_bytes`` (counted as reusable)."""
     keep_free = int(capacity_bytes * DISK_KEEP_FREE_SHARE)
     room = max(0, free_bytes + own_bytes - keep_free)
@@ -108,8 +111,9 @@ _probed: dict[tuple, bool] = {}
 
 
 def server_has_disk_tier(server_bin: str) -> bool:
-    """Whether this llama-server build has the disk tier (patch 0025). An older bundled binary
-    would refuse to start with the flags, so it only gets the RAM tier."""
+    """Whether this llama-server build has the disk tier with LocalCode's free-space floor (upstream
+    --cache-disk plus patch 0025). Any other binary would refuse the flags or, without the patch,
+    ignore the disk tier at --cache-ram 0, so it only gets the RAM tier."""
     import subprocess
     try:
         st = os.stat(server_bin)
@@ -119,7 +123,8 @@ def server_has_disk_tier(server_bin: str) -> bool:
     if key not in _probed:
         try:
             out = subprocess.run([server_bin, "--help"], capture_output=True, text=True, timeout=30)
-            _probed[key] = "--cache-disk-keep-free-mib" in (out.stdout + out.stderr)
+            text = out.stdout + out.stderr
+            _probed[key] = "--cache-disk-keep-free-mib" in text and "--cache-disk-max-size" in text
         except (OSError, subprocess.SubprocessError):
             _probed[key] = False
     return _probed[key]
@@ -183,6 +188,6 @@ def apply(cmd: list[str], *, footprint_bytes: int, ram_total_bytes: int, reserve
         prune(d)
     except OSError:
         return cmd
-    cmd += ["--cache-disk", str(d), "--cache-disk-mib", str(limit),
+    cmd += ["--cache-disk", str(d), "--cache-disk-max-size", str(limit),
             "--cache-disk-keep-free-mib", str(keep_free)]
     return cmd
