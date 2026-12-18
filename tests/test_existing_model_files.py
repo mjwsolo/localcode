@@ -118,9 +118,9 @@ def test_hidden_groups_stay_out_of_the_picker_unless_loaded(tmp_path, monkeypatc
     shown = [g for g in MODEL_GROUPS if g.key not in HIDDEN_GROUP_KEYS]
     assert len(official) == len([g for g in shown if g.section == "official"])
     # Every catalog group is the maker's own release or Unsloth's quants of it (no community quants
-    # since 2026-12-17), so none is listed under Community models. NemoChonk Nano is the one exception
-    # until Unsloth publishes a quant of it.
-    assert all(g["section"] == "official" for g in groups if not g["community"] and g["key"] != "nemochonk-nano")
+    # since 2026-12-17), so none is listed under Community models. NemoChonk Nano is llama.cpp's own
+    # conversion (ggml-org).
+    assert all(g["section"] == "official" for g in groups if not g["community"])
     openjev = next(g for g in MODEL_GROUPS if g.key == "openjev")
     sup._current_repo = lambda: openjev.hf_repo
     assert "openjev" in [g["key"] for g in sup.catalog()["groups"]]

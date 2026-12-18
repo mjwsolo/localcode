@@ -85,7 +85,7 @@ Choose from **13 models**, each in several quant sizes, for coding and image inp
 | [Gemma 4 Diffusion 26B-A4B](https://huggingface.co/unsloth/diffusiongemma-26B-A4B-it-GGUF) | 16.8 GB | 50.5 GB |
 | [Qwen 4 35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) | 21.3 GB | 112.8 GB |
 | [Kolibri 1 78B-A3B](https://huggingface.co/Hob-forge/Kolibri-1-GGUF) | 28.6 GB | 83.1 GB |
-| [NemoChonk Nano 95B-A7B](https://huggingface.co/danil-van/NemoChonk-Nano-MC-GGUF) | 55.2 GB | 55.2 GB |
+| [NemoChonk Nano 95B-A7B](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF) | 37.0 GB | 59.9 GB |
 | [DeepSeek V4 Flash 284B-A13B](https://huggingface.co/unsloth/DeepSeek-V4-Flash-Vision-Exp-GGUF) | 82.4 GB | 161.9 GB |
 
 ## Optimisations

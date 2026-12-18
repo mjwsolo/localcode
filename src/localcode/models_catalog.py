@@ -385,20 +385,23 @@ QWEN4_MTP_REVISION = "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
 QWEN4_MMPROJ_PREVIOUS = ("mmproj-Qwen4-35B-A3B-BF16.gguf",)
 
 # NemoChonk Nano (Mistral 5 Nano, Mistral, 2026-12-16 preview): 95B MoE with about 7B active per token.
-# 44 blocks of Gated DeltaProduct mixers (recurrent) and 8 NoPE attention layers with a sparse top-k
-# indexer, a 3-stream residual, and 512 latent experts (10 used, MXFP4 in the original weights). The
-# only llama.cpp-loadable GGUF is a community quant in ds4's `mistral5` layout; the bundled server
-# runs it with patch 0047, the packaged v15 chat template (the GGUF has none), and its native two-token
-# MTP head. MTP alone beat MTP plus ngram-mod on both fresh code and file rewrites in paired Mac runs.
-NEMOCHONK_NANO_REPO = "danil-van/NemoChonk-Nano-MC-GGUF"
-NEMOCHONK_NANO_REVISION = "2adb80cace77b364a05e8b42153ca30761854108"
+# 40 blocks of Gated DeltaProduct mixers (recurrent) and 8 NoPE attention layers with a sparse top-k
+# indexer, and 512 latent experts (10 used, MXFP4 in the original weights). The files are llama.cpp's
+# own conversion (ggml-org, upstream `nemochonk` layout, PRs 35028 + 35052): chat template inside the
+# GGUF, the MTP head inside the GGUF (served as draft-mtp, one draft token), and a BF16 projector for
+# image input.
+NEMOCHONK_NANO_REPO = "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+NEMOCHONK_NANO_REVISION = "5b23cecc099385045e5a93341377e3996b42a536"
+NEMOCHONK_NANO_MMPROJ = "mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf"
+NEMOCHONK_NANO_MMPROJ_GB = 3.38
 NEMOCHONK_NANO_NOTES = (
     "Mistral's NemoChonk Nano preview (Mistral 5 Nano): 95B total, about 7B "
     "active per token (10 of 512 experts plus one shared), mostly recurrent "
     "layers with 8 sparse-attention layers, so its cache stays small at long "
-    "context. Reasoning levels low, high and max (no off level: thinking off "
-    "asks for low). Community quant with Mistral's MXFP4 experts and Q8_0 for "
-    "the rest. Text-only here. Mistral 5 Ecosystem Open-Weight License: free "
+    "context. 1M native context. Reasoning levels low, high and max (no off "
+    "level: thinking off asks for low). The official llama.cpp conversion "
+    "(ggml-org), with its built-in MTP head for faster decoding. Image input "
+    "with the BF16 mmproj. Mistral 5 Ecosystem Open-Weight License: free "
     "to use and redistribute with its notice; a separate license is needed to "
     "sell it as a hosted model API or above $1B yearly revenue."
 )
@@ -794,19 +797,38 @@ CHOICES: list[ModelChoice] = [
     ),
     ModelChoice(
         key="nemochonk-nano",
-        # Pinned: a community quant under a mutable `main`. A re-upload must be a visible change here.
+        # Pinned: a re-upload under the same filename must be a visible change here.
         revision=NEMOCHONK_NANO_REVISION,
-        sha256="b55dde0abc4a9bb50a2903cdc10741d71afe01d7b7bff3e5fb0f8acb73d8b3c1",
-        size_bytes=55168915968,
+        sha256="52fdf74c8b99e85edf99ba063331668c2001119cc6b1c3d505ac723499928115",
+        size_bytes=59897383776,
         name="NemoChonk Nano 95B-A7B (MXFP4)",
         hf_repo=NEMOCHONK_NANO_REPO,
-        filename="NemoChonk-Nano-95B-A7B-Preview-MC-MXFP4-Q8_0.gguf",
-        size_gb=55.2,
+        filename="NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf",
+        size_gb=59.9,
         active_params="about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
-        architecture="mistral5",
+        architecture="nemochonk",
         license="Mistral 5 Ecosystem Open-Weight License",
         humaneval_pass_at_1=None,
-        notes=NEMOCHONK_NANO_NOTES + " MXFP4-Q8_0: for 96 GB Macs and up.",
+        notes=NEMOCHONK_NANO_NOTES + " MXFP4: Mistral's original MXFP4 experts, for 96 GB Macs and up.",
+        mmproj_filename=NEMOCHONK_NANO_MMPROJ,
+        mmproj_size_gb=NEMOCHONK_NANO_MMPROJ_GB,
+    ),
+    ModelChoice(
+        key="nemochonk-nano-q2",
+        revision=NEMOCHONK_NANO_REVISION,
+        sha256="b5975acc173f6369ba9d2297e2716c54dc2081b31069f719de8e86eba7459a37",
+        size_bytes=37037981248,
+        name="NemoChonk Nano 95B-A7B (Q2)",
+        hf_repo=NEMOCHONK_NANO_REPO,
+        filename="NemoChonk-Nano-95B-A7B-Preview-IQ2_M.gguf",
+        size_gb=37.0,
+        active_params="about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
+        architecture="nemochonk",
+        license="Mistral 5 Ecosystem Open-Weight License",
+        humaneval_pass_at_1=None,
+        notes=NEMOCHONK_NANO_NOTES + " IQ2_M: routed experts at IQ2_M (imatrix), MTP experts MXFP4, the rest Q8_0.",
+        mmproj_filename=NEMOCHONK_NANO_MMPROJ,
+        mmproj_size_gb=NEMOCHONK_NANO_MMPROJ_GB,
     ),
     ModelChoice(
         key="kolibri",
@@ -1083,7 +1105,7 @@ _NO_AUTO_RECOMMEND_KEYS = {"openjev", "flint", "flint-q8", "flint-1.1", "flint-1
                            "deepseek-v4-flash", "deepseek-v4.1-flash",
                            "inkling-2-mini", "inkling-2-mini-q8",
                            "qwen4", "qwen4-q2", "qwen4-iq2xs",
-                           "nemochonk-nano"}
+                           "nemochonk-nano", "nemochonk-nano-q2"}
 
 
 def _auto_recommendable(c: "ModelChoice") -> bool:
@@ -1281,7 +1303,7 @@ def _catalog_group_for_filename(filename: str) -> ModelGroup | None:
     label = _parse_label(filename)
     if not label:
         return None
-    # A curated file whose name does not spell its repo (NemoChonk's MXFP4 build) belongs to that repo.
+    # A curated file whose name does not spell its repo belongs to that repo.
     curated = next((c for c in CHOICES if c.filename == filename), None)
     if curated is not None:
         group = next((g for g in MODEL_GROUPS if g.hf_repo == curated.hf_repo), None)
@@ -1555,11 +1577,12 @@ MODEL_GROUPS: list[ModelGroup] = [
         maker="Mistral",
         hf_repo=NEMOCHONK_NANO_REPO,
         family="mistral",
-        architecture="mistral5",
+        architecture="nemochonk",
         license="Mistral 5 Ecosystem Open-Weight License",
         notes=NEMOCHONK_NANO_NOTES,
+        mmproj_filename=NEMOCHONK_NANO_MMPROJ,
+        mmproj_size_gb=NEMOCHONK_NANO_MMPROJ_GB,
         revision=NEMOCHONK_NANO_REVISION,
-        section="community",
     ),
     ModelGroup(
         key="kolibri-1",
