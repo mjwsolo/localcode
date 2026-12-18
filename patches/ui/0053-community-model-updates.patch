@@ -1,17 +1,17 @@
 diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
-index a0f94d6426..221105f150 100644
+index 04a3ab7eef..d78718c6bd 100644
 --- a/packages/tui/src/component/dialog-localcode-model.tsx
 +++ b/packages/tui/src/component/dialog-localcode-model.tsx
-@@ -81,6 +81,8 @@ type Quant = {
-   loaded?: boolean
-   downloading?: boolean
-   pct?: number | null
+@@ -85,6 +85,8 @@ type Quant = {
+   needs_ram_gb?: number | null
+   /** The size a pasted Hugging Face reference named (org/repo:Q4_K_M): the list opens on it. */
+   wanted?: boolean
 +  /** A community file re-uploaded on Hugging Face since it was downloaded: GB the update fetches. */
 +  update_gb?: number
  }
  
  /** The supervisor sends "too_big"; the row shows "too big". */
-@@ -485,7 +487,43 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void
+@@ -517,7 +519,43 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
        // downloading weights that cannot load.
        category: q.downloaded || q.current ? "Downloaded" : "Available to download",
        onSelect: () => void (q.downloading ? cancel(q) : tooBig(q.fit) ? explainTooBig(q) : select(q)),
