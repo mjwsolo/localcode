@@ -153,7 +153,7 @@ CTX_GROWTH_BYTES_PER_TOKEN: tuple[tuple[str, int], ...] = (
 
 # fit-params (localcode.mem_profile) counts the model's own KV cache and compute buffers, not the
 # image projector's or a drafter's: their files are in ``files_gb`` already, this is their compute.
-# Measured on a 16 GB M4 (2026-12-17, Gemma 4 26B, 64K window): projector 151 MiB, MTP drafter
+# Measured on a 16 GB Mac (2026-12-17, Gemma 4 26B, 64K window): projector 151 MiB, MTP drafter
 # 413 MiB; rounded up and added whether or not the model has them (the safe side).
 SIDECAR_RUNTIME_GB = 0.6
 
