@@ -49,6 +49,7 @@ test("it waits for LocalCode's own follow-ups", async () => {
 test("a stopped or failed task is an error, and only this turn's words are its answer", () => {
   expect(() => taskAnswer([{ type: "idle", outcome: "interrupted" }])).toThrow("stopped");
   expect(() => taskAnswer([{ type: "idle", outcome: "failed", error: { message: "no memory" } }])).toThrow("no memory");
+  expect(() => taskAnswer([{ type: "idle", outcome: "succeeded" }, { type: "assistant", error: { type: "aborted" }, content: [] }, { type: "assistant", content: [{ type: "text", text: "Let me search." }] }])).toThrow("stopped");
   expect(taskAnswer([{ type: "idle" }, { type: "user" }, { type: "assistant", content: [{ type: "text", text: "old" }] }])).toContain("without a written answer");
 });
 

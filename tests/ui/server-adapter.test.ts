@@ -1,3 +1,4 @@
+import { readStops } from "../../src/localcode/ui/plugin/server";
 import { afterAll, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -613,4 +614,16 @@ test("with tools off, the loaded model's own tool-call token is forbidden too", 
     const plain = JSON.parse(await (await ask({ tools: [{ a: 1 }] }, "http://127.0.0.1:1"))!.text());
     expect(plain).toEqual({ tools: [{ a: 1 }], tool_choice: "none" });
   } finally { server.stop(true); }
+});
+
+test("a step the person aborted ends the turn as stopped, whatever the execution reports", () => {
+  const read = readStops();
+  const ev = (type: string, data: any = {}) => ({ type: `session.${type}`, data: { sessionID: "s", ...data } });
+  read(ev("step.failed", { error: { type: "aborted" } }));
+  expect(engineEvents(read(ev("execution.succeeded")), "build")[0].properties.error.name).toBe("MessageAbortedError");
+  expect(read(ev("execution.succeeded")).type).toBe("session.execution.succeeded"); // once
+  read(ev("step.failed", { error: { type: "aborted" } })); read(ev("step.started"));
+  expect(read(ev("execution.succeeded")).type).toBe("session.execution.succeeded"); // the chat went on
+  read(ev("step.failed", { error: { type: "provider" } }));
+  expect(read(ev("execution.succeeded")).type).toBe("session.execution.succeeded");
 });

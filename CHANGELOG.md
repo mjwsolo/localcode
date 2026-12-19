@@ -93,6 +93,7 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc16 below have t
 
 ### Fixed
 
+- Stopping a chat with Esc while it asks for permission keeps it stopped. Before, LocalCode could start it again by itself.
 - A new model whose drafter or image support could not be downloaded says so when it loads, instead of looking complete.
 - Waiting for a model ends with a message when the model service stops answering.
 - The home screen names the model that is downloading.

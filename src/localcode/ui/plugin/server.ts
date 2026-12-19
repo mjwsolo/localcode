@@ -389,6 +389,23 @@ export function engineEvents(event: any, agent: string | undefined, startedAt?: 
   }
 }
 
+/**
+ * Esc on a permission question aborts the step, and the runtime then reports the execution as succeeded. The person
+ * stopped it all the same: read that as the interrupt it is, so nothing starts the chat again by itself.
+ */
+export function readStops(): (event: any) => any {
+  const aborted = new Set<string>();
+  return (event) => {
+    const sessionID = event?.data?.sessionID;
+    if (!sessionID) return event;
+    if (event.type === "session.step.failed" && event.data.error?.type === "aborted") aborted.add(sessionID);
+    else if (event.type === "session.step.started") aborted.delete(sessionID);
+    else if (String(event.type).startsWith("session.execution.") && event.type !== "session.execution.started" && aborted.delete(sessionID) && event.type === "session.execution.succeeded")
+      return { ...event, type: "session.execution.interrupted", data: { ...event.data, reason: "user" } };
+    return event;
+  };
+}
+
 export default {
   id: "localcode",
   async setup(ctx: Ctx) {
@@ -776,9 +793,11 @@ export default {
     // opened again (logged, with backoff) instead of leaving the plugin silently deaf.
     void (async () => {
       let delay = SUBSCRIBE_RETRY_MS;
+      const stops = readStops();
       while (!controller.signal.aborted) {
         try {
-          for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+          for await (const raw of ctx.event.subscribe({ signal: controller.signal })) {
+            const event = stops(raw);
             delay = SUBSCRIBE_RETRY_MS;
             const sessionID = event?.data?.sessionID;
             if (event?.type === "session.deleted") await forgetUserRecord(ctx.storage, sessionID);

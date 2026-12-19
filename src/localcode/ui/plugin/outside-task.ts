@@ -5,7 +5,7 @@
  */
 import { realpathSync } from "node:fs";
 
-type Message = { type: string; content?: { type: string; text?: string }[]; error?: { message?: string }; outcome?: string };
+type Message = { type: string; content?: { type: string; text?: string }[]; error?: { type?: string; message?: string }; outcome?: string };
 export type TaskContext = {
   readonly client: {
     readonly session: {
@@ -41,6 +41,8 @@ export function taskAnswer(messages: readonly Message[]): string {
   if (idle?.error?.message) throw new Error(`The task failed: ${idle.error.message}`);
   for (const m of messages) {
     if (m.type === "user") break;
+    // Esc on a permission question ends the step, not the execution, which still reports success.
+    if (m.error) throw new Error(m.error.type === "aborted" ? "The task was stopped in LocalCode." : `The task failed: ${m.error.message ?? m.error.type}`);
     const text = (m.content ?? []).filter((p) => p.type === "text").map((p) => p.text ?? "").join("\n").trim();
     if (text) return text;
   }
