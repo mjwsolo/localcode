@@ -77,11 +77,10 @@ def _session(answer, *, capabilities, call):
 def test_the_question_is_asked_in_the_app_that_can_show_it(closed):
     _, enabled, _ = closed
     call = {"action": "mcp_on", "name": "mail"}
-    for no in ({"result": {"action": "decline"}}, {"result": {"action": "cancel"}}, {"error": {"code": -1}},
-               {"result": {"action": "accept", "content": {"allow": False}}}, {"result": {"action": "accept"}}):
+    for no in ({"result": {"action": "decline"}}, {"result": {"action": "cancel"}}, {"error": {"code": -1}}):
         asked, failed, text = _session(no, capabilities={"elicitation": {}}, call=call)
         assert asked == ["Let LocalCode do this? Turn on MCP mail"] and failed and "said no" in text and enabled() is False
-    yes = {"result": {"action": "accept", "content": {"allow": True}}}
+    yes = {"result": {"action": "accept", "content": {}}}
     assert _session(yes, capabilities={"elicitation": {"form": {}}}, call=call)[1:] == (False, "mail is on.") and enabled() is True
 
 

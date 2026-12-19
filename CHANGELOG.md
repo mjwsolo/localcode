@@ -83,6 +83,7 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc15 below have t
 
 ### Changed
 
+- When another app asks LocalCode to add a tool, turn something on or auto-accept permissions, the question now appears in that app (Claude Code, Codex), not in a separate popup. Only you can answer it.
 - Another app can open LocalCode with a downloaded model without a question first, as it already could switch models in an open window. Adding tools and auto-accepting permissions still ask.
 - A task another app sends while LocalCode is open now runs as a chat in that window. You see it work, answer its permission questions and can stop it. If a reply is already running there, it opens in a new tab.
 

@@ -304,8 +304,8 @@ def _confirm_in_client(stdin, stdout, waiting: list):
         key = f"localcode-confirm-{count}"
         stdout.write(json.dumps({"jsonrpc": "2.0", "id": key, "method": "elicitation/create", "params": {
             "message": f"Let LocalCode do this? {what}",
-            "requestedSchema": {"type": "object", "required": ["allow"], "properties": {
-                "allow": {"type": "boolean", "title": "Allow", "default": False}}}}}) + "\n")
+            # No fields: the client shows the question with Accept and Decline, nothing to fill in.
+            "requestedSchema": {"type": "object", "properties": {}}}}) + "\n")
         stdout.flush()
         for line in iter(stdin.readline, ""):
             try:
@@ -313,9 +313,8 @@ def _confirm_in_client(stdin, stdout, waiting: list):
             except ValueError:
                 continue
             if isinstance(message, dict) and message.get("id") == key and "method" not in message:
-                result = message.get("result") or {}
-                # Only an explicit yes: declined, dismissed, left unticked and errors are all a no.
-                return result.get("action") == "accept" and (result.get("content") or {}).get("allow") is True
+                # Declined, dismissed and errors are all a no.
+                return (message.get("result") or {}).get("action") == "accept"
             waiting.append(message)
         return False
     return ask
