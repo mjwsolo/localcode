@@ -41,9 +41,9 @@ def test_no_measurements_means_the_full_context_minus_headroom():
 
 
 def test_prior_from_warmup_prefill_speed():
-    # Slow cold prefill alone should still allow half the loaded window.
+    # Slow cold prefill alone never halves a small window (all but the reserve here); a large one keeps half.
     b, info = cb.budget(32768, 2048, [], prior_pp_tps=300)
-    assert info["basis"] == "prior" and b == 16384
+    assert info["basis"] == "prior" and b == 32768 - 2048
     b2, _ = cb.budget(131072, 8192, [], prior_pp_tps=1800)
     assert b2 == 65536
 
@@ -88,14 +88,14 @@ def test_floor_never_drops_below_twice_the_prompt_prefix():
     assert info["prefix"] == 4800
     assert info["floor"] == 8192 and b == 8192        # 2 x 4800 exceeds the cap: the cap is the floor
     b1, info1 = cb.budget(32768, 8192, samples, reread_max_s=1.0)
-    assert info1["floor"] == 9600 and b1 == 16384
+    assert info1["floor"] == 9600 and b1 == 32768 - 8192
     b2, info2 = cb.budget(65536, 8192, [cb.Sample(5000, 100.0, 4800, 20.0, 100)] * 3, reread_max_s=1.0)
     assert b2 >= 2 * 4800 and info2["floor"] == max(65536 // 4, 9600)
 
 
 def test_step_reserve_scales_with_context():
     assert cb.step_reserve(131072, 8192, 50 * 1024) == 8192 + 2 * (50 * 1024 // 4)
-    assert cb.step_reserve(8192, 2048, 50 * 1024) == 4096          # capped at half the context
+    assert cb.step_reserve(8192, 2048, 50 * 1024) == 8192 // 3     # capped at a third of the context
 
 
 def test_launch_config_leaves_the_reserve_to_the_supervisor(tmp_path):
@@ -182,3 +182,15 @@ def test_new_fast_short_prompts_do_not_reclassify_old_deep_requests():
     before = cb.budget(131072, 8192, samples)[0]
     samples.extend([sample(6000, 5000, 150)] * 10)
     assert cb.budget(131072, 8192, samples)[0] == before == 131072 - 8192
+
+
+def test_small_windows_use_two_thirds_and_the_budget_grows_with_the_window():
+    # Half the window doubled the compactions of a chat on small Macs (evals/checks/cache_sim.py).
+    def slow(n):
+        reserve = cb.step_reserve(n, cb.reply_reserve(n), cb.TOOL_RESULT_MAX_BYTES)
+        return cb.budget(n, reserve, [], prior_pp_tps=100)[0]
+    for n in (16384, 32768, 65536):
+        assert 0.6 * n < slow(n) <= 0.67 * n
+    assert slow(131072) == 65536
+    sizes = [slow(n) for n in (16384, 24576, 32768, 49152, 65536, 73728, 81920, 98304, 131072)]
+    assert sizes == sorted(sizes)

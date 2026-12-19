@@ -784,21 +784,8 @@ class LocalCodeRuntimeGateway:
 
     @staticmethod
     def _cohere_ctx_ceiling(ram_gb: int) -> int:
-        """Conservative per-RAM context ceiling for the cohere2moe
-        (North-Mini-Code) model.
-
-        Why MUCH tighter than `_ram_ctx_ceiling`: that ladder is sized for
-        the TurboQuant path, where the KV cache is compressed (q8_0 K +
-        turbo4 V). North-Mini runs on the STOCK PR-#24260 server with
-        *uncompressed f16* KV, so per-token KV is ~4x heavier, and there's
-        no -fit guard. A 256K f16 KV on this model is multiple-tens-of-GB
-        and OOM-kills the server mid-turn (the observed `zsh: killed` after
-        the agent "thinking..." for 11 minutes). These tiers keep the
-        allocated KV well within unified memory while still leaving plenty
-        of room for this model's long unconditional reasoning. Monotonic.
-
-        Tier ladder lives in `model_config.COHERE_CTX_CEILING_TIERS`.
-        """
+        """Per-RAM context ceiling for cohere2moe (North-Mini-Code): the normal ladder from
+        48 GB, tighter windows below until one is measured there (model_config)."""
         from .model_config import cohere_ctx_ceiling
         return cohere_ctx_ceiling(ram_gb)
 
@@ -1478,19 +1465,15 @@ class LocalCodeRuntimeGateway:
         # defeats the small-machine presets.
         num_ctx = max(2048, self.config.max_context_chars // 4)
 
-        # cohere2moe (North-Mini-Code): served by the STOCK server with
-        # UNCOMPRESSED f16 KV, so it must NOT inherit the large TurboQuant
-        # context ceilings (256K on a big Mac). Clamp to a conservative
-        # RAM-aware ceiling BEFORE the preset branches — this bounds the
-        # KV cache the launched `--ctx-size` allocates and is the primary
-        # OOM guard for this model's long unconditional-reasoning turns.
-        # Still never exceed the model's trained length.
+        # cohere2moe (North-Mini-Code): its own ceiling, whatever the preset. Smaller Macs keep a
+        # tight window; from 48 GB it is lifted to the RAM ladder like every other model.
         if self._is_cohere_gguf(model_path):
-            return min(
-                num_ctx,
-                self._cohere_ctx_ceiling(self._system_ram_gb()),
-                self._model_max_ctx(model_path),
-            )
+            from .model_config import COHERE_FULL_LADDER_MIN_GB
+            ram_gb = self._system_ram_gb()
+            ceiling = self._cohere_ctx_ceiling(ram_gb)
+            if ram_gb >= COHERE_FULL_LADDER_MIN_GB:
+                num_ctx = max(num_ctx, ceiling)
+            return min(num_ctx, ceiling, self._model_max_ctx(model_path))
 
         if self.config.quant_preset == "smallest":
             return min(num_ctx, 2048)

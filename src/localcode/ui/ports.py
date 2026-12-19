@@ -99,6 +99,23 @@ def available(port: int) -> bool:
         except OSError as error:
             if error.errno != errno.EADDRINUSE:
                 _bind_errors.append(error)   # denied or unsupported, not just "taken"
+                return False
+    return lingering(port)
+
+
+def lingering(port: int) -> bool:
+    """Nothing listens on the port; only connections closed in the last 30 s hold it (TIME_WAIT).
+    SO_REUSEADDR binds then, but also beside a service on *:port, so ask for an answer first."""
+    with socket.socket() as client:
+        client.settimeout(0.5)
+        if client.connect_ex(("127.0.0.1", port)) != errno.ECONNREFUSED:
+            return False
+    with socket.socket() as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("127.0.0.1", port))
+            return True
+        except OSError:
             return False
 
 

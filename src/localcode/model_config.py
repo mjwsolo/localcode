@@ -70,31 +70,26 @@ def ram_ctx_ceiling(ram_gb: int) -> int:
     return RAM_CTX_CEILING_DEFAULT
 
 
-# Conservative per-RAM context ceiling for the cohere2moe (North-Mini-Code)
-# model, which runs on the STOCK PR-#24260 server with UNCOMPRESSED f16 KV
-# (~4x heavier per token, no -fit guard). Much tighter than the turbo ladder
-# so a long unconditional-reasoning turn can't grow the KV cache until OOM.
-# Monotonic; same (min_ram_gb, ctx) high→low form.
-# Dedicated per-variant tier for the cohere2moe model too. Validated anchors:
-# 16→16K, 32→32K, 48→48K, 128→64K; intermediates interpolated between them.
-# Uncompressed f16 KV (~4x heavier than turbo), so every value is much tighter
-# than the turbo ladder above.
+# cohere2moe (North-Mini-Code) on smaller Macs keeps its older, tighter windows: raising one
+# needs a measured footprint of a nearly full window on that Mac first. 16, 32 GB were validated,
+# the others are interpolated.
 COHERE_CTX_CEILING_TIERS: tuple[tuple[int, int], ...] = (
-    (192, 65536),   # 64K
-    (128, 65536),   # 64K (validated)
-    (96,  65536),   # 64K
-    (64,  57344),   # 56K (interp 48K@48 → 64K@96)
-    (48,  49152),   # 48K (validated)
-    (36,  40960),   # 40K (interp 32K@32 → 48K@48)
-    (32,  32768),   # 32K (validated)
-    (24,  24576),   # 24K (interp 16K@16 → 32K@32)
-    (16,  16384),   # 16K (validated)
+    (36,  40960),
+    (32,  32768),
+    (24,  24576),
+    (16,  16384),
 )
-COHERE_CTX_CEILING_DEFAULT = 16384  # <16 GB: 16K (32 GB+ is the recommended floor)
+COHERE_CTX_CEILING_DEFAULT = 16384
+
+# From here up North follows the normal RAM ladder: its q8_0 cache is ~14 KB a token (header), so
+# a 128K window adds under 2 GB. The KV and measured-memory caps still shorten it for a large quant.
+COHERE_FULL_LADDER_MIN_GB = 48
 
 
 def cohere_ctx_ceiling(ram_gb: int) -> int:
-    """Conservative per-RAM context ceiling for the cohere2moe model."""
+    """Per-RAM context ceiling for the cohere2moe model."""
+    if ram_gb >= COHERE_FULL_LADDER_MIN_GB:
+        return ram_ctx_ceiling(ram_gb)
     for min_ram, ctx in COHERE_CTX_CEILING_TIERS:
         if ram_gb >= min_ram:
             return ctx

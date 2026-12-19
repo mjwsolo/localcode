@@ -518,7 +518,25 @@ export default {
 
     // Old tool output pruning: decided when a new user turn starts (where opencode v1 pruned,
     // at the end of the previous turn), so the prefix stays fixed within a turn.
-    const pruning = new Map<string, { pruned: Set<string>; users: number; budget: number; model: string }>();
+    // Kept with the session's state: after a restart, a resume or the next `localcode run --continue`, the same
+    // results are cleared and the same turns abbreviated, so the request still matches the prompt saved on disk.
+    // `lean` is the budget the abbreviation steps were first decided with; a new measurement must not move them.
+    type Pruning = { pruned: Set<string>; users: number; budget: number; lean: number; model: string };
+    const pruning = new Map<string, Pruning>();
+    const pruningFor = (sessionID: string | undefined): Pruning => {
+      const fresh: Pruning = { pruned: new Set(), users: -1, budget: 0, lean: 0, model: "" };
+      if (!sessionID) return fresh;
+      const known = pruning.get(sessionID);
+      if (known) return known;
+      const saved = (hooks as any)["localcode.loadSession"]?.(sessionID)?.pruning;
+      if (saved && typeof saved.model === "string" && Number.isFinite(saved.lean) && Array.isArray(saved.pruned)) {
+        fresh.model = saved.model;
+        fresh.lean = fresh.budget = saved.lean;
+        fresh.pruned = new Set(saved.pruned.filter((id: unknown) => typeof id === "string"));
+      }
+      pruning.set(sessionID, fresh);
+      return fresh;
+    };
     const inputBudget = async (model: { providerID?: string; id?: string } | undefined) => {
       if (model?.providerID !== "localcode") return 0;
       try {
@@ -570,26 +588,35 @@ export default {
         messages = await withUserRecord(messages, ctx.storage, event.sessionID, userRecordLimit(await inputBudget(event.model)));
       }
       messages = withSessionContext(messages, split.session);
-      const state = pruning.get(event.sessionID) ?? { pruned: new Set<string>(), users: -1, budget: 0, model: "" };
+      const state = pruningFor(event.sessionID);
       const users = messages.filter(turnStarts(messages)).length;
       const model = JSON.stringify([event.model?.providerID, event.model?.id]);
       const refresh = event.sessionID && kind === "context" && (users !== state.users || model !== state.model);
       if (refresh) {
-        state.budget = await inputBudget(event.model);
+        const measured = await inputBudget(event.model);
+        // Another model, or the same one loaded with another context size, shares no cached prompt: its own budget
+        // applies from here on. Measurements alone stay well within a factor of two.
+        if (model !== state.model || !state.lean || measured > state.lean * 2 || measured < state.lean / 2) state.lean = measured;
+        state.budget = measured;
         state.users = users;
         state.model = model;
-        pruning.set(event.sessionID, state);
       }
-      const lean = { messages };
+      const lean = { messages: [...messages] };
       // The summarizer can reuse the coding prefix only if it sees the same
       // abbreviated turns and retained reads. Do not borrow a different model's
       // allowance or apply session history settings to standalone generation.
       const sameSummary = kind === "compaction" && state.model === model;
-      const budget = kind === "context" || sameSummary ? state.budget : 0;
+      const budget = kind === "context" || sameSummary ? state.lean : 0;
+      // A message that made the chat due for compaction was never sent. Counted as a turn it abbreviated one more old
+      // turn here, so the summary request missed the cache and the server read the conversation again.
+      const unsent: any[] = [];
+      while (sameSummary && turnStartIndices(lean.messages).at(-1) === lean.messages.length - 1) unsent.unshift(lean.messages.pop());
       await hooks["experimental.chat.messages.transform"]({ inputBudget: budget }, lean);
+      lean.messages.push(...unsent);
       // Only count savings on the history actually sent to the model.
       if (refresh) {
         for (const id of pruneCandidates(lean.messages, pruneLimits(state.budget), state.pruned)) state.pruned.add(id);
+        (hooks as any)["localcode.saveSession"]?.(event.sessionID, { pruning: { model: state.model, lean: state.lean, pruned: [...state.pruned] } });
       }
       messages = applyPruned(lean.messages, state.pruned);
       // Refusals are read before the errors are rewritten: they are found by the runtime's error type.

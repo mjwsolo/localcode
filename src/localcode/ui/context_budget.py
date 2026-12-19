@@ -41,6 +41,10 @@ DECODE_WINDOW = 9      # recent median tracks changes in available power and wor
 DECODE_MIN_SAMPLES = 3  # one outlier cannot force compaction
 PRIOR_DEPTH_FACTOR = 0.6  # prefill at the budget depth is slower than the warm-up's cold prefill
 GRID = 16              # candidate budgets: n_ctx/16 steps
+# A window this small compacts for the reply and tool reserve long before speed matters: halving it
+# again for a slow re-read doubled the compactions of a chat (evals/checks/cache_sim.py, 2026-12-19:
+# 6 -> 3 at 64K, 44 -> 23 at 16K, with less prompt read in total). Larger windows keep the half rule.
+SMALL_WINDOW = 65536
 FLOOR_DIV = 4          # never budget below n_ctx/4: the fixed prefix must fit with room to work
 
 _TIMING = re.compile(r"task +(\d+) \| +(prompt eval time|eval time) = +([\d.]+) ms / +(\d+) tokens")
@@ -146,7 +150,8 @@ def budget(n_ctx: int, reserve: int, samples: list[Sample], prior_pp_tps: float 
     # Compaction itself invalidates the cached prefix. A slow cold prefill
     # should not repeatedly interrupt a long task with a healthy warm cache.
     # The same holds for decode speed below this depth.
-    reread_floor = min(cap, max(floor, n_ctx // 2))
+    decode_from = min(cap, max(floor, n_ctx // 2))
+    reread_floor = max(decode_from, min(cap, 2 * SMALL_WINDOW // 3))
     measured = [s for s in samples if s.pp_tps is not None and s.pp_n >= PP_MIN_CHUNK]
     if not measured:
         if prior_pp_tps and prior_pp_tps > 0:
@@ -186,7 +191,7 @@ def budget(n_ctx: int, reserve: int, samples: list[Sample], prior_pp_tps: float 
             best = max(best, reread_floor)
             info.update(limit="reread", at=c, reread_s=round(reread, 1), pp_tps=round(pp or 0, 1))
             break
-        if c > reread_floor and tg_short:
+        if c > decode_from and tg_short:
             # Unlike projected cold-read time, decode needs direct evidence
             # near this depth. A single slow request should not evict the prefix.
             radius = max(step, c // 4)
@@ -228,5 +233,7 @@ def reply_reserve(n_ctx: int) -> int:
 
 def step_reserve(n_ctx: int, output: int, tool_output_bytes: int) -> int:
     """Tokens one model step can add: its reply plus a couple of large tool
-    results. Bounded to half the context so tiny contexts keep room to work."""
-    return min(max(1, n_ctx // 2), max(0, output) + 2 * (max(0, tool_output_bytes) // 4))
+    results. Bounded to a third of the context so small contexts keep room to work: a step that
+    goes past it is compacted before the next request, which still fits the loaded context or is
+    sent shortened. Half (until 2026-12-19) left a 16 GB Mac 32K of its 64K window."""
+    return min(max(1, n_ctx // 3), max(0, output) + 2 * (max(0, tool_output_bytes) // 4))

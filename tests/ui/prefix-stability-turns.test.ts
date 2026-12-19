@@ -183,3 +183,75 @@ test("the stop keeps the tool list and only asks the server for a text answer", 
     await dispose();
   }
 });
+
+test("a budget measured again mid-session does not change which old reads stay whole", async () => {
+  const limit = { context: 131072, input: 90_000, output: 8192 };
+  const runtime = fakeRuntime(limit);
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    const turns = (n: number) => Array.from({ length: n }, (_, i) =>
+      [user(`turn ${i}`), call(`r${i}`), output(`r${i}`, "r".repeat(5_000)), call(`c${i}`, "skill"), output(`c${i}`, "s", "skill"),
+        call(`g${i}`, "grep"), output(`g${i}`, "x".repeat(i === 2 ? 80_000 : 400), "grep")]).flat();
+    const first = await send(runtime, turns(5));
+    expect(first.messages[20].length).toBeLessThan(2_000);   // the first three turns were abbreviated
+    limit.input = 50_000;
+    const second = await send(runtime, [...turns(5), user("next")]);
+    expectPrefix(first, second);
+  } finally {
+    await dispose();
+  }
+});
+
+test("a restart sends the same abbreviated and cleared history", async () => {
+  const runtime = fakeRuntime({ context: 16384, input: 8192, output: 4096 });
+  // Turn 3 clears some of the first results. Turn 4 clears nothing more: the extra saving is too small.
+  const turns = [16, 3, 4, 1].map((count, i) => [user(`turn ${i}`), ...Array.from({ length: count }, (_, n) =>
+    [call(`c${i}-${n}`, "grep"), output(`c${i}-${n}`, "x".repeat(760), "grep")]).flat()]);
+  const history = turns.flat();
+  let dispose = await plugin.setup(runtime.ctx);
+  let before: Awaited<ReturnType<typeof send>> | undefined;
+  for (let n = 1; n <= turns.length; n++) before = await send(runtime, turns.slice(0, n).flat(), "ses_restart");
+  expect(before!.messages.filter((message) => message.includes("content cleared")).length).toBeGreaterThan(0);
+  await dispose();
+  dispose = await plugin.setup(runtime.ctx);
+  try {
+    expectPrefix(before!, await send(runtime, [...history, nudge("go on")], "ses_restart"));
+  } finally {
+    await dispose();
+  }
+});
+
+test("a message that makes the chat due for compaction does not abbreviate another turn first", async () => {
+  const runtime = fakeRuntime({ context: 32768, input: 16384, output: 8192 });
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    const history = Array.from({ length: 3 }, (_, i) =>
+      [user(`turn ${i}`), call(`c${i}`, "grep"), output(`c${i}`, "x".repeat(20_000), "grep")]).flat();
+    const coding = await send(runtime, history);
+    const event: any = { sessionID: "ses", agent: "build", model: { providerID: "localcode", id: "m" }, system: structuredClone(SYSTEM),
+      tools: TOOLS(), messages: structuredClone([...history, user("one more thing")]), options: {} };
+    await runtime.sessionHooks.get("compaction")!(event);
+    const summary = event.messages.map((message: any) => JSON.stringify(message));
+    expect(summary.slice(0, history.length)).toEqual(coding.messages);
+    expect(summary[history.length]).toContain("one more thing");
+  } finally {
+    await dispose();
+  }
+});
+
+test("the same model loaded with a much smaller context abbreviates for that context", async () => {
+  const limit = { context: 131072, input: 65_536, output: 8192 };
+  const runtime = fakeRuntime(limit);
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    const history = Array.from({ length: 4 }, (_, i) =>
+      [user(`turn ${i}`), call(`c${i}`, "grep"), output(`c${i}`, "x".repeat(20_000), "grep")]).flat();
+    const large = await send(runtime, history);
+    expect(large.messages[2].length).toBeGreaterThan(20_000);
+    limit.context = 16384; limit.input = 10_922;
+    const small = await send(runtime, [...history, user("next")]);
+    expect(small.messages[2].length).toBeLessThan(2_000);
+  } finally {
+    await dispose();
+  }
+});

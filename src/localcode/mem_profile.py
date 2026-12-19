@@ -160,23 +160,37 @@ def cached(model: Path, server: Path | None, cache_args: tuple[str, ...] = ()) -
         return None
 
 
+# Parsed measurements by path, kept while the file is unchanged: the picker asks for every row.
+_parsed: dict[str, tuple[tuple[int, int, int], str, Profile | None]] = {}
+
+
+def _parse(entry: os.DirEntry) -> tuple[int, str, Profile | None]:
+    """(mtime, model file name, measurement) of one stored file, read again only when it changes."""
+    st = entry.stat()
+    stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+    hit = _parsed.get(entry.path)
+    if hit is None or hit[0] != stamp:
+        path = Path(entry.path)
+        data = json.loads(path.read_text())
+        name = data.get("file") if isinstance(data, dict) else None
+        hit = _parsed[entry.path] = (stamp, str(name or ""), _read(path))
+    return st.st_mtime_ns, hit[1], hit[2]
+
+
 def latest(filename: str) -> Profile | None:
     """The newest stored measurement of a model file by name (any cache type), for the picker,
     which knows file names but not the launch flags. None when it was never measured."""
     best: tuple[int, Profile] | None = None
     try:
-        entries = list(_cache_dir().glob("*.json"))
+        entries = [e for e in os.scandir(_cache_dir()) if e.name.endswith(".json")]
     except OSError:
         return None
     for entry in entries:
         try:
-            if json.loads(entry.read_text()).get("file") != filename:
-                continue
-            profile = _read(entry)
-            when = entry.stat().st_mtime_ns
+            when, name, profile = _parse(entry)
         except (OSError, ValueError):
             continue
-        if profile is not None and (best is None or when > best[0]):
+        if name == filename and profile is not None and (best is None or when > best[0]):
             best = (when, profile)
     return best[1] if best else None
 

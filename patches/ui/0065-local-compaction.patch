@@ -1,0 +1,151 @@
+diff --git a/packages/core/src/session/compaction.ts b/packages/core/src/session/compaction.ts
+--- a/packages/core/src/session/compaction.ts
++++ b/packages/core/src/session/compaction.ts
+@@ -167,6 +167,17 @@ const CACHE_MARGIN = 30_000
+  * next cycle keeps room; a longer tail makes compaction summarize from scratch instead.
+  */
+ const PRECOMPUTED_TAIL_SHARE = 0.4
++/**
++ * LocalCode's model runs on this computer. Its `limit.input` is the budget at which to compact, not the most the server
++ * takes: that is `limit.context`. Treating the budget as the window cut or flattened the history of every summary
++ * request, and the server read the whole conversation again.
++ */
++const LOCAL_PROVIDER = "localcode"
++/**
++ * Share of a local budget kept word for word beside a summary. The fixed 15k tokens above are more than the whole
++ * budget of a 16k window, so a compaction freed almost nothing and the next one followed a few steps later.
++ */
++const LOCAL_KEEP_SHARE = 0.2
+ /** Failed background summaries after which no new one starts until the next compaction. */
+ const PRECOMPUTE_MAX_FAILURES = 2
+ 
+@@ -481,7 +492,8 @@ export const layer = Layer.effect(
+     ): Effect.fn.Return<Result, Failure> {
+       const context = trigger.context
+       const messages = background?.messages ?? context.messages
+-      const split = splitConversation(messages, keep)
++      const local = context.model.ref.providerID === LOCAL_PROVIDER
++      const split = splitConversation(messages, local ? Math.min(keep, Math.floor(budget * LOCAL_KEEP_SHARE)) : keep, local)
+       if (split === undefined) return yield* Effect.fail(NOTHING_TO_COMPACT)
+       // A background summary covers all of its messages; what follows them is kept when it is swapped in.
+       const keepID = background ? undefined : split.keepID
+@@ -546,7 +558,10 @@ export const layer = Layer.effect(
+       const fit =
+         trigger.reason === "overflow"
+           ? budget
+-          : Math.max(budget, summaryRoom(context.model.limit, prepared.request.maxTokens))
++          : Math.max(
++              budget,
++              local ? localSummaryRoom(context.model.limit) : summaryRoom(context.model.limit, prepared.request.maxTokens),
++            )
+       const result = yield* deliver(
+         trigger,
+         prepared,
+@@ -1027,14 +1042,14 @@ const transcript = (context: SessionContext.Loaded, messages: ReadonlyArray<Sess
+  * The newest messages within `keep` tokens, from `keepID` on, are kept verbatim beside the summary.
+  * Undefined when there is nothing to compact.
+  */
+-const splitConversation = (messages: ReadonlyArray<SessionMessage.Info>, keep: number) => {
++const splitConversation = (messages: ReadonlyArray<SessionMessage.Info>, keep: number, strict = false) => {
+   const entries = messages.flatMap((message) => {
+     const text = SessionRecentText.messageToText(message)
+     return text ? [{ message, text }] : []
+   })
+   if (entries.length === 0) return undefined
+ 
+-  const first = entries[recentStart(entries, keep, previousCompaction(messages))]
++  const first = entries[recentStart(entries, keep, previousCompaction(messages), strict)]
+   return {
+     keepID: first?.message.id,
+   }
+@@ -1056,12 +1071,17 @@ const recentStart = (
+   entries: ReadonlyArray<{ readonly message: SessionMessage.Info; readonly text: string }>,
+   keep: number,
+   previous: SessionMessage.CompactionCompleted | undefined,
++  strict = false,
+ ) => {
++  const overflowing = oldestToDrop(entries, (entry) => Token.estimate(entry.text), keep)
++  // On a small local window the allowance is a limit: going back to the start of a long exchange kept several times
++  // `keep`. Start at the next user message instead; inside one long exchange the summary covers everything.
++  if (strict && overflowing > 0) {
++    const next = entries.findIndex((entry, index) => index >= overflowing && entry.message.type === "user")
++    return next < 0 ? entries.length : next
++  }
+   // Drop the oldest entries until the rest fit the allowance, but always keep the newest one.
+-  const dropped = Math.min(
+-    oldestToDrop(entries, (entry) => Token.estimate(entry.text), keep),
+-    entries.length - 1,
+-  )
++  const dropped = Math.min(overflowing, entries.length - 1)
+ 
+   // Start at a user message so an assistant's tool calls and results stay together.
+   const userBoundary = entries.findLastIndex((entry, index) => index <= dropped && entry.message.type === "user")
+@@ -1198,6 +1218,10 @@ const calculateCeiling = (limit: SessionContext.Loaded["model"]["limit"], buffer
+ const summaryRoom = (limit: SessionContext.Loaded["model"]["limit"], output = RESERVE_MIN) =>
+   Math.max(0, inputWindow(limit) - Math.min(RESERVE_MIN, output))
+ 
++/** The largest summary request a local server takes: its whole window less room to write the summary. */
++const localSummaryRoom = (limit: SessionContext.Loaded["model"]["limit"]) =>
++  Math.max(0, limit.context - Math.min(8_192, Math.floor(limit.context / 4)))
++
+ /**
+  * The largest prompt the model takes, or 0 when unknown. Unknown limits are reported as 0, and an unknown input limit
+  * falls back to the context window. The context window also holds the reply, so an input limit above it, as some
+diff --git a/packages/core/test/session-compaction.test.ts b/packages/core/test/session-compaction.test.ts
+--- a/packages/core/test/session-compaction.test.ts
++++ b/packages/core/test/session-compaction.test.ts
+@@ -1582,3 +1582,54 @@ it.effect("a background summary waits for a response whose prompt is still cache
+     expect(yield* summarizedAfterBreak("ses_precompute_hour", "1h")).not.toContain("Third question")
+   }),
+ )
++
++const localContext = (session: Session.Info, messages: readonly SessionMessage.Info[], window: number, budget: number) => ({
++  ...loaded(session, messages),
++  model: SessionRunnerModel.resolved(
++    LanguageModel.make({ id: "local-model", provider: "localcode", route: OpenAIChat.route }),
++    {
++      capabilities: { tools: true, input: ["text"], output: ["text"] },
++      cost: [],
++      limit: { context: window, input: budget, output: window },
++    },
++  ),
++})
++
++const userMessages = (sizes: number[]) =>
++  sizes.map((size, index) =>
++    SessionMessage.User.make({
++      id: SessionMessage.ID.create(),
++      type: "user",
++      text: `request ${index} ${"x".repeat(size * 4)}`,
++      time: { created: DateTime.makeUnsafe(0) },
++    }),
++  )
++
++it.effect("a local summary past the budget is sent unchanged while the loaded window fits it", () =>
++  Effect.gen(function* () {
++    requests = []
++    const session = yield* insertSession(Session.ID.make("ses_local_summary_unchanged"))
++    const messages = userMessages([7_000, 7_000, 9_000])
++    const compaction = yield* SessionCompaction.Service
++    const context = localContext(session, messages, 32_768, 21_845)
++    expect(yield* compaction.compact({ reason: "auto", context })).toEqual({ status: "completed" })
++    expect(requests).toHaveLength(1)
++    expect(requests[0].messages.slice(0, 3).map((message) => message.content)).toEqual(
++      messages.map((message) => [{ type: "text", text: message.text }]),
++    )
++  }),
++)
++
++it.effect("a local compaction keeps at most a fifth of the budget word for word", () =>
++  Effect.gen(function* () {
++    requests = []
++    const session = yield* insertSession(Session.ID.make("ses_local_summary_keep"))
++    const messages = userMessages([12_000, 5_000, 5_000, 1_000])
++    yield* storeMessages(session.id, messages)
++    const compaction = yield* SessionCompaction.Service
++    const context = localContext(session, messages, 32_768, 21_845)
++    expect(yield* compaction.compact({ reason: "auto", context })).toEqual({ status: "completed" })
++    const store = yield* SessionStore.Service
++    expect(yield* store.context(session.id)).toMatchObject([{ type: "compaction", metadata: { keepID: messages[3].id } }])
++  }),
++)

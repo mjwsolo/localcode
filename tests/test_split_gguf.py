@@ -189,7 +189,7 @@ def test_picker_row_downloaded_only_when_all_shards_present(tmp_path, monkeypatc
 
 
 def fake_download(content_by_url, calls):
-    def download(url, dest, num_threads=16, on_progress=None, cancel_event=None):
+    def download(url, dest, num_threads=16, on_progress=None, cancel_event=None, expected_size=None):
         calls.append(url)
         data = content_by_url[url.split("/resolve/main/", 1)[1]]
         half = len(data) // 2
@@ -284,7 +284,7 @@ def test_projector_of_a_split_model_downloads_one_file(tmp_path, monkeypatch):
     choice = choice_for(g, q)
     calls = []
 
-    def download(url, dest, num_threads=16, on_progress=None, cancel_event=None):
+    def download(url, dest, num_threads=16, on_progress=None, cancel_event=None, expected_size=None):
         if threading.current_thread() is not caller:
             return  # a stray background download from another test
         calls.append(url.rsplit("/resolve/", 1)[1])
