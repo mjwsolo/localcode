@@ -46,7 +46,7 @@ def open_localcode(monkeypatch, tmp_path):
 def test_another_app_can_control_the_open_localcode(open_localcode):
     start, seen = open_localcode
     reply = headless._control({"action": "status"})
-    assert reply["isError"] is False and reply["content"][0]["text"] == "No model is loaded now.\nModel: none"
+    assert reply["isError"] is False and reply["content"][0]["text"] == "No model is loaded.\nModel: none"
     start("second")   # LocalCode was closed and opened again while the MCP server kept running
     assert headless._control({"action": "status"})["isError"] is False
     assert [why for why, _ in seen] == [None, None]
@@ -109,6 +109,7 @@ def test_a_task_runs_in_the_open_window_and_only_by_itself_without_one(open_loca
     monkeypatch.setattr(ports, "find_running", lambda *a: (port, {"current": "m-Q4", "state": "ready"}))
     monkeypatch.setattr(headless.subprocess, "Popen", lambda *a, **k: pytest.fail("ran twice"))
     assert headless._task("count files", str(tmp_path))["content"][0]["text"] == "Model: none"   # the window's answer
+    assert headless._task("count files", str(tmp_path))["content"][1]["text"] == "Model: m-Q4"
     assert seen[-1][1].pop("token")   # names the task, so it can be cancelled
     assert seen[-1][1] == {"action": "task", "name": str(tmp_path.resolve()), "value": "count files"}
     for message in (NO_WINDOW, "Unknown action. Use one of: status."):
@@ -124,9 +125,20 @@ def test_every_app_is_told_what_localcode_is_and_which_model_is_loaded(monkeypat
         monkeypatch.setattr(ports, "find_running", lambda *a: None if status is None else (1, status))
         return headless.handle({"id": 1, "method": "initialize", "params": {}})["result"]["instructions"]
     text = told({"current": "Qwen3.6-35B-Q4", "state": "ready", "ctx": 131072, "vision": True})
-    assert "Loaded now: Qwen3.6-35B-Q4, 128K context, reads images." in text and "not this conversation" in text
+    assert "When you connected: Qwen3.6-35B-Q4 is loaded, 128K context, reads images." in text and "not this conversation" in text
     assert "text only" in told({"current": "m", "state": "ready", "ctx": 8192})
-    assert "No model is loaded now." in told({"current": None, "state": "idle"})
+    assert "No model is loaded." in told({"current": None, "state": "idle"})
     assert "m did not load: Too big." in told({"current": None, "state": "error", "model": "m", "detail": "Too big."})
-    assert "LocalCode is closed now" in told(None)
+    assert "LocalCode is closed" in told(None)
     assert len(text) < 900   # it is in the app's context in every session
+
+
+def test_a_task_that_loads_its_own_model_names_it(monkeypatch, tmp_path):
+    fake = tmp_path / "localcode"
+    fake.mkdir()
+    (fake / "__init__.py").write_text("")
+    (fake / "__main__.py").write_text("import sys\nprint('localcode run: loading gemma-4-12b-Q4...', file=sys.stderr)\nprint('Done.')\n")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setattr(ports, "find_running", lambda *a: None)
+    reply = headless._task("x", str(tmp_path))
+    assert [c["text"] for c in reply["content"]] == ["Done.", "Model: gemma-4-12b-Q4"] and reply["isError"] is False

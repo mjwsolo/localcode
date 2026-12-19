@@ -206,18 +206,19 @@ INSTRUCTIONS = (
     "This is LocalCode, a coding agent on the user's Mac that runs a local model. In a folder you name it can read, "
     "search, write and edit files, run commands in a sandbox, search the web and read pages (localcode_task). "
     "It can also just answer a question (ask_local_model). It sees only what you send, not this conversation, and "
-    "does one task at a time. {model} What it can do well depends on that model, so judge each task by it. "
+    "does one task at a time. When you connected: {model} What it can do well depends on the model, so judge each "
+    "task by it; every result names the model that did it. "
     "localcode_control: status tells what is loaded now and which other models are downloaded, model loads one.")
 
 
 def _loaded(status: dict | None) -> str:
     """The loaded model in one sentence, for the model that decides what to send it."""
     if status is None:
-        return "LocalCode is closed now; a task loads the user's usual model."
+        return "LocalCode is closed; a task loads the user's usual model."
     if not status.get("current"):
-        return _load_state(status) or "No model is loaded now."
+        return _load_state(status) or "No model is loaded."
     ctx = int(status.get("ctx") or 0)
-    return (f"Loaded now: {status['current']}" + (f", {ctx // 1024}K context" if ctx else "")
+    return (f"{status['current']} is loaded" + (f", {ctx // 1024}K context" if ctx else "")
             + (", reads images." if status.get("vision") else ", text only."))
 
 
@@ -292,6 +293,14 @@ def _wait_loaded(alias: str, before: dict | None, *, sleep=time.sleep, clock=tim
     return _text(f"{state or f'{alias} is not loaded yet.'} Use localcode_control with action status to check on it.")
 
 
+def _answer(text: str, model: str | None) -> dict:
+    """A model's words, and which model said them: the person can switch models at any time."""
+    result = _text(text)
+    if model:
+        result["content"].append({"type": "text", "text": f"Model: {model}"})
+    return result
+
+
 def _text(text: str, error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": error}
 
@@ -315,7 +324,7 @@ def _ask(prompt: str) -> dict:
     try:
         with local_urlopen(req, timeout=600) as r:
             reply = json.loads(r.read().decode())
-        return _text(reply["choices"][0]["message"].get("content") or "")
+        return _answer(reply["choices"][0]["message"].get("content") or "", status["current"])
     except Exception as exc:  # noqa: BLE001
         logging.getLogger("localcode").warning("local model did not answer: %s", type(exc).__name__)
         return _text("Could not get an answer from the local model. Try again.", True)
@@ -471,7 +480,7 @@ def _task_in_window(task: str, project: Path) -> dict | None:
     message = str(reply.get("message") or "")
     if reply.get("ok") is not True and (message == NO_WINDOW or message.startswith("Unknown action")):
         return None
-    return _text(message, reply.get("ok") is not True)
+    return _answer(message, running[1]["current"]) if reply.get("ok") is True else _text(message, True)
 
 
 def _task(task: str, folder: str) -> dict:
@@ -498,7 +507,8 @@ def _task(task: str, folder: str) -> dict:
             from localcode.ui.ports import find_running
             return _text(_no_model((find_running() or (0, {}))[1]), True)
         return _text((out + "\n" if out else "") + (stderr or "").strip()[-2000:], True)
-    return _text(out or "(the agent finished without a written answer)")
+    loaded = re.search(r"localcode run: loading (\S+?)\.\.\.", stderr or "")   # this run's own model (no window open)
+    return _answer(out or "(the agent finished without a written answer)", loaded[1] if loaded else None)
 
 
 def handle(message: dict) -> dict | None:
