@@ -117,3 +117,10 @@ def test_a_task_runs_in_the_open_window_and_only_by_itself_without_one(open_loca
         monkeypatch.undo()
         monkeypatch.setattr(ports, "find_running", lambda *a: (port, {"current": "m-Q4", "state": "ready"}))
         monkeypatch.setattr("localcode.ui.run_dir", lambda: tmp_path)
+
+
+def test_every_app_is_told_when_to_use_localcode():
+    result = headless.handle({"id": 1, "method": "initialize", "params": {}})["result"]
+    text = result["instructions"]
+    assert "localcode_task" in text and "ask_local_model" in text and "does not see this conversation" in text
+    assert len(text) < 700   # it is in the app's context in every session

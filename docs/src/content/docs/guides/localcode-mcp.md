@@ -31,6 +31,10 @@ In LocalCode, `/connect` copies any of these.
 | `ask_local_model` | Asks the loaded model a question. Needs LocalCode open |
 | `localcode_control` | Changes LocalCode itself |
 
+The app you connect stays in charge. LocalCode tells it what to hand over: simple or long work such as
+summaries, searching a folder, first drafts, routine edits and tests. You can also say "use localcode for this".
+Tasks run one at a time.
+
 ## What it can control
 
 Ask in plain words, for example "use localcode to turn off my Outlook MCP" or "switch localcode to Qwen".

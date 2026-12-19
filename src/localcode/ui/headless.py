@@ -201,9 +201,16 @@ def _default_alias(models_dir: Path) -> str | None:
 # ---------------------------------------------------------------- MCP (stdio)
 
 PROTOCOL = "2025-06-18"
+# Sent to every client on connect; most pass it to their model. The one place that says when to use LocalCode.
+INSTRUCTIONS = (
+    "LocalCode is a coding agent on the user's Mac that runs a local model, at no cost per token. "
+    "Give it work that is simple or long and does not need you: summaries, searching a folder, first drafts, "
+    "routine edits, tests. Use localcode_task for work with files or the web, ask_local_model for a plain question. "
+    "It does not see this conversation, so state the goal, the details it needs and what to return. "
+    "Check its result before you rely on it. Keep hard problems yourself.")
 TOOLS = [
     {"name": "localcode_task",
-     "description": ("Run a coding task with the LocalCode agent on this Mac, in a folder, with its own tools "
+     "description": ("Give a task to the LocalCode agent on this Mac, in a folder, with its own tools "
                      "and sandbox and a local model. Returns the agent's final answer. Runs as a chat in the open "
                      "LocalCode window, which asks the person for permissions; with no window open, such steps "
                      "are refused. Can take minutes."),
@@ -480,7 +487,8 @@ def handle(message: dict) -> dict | None:
     if method == "initialize":
         from localcode import __version__
         result = {"protocolVersion": (message.get("params") or {}).get("protocolVersion") or PROTOCOL,
-                  "capabilities": {"tools": {}}, "serverInfo": {"name": "localcode", "version": __version__}}
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "localcode", "version": __version__},
+                  "instructions": INSTRUCTIONS}
     elif method == "ping":
         result = {}
     elif method == "tools/list":

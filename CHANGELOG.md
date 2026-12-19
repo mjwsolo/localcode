@@ -7,7 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## 0.6.0 - 2026-12-19
 
-Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc16 below have the details.
+Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc17 below have the details.
 
 ### Added
 
@@ -79,6 +79,12 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc16 below have t
 - LocalCode's control token is sent only to LocalCode itself, and support reports remove more kinds of secrets.
 - Computer use can no longer write a screenshot over a file, and asks before each action.
 - Read aloud cannot be made to write files by the text of a reply.
+
+## 0.6.0rc17 - 2026-12-19
+
+### Added
+
+- `localcode mcp serve` tells the app that connects what to hand to LocalCode, so Claude Code, Codex, Cursor and others can use it as a helper without extra setup.
 
 ## 0.6.0rc16 - 2026-12-19
 
