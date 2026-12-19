@@ -7,7 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## 0.6.0 - 2026-12-19
 
-Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc10 below have the details.
+Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc11 below have the details.
 
 ### Added
 
@@ -78,11 +78,17 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc10 below have t
 - Computer use can no longer write a screenshot over a file, and asks before each action.
 - Read aloud cannot be made to write files by the text of a reply.
 
+## 0.6.0rc11 - 2026-12-19
+
+### Changed
+
+- An answer is no longer sent back to be rewritten over a file location once the model has searched or read files in the chat. The check now only covers an answer that names files without having looked at any.
+
 ## 0.6.0rc10 - 2026-12-19
 
 ### Fixed
 
-- LocalCode no longer writes a correct answer twice. The check for made-up file locations took the first file with a matching name, so `runtime.py:1339` was rejected when another, shorter `runtime.py` existed. It now looks at every file with that name, and at folders outside the project that the model read.
+- LocalCode no longer writes a correct answer twice. The check for made-up file locations took the first file with a matching name, so `runtime.py:1339` was rejected when another, shorter `runtime.py` existed. It now looks at every file with that name.
 - When a location really is wrong, the model adds a short correction instead of writing the whole answer again.
 
 ## 0.6.0rc9 - 2026-12-19

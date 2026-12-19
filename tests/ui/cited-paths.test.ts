@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Plugin, { lookedOutside, missingCitations } from "../../src/localcode/ui/plugin/localcode";
+import Plugin, { missingCitations } from "../../src/localcode/ui/plugin/localcode";
 
 function project() {
   const dir = mkdtempSync(join(tmpdir(), "cites-"));
@@ -77,21 +77,22 @@ test("a short file name that fits several files is wrong only when no file fits 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("an answer about a folder outside the project may cite the files there", async () => {
-  const dir = project(), other = project();
-  mkdirSync(join(other, "src", "ui"));
-  writeFileSync(join(other, "src", "engine.py"), "x\n".repeat(90));
+test("an answer is never sent back over a location once the model has looked at files in the session", async () => {
+  const directory = project();
+  const prompts: any[] = [];
   try {
-    const looked = [
-      ...lookedOutside({ tool: "bash", args: { command: `grep -rn kv ${other}/src | head` } } as any, dir),
-      ...lookedOutside({ tool: "read", args: { filePath: join(other, "src", "ports.py") } } as any, dir),
-    ];
-    expect(looked).toEqual([join(other, "src"), join(other, "src")]);
-    expect(await missingCitations(dir, "engine.py:80 and src/engine.py:80")).toEqual(["engine.py", "src/engine.py"]);
-    expect(await missingCitations(dir, "engine.py:80 and src/engine.py:80", "", { elsewhere: looked })).toEqual([]);
-    expect(await missingCitations(dir, "src/engine.py:80", "", { elsewhere: [join(other, "src", "ui")] })).toEqual([]);
-    expect(await missingCitations(dir, "src/nope.py:8", "", { elsewhere: looked })).toEqual(["src/nope.py"]);
-    expect(lookedOutside({ tool: "read", args: { filePath: "src/ports.py" } } as any, dir)).toEqual([]);
-    expect(lookedOutside({ tool: "bash", args: { command: "ls /usr/bin / ~/" } } as any, dir)).toEqual([]);
-  } finally { for (const d of [dir, other]) rmSync(d, { recursive: true, force: true }); }
+    const hooks = await (Plugin as any)({ directory, client: { session: { prompt: async (p: any) => { prompts.push(p); } }, tui: { showToast: async () => {} } } });
+    const part = (p: any) => hooks.event({ event: { type: "message.part.updated", properties: { part: { sessionID: "s", ...p } } } });
+    const idle = () => hooks.event({ event: { type: "session.idle", properties: { sessionID: "s" } } });
+    const ask = (text: string) => hooks["chat.message"]({ sessionID: "s", agent: "build" }, { parts: [{ type: "text", text }] });
+    await ask("Where is the port set?");
+    await hooks["tool.execute.before"]({ sessionID: "s", tool: "grep", callID: "c1" }, { args: { pattern: "port" } });
+    await hooks["tool.execute.after"]({ sessionID: "s", tool: "grep", callID: "c1", args: { pattern: "port" } }, { title: "", output: "/other/app/runtime.py:1339: port", metadata: {} });
+    await part({ type: "text", text: "It is set in runtime.py:1339" }); await idle();
+    expect(prompts).toHaveLength(0);
+    // A follow-up answered from what it read before, with no tool in this turn.
+    await ask("And where is that file?");
+    await part({ type: "text", text: "runtime.py:1339, in src/app/runtime.py" }); await idle();
+    expect(prompts).toHaveLength(0);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
 });
