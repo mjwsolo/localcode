@@ -68,7 +68,7 @@ class FakeHost:
             return {"link": "http://mac.example.ts.net:7777/pair#abc", "qr": "[QR]", "expiresIn": 300}
         if op == "approve":
             return {"result": self.approve_results.pop(0)}
-        if op in {"deny", "revoke"}:
+        if op in {"deny", "revoke", "revoke-device"}:
             return {"ok": True}
         return {"error": "unknown op"}
 
@@ -176,6 +176,23 @@ def test_devices_and_signout(host):
     assert "revoke" not in host.ops()
     assert remote.signout(ask=lambda _p: "y", out=out) == 0
     assert host.ops()[-1] == "revoke"
+
+
+def test_signout_of_one_device(host, capsys):
+    host.state["devices"] = [{"id": i, "name": n, "created": 1, "lastSeen": time.time() * 1000}
+                             for i, n in (("d1", "My iPhone"), ("d2", "iPad"), ("d3", "iPad"))]
+    lines, out = _out()
+    assert remote.signout("my iphone", ask=lambda _p: "y", out=out) == 0
+    assert host.received[-1] == {"op": "revoke-device", "id": "d1"} and lines[-1] == "Signed out My iPhone."
+    answers = iter(["2", "y"])
+    assert remote.signout("iPad", ask=lambda _p: next(answers), out=out) == 0
+    assert host.received[-1] == {"op": "revoke-device", "id": "d3"}
+    count = len([op for op in host.ops() if op.startswith("revoke")])
+    assert remote.signout("iPad", ask=lambda _p: "9", out=out) == 1
+    assert remote.signout("Android", ask=lambda _p: "y", out=out) == 1
+    assert "no paired device is called" in capsys.readouterr().err
+    assert len([op for op in host.ops() if op.startswith("revoke")]) == count    # an unclear name signs nobody out
+    assert "revoke" not in host.ops()
 
 
 def test_remote_help_and_unknown(capsys):

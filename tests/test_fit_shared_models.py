@@ -205,10 +205,10 @@ def test_run_uses_the_open_sessions_model(monkeypatch, tmp_path):
     monkeypatch.setattr(launch, "runtime_env", lambda path, ctrl, trust_project=False: {})
     seen = {}
 
-    def call(argv, cwd, env, **kw):
+    def popen(argv, cwd, env, **kw):
         seen.update(argv=argv, cwd=cwd, env=env)
-        return 0
-    monkeypatch.setattr(subprocess, "call", call)
+        return SimpleNamespace(wait=lambda timeout: 0)
+    monkeypatch.setattr(subprocess, "Popen", popen)
     assert headless.run_task("fix the bug", tmp_path) == 0
     assert seen["argv"] == ["/bin/ui", "run", "-m", "localcode/Model-Q4", "fix the bug"]
     assert seen["cwd"] == str(tmp_path) and seen["env"]["PWD"] == str(tmp_path)
@@ -228,7 +228,7 @@ def test_mcp_server_lists_its_tools_and_answers_errors():
     replies = [json.loads(line) for line in out.getvalue().splitlines()]
     assert [r["id"] for r in replies] == [1, 2, 3, 4, None]
     assert replies[0]["result"]["serverInfo"]["name"] == "localcode"
-    assert {t["name"] for t in replies[1]["result"]["tools"]} == {"localcode_task", "ask_local_model"}
+    assert {t["name"] for t in replies[1]["result"]["tools"]} == {"localcode_task", "ask_local_model", "localcode_control"}
     assert replies[2]["result"]["isError"] is True
     assert replies[3]["error"]["code"] == -32601
     assert replies[4]["error"]["code"] == -32700

@@ -296,7 +296,7 @@ def _pick_quant(quants, ram_gb: float, vision_gb: float = 0.0):
 
 
 def _projector_gb(repo: str) -> float:
-    entry = _mmproj_entry(_tree(repo, "main"))
+    entry = _mmproj_entry(_tree(repo, "main") or [])
     if not entry:
         return 0.0
     return int((entry.get("lfs") or {}).get("size") or entry.get("size") or 0) / 1e9
@@ -465,9 +465,34 @@ def _saved_sidecars(repo: str) -> tuple:
     return ()
 
 
-def remember(g, filename: str) -> None:
-    """Record a community download so the file is recognised later, offline too."""
+def _saved_listed(repo: str) -> bool:
+    """False when ``repo`` was recorded without its file listing (see _unlisted)."""
+    return (_read_registry().get("repos", {}).get(repo.lower()) or {}).get("listed", True) is not False
+
+
+def _listed_repo_path(g, filename: str) -> str | None:
+    """Where a quant sits in its repo (a split's first shard, in its folder), from the saved listing."""
+    from .hf_quants import _read_cache
+    cached = _read_cache(g.hf_repo, g.revision)
+    q = next((q for q in cached[0] if q.filename == filename), None) if cached else None
+    return str(q.shards[0][0]) if q is not None and q.shards else None
+
+
+def remember(g, filename: str, repo_path: str | None = None) -> None:
+    """Record a community download so the file is recognised later, offline too. ``repo_path`` is
+    where the quant sits in the repo (default: from the saved listing): its folder decides which
+    projector and draft head go with it."""
     repo = g.hf_repo
+    with _groups_lock:
+        unlisted = g.key in _unlisted
+        if unlisted:
+            _unlisted[g.key] = float("-inf")
+    # The download worked, so a listing that failed earlier is worth one more try.
+    fresh = group(g.key) if unlisted else _groups.get(g.key)
+    if fresh is not None and fresh.revision == g.revision:
+        g = fresh
+    listed = g.key not in _unlisted
+    repo_path = repo_path or _listed_repo_path(g, filename)
     meta = repo_meta(repo) or {}
     gguf = meta.get("gguf") or {}
     # The template passed the tool-calling check; keep the verdict, not the template.
@@ -487,10 +512,12 @@ def remember(g, filename: str) -> None:
         old = _read_registry(strict=True)
         data = {**old,
                 "repos": {**old.get("repos", {}), repo.lower(): {"repo": repo, "meta": keep, "mmproj": mm,
-                                                                  "sidecars": [list(x) for x in getattr(g, "sidecars", ())]}},
+                                                                  "sidecars": [list(x) for x in getattr(g, "sidecars", ())],
+                                                                  **({} if listed else {"listed": False})}},
                 "files": {**old.get("files", {}), filename: repo},
                 # The commit each file came from: what a re-upload is compared with (update_for).
-                "revisions": {**(old.get("revisions") or {}), filename: g.revision}}
+                "revisions": {**(old.get("revisions") or {}), filename: g.revision},
+                "paths": {**(old.get("paths") or {}), **({filename: repo_path} if repo_path else {})}}
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=1))
         tmp.replace(path)
@@ -499,6 +526,17 @@ def remember(g, filename: str) -> None:
 def repo_for_file(filename: str) -> str | None:
     repo = _read_registry().get("files", {}).get(filename)
     return repo if isinstance(repo, str) and valid_repo(repo) else None
+
+
+def repo_path_for_file(repo: str, filename: str) -> str | None:
+    """Where a downloaded quant of ``repo`` sits in it, or None (recorded by an older release, or
+    a file at the top of the repo)."""
+    reg = _read_registry()
+    paths = reg.get("paths")
+    path = paths.get(filename) if isinstance(paths, dict) and reg.get("files", {}).get(filename) == repo else None
+    if not isinstance(path, str) or not _SIDECAR_PATH_RE.fullmatch(path) or path.rsplit("/", 1)[-1] != filename:
+        return None
+    return path
 
 
 def installed_repos() -> list[str]:
@@ -615,16 +653,21 @@ def draft_head_for(g, main_path: str):
     return None
 
 
-def _tree(repo: str, revision: str) -> list[dict]:
+def _tree(repo: str, revision: str) -> list[dict] | None:
+    """The repo's files, or None when the listing could not be read (offline, rate limited)."""
     try:
         # Recursive: projectors and draft heads may sit in a quant's folder.
         rows = _get(f"{_API}/{repo}/tree/{revision}", [("recursive", "true")])
-        return rows if isinstance(rows, list) else []
+        return rows if isinstance(rows, list) else None
     except (httpx.HTTPError, ValueError):
-        return []
+        return None
 
 
 _groups: dict[str, object] = {}
+# Groups built while the file listing could not be read: key -> when it was last tried. Their
+# projector and draft heads are unknown, not absent, so group() lists them again.
+_unlisted: dict[str, float] = {}
+_RELIST_SEC = 30.0
 _groups_lock = threading.Lock()
 
 
@@ -636,11 +679,13 @@ def group(key: str):
     if not valid_repo(repo):
         return None
     with _groups_lock:
-        if key in _groups:
-            return _groups[key]
+        cached = _groups.get(key)
+        tried = _unlisted.get(key)
+    if cached is not None and (tried is None or time.monotonic() - tried < _RELIST_SEC):
+        return cached
     meta = repo_meta(repo)
     if not meta:
-        return None
+        return cached
     return _build_group(repo, meta)
 
 
@@ -659,7 +704,14 @@ def _build_group(repo: str, meta: dict, mm: dict | None | bool = False, sidecars
         revision = "main"
     if mm is False:
         entries = _tree(repo, revision)
-        mm, sidecars = _mmproj_entry(entries), _sidecars(entries)
+        if entries is None:
+            mm, sidecars = _saved_mmproj(repo), _saved_sidecars(repo)
+            with _groups_lock:
+                _unlisted[key] = time.monotonic()
+        else:
+            mm, sidecars = _mmproj_entry(entries), _sidecars(entries)
+            with _groups_lock:
+                _unlisted.pop(key, None)
     mm_local = None
     if mm:
         if not _SIDECAR_PATH_RE.fullmatch(mm.get("path", "")):
@@ -701,6 +753,9 @@ def group_for_filename(filename: str):
     meta = _saved_meta(repo)
     if not meta:
         return None
+    if not _saved_listed(repo):
+        with _groups_lock:
+            _unlisted[key] = float("-inf")  # group() lists it at the next chance
     # No network here (the status bar asks every 2 s): the projectors and heads are the ones recorded.
     return _build_group(repo, meta, _saved_mmproj(repo), _saved_sidecars(repo))
 
@@ -753,7 +808,8 @@ def _shards_to_check(repo: str, revision: str, repo_path: str, size_bytes: int |
 def check_file(repo: str, revision: str, repo_path: str, size_bytes: int | None = None, shards=None) -> dict:
     """Read the chosen file's header and check it can run here. A split quant's every part is
     read (headers only): each holds its own tensors, and any of them may need a kernel the
-    model server lacks. Returns ``{"ok": bool, "reason": str, "cpu_types": [...], "arch": str}``."""
+    model server lacks. Returns ``{"ok": bool, "reason": str, "cpu_types": [...], "arch": str}``;
+    ``"network": True`` is added when the check could not be made for lack of a connection."""
     from .gguf_header import GGUFError, read_header
     first = None
     tensors = []
@@ -763,9 +819,13 @@ def check_file(repo: str, revision: str, repo_path: str, size_bytes: int | None 
         try:
             h = read_header(fetch, size)
         except RateLimited:
-            return {"ok": False, "reason": RATE_LIMITED, "cpu_types": [], "arch": ""}
-        except (GGUFError, httpx.HTTPError) as exc:
-            return {"ok": False, "reason": f"Could not read the model file header ({type(exc).__name__})", "cpu_types": [], "arch": ""}
+            return {"ok": False, "reason": RATE_LIMITED, "cpu_types": [], "arch": "", "network": True}
+        except httpx.HTTPError:
+            # No connection (or Hugging Face down): that says nothing about whether the model runs here.
+            return {"ok": False, "reason": "Could not reach Hugging Face to check this model. Check your connection and try again.",
+                    "cpu_types": [], "arch": "", "network": True}
+        except GGUFError:
+            return {"ok": False, "reason": "The model file could not be read", "cpu_types": [], "arch": ""}
         finally:
             client.close()
         if first is None:
@@ -789,7 +849,7 @@ def judge_header(h) -> dict:
                 "cpu_types": [], "arch": arch}
     unknown = sorted({t.type_id for t in h.tensors if t.type_id not in s["types"]})
     if unknown:
-        return {"ok": False, "reason": f"Uses tensor types this model server does not know ({unknown})",
+        return {"ok": False, "reason": f"Its weight format is not supported yet (type {', '.join(map(str, unknown))})",
                 "cpu_types": [], "arch": arch}
     # Only weight matrices need a matmul kernel; 1-D norms and biases stay F32 anyway.
     cpu = sorted({s["types"][t.type_id] for t in h.tensors

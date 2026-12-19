@@ -279,9 +279,28 @@ def save_config(config: AppConfig) -> Path:
     """
     path = get_config_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    caller = config
+    # One lock from the read to the rename: two savers must not write over each other's change.
     with _SAVE_LOCK:
-        config = _global_layer_with_changes(caller)
+        _keep_unreadable(path)
+        _write_config(path, config)
+    return path
+
+
+def _keep_unreadable(path: Path) -> None:
+    """Copy a settings file that does not parse to config.toml.bad before it is replaced: one typo
+    must not cost the user every setting in it."""
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        return
+    try:
+        tomllib.loads(raw.decode())
+    except ValueError:  # bad TOML, or not UTF-8
+        write_private(path.with_name(path.name + ".bad"), raw.decode(errors="replace"))
+
+
+def _write_config(path: Path, caller: AppConfig) -> None:
+    config = _global_layer_with_changes(caller)
     content = (
         "[runtime]\n"
         f'provider = {_toml_str(config.runtime.provider)}\n'
@@ -333,21 +352,18 @@ def save_config(config: AppConfig) -> Path:
     )
     # Atomic write: a reader (or a crash) must never observe a
     # half-written config. Write to a temp file in the same directory,
-    # then os.replace (atomic rename on the same filesystem). The lock
-    # serializes concurrent savers so their temp files don't race on the
-    # final rename.
-    with _SAVE_LOCK:
-        tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
-        # config.toml can hold sensitive settings. Write the temp file 0600
-        # BEFORE the rename so the final file is never world-readable, not even
-        # for the instant between rename and chmod.
-        write_private(tmp, content)
-        os.replace(tmp, path)
-        chmod_quiet(path, 0o600)
-        if "_loaded_values" in caller.__dict__:
-            # What is saved is now the baseline: a later change on the same object is compared to it.
-            _remember_layers(caller)
-    return path
+    # then os.replace (atomic rename on the same filesystem). The
+    # caller holds _SAVE_LOCK, so savers' temp files don't race on it.
+    tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
+    # config.toml can hold sensitive settings. Write the temp file 0600
+    # BEFORE the rename so the final file is never world-readable, not even
+    # for the instant between rename and chmod.
+    write_private(tmp, content)
+    os.replace(tmp, path)
+    chmod_quiet(path, 0o600)
+    if "_loaded_values" in caller.__dict__:
+        # What is saved is now the baseline: a later change on the same object is compared to it.
+        _remember_layers(caller)
 
 
 # Launch tuning the code owns. None of it is in the UI, so it is worked out for the
@@ -445,7 +461,10 @@ def _config_from_file(*, use_env: bool) -> AppConfig:
     # fall back to defaults instead of dying on tomllib.TOMLDecodeError.
     try:
         data = tomllib.loads(path.read_text())
-    except Exception:
+    except Exception as exc:
+        if (str(path), "") not in _WARNED_SECTIONS:
+            _WARNED_SECTIONS.add((str(path), ""))
+            sys.stderr.write(f"localcode: using default settings: {path} is not valid TOML ({exc})\n")
         try:
             data = tomllib.loads(DEFAULT_CONFIG)
         except Exception:

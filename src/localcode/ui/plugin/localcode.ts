@@ -24,12 +24,14 @@
  *     tool calls are refused with the reason so the model writes up what it has
  *     and the turn ends by itself (session.abort only if it ignores 3 refusals).
  *     A turn that has delivered nothing yet (research, investigation) counts a
- *     round with a never-seen tool call as progress, so only repetition stops it. If the last check
+ *     round with a never-seen tool call as progress, so only repetition stops it. Later, never-seen
+ *     reads and searches count too, up to a bound that each edit or completed todo resets. If the last check
  *     passed within 2 rounds the stop is replaced once by a "finish now" nudge
  *     and 3 more rounds. Repeated identical check failures are tracked separately:
  *     3 request a focused diagnosis; 8 stop further churn, even after new edits.
  *     A stopped session also disables the idle gates, and after a "finish" nudge the
- *     open-todo and verification gates stay silent for the rest of the turn.
+ *     open-todo and verification gates stay silent until the model is clearly editing again.
+ *     Other sessions (subagents, a chat left running) get the repetition rules only.
  *
  * This module is the runtime-independent engine: it exposes the gates as named
  * handlers ("chat.message", "tool.execute.before", ...). `server.ts` is the opencode
@@ -77,8 +79,12 @@ const HEADLESS_LOOK = /--headless\b[\s\S]*--(?:dump-dom|screenshot|print-to-pdf)
 function looksAtResult(ev: ToolEvent): boolean {
   if (ev.metadata?.error === true) return false;
   if (ev.tool === "bash") return HEADLESS_LOOK.test(String(ev.args?.command ?? "")) && checkPassed({ ...ev, output: "" });
-  return /(?:^|[_.:-])(?:get_window_state|screenshot|zoom)$/i.test(ev.tool);
+  // Computer use groups its reads: computer_inspect with the operation in `op`.
+  const name = /(?:^|_)inspect$/.test(ev.tool) ? String(ev.args?.op ?? "") : ev.tool;
+  return /(?:^|[_.:-])(?:get_window_state|get_browser_state|screenshot|zoom)$/i.test(name);
 }
+/** Words of an answer that reports a problem. Wide on purpose: a missed nudge costs less than a false one. */
+const ADMITS_FAILURE = /\b(?:fail\w*|errors?|broken|unresolved|not (?:pass\w*|work\w*|fixed|resolved|able)|(?:could|does|do|did|is|are|was|were|can)(?: not|n['’]t)|cannot|unable|still|issues?|problems?|incomplete|unverified|untested)\b/i;
 // The user never sees a nudge, so a reply that answers it ("You're right, ...") answers words they never wrote.
 const HIDDEN_CHECK = "This message is an automatic check by LocalCode, not from the user, who does not see it. Do not reply to it, thank it or mention it: write your answer to the user's question again, corrected, as if it were your first.";
 // Tool calls in a row without a todowrite, while the plan has open items, before
@@ -108,12 +114,30 @@ const PLANNING_RULE = `WORKSPACE TASK COMPLETION:
 // grep pattern, and the guard kept blocking installs.
 const PROG = String.raw`(?:^|[\n;&|(]\s*|\b(?:npx|bunx|pnpm\s+exec|yarn\s+exec)\s+)`;
 const SERVER_CMD = new RegExp(
-  PROG + String.raw`(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|preview)\b` +
+  PROG + String.raw`(?:(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:dev|start|serve|preview)\b(?![:-](?:build|test|lint|check|setup|install|db|stop|types?|prepare|clean)\b)` +
   String.raw`|vite(?:\s+(?:dev|serve|preview))?(?:\s|$)(?![\s\S]*\bbuild\b)` +
   String.raw`|next\s+(?:dev|start)\b|python3?\s+-m\s+http\.server|uvicorn\b|flask\s+run\b|gunicorn\b|nodemon\b|ng\s+serve\b)`,
   "i",
 );
 const BACKGROUNDED = /&\s*$|\bnohup\b|\bsetsid\b|\bdisown\b|\btimeout\s+\d/;
+/** A command without its here-document bodies: text written to a file is not a program being run. */
+function withoutHeredocs(cmd: string): string {
+  return cmd.replace(/(<<-?\s*(['"]?)([A-Za-z_]\w*)\2[^\n]*)\n[\s\S]*?\n[ \t]*\3(?=\s|$)/g, "$1");
+}
+/** Whether a command runs a server in the foreground. One sent to the background with & (also in the
+ *  middle: `npm run dev & sleep 3; curl ...`) or only asked for its version or help returns by itself. */
+export function hangsOnServer(cmd: string): boolean {
+  const shape = checkShape(withoutHeredocs(cmd));
+  if (BACKGROUNDED.test(shape)) return false;
+  for (const m of shape.matchAll(new RegExp(SERVER_CMD.source, "gi"))) {
+    const rest = shape.slice(m.index! + m[0].length).replace(/\d*>&\d|&>>?/g, " ");
+    if (/^[^;&\n]*&(?!&)/.test(rest) || /^[^;&|\n]*(?:^|\s)(?:--version|--help|-h)(?=[\s;&|]|$)/.test(rest)) continue;
+    return true;
+  }
+  return false;
+}
+// Commands that most likely keep running: waiting for one to finish would hold the end-of-turn checks back.
+const SERVER_LIKE = /\b(?:servers?|serve|start|dev|watch|preview|listen|daemon|flask|uvicorn|gunicorn|rails|streamlit|gradio|jupyter)\b|\b(?:cargo|go)\s+run\b|--(?:watch|port|reload)\b|(?:^|[\s/])(?:app|main|manage|index)\.(?:py|[cm]?js|ts)\b|localhost|127\.0\.0\.1|0\.0\.0\.0/i;
 /** Whether the shell call asked the tool itself to run the command in the background. */
 function backgroundCall(args: any): boolean {
   return args?.background === true || args?.background === "true";
@@ -125,13 +149,16 @@ function serverRefusal(cmd: string): string {
     `Run the same command again with "background": true (the call returns at once and the server keeps running; do not add nohup or &), ` +
     `then check it with curl on its port: ${JSON.stringify({ command: cmd, background: true })}`;
 }
-// Unfinished-work markers. TODO/FIXME count only in capitals: a todo-list app is
-// full of the word "todo". The other phrases count only inside a comment, so an
-// HTML placeholder attribute or a function named stub_out is not flagged.
-const MARKER_RE = /(?:^|[^A-Za-z0-9_])(TODO|FIXME)(?:[^A-Za-z0-9_]|$)/;
-const COMMENT_PHRASE_RE = /(?:\/\/|#|\/\*|<!--|^\s*\*|^\s*--).*?\b(placeholder|stub|not implemented|demo[ -]only|coming soon)\b/i;
+// Unfinished-work markers. TODO/FIXME count only in capitals, and only in a comment or as a note
+// ("TODO: handle errors"): a board's "TODO" | "DONE" statuses are finished code. The other phrases
+// count only inside a comment, so an HTML placeholder attribute or a function named stub_out is not
+// flagged. A # opens a comment only as its own word: colors, anchors and Tailwind's bg-[#fff] do not.
+const COMMENT_OPEN = String.raw`(?:(?<!:)\/\/|(?:^|\s)#+(?=\s|TODO|FIXME)|\/\*|<!--|^\s*\*|^\s*--\s)`;
+const MARKER_RE = new RegExp(COMMENT_OPEN + String.raw`.*?(?<![A-Za-z0-9_])(?:TODO|FIXME)(?:[^A-Za-z0-9_]|$)|(?:^|[^A-Za-z0-9_])(?:TODO|FIXME)(?:\([^)]*\))?:\s+[A-Za-z]`);
+const COMMENT_PHRASE_RE = new RegExp(COMMENT_OPEN + String.raw`.*?\b(?:placeholder|stub|not implemented|demo[ -]only|coming soon)\b`, "i");
 const STUB_CODE_RE = /raise NotImplementedError|throw new Error\(\s*["'`](?:not implemented|todo)/i;
 export function isStubLine(line: string): boolean {
+  line = line.slice(0, 2000);   // a minified line is not a note, and scanning it whole takes seconds
   return MARKER_RE.test(line) || COMMENT_PHRASE_RE.test(line) || STUB_CODE_RE.test(line);
 }
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", "target", ".venv", "venv", "__pycache__", ".opencode"]);
@@ -209,6 +236,8 @@ async function walkFiles(root: string, limit: number, source?: {
   return out;
 }
 
+/** A question about this project's own files, so a file named in the answer is a claim even when no tool ran. */
+const ABOUT_PROJECT = /\b(?:where (?:is|are|do|does|did)|which files?|(?:this|the) (?:project|repo\w*|code\w*|app)|codebase)\b/i;
 /** Words that frame the path right after them as a file still to be made: "will create", "would write", "save to". */
 const TO_BE_CREATED = /\b(?:(?:will|would|could|can|should|shall|going to|want to|i'?ll|let me|to)\s+(?:\w+\s+){0,2}(?:create|write|save|make|generate|put|output|export|add)|(?:save|saved|saving|write|writing|output|export|exporting)\s+(?:\w+\s+){0,2}(?:to|as|into|at|in))\b[^.!?\n]*$/i;
 
@@ -279,7 +308,7 @@ export function removedPaths(ev: ToolEvent, directory: string): string[] {
   return out;
 }
 const REMOVED_WORDS = /\b(?:removed|deleted|deleting|removing|renamed|renaming|moved|moving|no longer exists?|was dropped)\b/i;
-export async function missingCitations(root: string, text: string, home = process.env.HOME ?? "", options: { gone?: Iterable<string> } = {}): Promise<string[]> {
+export async function missingCitations(root: string, text: string, home = process.env.HOME ?? "", options: { gone?: Iterable<string>; bare?: boolean } = {}): Promise<string[]> {
   const body = text.replace(/[a-z][\w+.-]*:\/\/\S+/gi, " ");
   const found = new Map<string, number>();
   const withLine = /(?<![\w/.~-])((?:~\/|\.{1,2}\/|\/)?[\w.~-]+(?:\/[\w.~-]+)*):(\d+)(?:-\d+)?/g;
@@ -288,10 +317,14 @@ export async function missingCitations(root: string, text: string, home = proces
     if (m[1].includes("/") || /\.[A-Za-z]\w*$/.test(m[1])) found.set(m[1], Math.max(found.get(m[1]) ?? 0, Number(m[2])));
   }
   const bare = /(?<![\w/.~-])((?:~\/|\.{1,2}\/|\/)?[\w.~-]+(?:\/[\w.~-]+)+\.[A-Za-z][\w]{0,6})(?![\w/:-])/g;
-  for (const m of body.matchAll(bare)) {
+  // `bare: false` (no project file was looked at) checks `path:line` only: general advice names example files.
+  // So does code the answer shows, and neither a web address without its scheme nor "Node.js/Express.js" is a file.
+  const prose = options.bare === false ? "" : body.replace(/^[ \t]*(```|~~~)[\s\S]*?(?:^[ \t]*\1|$(?![\s\S]))/gm, (block) => block.replace(/[^\n]/g, " "));
+  for (const m of prose.matchAll(bare)) {
     if (found.has(m[1])) continue;
+    if (/^(?:(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|ai|app|edu|gov)|[\w-]+\.(?:js|ts))\//i.test(m[1])) continue;
     // A file the answer offers to make ("I will create x", "save it to y") is a plan, not a citation.
-    if (TO_BE_CREATED.test(body.slice(Math.max(0, m.index! - 60), m.index!).split(/[.!?\n]\s/).pop() ?? "")) continue;
+    if (TO_BE_CREATED.test(prose.slice(Math.max(0, m.index! - 60), m.index!).split(/[.!?\n]\s/).pop() ?? "")) continue;
     // A bare path outside the project (`~/Desktop/shot.png`) is somewhere to put output, not a source
     // the answer read; such a path is checked only when it is cited with a line number.
     if (citedOutsideProject(root, m[1])) continue;
@@ -358,6 +391,22 @@ export function promisesBuild(request: string, answer: string): boolean {
     && !/\b(?:if|when|once|after|unless|upon|approval|permission|wait|confirm|but|not)\b/i.test(line);
 }
 
+/**
+ * The turn ended on a lookup that never ran: the last sentence announces one ("Let me search for this."), or
+ * the whole reply is a search command typed out as text. Seen on Qwen 3.6 in about 1 in 6 lookups (0.6.0 gate).
+ * A command is an answer when the user asked for one, so that form needs a request that is not about commands.
+ */
+export function stoppedBeforeLooking(request: string, answer: string, toolsUsed: boolean): boolean {
+  const text = answer.trim();
+  if (!text || text.endsWith("?")) return false;
+  const last = text.split(/(?<=[.!?])\s+|\n+/).filter(Boolean).at(-1) ?? "";
+  if (/^(?:(?:now|first|next|so|ok|okay),?\s+)?(?:let me|let['’]s|i(?:['’]ll| will| need to|['’]m going to| am going to))\s+(?:(?:now|first|quickly|also|start by|begin by)\s+)*(?:search(?:ing)?|look(?:ing)? (?:at|for|in|into|through|up)|find|check(?:ing)?|read(?:ing)?|explor(?:e|ing)|inspect(?:ing)?|examin(?:e|ing)|scan(?:ning)?|locate|investigat(?:e|ing)|grep)\b[^?]{0,260}$/i.test(last)
+      && !/\b(?:if|when|once|after|unless|until|upon|approval|permission|wait|confirm|but|not|you|your)\b/i.test(last)) return true;
+  return !toolsUsed && !text.includes("\n") && text.length < 300
+    && /^(?:grep|rg|find|ls|cat|head|tail|tree|fd)(?:\s+(?:-|["'./*\w]).*)?$/.test(text)
+    && !/\b(?:commands?|shell|terminal|bash|zsh|one.?liner|syntax|type|run|word|how (?:do|can|to|would))\b/i.test(request);
+}
+
 // A single-item directive can intentionally leave other todos pending.
 // Keep ambiguous instructions on the ordinary model-reviewed path.
 function requestedStep(text: string): number | undefined {
@@ -372,6 +421,13 @@ function requestedStep(text: string): number | undefined {
     const match = limit.exec(line);
     return match ? Number(match[1] ?? match[2]) : undefined;
   }
+}
+
+/** A plain question ("What does a.py do?"), not a request to work or to go on with the plan. */
+export function asksOnly(text: string): boolean {
+  const said = text.trim();
+  return /^(?:(?:and|so|ok|okay|but|also),?\s+)?(?:what|why|how|where|when|which|who|is|are|does|do|did|was|explain|describe|summari[sz]e|tell me)\b(?!\s+(?:about|not)\b)/i.test(said)
+    && !/\b(?:continue|finish|resume|proceed|go on|carry on|keep going|rest|remaining|next|todos?|plan|steps?|left|fix|implement|add|build|write|create|change|update|remove|delete|run|make|then|please)\b/i.test(said);
 }
 
 function scopedStepDone(text: string, todos: Todo[]): boolean {
@@ -427,6 +483,7 @@ const PLATEAU_MIN_ROUND = 4;        // never act before this many tool rounds
 const PLATEAU_NUDGE_AFTER = 6;      // consecutive no-progress rounds -> nudge once
 const PLATEAU_STOP_AFTER = 8;       // further no-progress rounds after the nudge -> stop
 const PLATEAU_VERIFY_ROUNDS = 12;   // after delivering, this many rounds of new run/observe calls count as progress
+const PLATEAU_LOOK_ROUNDS = 30;     // after delivering, this many rounds of new reads and searches count as progress
 const PLATEAU_RECENT_PASS = 2;      // a check that passed within this many rounds blocks the stop...
 const PLATEAU_PASS_GRACE = 3;       // ...and grants this many more rounds after a "finish now" nudge
 const SAME_CALL_NUDGE_AFTER = 3;    // identical call + identical result, consecutively -> nudge once
@@ -451,16 +508,22 @@ function newProgressMemory(): ProgressMemory {
 
 // Same program-position idea as SERVER_CMD: a check is a PROGRAM being run.
 // Common test invocations set one or more variables inline (e.g. PYTHONPATH=src).
-const CHECK_ENV = String.raw`(?:[A-Za-z_][A-Za-z0-9_]*=(?:[^\s;&|()'"]+|'[^']*'|"[^"]*")?\s+)*`;
+// A time, env or timeout in front does not change what runs.
+const CHECK_ENV = String.raw`(?:(?:time|env|g?timeout(?:\s+-[^\s;&|]+)*\s+\d[\w.]*)\s+)*(?:[A-Za-z_][A-Za-z0-9_]*=(?:[^\s;&|()'"]+|'[^']*'|"[^"]*")?\s+)*`;
+// Words between a build tool and its task, within the same command: mvn -q -pl core test.
+const TASK_ARGS = String.raw`(?:[^\s;&|]+\s+)*?`;
 // Runners and paths in front of the tool (uv run pytest, .venv/bin/pytest, node_modules/.bin/tsc -b)
 // are the same check: unrecognised, a passing run never counted and the verify nudge asked again.
 const CHECK_RUNNER = String.raw`(?:(?:uv|poetry|pipenv|hatch|pdm|rye)\s+run\s+)?(?:\S*\/)?`;
 const CHECK_CMD = new RegExp(
-  PROG + CHECK_ENV + String.raw`(?:(?:npm|pnpm|yarn|bun)\s+(?:--prefix\s+\S+\s+|workspace\s+\S+\s+|--filter\s+\S+\s+)?(?:run\s+)?(?:test|build|typecheck|type-check|lint|check)\b` +
-  String.raw`|(?:npx\s+|bunx\s+)?` + CHECK_RUNNER + String.raw`(?:tsc|vitest|jest|pytest|pyright|mypy|eslint|ruff)\b|vite\s+build\b` +
+  PROG + CHECK_ENV + String.raw`(?:(?:npm|pnpm|yarn|bun)\s+(?:--prefix\s+\S+\s+|workspace\s+\S+\s+|--filter\s+\S+\s+|(?:-r|--recursive)\s+)?(?:(?:-s|--silent)\s+)?(?:run\s+(?:(?:-s|--silent)\s+)?)?(?:test|build|typecheck|type-check|lint|check)\b|npm\s+t(?=[\s;&|]|$)` +
+  String.raw`|(?:npx\s+|bunx\s+)?` + CHECK_RUNNER + String.raw`(?:tsc|vitest|jest|pytest|pyright|mypy|eslint|ruff|rspec|phpunit|pest|ctest|tox|nox)(?![\w.-])|vite\s+build\b` +
   String.raw`|` + CHECK_RUNNER + String.raw`python(?:3(?:\.\d+)?)?\s+(?:-[BEIsSuO]+\s+)*-m\s+(?:pytest|mypy|pyright|unittest)\b` +
   String.raw`|make\s+(?:test|check|lint|build)\b|swift\s+(?:test|build)\b|node\s+--test\b|deno\s+(?:test|check|lint)\b` +
-  String.raw`|cargo\s+(?:test|build|check|clippy)\b|go\s+(?:test|build|vet)\b)`,
+  String.raw`|cargo\s+(?:test|build|check|clippy|nextest\s+run)\b|go\s+(?:test|build|vet)\b` +
+  String.raw`|(?:\S*\/)?gradlew?\s+` + TASK_ARGS + String.raw`(?:[\w:-]*:)?(?:test\w*|check|build)\b|(?:\S*\/)?mvnw?\s+` + TASK_ARGS + String.raw`(?:test|verify)\b` +
+  String.raw`|(?:bundle\s+exec\s+)?(?:rspec(?![\w.-])|rake\s+(?:test|spec)\b)|php\s+(?:artisan\s+test\b|\S*phpunit\b)|dotnet\s+(?:test|build)\b` +
+  String.raw`|xcodebuild\s+` + TASK_ARGS + String.raw`(?:test|build)\b|` + CHECK_RUNNER + String.raw`python(?:3(?:\.\d+)?)?\s+(?:\S*\/)?manage\.py\s+test\b|just\s+(?:test|check|lint|build)\b)`,
   "i",
 );
 const OUTPUT_FILTER = /(?<!\|)\|(?!\|)\s*(?:head|tail|tee|cat|grep|sed|awk|wc)\b[^|&;\n]*/g;
@@ -629,6 +692,17 @@ function isShallowCheck(cmd: string): boolean {
   const steps = cmd.split(/&&|\|\||;|\||\n/).map((step) => step.trim()).filter(Boolean);
   return steps.length > 0 && steps.every((step) => SHALLOW_STEP.test(step));
 }
+// A test file run by its interpreter, or a short script that asserts: the check the planning rule asks for.
+const TEST_FILE_RUN = /(?:^|&&\s*)(?:\w+=\S*\s+)*(?:(?:\S*\/)?(?:python3?|node|ruby|php|bash|sh|zsh)|(?:uv|bun|deno)\s+run|bun)\s+(?:-\S+\s+)*(?:\S*\/)?(?:tests?(?:[_.-][\w.-]*)?|[\w.-]*[_.-](?:test|tests|spec))\.(?:py|[cm]?[jt]sx?|rb|php|sh)(?=\s|$)/;
+const INLINE_SCRIPT = /(?:^|&&\s*)(?:\w+=\S*\s+)*(?:(?:\S*\/)?(?:python3?|node|bun|ruby|php)|(?:uv|poetry)\s+run\s+python3?)\s+(?:-\S+\s+)*(?:(?:-c|-e|--eval|-r)\s|-\s*<<|<<)/;
+/** A passing run of a test file or of an inline script with an assertion. A later command or a fallback could hide its failure. */
+function assertsResult(ev: ToolEvent): boolean {
+  if (ev.tool !== "bash" || ev.metadata?.error === true || ev.metadata?.exit !== 0 || hardFailure(String(ev.output ?? ""))) return false;
+  const cmd = String(ev.args?.command ?? "");
+  const shape = checkShape(withoutHeredocs(cmd));
+  if (/[;|\n]\s*\S/.test(shape) || /&(?!&)/.test(shape.replace(/&&|>&\d|&>>?/g, " "))) return false;
+  return TEST_FILE_RUN.test(shape) || (INLINE_SCRIPT.test(shape) && /\bassert\w*\b/.test(cmd));
+}
 /** Shell timeouts are milliseconds. A value under 1000 is a model meaning seconds (`timeout: 120` killed a build after 0.12 s). */
 function shellTimeoutMs(value: unknown): number | undefined {
   const n = typeof value === "string" && /^\s*\d+(\.\d+)?\s*$/.test(value) ? Number(value) : value;
@@ -744,10 +818,16 @@ function repairProjectPath(value: string, directory: string, mustExist: boolean)
     const candidate = join(root, ...rest.slice(k));
     if (existsSync(candidate) || (!mustExist && rest.length - k > 1 && isDir(join(root, rest[k])))) return { path: candidate };
   }
-  // Nothing in the project matches. Say so only when a refusal cannot cost anything:
-  // the tool needs the path to exist, and the model had started down a real
-  // directory toward the project. A new file somewhere else, or an invented
-  // root that matches nothing, is left to the normal flow.
+  // An invented root ("/workspace/STATUS.txt", from models used to containers): macOS allows no new
+  // folder at the top of the disk, so the call cannot work whatever the user answers. Asking for
+  // permission only made the model give up; the retry goes to the project. Writes only: a read that
+  // finds nothing is left to the normal flow below.
+  if (!mustExist && dirname(ancestor) === ancestor && rest.length > 1) {
+    return { error: `/${rest[0]} does not exist on this Mac and cannot be created. Nothing was done. The project root is ${root}. Retry with a path relative to the project root, for example ${JSON.stringify(rest.slice(1).join(sep))}.` };
+  }
+  // Nothing in the project matches. Say so only when a refusal cannot cost anything: the tool needs
+  // the path to exist, and the model had started down a real directory toward the project. A new
+  // file somewhere else is left to the normal flow.
   if (!mustExist || dirname(ancestor) === ancestor) return {};
   return { error: `That path is not inside the project: the directory ${dirname(target)} does not exist. The project root is ${root}. Retry with a path relative to the project root${rest.length ? `, for example ${JSON.stringify(rest[rest.length - 1])}` : ""}.` };
 }
@@ -939,7 +1019,7 @@ function failureText(line: string): string {
 /** A real failure summary: what still counts against a run that exited 0 (a runner that reports
  *  failures but exits 0, or a compiler upstream of a pipe). Lines a passing run also prints
  *  (console.error output, asset names, "● Console") never match. */
-const HARD_FAILURE_RE = /\b[1-9]\d* (?:failed|failing|failures?|errors?)\b|\b(?:build|tests?|command|compilation) failed\b/i;
+const HARD_FAILURE_RE = /\b[1-9]\d* (?:failed|failing|failures?|errors?)\b|(?<!\b0 )\b(?:build|tests?|command|compilation) failed\b(?!\s*[:=]\s*0\b)/i;
 // Case matters here: a compiler's "error:" / "error[E0308]:" at the start of a line, not a logged "Error: boom".
 const COMPILER_FAILURE_RE = /^(?:error(?:\[E\d+\])?:|error during build\b)|error TS\d+|^FAIL(?:ED)?\s|^--- FAIL\b/;
 function hardFailure(output: string): boolean {
@@ -1038,7 +1118,7 @@ function checkPassed(ev: ToolEvent, suite = testSuite(ev)): boolean {
   const m = typeof exit === "number" ? null : out.match(/<shell_metadata>[\s\S]*?exit(?:\s*code)?[:=\s]+(\d+)/i);
   const code = typeof exit === "number" ? exit : m ? Number(m[1]) : undefined;
   if (code !== undefined) return code === 0 && !hardFailure(out);
-  return failureSignatures(out).length === 0 && !/build failed|tests? failed|command failed/i.test(out);
+  return failureSignatures(out).length === 0 && !/(?<!\b0 )\b(?:build|tests?|command) failed\b(?!\s*[:=]\s*0\b)/i.test(out);
 }
 
 // Credit distinct interaction targets, never every snapshot. The driver can
@@ -1251,26 +1331,43 @@ function referenceOnlyTypecheck(command: string, directory: string, workdir = ".
   } catch { return false; }
 }
 
+// Options that change how a run prints or when it gives up, not which tests it selects.
+const PLAIN_OPTION: Record<string, RegExp> = {
+  pytest: /^(?:-x|--exitfirst|-s|-l|--showlocals|-r[a-zA-Z]+|--tb=\S+|--maxfail=\d+|--no-header|--no-summary|--durations=\d+)$/,
+  unittest: /^(?:-f|--failfast|-b|--buffer)$/,
+  js: /^(?:--|--run|--ci|--silent|--bail(?:=\d+)?|--watch(?:All)?=false|--coverage(?:=(?:true|false))?|--reporters?=\S+|--runInBand)$/,
+};
+/** A test run's arguments without those options; empty when it runs the whole suite. */
+function testSelection(family: string, args: string): string {
+  const js = /^(?:vitest|jest)$|\b(?:npm|pnpm|yarn)\b/.test(family);
+  const own = PLAIN_OPTION[js ? "js" : family];
+  const words = args.match(/(?:[^\s'"]+|'[^']*'|"[^"]*")+/g) ?? [];
+  return words.filter((word, i) => !/^(?:-q+|-v+|--quiet|--verbose|--color=\S+|--no-color)$/.test(word) && !own?.test(word) &&
+    !(family === "vitest" && i === 0 && word === "run")).join(" ");
+}
+
 // Classify the runner, ignoring directory names and arguments such as "pytest tests/build".
 function checkIdentity(root: string, runner: string, tail: string) {
-  const kind = /\bbuild$/i.test(runner) ? "build" : /\b(?:test|pytest|vitest|jest|unittest)$/i.test(runner) ? "test" :
+  const kind = /\bbuild$/i.test(runner) ? "build" : /\b(?:test\w*|pytest|vitest|jest|unittest|rspec|spec|phpunit|pest|ctest|tox|nox|verify|nextest\s+run|npm\s+t)$/i.test(runner) ? "test" :
     /\b(?:lint|eslint|ruff)$/i.test(runner) ? "lint" : "typecheck";
-  const scope = /\b(?:npm|pnpm|bun|yarn)\s+(--prefix|workspace|--filter)\s+(\S+)/.exec(runner);
+  const scope = /\b(?:npm|pnpm|bun|yarn)\s+(--prefix|workspace|--filter)\s+(\S+)/.exec(runner) ?? /\s(-r|--recursive)\s/.exec(runner);
   // Preserve quoted selectors and file names. A green subset cannot clear
   // a failed suite, and unrelated cases can emit the same assertion text.
   let selection: string | undefined;
+  // Set when the run selects nothing: its pass also answers for the single tests of the same runner.
+  let suite: string | undefined;
   if (kind === "test") {
     const name = /[\w-]+$/.exec(runner)?.[0] ?? runner;
-    const family = /^(pytest|unittest)$/.test(name) ? name : runner.replace(/^[;&|]+\s*/, "").trim();
+    const family = /^(pytest|unittest|vitest|jest)$/.test(name) ? name : runner.replace(/^[;&|]+\s*/, "").trim();
     // A display filter or stderr redirection does not select different tests.
     const stage = pipelines(tail)?.[0]?.[0];
-    let args = (stage ? tail.slice(...stage) : tail).trim().replace(/(?:^|\s)2>&1$/, "").trim();
-    if (family === "pytest" || family === "unittest") {
-      args = args.replace(/^(?:-(?:q+|v+)(?:\s+|$))+/, "");
-    }
-    selection = createHash("sha256").update(JSON.stringify([family, args])).digest("hex");
+    const args = (stage ? tail.slice(...stage) : tail).trim().replace(/(?:^|\s)2>&1$/, "").trim();
+    const selected = testSelection(family, args);
+    selection = createHash("sha256").update(JSON.stringify([family, selected])).digest("hex");
+    suite = JSON.stringify([root, scope?.[1], scope?.[2], family]);
+    return { key: JSON.stringify([root, scope?.[1], scope?.[2], kind, selection]), kind, suite, whole: !selected };
   }
-  return { key: JSON.stringify([root, scope?.[1], scope?.[2], kind, selection]), kind };
+  return { key: JSON.stringify([root, scope?.[1], scope?.[2], kind, selection]), kind, suite, whole: false };
 }
 
 // File edits are activity, but repeated identical check failures are not repair
@@ -1293,8 +1390,18 @@ function repairNudgeText(evidence: string, dependency: boolean): string {
   return `${evidence}\nStop repeating this repair. Inspect the exact failing source and its configuration, then test one evidence-based fix. For a module-resolution error, resolve the import relative to the importing file and check that target first.${lookup} Do not downgrade the toolchain, delete features, or replace components with stubs to make the error disappear. Run the same check unfiltered after the repair.`;
 }
 
+/** How many failures a run reports: its own last summary count, else its failure lines. */
+function failureCount(output: string): number {
+  const text = String(output ?? "").replace(ANSI_RE, "");
+  const unittest = /FAILED \(([^)\n]*)\)\s*(?:\nExit code: \d+)?\s*$/.exec(text)?.[1].match(/(?:failures|errors)=\d+/g);
+  if (unittest) return unittest.reduce((sum, part) => sum + Number(part.split("=")[1]), 0);
+  const last = [...text.matchAll(/\b([1-9]\d*) (?:failed|failing|failures?|errors?|fail)\b|^[#ℹ] fail ([1-9]\d*)$/gim)].at(-1);
+  if (last) return Number(last[1] ?? last[2]);
+  return text.split("\n").filter((line) => FAIL_LINE_RE.test(failureText(line.trim()))).length;
+}
+
 class RepeatedCheckTracker {
-  private checks = new Map<string, { signature: string; count: number; kind: string }>();
+  private checks = new Map<string, { signature: string; count: number; kind: string; fewest: number; suite?: string }>();
   // Expose only fixed labels. Never replay raw commands or tool output.
   get unresolved(): string {
     return [...new Set(Array.from(this.checks.values(), check => check.kind))].join(", ");
@@ -1310,12 +1417,13 @@ class RepeatedCheckTracker {
     const runners = Array.from(command.matchAll(new RegExp(CHECK_CMD.source, "gi")));
     const single = runners.length === 1;
     const first = runners[0];
-    const { key, kind } = single ? checkIdentity(root, first[0], command.slice(first.index! + first[0].length)) :
-      { key: JSON.stringify([root, callSignature(ev)]), kind: "combined check" };
-    const suite = testSuite(ev);
-    if (checkUnfinished(ev) || suite === "empty" || suite === "skipped") return "none";
-    if (checkPassed(ev, suite)) {
+    const { key, kind, suite, whole } = single ? checkIdentity(root, first[0], command.slice(first.index! + first[0].length)) :
+      { key: JSON.stringify([root, callSignature(ev)]), kind: "combined check", suite: undefined, whole: false };
+    const ran = testSuite(ev);
+    if (checkUnfinished(ev) || ran === "empty" || ran === "skipped") return "none";
+    if (checkPassed(ev, ran)) {
       this.checks.delete(key);
+      if (whole) for (const [other, check] of this.checks) if (check.suite === suite) this.checks.delete(other);
       // Only a simple && chain in one directory proves each component ran.
       if (!single && /^[a-zA-Z0-9_./:@=+ &-]+$/.test(command) && !command.replaceAll("&&", "").includes("&") &&
           !/(?:^|\s)cd\s/.test(command)) {
@@ -1330,8 +1438,12 @@ class RepeatedCheckTracker {
     const primary = signatures.filter((line) => /Could not resolve|Cannot find module|Module not found|error TS|TypeError|ReferenceError|SyntaxError|AssertionError/.test(line));
     const signature = (primary.length ? primary : signatures).join("\n") || "check exited unsuccessfully";
     const previous = this.checks.get(key);
-    const count = previous?.signature === signature ? previous.count + 1 : 1;
-    this.checks.set(key, { signature, count, kind });
+    // Fewer failures than ever before is a repair working: the lines left can look the same, because
+    // every plain assert in a pytest file ends in "test_x.py:N: AssertionError".
+    const failures = failureCount(ev.output ?? "");
+    const fewest = Math.min(failures, previous?.fewest ?? Infinity);
+    const count = previous?.signature === signature && failures >= previous.fewest ? previous.count + 1 : 1;
+    this.checks.set(key, { signature, count, kind, fewest, suite });
     if (count !== 3 && count < 8) return "none";
     this.evidence = `${kind} failed with the same diagnostics ${count} times despite intervening work.\nCommand: ${command.slice(0, 400)}\n${String(ev.output ?? "").replace(ANSI_RE, "").split("\n").filter((line) => FAIL_LINE_RE.test(line) || /^file:/i.test(line)).join("\n").slice(0, 1800)}`;
     this.dependency = dependencyFailure(ev.output ?? "");
@@ -1353,6 +1465,18 @@ function verifiesWork(ev: ToolEvent): boolean {
     return cmd.trim() !== "" && !cmd.split(/\n|;|&&|\|\|/).map((c) => c.trim()).filter(Boolean).every((c) => LOOK_CMD.test(c));
   }
   return editedPaths(ev).length === 0;
+}
+
+const SCREEN_READS = new Set(["get_window_state", "get_browser_state", "get_desktop_state"]);
+/** The operation of a computer-use call, grouped (computer_act with op) or not (computer_scroll). */
+const computerOp = (ev: ToolEvent) => ev.tool.startsWith("computer_") ? String(ev.args?.op ?? ev.tool.slice("computer_".length)) : "";
+/** What a successful look brought back, or undefined for any other call. A screen is known by its text, a
+ *  read or search by its arguments: work on the next item often starts with many of these. */
+function lookedAt(ev: ToolEvent, sig: string): string | undefined {
+  if (ev.metadata?.error) return;
+  if (SCREEN_READS.has(computerOp(ev))) return ev.output?.trim() ? sig + createHash("sha256").update(ev.output).digest("hex") : undefined;
+  if (ev.tool === "bash") return String(ev.args?.command ?? "").trim() && !verifiesWork(ev) ? sig : undefined;
+  return LOOK_TOOLS.has(ev.tool) && !ev.tool.startsWith("todo") ? sig : undefined;
 }
 
 /** Identity of a tool call for repetition detection: same tool, same arguments. */
@@ -1379,6 +1503,10 @@ class PlateauTracker {
   private novel = false;     // this round made a tool call not seen before in the turn
   private verifying = false; // this round ran or observed the deliverable with a call not seen before
   private verifyRounds = 0;  // rounds credited as verification since the last deliverable
+  private looking = false;   // this round read or searched something not seen before
+  private lookRounds = 0;    // rounds credited as looking since the last deliverable or completed todo
+  private lookSigs = new Set<string>();
+  edited = false;            // the last closed round changed a file other than notes
   private callSigs = new Set<string>();
   private verifySigs = new Set<string>();
   readonly repeated = new RepeatedCheckTracker();
@@ -1413,8 +1541,12 @@ class PlateauTracker {
     // changes on every call); bounded by PLATEAU_VERIFY_ROUNDS.
     const tokened = ev.tool.startsWith("computer_") && ev.args && typeof ev.args === "object" && ["element_token", "ref", "snapshot"].some((k) => k in ev.args);
     if ((counts || !tokened) && !this.verifySigs.has(sig) && verifiesWork(ev)) { this.verifySigs.add(sig); this.verifying = true; }
+    const look = lookedAt(ev, sig);
+    if (look && !this.lookSigs.has(look)) { this.lookSigs.add(look); this.looking = true; }
     const result = String(ev.output ?? "");
-    if (ev.tool !== "todowrite") {
+    // Scrolling or pressing a key again is how a long page is read, and it always answers the same.
+    // The no-progress rounds still end it when the screen shows nothing new.
+    if (ev.tool !== "todowrite" && !["scroll", "press_key", "hotkey"].includes(computerOp(ev))) {
       // A call with no result to compare is a different call: it breaks the run.
       const key = result.trim() ? sig + "\n" + createHash("sha256").update(result).digest("hex") : "";
       this.sameCall = key && key === this.sameCall.key ? { key, count: this.sameCall.count + 1 } : { key, count: key ? 1 : 0 };
@@ -1436,11 +1568,14 @@ class PlateauTracker {
     this.noProgress = 0; this.nudged = false; this.passNudged = false;
   }
 
-  /** Close the current round (a step-finish, or session.idle as a flush). Steps without tools are ignored. */
-  endRound(): PlateauDecision {
+  /** Close the current round (a step-finish, or session.idle as a flush). Steps without tools are ignored.
+   *  `loopsOnly`: judge repetition, not progress (a session whose turn this tracker does not follow). */
+  endRound(loopsOnly = false): PlateauDecision {
+    this.edited = false;
     if (!this.open || this.stopped) return "none";
     this.open = false;
     this.round += 1;
+    this.edited = this.reasons.some((reason) => reason.startsWith("changed file(s)") && !/^[^,]*\.(?:md|txt)$/i.test(reason));
     if (this.pendingStop !== "none") {
       this.stopKind = this.pendingStop;
       this.pendingStop = "none";
@@ -1455,19 +1590,24 @@ class PlateauTracker {
       this.reasons = [];
       return decision;
     }
+    if (loopsOnly) { this.reasons = []; this.novel = this.verifying = this.looking = false; return "none"; }
     // A turn that has delivered nothing yet (research, investigation, a
     // question answered from the code) is measured by whether it is still
     // covering new ground: a round with at least one never-seen tool call is
-    // progress. Once something has been delivered, only deliverables count.
+    // progress. Once something has been delivered, checking it and reading on count only within bounds.
     const exploring = this.novel && this.mem.changedPaths.size === 0 && this.mem.completedTodos === 0;
     // After delivering, running and looking at the result (start the server, curl it, click through it
     // in a browser) is checking the work. Seen 2026-12-17: six such rounds on a just-built game drew
     // "Stop experimenting", and the model declared done with its start screen still stuck. Bounded,
     // so a model that only keeps testing is still asked to finish.
     const verified = !exploring && this.reasons.length === 0 && this.verifying && this.verifyRounds < PLATEAU_VERIFY_ROUNDS;
-    if (this.reasons.length > 0) this.verifyRounds = 0; else if (verified) this.verifyRounds += 1;
-    const progressed = this.reasons.length > 0 || exploring || verified;
-    this.reasons = []; this.novel = false; this.verifying = false;
+    // A review's second item or a large edit's next part starts with reading too. Bounded the same way.
+    const looked = !exploring && !verified && this.reasons.length === 0 && this.looking && this.lookRounds < PLATEAU_LOOK_ROUNDS;
+    if (this.reasons.length > 0) this.verifyRounds = this.lookRounds = 0;
+    else if (verified) this.verifyRounds += 1;
+    else if (looked) this.lookRounds += 1;
+    const progressed = this.reasons.length > 0 || exploring || verified || looked;
+    this.reasons = []; this.novel = false; this.verifying = false; this.looking = false;
     if (progressed) { this.noProgress = 0; this.nudged = false; this.passNudged = false; return "none"; }
     this.noProgress += 1;
     if (this.round < PLATEAU_MIN_ROUND) return "none";
@@ -1502,6 +1642,8 @@ const PLATEAU_PASS_TEXT = `${NUDGE_PREFIX} Your check passed — finish now. Do 
 const LAYOUT_SKIP = new Set([".git", "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", "dist", "build", ".localcode-agent", ".eval", ".next", "target", ".cache", ".DS_Store"]);
 const LAYOUT_MAX_ENTRIES = 200;
 const LAYOUT_MAX_CHARS = 6000;
+/** How often a background command is looked at, and how long the idle gates wait for one at most (ms). */
+const BACKGROUND_WAIT = { every: 5_000, max: 10 * 60_000 };
 const CHANGES_MAX = 20;
 const SCAN_MAX_FILES = 4000;
 /** Modification times of every file (skip list applied, depth-unlimited, capped). */
@@ -1643,18 +1785,26 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   // The number of file revisions when the model last loaded its result and looked at it (a headless page
   // render, a window screenshot). Equal to the current count: nothing changed since it looked.
   let observedAt = -1;
-  // The plateau breaker told the model to stop and finish: no other gate may then push it back to work.
+  // The same count when a test file or an inline assertion last passed (see assertsResult).
+  let assertedAt = -1;
+  let failedCheckNudged = false;
+  // The plateau breaker told the model to stop and finish: no other gate may then push it back to work,
+  // unless it edits files in two later rounds: then the work has resumed.
   let plateauNudged = false;
+  let editsSinceNudge = 0;
   let outputLimited = false;
   let lengthContinuations = 0;
   // A turn that ran tools and then ended without a word of answer (seen on Gemma 4 12B bf16: it found the file, then
   // stopped with an empty message). Asked once per user turn to answer from what the tools returned.
   let answerSinceTool = true;
   let emptyAnswerNudged = false;
+  let lookupNudged = false;
   // The turn's latest answer text, and whether its citations were already checked this turn.
   let lastAnswer = "";
   let computerUsed = false, printedCallNudged = false;
   let userText = "";
+  // The last message the user typed, alone: userText also holds what they asked before it in the turn.
+  let lastTyped = "";
   let citationsNudged = false;
   // When the first tool needing a project snapshot started: files born before it were already
   // there (an eval harness or git can create the whole project a moment before the turn).
@@ -1682,6 +1832,38 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     const guard = (sessionID ? loopGuards.get(sessionID) : undefined) ?? (activeSession ? undefined : g);
     return guard?.stopped && guard.reason ? guard.reason : "";
   };
+  // Shell commands still running in the background, per session: pid -> when they were started. The shell tool
+  // tells the model to end its reply and wait for the notice, so the idle gates wait too. Servers never
+  // finish and are not waited for.
+  const backgroundJobs = new Map<string, Map<number, number>>();
+  const jobsRunning = (sessionID: string): boolean => {
+    const jobs = backgroundJobs.get(sessionID);
+    for (const [pid, at] of jobs ?? []) {
+      let alive = true;
+      try { process.kill(pid, 0); } catch (e: any) { alive = e?.code === "EPERM"; }
+      if (!alive || Date.now() - at > BACKGROUND_WAIT.max) jobs!.delete(pid);
+    }
+    if (jobs && !jobs.size) backgroundJobs.delete(sessionID);
+    return !!jobs?.size;
+  };
+  // The gates' own way back, in case the notice never comes. A new request or turn cancels it.
+  let wait: { sessionID: string; timer: ReturnType<typeof setTimeout> } | undefined;
+  const stopWaiting = () => { clearTimeout(wait?.timer); wait = undefined; };
+  function waitForJobs(sessionID: string, runGates: () => Promise<void>) {
+    stopWaiting();
+    const again = (ended: boolean) => {
+      const timer = setTimeout(() => {
+        if (jobsRunning(sessionID)) return again(false);
+        if (!ended) return again(true);   // one more pause for the notice to arrive
+        wait = undefined;
+        log("a background command ended without waking the session: running the end-of-turn checks");
+        runGates().catch((e) => log(`end-of-turn checks failed: ${e?.message ?? e}`));
+      }, BACKGROUND_WAIT.every);
+      (timer as { unref?: () => void }).unref?.();
+      wait = { sessionID, timer };
+    };
+    again(false);
+  }
   // Writes refused in the current turn (see routesAroundRefusal), read from the request history by server.ts.
   let refusals: Refused[] = [];
   const interrupted = new Set<string>();
@@ -1780,7 +1962,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   async function nudge(sessionID: string, text: string) {
     if (interrupted.has(sessionID)) return;
     // Open todos travel with every turn the model reads, nudges included.
-    const open = scopedStepDone(userText, todos) ? "" : renderTodos(todos);
+    const open = (activeSession && sessionID !== activeSession) || scopedStepDone(userText, todos) ? "" : renderTodos(todos);
     // synthetic: the TUI shows it as a compact system note; the model reads it as a user turn.
     await client.session.prompt({
       path: { id: sessionID },
@@ -1802,13 +1984,43 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     return { created, changed: [...new Set([...created, ...g.plateau.mem.changedPaths].map((file) => resolve(directory, file)))].filter((file) => existsSync(file)) };
   };
   /** Whether the verification nudge is due: no check passed, and nothing was looked at, since the last change.
-   *  (A pass with an unresolved earlier failure is handled at idle.) */
-  const verifyDue = () => !plateauNudged && !g.stopped && !verificationRequested && !planMode() &&
-    process.env.LOCALCODE_TARGETED_VERIFY !== "0" && g.plateau.mem.lastCheckPassed === null && observedAt !== g.plateau.mem.revisions.size;
+   *  An assertion shows nothing about a page (`browser`). (A pass with an unresolved earlier failure is handled at idle.) */
+  const verifyDue = (browser: boolean) => !plateauNudged && !g.stopped && !verificationRequested && !planMode() &&
+    process.env.LOCALCODE_TARGETED_VERIFY !== "0" && g.plateau.mem.lastCheckPassed === null && observedAt !== g.plateau.mem.revisions.size &&
+    (browser || assertedAt !== g.plateau.mem.revisions.size);
+
+  const stopText = (kind: PlateauTracker["stopKind"], rounds: number): string => {
+    const why = kind === "repair" ? "the same check has kept failing identically"
+      : kind === "same-call" ? `the same tool call was repeated ${SAME_CALL_STOP_AFTER} times in a row and returned the same result each time`
+      : `${rounds} tool rounds with no new progress after being asked to finish`;
+    const say = kind === "repair" ? "what is delivered, what still fails and why, and what you would try next"
+      : kind === "same-call" ? "what is delivered, what is not, and what blocked you" : "what is delivered, what is not, and why";
+    return `${NUDGE_PREFIX} LocalCode stopped this task: ${why}. Do not call any more tools. Reply now, in text: ${say}. The user can send a message to continue.`;
+  };
+  const sameCallText = (evidence: string) => `${NUDGE_PREFIX} ${evidence}\nRepeating it will give the same result again. Use what it already returned: either act on it, try a different approach, or finish and say what is blocking you.`;
+
+  // A subagent, or a chat left running while the user types in another: no gate follows its turn, but a
+  // call repeating itself or a check failing identically burns the same time there.
+  const elsewhere = (sessionID: string | undefined): sessionID is string => !!sessionID && !!activeSession && sessionID !== activeSession;
+  function onOtherRoundEnd(sessionID: string) {
+    const guard = loopGuards.get(sessionID);
+    const decision = guard?.plateau.endRound(true) ?? "none";
+    if (!guard || decision === "none") return;
+    const { repeated, sameCallEvidence } = guard.plateau;
+    plog(`session ${sessionID}, round ${guard.plateau.round}: ${decision}`);
+    if (decision === "stop") { guard.stopped = true; guard.denials = 0; guard.reason = stopText(guard.plateau.stopKind, guard.plateau.round); }
+    else if (decision === "same-call-nudge") nudge(sessionID, sameCallText(sameCallEvidence)).catch((e) => plog(`nudge failed: ${e?.message ?? e}`));
+    else if (decision === "repair-nudge") nudge(sessionID, `${NUDGE_PREFIX} ${repairNudgeText(repeated.evidence, repeated.dependency)}`).catch((e) => plog(`nudge failed: ${e?.message ?? e}`));
+  }
 
   async function onRoundEnd(sessionID: string): Promise<PlateauDecision> {
+    if (elsewhere(sessionID)) { onOtherRoundEnd(sessionID); return "none"; }
     if (!toolsUsed || interrupted.has(sessionID) || (activeSession && sessionID !== activeSession)) return "none";
     const decision = g.plateau.endRound();
+    if (plateauNudged && g.plateau.edited && ++editsSinceNudge >= 2) {
+      plateauNudged = loopSteered = false;
+      log("files are being edited again after the request to finish: the end-of-turn checks are back on");
+    }
     if (decision === "none" || planMode()) return "none";
     loopSteered = true;
     const open = openTodos();
@@ -1819,10 +2031,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     }
     if (decision === "same-call-nudge") {
       plog(`round ${g.plateau.round}: ${g.plateau.sameCallEvidence}`);
-      nudgeAsync(sessionID, `${NUDGE_PREFIX} ${g.plateau.sameCallEvidence}\nRepeating it will give the same result again. Use what it already returned: either act on it, try a different approach, or finish and say what is blocking you.`);
+      nudgeAsync(sessionID, sameCallText(g.plateau.sameCallEvidence));
       return decision;
     }
-    if (decision === "nudge" || decision === "pass-nudge") plateauNudged = true;
+    if (decision === "nudge" || decision === "pass-nudge") { plateauNudged = true; editsSinceNudge = 0; }
     if (decision === "nudge") {
       plog(`round ${g.plateau.round}: ${PLATEAU_NUDGE_AFTER} no-progress rounds — nudging to deliver`);
       nudgeAsync(sessionID, computerUsed
@@ -1863,11 +2075,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     // the user "Interrupted" with no explanation. Instead further tool calls are
     // refused with the reason (tool.execute.before), so the model writes up
     // what it has and the turn ends on its own.
-    g.reason = kind === "repair"
-      ? `${NUDGE_PREFIX} LocalCode stopped this task: the same check has kept failing identically. Do not call any more tools. Reply now, in text: what is delivered, what still fails and why, and what you would try next. The user can send a message to continue.`
-      : kind === "same-call"
-      ? `${NUDGE_PREFIX} LocalCode stopped this task: the same tool call was repeated ${SAME_CALL_STOP_AFTER} times in a row and returned the same result each time. Do not call any more tools. Reply now, in text: what is delivered, what is not, and what blocked you. The user can send a message to continue.`
-      : `${NUDGE_PREFIX} LocalCode stopped this task: ${g.plateau.round} tool rounds with no new progress after being asked to finish. Do not call any more tools. Reply now, in text: what is delivered, what is not, and why. The user can send a message to continue.`;
+    g.reason = stopText(kind, g.plateau.round);
     return decision;
   }
 
@@ -1895,9 +2103,10 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     todoNudged = false; toolsSinceTodoNudge = false; todoScopeKept = false;
     stubNudgeDone = false; verificationRequested = false;
     verifyEvidence = "none"; browserVerifyNudged = false; plateauNudged = false; observedAt = -1;
+    assertedAt = -1; failedCheckNudged = false; editsSinceNudge = 0; stopWaiting();
     refusals = [];
     outputLimited = false; lengthContinuations = 0;
-    answerSinceTool = true; emptyAnswerNudged = false; lastAnswer = ""; citationsNudged = false; userText = text;
+    answerSinceTool = true; emptyAnswerNudged = false; lookupNudged = false; lastAnswer = ""; citationsNudged = false; userText = lastTyped = text;
     firstToolAt = 0; preexisting = undefined;
     agentStubs = new Map();
     g = newGuard(); loopGuards.set(sessionID, g); seenSteps.clear();
@@ -1935,6 +2144,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
     // The writes refused so far in this turn, from the history of the request about to be sent.
     "localcode.refusals": (sessionID: string, list: Refused[]) => {
+      if (wait?.sessionID === sessionID) stopWaiting();   // the session is running again
       if (activeSession && sessionID !== activeSession) return;
       refusals = Array.isArray(list) ? list : [];
     },
@@ -1995,7 +2205,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       // only if it was queued to run after this one (localcode.beginTurn).
       const continuation = input.continuation === true && !nudged;
       if (continuation) {
-        if (input.sessionID === activeSession && text.trim()) userText = `${userText}\n${text.trim()}`.trim();
+        if (input.sessionID === activeSession && text.trim()) { lastTyped = text.trim(); userText = `${userText}\n${text.trim()}`.trim(); }
       } else if (!nudged) {
         beginTurn(input.sessionID, text.trim());
         // A session with earlier turns, first seen by this process: give the model the project's
@@ -2024,7 +2234,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         agentTouched.delete(input.sessionID);
       }
       if (!nudged) {
-        for (const skill of namedSkills(text, manualSkills())) {
+        for (const skill of namedSkills(text)) {
           output.parts.push({ type: "text", text: skillPart(skill), synthetic: true, sessionID: input.sessionID, messageID: input.messageID } as any);
         }
       }
@@ -2036,7 +2246,13 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     },
 
     "tool.execute.after": async (input: { tool: string; args: any; sessionID?: string }, output: { output?: string; metadata?: any; verificationHint?: string }) => {
-      if (activeSession && input.sessionID !== activeSession) return;
+      if (activeSession && input.sessionID !== activeSession) {
+        if (!elsewhere(input.sessionID)) return;
+        const guard = loopGuards.get(input.sessionID) ?? newGuard();
+        loopGuards.set(input.sessionID, guard);
+        guard.plateau.observe({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata });
+        return;
+      }
       toolsUsed = true;
       if (input.tool.startsWith("computer_")) computerUsed = true;
       toolsSinceTodoNudge = true;
@@ -2047,6 +2263,12 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         output.verificationHint = `LocalCode: Earlier ${g.plateau.repeated.unresolved} failure still unresolved. Recheck the affected project if relevant, or report the gap.`;
       }
       if (looksAtResult({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata })) observedAt = g.plateau.mem.revisions.size;
+      if (assertsResult({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata })) assertedAt = g.plateau.mem.revisions.size;
+      const pid = output?.metadata?.status === "running" ? output.metadata.pid : undefined;
+      if (input.tool === "bash" && input.sessionID && Number.isInteger(pid) && pid > 0 && ![SERVER_CMD, SERVER_LIKE].some((re) => re.test(String(input.args?.command ?? "")))) {
+        const jobs = backgroundJobs.get(input.sessionID) ?? new Map<number, number>();
+        backgroundJobs.set(input.sessionID, jobs.set(pid, Date.now()));
+      }
       if (verificationRequested && verifyEvidence !== "ran") {
         if (input.tool === "bash") verifyEvidence = isShallowCheck(String(input.args?.command ?? "")) ? "shallow" : "ran";
         else if (["read", "grep", "glob"].includes(input.tool)) verifyEvidence = "shallow";
@@ -2055,9 +2277,9 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       // user does not read "ready!" and then watch the agent go back to test it (seen 2026-12-17, a snake game).
       if ((input.tool === "todowrite" || input.tool === "todoprogress") && input.sessionID && workspaceActive) {
         const list: Todo[] = input.tool === "todowrite" && Array.isArray(input.args?.todos) ? input.args.todos : todos;
-        if (list.length && list.every((t) => t?.status === "completed" || t?.status === "cancelled") && verifyDue()) {
+        if (list.length && list.every((t) => t?.status === "completed" || t?.status === "cancelled") && verifyDue(true)) {
           const { changed } = await changedFiles();
-          if (changed.length && (changed.some((file) => SRC_RE.test(file)) || isBrowserDeliverable(changed)) && verifyDue()) {
+          if (changed.length && (changed.some((file) => SRC_RE.test(file)) || isBrowserDeliverable(changed)) && verifyDue(isBrowserDeliverable(changed))) {
             verificationRequested = true;
             log("every todo completed with unchecked changes: asking for a check before the final answer");
             nudgeAsync(input.sessionID, verifyNudgeText("plan-done", isBrowserDeliverable(changed)));
@@ -2172,10 +2394,16 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         throw new Error("This tsc invocation checks zero source files: the root tsconfig has an empty files list and project references. Fix the package script to use tsc -b instead of plain tsc, then rerun the same npm/pnpm/yarn/bun script. Package scripts use the project-local compiler; a missing global tsc does not mean TypeScript needs installing. For a direct command, use the existing node_modules/.bin/tsc -b or check a child project with node_modules/.bin/tsc -p. A zero-file check is not verification.");
       }
       // A call with background: true returns at once, so it cannot hang: let it run.
-      if (SERVER_CMD.test(cmd) && !BACKGROUNDED.test(cmd) && !backgroundCall(output.args)) throw new Error(serverRefusal(cmd));
+      if (hangsOnServer(cmd) && !backgroundCall(output.args)) throw new Error(serverRefusal(cmd));
     },
 
-    event: async ({ event }: { event: { type: string; properties?: any } }) => {
+    event: async function onEvent({ event }: { event: { type: string; properties?: any } }): Promise<void> {
+      // A subagent's run ended: the next one its parent starts there begins with a clean guard. A chat the
+      // user types in keeps its stop until their next message (beginTurn).
+      if (event.type === "session.idle" || event.type === "session.error") {
+        const ended = event.properties?.sessionID;
+        if (elsewhere(ended) && !turnStartedAt.has(ended)) loopGuards.delete(ended);
+      }
       if (event.type === "session.error" || (event.type === "session.status" && (event.properties as any).status?.type === "retry")) {
         const props = event.properties as any;
         if (props.sessionID && props.error?.name === "MessageAbortedError") {
@@ -2264,6 +2492,13 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       const idleGuard = g;
       rebaseline(sessionID);
 
+      // Stopped, and the last reply is still a printed call: ask once for words. Tools stay off.
+      if (answerSinceTool && g.stopped && !printedCallNudged && printedToolKind(lastAnswer, outputLimited)) {
+        lastAnswer = "";
+        printedCallNudged = true;
+        await nudge(sessionID, `${PRINTED_CALL_NOTICE} Tools are off now. In plain words, tell the user what is done, what is not, and what you need from them.`);
+        return;
+      }
       // A token cutoff inside markup must not ask the model to finish the
       // XML as prose. A printed call is never authorization to run it.
       if (answerSinceTool && !planMode() && !g.stopped) {
@@ -2295,6 +2530,18 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         await nudge(sessionID, `${NUDGE_PREFIX} The runtime reported an output-token limit. Continue the unfinished answer exactly where it stopped, without repeating it. Finish the requested deliverable. Do not claim to have counted tokens.`);
         return;
       }
+      // Waiting for a background command, as the shell tool told it to: the checks run when the session is next idle.
+      if (!g.stopped && jobsRunning(sessionID)) {
+        log("a background command is still running: the end-of-turn checks wait for it");
+        waitForJobs(sessionID, () => onEvent({ event }));
+        return;
+      }
+      if (answerSinceTool && !lookupNudged && !planMode() && !g.stopped && stoppedBeforeLooking(userText, lastAnswer, toolsUsed)) {
+        lookupNudged = true;
+        log("the turn ended on a lookup that never ran: asking for it once");
+        await nudge(sessionID, `${NUDGE_PREFIX} You ended your turn without doing the lookup you described: no tool ran. Call the tool now, then answer the user.`);
+        return;
+      }
       if (!answerSinceTool && !emptyAnswerNudged && !planMode() && !g.stopped) {
         emptyAnswerNudged = true;
         answerSinceTool = true;
@@ -2303,7 +2550,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       }
       if ((!computerUsed || workspaceActive) && lastAnswer && !citationsNudged && !planMode() && !g.stopped) {
         // A file whose write was refused this turn does not exist, and saying so is the honest answer: no nudge.
-        const missing = (await missingCitations(directory, lastAnswer, undefined, { gone: removedThisTurn }))
+        const missing = (await missingCitations(directory, lastAnswer, undefined, { gone: removedThisTurn, bare: workspaceActive || ABOUT_PROJECT.test(userText) }))
           .filter((cited) => !citesRefused(cited, refusals, directory));
         if (g !== idleGuard || interrupted.has(sessionID)) return;
         if (missing.length) {
@@ -2339,7 +2586,9 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       // After "stop and finish" from the plateau breaker, "continue now with ..." or "run a check" would
       // contradict it, and a model handed both tends to tick the todo off and call the work verified.
       if (plateauNudged && open.length) log(`${open.length} todo(s) left open: the plateau breaker already asked the model to finish`);
-      if (open.length && !plateauNudged && !todoScopeKept && !scopedStepDone(userText, todos) && continueCount < MAX_TODO_CONTINUATIONS && stuckCount < MAX_TODO_STUCK) {
+      // A question answered without changing anything does not reopen an earlier request's plan.
+      const onlyAsked = !todosThisTurn && !g.plateau.mem.changedPaths.size && asksOnly(userText);
+      if (open.length && !plateauNudged && !todoScopeKept && !onlyAsked && !scopedStepDone(userText, todos) && continueCount < MAX_TODO_CONTINUATIONS && stuckCount < MAX_TODO_STUCK) {
         if (open.length >= lastRemaining) stuckCount += 1; else stuckCount = 0;
         lastRemaining = open.length;
         if (stuckCount < MAX_TODO_STUCK) {
@@ -2351,7 +2600,8 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           todoNudged = true;
           toolsSinceTodoNudge = false;
           // The user's latest message decides: "do only step 2" makes an open step 3 the right state.
-          const asked = userText.length > 400 ? `${userText.slice(0, 400)}…` : userText;
+          // Quoted by its end too: "do only step 1" tends to come last.
+          const asked = lastTyped.length > 400 ? `${lastTyped.slice(0, 150)} … ${lastTyped.slice(-250)}` : lastTyped;
           // Todos from an earlier request: the user may have moved on to something else.
           const moved = todosThisTurn ? "" : ` These todos are from an earlier request: if the latest message asks for something else, cancel them with todowrite and finish.`;
           await nudge(sessionID, `${NUDGE_PREFIX} You still have ${open.length} unfinished todo(s). Re-read the user's latest message: "${asked}".${moved} If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: ${next.content}. Mark a todo completed via todoprogress only when it is genuinely done.`);
@@ -2389,7 +2639,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       const browser = isBrowserDeliverable(changed);
       // The fallback: usually asked when the plan was ticked off (tool.execute.after). Here the model has stopped,
       // and if it already answered, the user has read that answer, so the follow-up must not be a second "ready!".
-      if ((codeChanged || browser) && (verifyDue() || (!plateauNudged && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" &&
+      if ((codeChanged || browser) && (verifyDue(browser) || (!plateauNudged && !verificationRequested && process.env.LOCALCODE_TARGETED_VERIFY !== "0" &&
           g.plateau.mem.lastCheckPassed && unresolved))) {
         verificationRequested = true;
         // Obeying this (finding the tests, running them) is a fresh instruction, as for the other
@@ -2400,6 +2650,15 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           return;
         }
         await nudge(sessionID, verifyNudgeText(lastAnswer ? "answered" : "idle", browser));
+        return;
+      }
+      // The last check failed and the answer does not say so. Asked once per turn.
+      if (codeChanged && !plateauNudged && !failedCheckNudged && lastAnswer && g.plateau.mem.lastCheckPassed === false &&
+          process.env.LOCALCODE_TARGETED_VERIFY !== "0" && !ADMITS_FAILURE.test(lastAnswer)) {
+        failedCheckNudged = true;
+        g.plateau.freshInstruction();
+        log("the last check failed and the answer does not mention it: asking once");
+        await nudge(sessionID, `${NUDGE_PREFIX} The last check you ran failed, and your answer does not say so. If your changes caused it, make one focused repair and rerun that check. Otherwise tell the user what fails and why. Do not claim success.`);
         return;
       }
       // Asked to verify a page, the model ran only a syntax check or a search and called it verified. Once per turn.
@@ -2415,5 +2674,5 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
 
 
 // Tests read the helpers from `default`.
-Object.assign(LocalcodePlugin, { NUDGE_PREFIX, verifyNudgeText, backgroundCall, serverRefusal, looksAtResult, renderTodos, addedLines, filesCreatedSince, filesCreatedSinceAsync, removedPaths, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, PLATEAU_VERIFY_ROUNDS, verifiesWork, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, checkPipeline, projectStateDir, CHECK_CMD, isCheckCommand, filteredCheck, unfilteredCommand, filteredCheckRefusal, shellTimeoutMs, isBrowserDeliverable, isShallowCheck, isTempPath, editedPaths, failureSignatures, hardFailure, checkPassed, checkUnfinished, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, dependencyFailure, repairNudgeText, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills, routesAroundRefusal, citesRefused });
+Object.assign(LocalcodePlugin, { NUDGE_PREFIX, verifyNudgeText, backgroundCall, serverRefusal, looksAtResult, renderTodos, BACKGROUND_WAIT, PLATEAU_LOOK_ROUNDS, assertsResult, addedLines, filesCreatedSince, filesCreatedSinceAsync, removedPaths, isStubLine, PLATEAU_MIN_ROUND, PLATEAU_NUDGE_AFTER, PLATEAU_STOP_AFTER, PLATEAU_RECENT_PASS, PLATEAU_PASS_GRACE, PLATEAU_STOP_DENIALS, PLATEAU_VERIFY_ROUNDS, verifiesWork, SAME_CALL_NUDGE_AFTER, SAME_CALL_STOP_AFTER, callSignature, newProgressMemory, checkPipeline, projectStateDir, CHECK_CMD, isCheckCommand, filteredCheck, unfilteredCommand, filteredCheckRefusal, shellTimeoutMs, isBrowserDeliverable, isShallowCheck, isTempPath, editedPaths, failureSignatures, hardFailure, checkPassed, checkUnfinished, progressOf, referenceOnlyTypecheck, RepeatedCheckTracker, dependencyFailure, repairNudgeText, PlateauTracker, plateauNudgeText, PLATEAU_PASS_TEXT, bashDescription, trimToolDefinition, repairProjectPath, mentionPath, manualSkills, namedSkills, routesAroundRefusal, citesRefused });
 export default LocalcodePlugin;

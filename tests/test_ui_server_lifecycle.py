@@ -359,7 +359,8 @@ def test_forced_switch_worker_loads_over_an_active_reply(sup):
     sup.start = lambda alias: started.append(alias) or True
     sup.lock.acquire()
     sup._select_worker(NS(drafter=None), 'another-model.gguf', 'another-model')
-    assert sup.state['state'] == 'error' and 'another request is active' in sup.state['detail'] and not started
+    # The old model still answers: the status says why for a moment, and the chat goes on.
+    assert sup.state['state'] == 'ready' and 'another request is active' in sup.state['notice']['detail'] and not started
     sup.lock.acquire()
     sup._select_worker(NS(drafter=None), 'another-model.gguf', 'another-model', force=True)
     assert started == ['another-model'] and sup.state['state'] == 'ready' and not sup.lock.locked()
@@ -370,7 +371,7 @@ def test_on_disk_model_fetches_missing_image_support_only_when_asked(sup):
     (sup.models_dir / 'another-model.gguf').write_bytes(b'GGUF')
     g = NS(drafter=None, key='x', hf_repo='o/r', mmproj_filename='mmproj-x.gguf', mmproj_size_gb=0.9)
     fetched = []
-    sup._fetch_vision = lambda group, filename, on_progress: fetched.append(filename)
+    sup._fetch_vision = lambda group, filename, *_: fetched.append(filename)
     sup._vision_missing = lambda group, alias, path=None: True
     sup.start = lambda alias: True
     for vision in (False, True):

@@ -1,0 +1,2339 @@
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -674,22 +674,22 @@ function App() {
+       if (mcpAlerted[server.name] === status.status) continue
+       mcpAlerted[server.name] = status.status
+       if (controlUrl() && server.name === "computer") {
+-        toast.show({ variant: "error", message: "Computer use failed to connect. Check /plugins and switch it on again." })
++        toast.show({ variant: "error", message: "Could not connect computer use. Check /plugins and switch it on again." })
+         continue
+       }
+       if (status.status === "needs_auth")
+         toast.show({
+           variant: "warning",
+-          title: "MCP server needs authentication",
+-          message: `Connect "${server.name}" to use its tools.`,
+-          action: { label: "Open MCP servers", run: () => keymap.dispatch("mcp.list") },
++          title: `${server.name} needs sign in`,
++          message: "Sign in to use its tools.",
++          action: { label: "Open MCPs", run: () => keymap.dispatch("mcp.list") },
+         })
+       else
+         toast.show({
+           variant: "error",
+-          title: `MCP server failed: ${server.name}`,
+-          message: "Run /mcps to view details.",
+-          action: { label: "Open MCP servers", run: () => keymap.dispatch("mcp.list") },
++          title: `${server.name} failed`,
++          message: "It could not connect.",
++          action: { label: "Open MCPs", run: () => keymap.dispatch("mcp.list") },
+         })
+     }
+   })
+@@ -825,7 +825,7 @@ function App() {
+         })
+         if (!st?.current) autoLoad = dl.model
+       } else if (dl.state === "error") {
+-        toast.show({ variant: "error", title: "Download failed", message: `${modelName(dl.model)}: ${dl.detail ?? "unknown error"}`, duration: 15_000 })
++        toast.show({ variant: "error", title: "Could not download", message: `${modelName(dl.model)}: ${dl.detail ?? "unknown error"}`, duration: 15_000 })
+       }
+     }
+     if (autoLoad && st?.state === "ready" && st.current === autoLoad) {
+@@ -1050,7 +1050,7 @@ function App() {
+       })),
+       {
+         name: "model.list",
+-        title: "Switch model",
++        title: "Models",
+         suggested: true,
+         category: "Agent",
+         slash: { name: "models" },
+@@ -1060,42 +1060,48 @@ function App() {
+           else dialog.replace(() => <DialogModel />)
+         },
+       },
++      // LocalCode: one model is loaded at a time and only the picker loads it, so cycling would change the name
++      // on screen without loading anything. Not offered.
++      ...(controlUrl()
++        ? []
++        : [
+       {
+-        name: "model.cycle_recent",
+-        title: "Model cycle",
+-        category: "Agent",
+-        palette: undefined,
+-        run: () => {
+-          local.model.cycle(1)
++          name: "model.cycle_recent",
++          title: "Model cycle",
++          category: "Agent",
++          palette: undefined,
++          run: () => {
++            local.model.cycle(1)
++          },
+         },
+-      },
+-      {
+-        name: "model.cycle_recent_reverse",
+-        title: "Model cycle reverse",
+-        category: "Agent",
+-        palette: undefined,
+-        run: () => {
+-          local.model.cycle(-1)
++        {
++          name: "model.cycle_recent_reverse",
++          title: "Model cycle reverse",
++          category: "Agent",
++          palette: undefined,
++          run: () => {
++            local.model.cycle(-1)
++          },
+         },
+-      },
+-      {
+-        name: "model.cycle_favorite",
+-        title: "Favorite cycle",
+-        category: "Agent",
+-        palette: undefined,
+-        run: () => {
+-          local.model.cycleFavorite(1)
++        {
++          name: "model.cycle_favorite",
++          title: "Favorite cycle",
++          category: "Agent",
++          palette: undefined,
++          run: () => {
++            local.model.cycleFavorite(1)
++          },
+         },
+-      },
+-      {
+-        name: "model.cycle_favorite_reverse",
+-        title: "Favorite cycle reverse",
+-        category: "Agent",
+-        palette: undefined,
+-        run: () => {
+-          local.model.cycleFavorite(-1)
++        {
++          name: "model.cycle_favorite_reverse",
++          title: "Favorite cycle reverse",
++          category: "Agent",
++          palette: undefined,
++          run: () => {
++            local.model.cycleFavorite(-1)
++          },
+         },
+-      },
++        ]),
+       {
+         name: "agent.list",
+         title: "Switch agent",
+@@ -1108,7 +1114,7 @@ function App() {
+       },
+       {
+         name: "mcp.list",
+-        title: "MCP servers",
++        title: "MCPs",
+         category: "Agent",
+         slash: { name: "mcps" },
+         run: () => {
+@@ -1138,13 +1144,15 @@ function App() {
+         name: "variant.cycle",
+         title: "Variant cycle",
+         category: "Agent",
++        palette: undefined,
+         run: () => {
+           local.model.variant.cycle()
+         },
+       },
+       {
+         name: "variant.list",
+-        title: "Thinking level",
++        // With no model loaded the menu row says what it needs (it only shows a message then).
++        title: controlUrl() && !lastStatus()?.current ? "Thinking (load a model first)" : "Thinking",
+         category: "Agent",
+         palette: local.model.variant.list().length === 0 ? undefined : (true as const),
+         slash: { name: "thinking", aliases: ["effort", "variants"] },
+@@ -1171,7 +1179,7 @@ function App() {
+       },
+       {
+         name: "opencode.settings",
+-        title: "Open settings",
++        title: "Settings",
+         suggested: true,
+         slash: { name: "settings" },
+         run: () => {
+@@ -1181,7 +1189,7 @@ function App() {
+       },
+       {
+         name: "localcode.permissions",
+-        title: "Permission preferences",
++        title: "Permissions",
+         slash: { name: "permissions" },
+         run: () => {
+           dialog.replace(() => <DialogPermissions />)
+@@ -1315,6 +1323,7 @@ function App() {
+         name: "app.console",
+         title: "Toggle console",
+         category: "System",
++        palette: undefined,
+         run: () => {
+           renderer.console.toggle()
+           dialog.clear()
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -27,6 +27,8 @@ type Setting = {
+   keywords?: readonly string[]
+   /** Under the "new-designs" experiment, enter opens this picker instead of cycling. ←/→ still cycle. */
+   open?: (dialog: DialogContext) => void
++  /** What an action row shows where a value would be ("edit", "create", "open"). */
++  actionLabel?: string
+   /** A row that opens a screen rather than holding a value (e.g. Project context): enter or a click runs it. */
+   action?: (context: {
+     dialog: DialogContext
+@@ -80,33 +82,13 @@ export const settings: Setting[] = [
+     keywords: ["side panel"],
+   },
+   {
+-    title: "Scrollbar",
+-    category: "Session",
+-    path: ["session", "scrollbar"],
+-    description: "Whether a scrollbar is shown next to the chat",
+-    default: false,
+-    values: [false, true],
+-    labels: ["off", "on"],
+-    keywords: ["scroll bar"],
+-  },
+-  {
+-    title: "Scroll on send",
+-    category: "Session",
+-    path: ["session", "submit_scroll"],
+-    description: "Whether sending a prompt jumps to the latest message",
+-    default: "bottom",
+-    values: ["bottom", "keep"],
+-    labels: ["jump to latest", "keep position"],
+-    keywords: ["submit", "scroll position", "jump to latest", "follow"],
+-  },
+-  {
+-    title: "Reasoning shown",
++    title: "Show thinking",
+     category: "Session",
+     path: ["session", "thinking"],
+-    description: "Collapsed to one line you can open, or in full",
++    description: "Show the model's thinking in full, or collapsed to one line you can open",
+     default: "hide",
+     values: ["hide", "show"],
+-    labels: ["collapsed", "in full"],
++    labels: ["off", "on"],
+     keywords: ["reasoning", "thinking", "chain of thought", "expand", "collapse"],
+   },
+   {
+@@ -118,15 +100,6 @@ export const settings: Setting[] = [
+     values: ["source", "rendered"],
+     keywords: ["syntax", "concealment", "rendering"],
+   },
+-  {
+-    title: "Tool grouping",
+-    category: "Session",
+-    path: ["session", "grouping"],
+-    description: "Whether consecutive reads and searches are grouped",
+-    default: "auto",
+-    values: ["none", "auto"],
+-    keywords: ["transcript", "messages", "reads", "searches"],
+-  },
+   {
+     title: "Verbosity",
+     category: "Session",
+@@ -156,16 +129,6 @@ export const settings: Setting[] = [
+     labels: ["off", "on"],
+     keywords: ["tokens per second", "throughput"],
+   },
+-  {
+-    title: "New session location",
+-    category: "Session",
+-    path: ["session", "new_location"],
+-    description: "Directory new sessions start in",
+-    default: "launch",
+-    values: ["launch", "inherit"],
+-    labels: ["launch directory", "active session"],
+-    keywords: ["directory", "cwd", "inherit"],
+-  },
+   {
+     title: "Permissions",
+     category: "Session",
+@@ -173,7 +136,7 @@ export const settings: Setting[] = [
+     description: "Auto accept routine project requests. Sensitive actions still ask.",
+     default: "prompt",
+     values: ["prompt", "autoaccept"],
+-    labels: ["prompt", "auto accept"],
++    labels: ["Ask", "Auto accept"],
+     keywords: ["approve", "accept", "permission requests"],
+   },
+   {
+@@ -197,7 +160,7 @@ export const settings: Setting[] = [
+     keywords: ["seatbelt", "internet", "permissions", "sandbox"],
+   },
+   {
+-    title: "Mode",
++    title: "Tabs",
+     category: "Tabs",
+     path: ["tabs", "mode"],
+     description: "Whether sessions open in tabs",
+@@ -205,21 +168,22 @@ export const settings: Setting[] = [
+     values: ["off", "on", "auto"],
+   },
+   {
+-    title: "Scope",
++    title: "Tabs shown for",
+     category: "Tabs",
+     path: ["tabs", "scope"],
+-    description: "Whether tabs are per directory or shared everywhere",
++    description: "Whether tabs are kept per folder or shared everywhere",
+     default: "cwd",
+     values: ["cwd", "global"],
+-    labels: ["current directory", "global"],
++    labels: ["this folder", "all folders"],
+   },
+   {
+-    title: "Layout",
++    title: "Tab position",
+     category: "Tabs",
+     path: ["tabs", "layout"],
+     description: "Whether tabs run along the top or down the side",
+     default: "horizontal",
+     values: ["horizontal", "vertical"],
++    labels: ["top", "side"],
+     keywords: ["sidebar", "orientation", "left"],
+   },
+   {
+@@ -233,7 +197,7 @@ export const settings: Setting[] = [
+     keywords: ["tab numbers", "number mode", "status icons"],
+   },
+   {
+-    title: "Layout",
++    title: "Diff layout",
+     category: "Diffs",
+     path: ["diffs", "view"],
+     description: "Whether diffs are side by side or in one column",
+@@ -260,38 +224,6 @@ export const settings: Setting[] = [
+     labels: ["off", "on"],
+     keywords: ["diff files"],
+   },
+-  {
+-    title: "Single patch",
+-    category: "Diffs",
+-    path: ["diffs", "single"],
+-    description: "Whether diffs show one file at a time",
+-    default: false,
+-    values: [false, true],
+-    labels: ["off", "on"],
+-    keywords: ["one file", "selected file"],
+-  },
+-  {
+-    title: "Scroll speed",
+-    category: "Input",
+-    path: ["scroll", "speed"],
+-    description: "How far each scroll step moves",
+-    default: 3,
+-    step: 0.25,
+-    min: 0.25,
+-    max: 10,
+-    format: (value) => Number(value).toFixed(2),
+-    keywords: ["scrolling"],
+-  },
+-  {
+-    title: "Acceleration",
+-    category: "Input",
+-    path: ["scroll", "acceleration"],
+-    description: "Whether scrolling speeds up the faster you scroll",
+-    default: false,
+-    values: [false, true],
+-    labels: ["off", "on"],
+-    keywords: ["scroll acceleration"],
+-  },
+   {
+     title: "Mouse",
+     category: "Input",
+@@ -312,15 +244,6 @@ export const settings: Setting[] = [
+     labels: ["off", "on"],
+     keywords: ["file context", "prompt context", "editor selection"],
+   },
+-  {
+-    title: "Large pastes",
+-    category: "Input",
+-    path: ["prompt", "paste"],
+-    description: "Whether large pastes are summarized or shown in full",
+-    default: "compact",
+-    values: ["compact", "full"],
+-    keywords: ["paste summary", "clipboard", "pasted content"],
+-  },
+   {
+     title: "Image previews",
+     category: "Input",
+@@ -331,18 +254,6 @@ export const settings: Setting[] = [
+     labels: ["off", "on"],
+     keywords: ["attachments", "clipboard", "images", "prompt"],
+   },
+-  {
+-    title: "Leader timeout",
+-    category: "Input",
+-    path: ["leader", "timeout"],
+-    description: "How long the leader key waits for the next key",
+-    default: 2000,
+-    step: 250,
+-    min: 250,
+-    max: 10000,
+-    format: (value) => `${value} ms`,
+-    keywords: ["leader key", "shortcut timeout"],
+-  },
+   {
+     title: "Notifications",
+     category: "Alerts",
+@@ -386,26 +297,7 @@ export const settings: Setting[] = [
+     keywords: ["what's new", "changelog", "release notes"],
+   },
+   {
+-    title: "Window title",
+-    category: "Terminal",
+-    path: ["terminal", "title"],
+-    description: "Whether the window title shows the current session",
+-    default: true,
+-    values: [false, true],
+-    labels: ["off", "on"],
+-    keywords: ["terminal title", "tab title"],
+-  },
+-  {
+-    title: "Copy behavior",
+-    category: "Terminal",
+-    path: ["terminal", "copy"],
+-    description: "Whether selecting text copies it",
+-    default: process.platform === "win32" ? "manual" : "select",
+-    values: ["manual", "select"],
+-    keywords: ["selection", "clipboard"],
+-  },
+-  {
+-    title: "Use project context",
++    title: "Project context",
+     category: "Session",
+     path: ["session", "project_context"],
+     description: "Send this project's LOCALCODE.md to the model with every request",
+@@ -415,9 +307,10 @@ export const settings: Setting[] = [
+     keywords: ["localcode.md", "agents.md", "claude.md", "instructions", "rules", "project", "context"],
+   },
+   {
+-    title: "Project context",
++    title: "Edit project context",
+     category: "Session",
+     path: ["localcode", "project_context"],
++    actionLabel: "edit",
+     description: "LOCALCODE.md: instructions the agent reads in this project",
+     default: "",
+     keywords: ["localcode.md", "agents.md", "claude.md", "instructions", "rules", "project", "context", "memory"],
+@@ -428,7 +321,8 @@ export const settings: Setting[] = [
+       ),
+   },
+   {
+-    title: "Create a support report",
++    title: "Support report",
++    actionLabel: "create",
+     category: "Session",
+     path: ["localcode", "support_report"],
+     description: "Saves a report to your Desktop to send the LocalCode team: no chats or code; keys, names and addresses removed",
+@@ -460,6 +354,7 @@ export const settings: Setting[] = [
+   },
+   {
+     title: "Plugins",
++    actionLabel: "open",
+     category: "Session",
+     path: ["localcode", "plugins"],
+     description: "Manage installed plugins (/plugins)",
+@@ -477,6 +372,117 @@ export const settings: Setting[] = [
+     labels: ["off", "on"],
+     keywords: ["debug bar", "developer tools"],
+   },
++  {
++    title: "Scrollbar",
++    category: "More",
++    path: ["session", "scrollbar"],
++    description: "Whether a scrollbar is shown next to the chat",
++    default: false,
++    values: [false, true],
++    labels: ["off", "on"],
++    keywords: ["scroll bar"],
++  },
++  {
++    title: "Scroll on send",
++    category: "More",
++    path: ["session", "submit_scroll"],
++    description: "Whether sending a prompt jumps to the latest message",
++    default: "bottom",
++    values: ["bottom", "keep"],
++    labels: ["jump to latest", "keep position"],
++    keywords: ["submit", "scroll position", "jump to latest", "follow"],
++  },
++  {
++    title: "Tool grouping",
++    category: "More",
++    path: ["session", "grouping"],
++    description: "Whether consecutive reads and searches are grouped",
++    default: "auto",
++    values: ["none", "auto"],
++    keywords: ["transcript", "messages", "reads", "searches"],
++  },
++  {
++    title: "New session location",
++    category: "More",
++    path: ["session", "new_location"],
++    description: "Directory new sessions start in",
++    default: "launch",
++    values: ["launch", "inherit"],
++    labels: ["launch directory", "active session"],
++    keywords: ["directory", "cwd", "inherit"],
++  },
++  {
++    title: "Single patch",
++    category: "More",
++    path: ["diffs", "single"],
++    description: "Whether diffs show one file at a time",
++    default: false,
++    values: [false, true],
++    labels: ["off", "on"],
++    keywords: ["one file", "selected file"],
++  },
++  {
++    title: "Scroll speed",
++    category: "More",
++    path: ["scroll", "speed"],
++    description: "How far each scroll step moves",
++    default: 3,
++    step: 0.25,
++    min: 0.25,
++    max: 10,
++    format: (value) => Number(value).toFixed(2),
++    keywords: ["scrolling"],
++  },
++  {
++    title: "Acceleration",
++    category: "More",
++    path: ["scroll", "acceleration"],
++    description: "Whether scrolling speeds up the faster you scroll",
++    default: false,
++    values: [false, true],
++    labels: ["off", "on"],
++    keywords: ["scroll acceleration"],
++  },
++  {
++    title: "Large pastes",
++    category: "More",
++    path: ["prompt", "paste"],
++    description: "Whether large pastes are summarized or shown in full",
++    default: "compact",
++    values: ["compact", "full"],
++    keywords: ["paste summary", "clipboard", "pasted content"],
++  },
++  {
++    title: "Leader timeout",
++    category: "More",
++    path: ["leader", "timeout"],
++    description: "How long the leader key waits for the next key",
++    default: 2000,
++    step: 250,
++    min: 250,
++    max: 10000,
++    format: (value) => `${value} ms`,
++    keywords: ["leader key", "shortcut timeout"],
++  },
++  {
++    title: "Window title",
++    category: "More",
++    path: ["terminal", "title"],
++    description: "Whether the window title shows the current session",
++    default: true,
++    values: [false, true],
++    labels: ["off", "on"],
++    keywords: ["terminal title", "tab title"],
++  },
++  {
++    title: "Copy behavior",
++    category: "More",
++    path: ["terminal", "copy"],
++    description: "Whether selecting text copies it",
++    default: process.platform === "win32" ? "manual" : "select",
++    values: ["manual", "select"],
++    keywords: ["selection", "clipboard"],
++  },
+ ]
+ 
+ export function settingID(setting: Setting) {
+@@ -510,7 +516,8 @@ export function DialogConfig(props: { current?: string }) {
+     settings.findIndex((setting) => settingID(setting) === props.current),
+   )
+   const [selected, setSelected] = createSignal(current)
+-  const [saving, setSaving] = createSignal(false)
++  // Presses made while a save runs wait their turn instead of being dropped.
++  let queue: Promise<unknown> = Promise.resolve()
+ 
+   const value = (setting: Setting) => {
+     const current = setting.path.reduce<unknown>((result, key) => {
+@@ -525,7 +532,7 @@ export function DialogConfig(props: { current?: string }) {
+       ? Object.keys(themes.all()).sort((a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }))
+       : setting.values
+   const display = (setting: Setting) => {
+-    if (setting.action) return "edit"
++    if (setting.action) return setting.actionLabel ?? "open"
+     const current = value(setting)
+     if (setting.format) return setting.format(current)
+     const index = setting.values?.indexOf(current)
+@@ -547,8 +554,12 @@ export function DialogConfig(props: { current?: string }) {
+     })),
+   )
+ 
+-  async function change(direction: number, index = selected()) {
+-    if (saving()) return
++  function change(direction: number, index = selected()) {
++    queue = queue.then(() => apply(direction, index))
++    return queue
++  }
++
++  async function apply(direction: number, index: number) {
+     const setting = settings[index]
+     if (setting.action) return
+     const current = value(setting)
+@@ -557,7 +568,6 @@ export function DialogConfig(props: { current?: string }) {
+       ? choices[(choices.indexOf(current) + direction + choices.length) % choices.length]
+       : Math.min(setting.max!, Math.max(setting.min!, Number(current) + direction * setting.step!))
+     if (next === current) return
+-    setSaving(true)
+     await config
+       .update((draft) => {
+         const parent = setting.path.slice(0, -1).reduce<Record<string, unknown>>((result, key) => {
+@@ -567,7 +577,6 @@ export function DialogConfig(props: { current?: string }) {
+         parent[setting.path.at(-1)!] = next
+       })
+       .catch(toast.error)
+-      .finally(() => setSaving(false))
+   }
+ 
+   return (
+@@ -575,7 +584,9 @@ export function DialogConfig(props: { current?: string }) {
+       title="Settings"
+       searchOnDemand
+       searchInTitle
+-      titlePlaceholder="Search settings"
++      titlePlaceholder="Filter…"
++      escLabel="close"
++      footerKeys="←/→ change"
+       options={options()}
+       // Under new designs the opening setting is focused without the current-item marker; changing a value keeps the
+       // selection where it is.
+@@ -598,8 +609,7 @@ export function DialogConfig(props: { current?: string }) {
+         if (newDesigns() && open) return open(dialog)
+         void change(1, option.value)
+       }}
+-      // No hint row: enter or a click changes a setting, and ←/→ still step through its values.
+-      footerHints={[]}
++      // Enter or a click changes a setting, and ←/→ step through its values; the footer says so.
+       bindings={[
+         {
+           bind: "left",
+@@ -631,9 +641,9 @@ export function DialogPermissions() {
+     <DialogSelect
+       title="Permissions"
+       renderFilter={false}
+-      footerHints={[]}
++      escLabel="close"
+       options={options}
+-      current={config.data.session.permissions}
++      current={config.data.session.permissions ?? "prompt"}
+       onSelect={async ({ value }) => {
+         if (saving()) return
+         setSaving(true)
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -87,6 +87,25 @@ type Quant = {
+   wanted?: boolean
+   /** A community file re-uploaded on Hugging Face since it was downloaded: GB the update fetches. */
+   update_gb?: number
++  /** An installed version whose drafter (faster replies) is not on disk: GB it would download. */
++  missing_drafter_gb?: number
++}
++
++/** The question asked once per version per window when an installed version lacks its drafter. */
++export function drafterQuestion(gb: number) {
++  return `Also download its drafter (${gb.toFixed(1)} GB)? Replies are faster.`
++}
++// Versions already asked about in this window: the question comes at most once each.
++const askedDrafter = new Set<string>()
++/** True the first time it is called for a version that is installed but lacks its drafter. */
++export function shouldAskDrafter(key: string, q: { downloaded?: boolean; missing_drafter_gb?: number }) {
++  if (!q.downloaded || !q.missing_drafter_gb || q.missing_drafter_gb <= 0 || askedDrafter.has(key)) return false
++  askedDrafter.add(key)
++  return true
++}
++/** The body /select is sent: the drafter is asked for only when the person said yes. */
++export function selectBody(group: string, filename: string, withDrafter?: boolean) {
++  return { group, filename, ...(withDrafter ? { with_drafter: true } : {}) }
+ }
+ 
+ /** The supervisor sends "too_big"; the row shows "too big". */
+@@ -245,21 +264,22 @@ export function DialogLocalcodeModel() {
+       when={!catalog.error && !catalog()?.error}
+       fallback={
+         <DialogSelect
+-          title="Model service not running"
+-          options={[]}
+-          emptyView={
+-            <text>
+-              The localcode model service is not answering ({String(catalog.error ?? catalog()?.error)}). Press esc, then exit and run
+-              localcode again.
+-            </text>
+-          }
++          title="Models"
++          renderFilter={false}
++          escLabel="close"
++          facts={[
++            { title: "", description: "Could not reach the model service." },
++            { title: "", description: String(catalog.error ?? catalog()?.error) },
++          ]}
++          options={[{ value: "retry", title: "Try again", description: "", onSelect: () => void refetch() }]}
+         />
+       }
+     >
+       <DialogSelect<string>
+-        title="Select a model"
+-        emptyView={catalog() ? undefined : <box paddingLeft={2}><text fg={theme.text.muted}>Loading models…</text></box>}
+-        placeholder="Search models…"
++        title="Models"
++        escLabel="close"
++        emptyView={catalog() ? undefined : <box paddingLeft={2}><text fg={theme.text.muted}>Loading…</text></box>}
++        placeholder="Filter…"
+         searchOnDemand
+         onFilter={(value) => setTyped(value.trim())}
+         options={options()}
+@@ -301,7 +321,7 @@ export function countLabel(n: number) {
+ 
+ /** Section of a search result: catalog models first, then ones that should run, then the rest. */
+ export function hfCategory(status: HfResult["status"]) {
+-  return status === "verified" ? "In LocalCode's list" : status === "community" ? "Community, not verified" : "Will not run here"
++  return status === "verified" ? "In LocalCode's list" : status === "community" ? "Community" : "Will not run here"
+ }
+ 
+ /** A model the supervisor picked for this Mac's memory, shown while the search box is empty. */
+@@ -348,7 +368,7 @@ async function fetchRecommended(): Promise<HfRecommendedReply> {
+     return await getJSON<HfRecommendedReply>("/hf/recommended")
+   } catch (e) {
+     const missing = /HTTP 404/.test(String((e as Error)?.message ?? e))
+-    return { pending: false, results: [], error: missing ? undefined : "Recommendations are not available right now." }
++    return { pending: false, results: [], error: missing ? undefined : "Could not load recommendations." }
+   }
+ }
+ 
+@@ -409,7 +429,7 @@ export function DialogHfSearch(props: { query?: string }) {
+     }))
+   }
+   const status = () => {
+-    if (recommended()?.pending || (recommended.loading && !recommended())) return "Finding models that fit this Mac…"
++    if (recommended()?.pending || (recommended.loading && !recommended())) return "Loading…"
+     return recommended()?.error ?? ""
+   }
+   return (
+@@ -426,7 +446,7 @@ export function DialogHfSearch(props: { query?: string }) {
+       options={options()}
+       emptyView={
+         <Show when={status()} fallback={<box />}>
+-          <text fg={theme.text.muted}>{status()}</text>
++          <text fg={recommended()?.error && !recommended()?.pending ? theme.text.feedback.error.base : theme.text.muted}>{status()}</text>
+         </Show>
+       }
+     />
+@@ -445,7 +465,7 @@ export function DialogHfResults(props: { query: string }) {
+   // resource throws, and that took down the whole app (0.5.50rc2, a broken HTTP library in the install).
+   const [found] = createResource(() =>
+     getJSON<{ results: HfResult[]; error?: string; open?: HfOpen }>(`/hf/search?q=${encodeURIComponent(props.query)}`).catch(
+-      () => ({ results: [] as HfResult[], error: "Hugging Face search is not available right now. Try again in a moment." }),
++      () => ({ results: [] as HfResult[], error: "Could not search Hugging Face." }),
+     ),
+   )
+   createEffect(() => {
+@@ -493,15 +513,15 @@ export function DialogHfResults(props: { query: string }) {
+   const error = () => found.error ?? found()?.error
+   return (
+     <DialogSelect<string>
+-      title={found.loading ? `Hugging Face · “${props.query}” · searching…` : `Hugging Face · “${props.query}”`}
++      title={found.loading ? `Hugging Face · “${props.query}” · loading…` : `Hugging Face · “${props.query}”`}
+       searchOnDemand
+-      placeholder="Filter results…"
++      placeholder="Filter…"
+       onFilter={(value) => setTyped(value.trim())}
+       onBack={() => dialog.replace(() => <DialogHfSearch query={props.query} />)}
+       options={options()}
+       emptyView={
+-        <text fg={theme.text.muted}>
+-          {found.loading ? "Searching…" : error() ? String(error()) : "No GGUF models found. Press ← to search again."}
++        <text fg={error() && !found.loading ? theme.text.feedback.error.base : theme.text.muted}>
++          {found.loading ? "Loading…" : error() ? String(error()) : "No models."}
+         </text>
+       }
+     />
+@@ -557,6 +577,22 @@ export function DialogSwitchModel(props: { model: string; quant: string; onChoos
+   )
+ }
+ 
++type QuantsReply = {
++  group: string
++  display_name: string
++  maker: string
++  ram_gb: number
++  quants: Quant[]
++  largest_fit_idx?: number | null
++  listing?: boolean
++  /** Hugging Face could not be reached, so versions may be missing. */
++  listing_failed?: boolean
++  vision_size_gb?: number
++  community?: boolean
++  drafting?: string
++  error?: string
++}
++
+ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void; want?: string }) {
+   const data = useData()
+   const location = useLocation()
+@@ -571,19 +607,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+   const [selected, setSelected] = createSignal<string>()
+   const nameWidth = () => (dimensions().width >= 80 ? 24 : 18)
+   const [quants, { refetch }] = createResource(() =>
+-    getJSON<{
+-      group: string
+-      display_name: string
+-      maker: string
+-      ram_gb: number
+-      quants: Quant[]
+-      largest_fit_idx?: number | null
+-      listing?: boolean
+-      vision_size_gb?: number
+-      community?: boolean
+-      drafting?: string
+-      error?: string
+-    }>(`/quants?group=${encodeURIComponent(props.group.key)}${props.want ? `&want=${encodeURIComponent(props.want)}` : ""}`).catch((e) => ({
++    getJSON<QuantsReply>(`/quants?group=${encodeURIComponent(props.group.key)}${props.want ? `&want=${encodeURIComponent(props.want)}` : ""}`).catch((e): QuantsReply => ({
+       group: props.group.key,
+       display_name: props.group.display_name,
+       maker: "",
+@@ -600,12 +624,26 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+   // The row the list opens on, settled once: see currentGroup in DialogLocalcodeModel.
+   const openingQuant = createMemo(() => defaultQuant(quants()?.quants ?? []))
+ 
++  // Enter on a row that is downloading would stop it: ask first.
++  function confirmStop(q: Quant) {
++    dialog.replace(() => (
++      <DialogConfirm
++        title={`Stop downloading ${props.group.display_name} · ${q.label}?`}
++        message="The part downloaded so far is kept, so downloading it again continues from there."
++        label={{ confirm: "Stop", cancel: "Cancel" }}
++        onConfirm={() => void cancel(q)}
++        // Cancel goes back to the list: the confirm dialog closes after this, so reopen it on the next tick.
++        onCancel={() => queueMicrotask(() => dialog.replace(() => <DialogLocalcodeQuant {...props} />))}
++      />
++    ))
++  }
++
+   async function cancel(q: Quant) {
+     try {
+       await postJSON("/cancel", {})
+-      toast.show({ variant: "info", title: `${props.group.display_name} · ${q.label}`, message: "Download cancelled" })
++      toast.show({ variant: "info", title: `${props.group.display_name} · ${q.label}`, message: "Download stopped" })
+     } catch (e) {
+-      toast.show({ variant: "error", title: "Cancel failed", message: String(e) })
++      toast.show({ variant: "error", title: "Could not cancel", message: String(e) })
+     }
+   }
+ 
+@@ -646,7 +684,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+       // models like Qwen 4 on a 16 GB Mac with an empty list); choosing it says why instead of
+       // downloading weights that cannot load.
+       category: q.downloaded || q.current ? "Downloaded" : "Available to download",
+-      onSelect: () => void (q.downloading ? cancel(q) : tooBig(q.fit) ? explainTooBig(q) : select(q)),
++      onSelect: () => void (q.downloading ? confirmStop(q) : tooBig(q.fit) ? explainTooBig(q) : select(q)),
+     })).concat(
+       // Its own row, so the downloaded size still loads with one keypress; this one asks first.
+       ordered().filter((q) => q.update_gb && q.downloaded && !q.downloading).map((q) => ({
+@@ -670,60 +708,67 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+     dialog.replace(() => (
+       <DialogConfirm
+         title={`Update ${props.group.display_name} · ${q.label}?`}
+-        message={`This size was re-uploaded on Hugging Face. Download the new copy (${q.update_gb!.toFixed(1)} GB)? The current copy keeps working until the download finishes.`}
+-        label={{ confirm: "Download", cancel: "Not now" }}
++        message={`This version was re-uploaded on Hugging Face. Download the new copy (${q.update_gb!.toFixed(1)} GB)? The current copy keeps working until the download finishes.`}
++        label={{ confirm: "Download", cancel: "Cancel" }}
+         onConfirm={async () => {
+           try {
+             await postJSON("/update", { group: props.group.key, filename: q.filename })
+             void refreshSupervisor()
+-            toast.show({ variant: "info", title: `${props.group.display_name} · ${q.label}`, message: "Update downloading" })
++            toast.show({ variant: "info", title: `${props.group.display_name} · ${q.label}`, message: `Downloading ${props.group.display_name} · ${q.label}` })
+           } catch (e) {
+-            toast.show({ variant: "error", title: "Update failed", message: String(e) })
++            toast.show({ variant: "error", title: "Could not update", message: String(e) })
+           }
+         }}
+       />
+     ))
+   }
+ 
+-  // Too big to run here: still the user's call to download it (for another Mac, or more memory later).
++  // Too big to run here: say so instead of downloading weights that cannot load.
+   function explainTooBig(q: Quant) {
+     const ram = quants()?.ram_gb ?? ""
+-    if (q.downloaded) {
+-      toast.show({
+-        variant: "warning",
+-        title: `${props.group.display_name} · ${q.label}`,
+-        message: `${needsMacSentence(q, ram)}, so ${q.size_gb.toFixed(1)} GB cannot load here. Pick a smaller size or another model.`,
+-      })
+-      return
+-    }
+-    dialog.replace(() => (
+-      <DialogConfirm
+-        title={`Download ${props.group.display_name} · ${q.label}?`}
+-        message={`${needsMacSentence(q, ram)}, so ${q.size_gb.toFixed(1)} GB will download but not load here.`}
+-        label={{ confirm: "Download anyway", cancel: "Back" }}
+-        onConfirm={() => select(q)}
+-      />
+-    ))
++    toast.show({
++      variant: "warning",
++      title: `${props.group.display_name} · ${q.label}`,
++      message: `${needsMacSentence(q, ram)}, so ${q.size_gb.toFixed(1)} GB cannot load here. Pick a smaller version or another model.`,
++    })
+   }
+ 
+   // Model switches wait for the current reply, tools and retries to finish.
+   const busy = () => data.session.active().length > 0
+ 
+   function select(q: Quant) {
++    // An installed version without its drafter: ask once, then go on either way. The confirm dialog closes the stack
++    // after its callback, so the next step starts on the next tick.
++    if (shouldAskDrafter(`${props.group.key}:${q.alias}`, q)) {
++      dialog.replace(() => (
++        <DialogConfirm
++          title={`${props.group.display_name} · ${q.label}`}
++          message={drafterQuestion(q.missing_drafter_gb!)}
++          label={{ confirm: "Download", cancel: "Not now" }}
++          onConfirm={() => queueMicrotask(() => proceed(q, true))}
++          onCancel={() => queueMicrotask(() => proceed(q, false))}
++        />
++      ))
++      return
++    }
++    proceed(q, false)
++  }
++
++  function proceed(q: Quant, withDrafter: boolean) {
+     // A no-op selection can be acknowledged during an active reply. The supervisor verifies
+     // liveness before returning already_loaded.
+     if (q.current && lastStatus()?.state === "ready" && lastStatus()?.current === q.alias) {
+       dialog.clear()
+       modelChangeQueue.cancel()
+       setQueuedModel(undefined)
+-      void load(q, true)
++      void load(q, true, undefined, withDrafter)
+       return
+     }
+     // A download runs in the background and never switches the model, so it needs
+     // neither the new-chat question nor the wait for the current reply.
+     if (!q.downloaded) {
+       dialog.clear()
+-      void load(q, true)
++      void load(q, true, undefined, withDrafter)
+       return
+     }
+     if (route.data.type === "session" && !q.current) {
+@@ -733,7 +778,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+           <DialogSwitchModel
+             model={props.group.display_name}
+             quant={q.label}
+-            onChoose={(keepHistory) => queue(q, keepHistory, sessionID)}
++            onChoose={(keepHistory) => queue(q, keepHistory, sessionID, withDrafter)}
+           />
+         ),
+         undefined,
+@@ -741,16 +786,16 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+       )
+       return
+     }
+-    queue(q, true)
++    queue(q, true, undefined, withDrafter)
+   }
+ 
+-  function queue(q: Quant, keepHistory: boolean, sessionID?: string) {
++  function queue(q: Quant, keepHistory: boolean, sessionID?: string, withDrafter = false) {
+     dialog.clear()
+     const label = modelName(q.alias)
+     setQueuedModel(undefined)
+     const queued = modelChangeQueue.request(busy, () => {
+       setQueuedModel(undefined)
+-      void load(q, keepHistory, sessionID)
++      void load(q, keepHistory, sessionID, withDrafter)
+     })
+     if (queued) {
+       setQueuedModel(label)
+@@ -770,18 +815,18 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+     )
+   }
+ 
+-  async function load(q: Quant, keepHistory: boolean, sessionID?: string) {
++  async function load(q: Quant, keepHistory: boolean, sessionID?: string, withDrafter = false) {
+     try {
+       const r = await controlFetch("/select", {
+         method: "POST",
+         headers: { "content-type": "application/json" },
+-        body: JSON.stringify({ group: props.group.key, filename: q.filename }),
++        body: JSON.stringify(selectBody(props.group.key, q.filename, withDrafter)),
+       })
+       const res = (await r.json()) as { ok?: boolean; error?: string; model?: string; already_loaded?: boolean; background?: boolean }
+       if (!r.ok || res.error) throw new Error(res.error ?? `HTTP ${r.status}`)
+       if (res.background) {
+         void refreshSupervisor()
+-        toast.show({ variant: "info", message: "Model downloading" })
++        toast.show({ variant: "info", message: `Downloading ${props.group.display_name} · ${q.label}` })
+         return
+       }
+       if (res.already_loaded) {
+@@ -793,14 +838,14 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+       }
+       setLastStatus({ ...lastStatus(), state: q.downloaded ? "loading" : "downloading", model: q.alias })
+     } catch (e) {
+-      toast.show({ variant: "error", title: "Model switch failed", message: String(e) })
++      toast.show({ variant: "error", title: "Could not switch model", message: String(e) })
+       return
+     }
+     const label = modelName(q.alias)
+     if (q.downloaded) {
+       toast.show({ variant: "info", title: label, message: "Loading…", duration: 60_000 })
+     } else {
+-      toast.show({ variant: "info", message: "Model downloading" })
++      toast.show({ variant: "info", message: `Downloading ${props.group.display_name} · ${q.label}` })
+     }
+     let last = q.downloaded ? "" : "downloading"
+     const started = Date.now()
+@@ -830,7 +875,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+               }
+             : { variant: "success", title: "Model loaded", message: label },
+         )
+-        // One toast at a time: for a split model the note above matters more than the /vision hint.
++        // One toast at a time: for a split model the note above matters more than the images hint.
+         if (q.fit !== "split") void import("./localcode-vision").then((m) => m.visionHint(toast))
+         return
+       }
+@@ -842,7 +887,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+       }
+       setLastStatus(st)
+       if (st.state === "downloading") {
+-        if (last !== "downloading") toast.show({ variant: "info", message: "Model downloading" })
++        if (last !== "downloading") toast.show({ variant: "info", message: `Downloading ${props.group.display_name} · ${q.label}` })
+         last = "downloading"
+         return
+       }
+@@ -850,6 +895,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+       if (st.state === "ready") {
+         if (st.model !== q.alias) {
+           clearInterval(timer)
++          toast.show({ variant: "error", title: "Could not load model", message: `${label} did not load: another model is loaded.` })
+           return
+         }
+         ready = Date.now()
+@@ -857,11 +903,12 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+       }
+       if (st.state === "error") {
+         clearInterval(timer)
+-        toast.show({ variant: "error", title: "Model switch failed", message: st.detail ?? "unknown error" })
++        toast.show({ variant: "error", title: "Could not switch model", message: st.detail ?? "unknown error" })
+         return
+       }
+       if (st.state === "idle") {
+         clearInterval(timer)
++        toast.show({ variant: "error", title: "Could not load model", message: `${label} did not load.` })
+         return
+       }
+       if ((line !== last || Date.now() - shown > 45_000) && Date.now() - started > 1500) {
+@@ -881,25 +928,25 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+           onBack={props.onBack}
+           options={[]}
+           renderFilter={false}
+-          emptyView={<text fg={theme.text.muted} wrapMode="word">{quants.error || quants()?.error
+-            ? "Could not list sizes: " + String(quants.error ?? quants()?.error)
++          emptyView={<text fg={quants.error || quants()?.error ? theme.text.feedback.error.base : theme.text.muted} wrapMode="word">{quants.error || quants()?.error
++            ? "Could not list versions: " + String(quants.error ?? quants()?.error)
+             : `${ordered()[0]?.label} · ${ordered()[0]?.size_gb.toFixed(1)} GB · ${ordered()[0]?.unsupported}`}</text>}
+-          footerHints={[{title: "←", label: "back"}]}
+         />
+       }
+     >
+       <DialogSelect<string>
+         title={quants.loading ? `${props.group.display_name} · loading…` : props.group.display_name}
++        escLabel={props.onBack ? "back" : "close"}
+         searchOnDemand
+-        placeholder="Search versions…"
++        placeholder="Filter…"
+         onBack={props.onBack}
+         onMove={(option) => setSelected(option.value)}
+         categoryLabel={(category) => `${category.padEnd(nameWidth())}${"Size".padEnd(10)}${showHeadroom() ? "Free RAM" : ""}`}
+         onFilter={() => setSelected(undefined)}
+-        emptyView={<box paddingLeft={2}><text fg={theme.text.muted}>{quants.loading || quants()?.listing ? "Reading model files…" : "No compatible GGUF files."}</text></box>}
++        emptyView={<box paddingLeft={2}><text fg={theme.text.muted}>{quants.loading || quants()?.listing ? "Loading…" : quants()?.listing_failed ? "Could not reach Hugging Face to list versions." : "No versions."}</text></box>}
+         footer={
+           <text fg={theme.text.muted}>
+-            {[quants()?.drafting, props.group.community || quants()?.community ? "Community · Unverified" : ""].filter(Boolean).join(" · ")}
++            {[quants()?.drafting, props.group.community || quants()?.community ? "Community" : "", quants()?.listing_failed ? "Could not reach Hugging Face: some versions may be missing" : ""].filter(Boolean).join(" · ")}
+           </text>
+         }
+         options={options()}
+diff --git a/packages/tui/src/component/dialog-localcode-plugin.tsx b/packages/tui/src/component/dialog-localcode-plugin.tsx
+--- a/packages/tui/src/component/dialog-localcode-plugin.tsx
++++ b/packages/tui/src/component/dialog-localcode-plugin.tsx
+@@ -40,6 +40,11 @@ export function pluginFooter(p: LocalcodePlugin) {
+   return pluginReady(p) ? "on" : "needs permission"
+ }
+ 
++/** The footer word with the same mark /mcps and /skills use: "● on", "○ off", "● failed". */
++export function statusMark(word: string) {
++  return word === "on" || word === "failed" ? `● ${word}` : word === "off" ? `○ ${word}` : word
++}
++
+ export function DialogLocalcodePlugin(props: { pluginKey: string; onBack: () => void }) {
+   const dialog = useDialog()
+   const toast = useToast()
+@@ -74,7 +79,7 @@ export function DialogLocalcodePlugin(props: { pluginKey: string; onBack: () =>
+     const p = plugin()
+     const refresh = { title: "Refresh", value: "refresh", description: "", onSelect: () => void refetch() }
+     const note = (title: string, value: string) => ({ title, value, description: "", onSelect: refresh.onSelect })
+-    if (!p) return [list.loading ? note("Checking…", "detail") : refresh]
++    if (!p) return [list.loading ? note("Loading…", "detail") : refresh]
+     const rows = [note(p.summary, "summary")]
+     if (p.busy) {
+       rows.push(note(p.progress || (p.phase === "remove" ? "Removing…" : "Installing…"), "progress"))
+@@ -86,8 +91,8 @@ export function DialogLocalcodePlugin(props: { pluginKey: string; onBack: () =>
+       if (confirming()) {
+         rows.push(note(`${p.download_mb} MB from GitHub: Cua Driver (MIT)`, "confirm-source"))
+         rows.push(note("Adds Cua Driver to Applications", "confirm-where"))
+-        rows.push({ title: `Download ${p.download_mb} MB and install`, value: "install", description: "", onSelect: () => void post("/plugins/install", { key: p.key, confirm: true }) })
+-        rows.push({ title: "Not now", value: "no", description: "", onSelect: () => { setConfirming(false) } })
++        rows.push({ title: `Download ${p.download_mb} MB`, value: "install", description: "", onSelect: () => void post("/plugins/install", { key: p.key, confirm: true }) })
++        rows.push({ title: "Cancel", value: "no", description: "", onSelect: () => { setConfirming(false) } })
+       } else {
+         rows.push(note(p.detail, "detail"))
+         rows.push({ title: `Turn on · downloads ${p.download_mb} MB`, value: "ask", description: "", onSelect: () => { setConfirming(true) } })
+diff --git a/packages/tui/src/component/dialog-mcp.tsx b/packages/tui/src/component/dialog-mcp.tsx
+--- a/packages/tui/src/component/dialog-mcp.tsx
++++ b/packages/tui/src/component/dialog-mcp.tsx
+@@ -16,8 +16,6 @@ import { setEnabled, userConfigFile } from "../util/mcp-config"
+ import { DialogImport } from "./localcode-import"
+ import { armStepBack, stepBack } from "../util/step-back"
+ 
+-export const MCP_HINT = "Add your own: localcode mcp add <name> -- <command>"
+-
+ /** The last row of /mcps: bring servers over from other agents (opens the /import dialog). */
+ export const IMPORT_ROW = "__import__"
+ export const IMPORT_TITLE = "+ Import from Claude Code, Codex or Cursor"
+@@ -29,18 +27,18 @@ function statusError(status: McpServer["status"]) {
+ 
+ function Status(props: { status: McpServer["status"]; loading: boolean }) {
+   if (props.loading || props.status.status === "pending") {
+-    return <>Connecting …</>
++    return <>○ connecting</>
+   }
+   if (props.status.status === "connected") {
+-    return <span style={{ attributes: TextAttributes.BOLD }}>Connected ✓</span>
++    return <span style={{ attributes: TextAttributes.BOLD }}>● on</span>
+   }
+   if (props.status.status === "failed") {
+-    return <>Failed !</>
++    return <>● failed</>
+   }
+   if (props.status.status === "needs_auth") {
+-    return <>Sign in required →</>
++    return <>● sign in</>
+   }
+-  return <>Disabled ○</>
++  return <>○ off</>
+ }
+ 
+ export function DialogMcp(props: { initialServer?: string; details?: boolean } = {}) {
+@@ -97,10 +95,10 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+ 
+   const toggleTitle = createMemo(() => {
+     const status = focusedServer()?.status.status
+-    if (status === "connected") return "disconnect"
++    if (status === "connected") return "off"
+     if (status === "failed") return "retry"
+     if (status === "needs_auth") return "sign in"
+-    return "connect"
++    return "on"
+   })
+ 
+   const select = (name: string | undefined) => {
+@@ -121,8 +119,12 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+       ))
+       return
+     }
+-    if (!statusError(server.status)) return
+-    setDetail(server)
++    // A failed server opens its details; any other one switches on or off, as in /skills.
++    if (server.status.status === "failed") {
++      setDetail(server)
++      return
++    }
++    toggle(server.name)
+   }
+ 
+   // Auth-gated servers enter the integration flow; other inactive states retry the connection.
+@@ -138,24 +140,27 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+     setLoading((prev) => new Set(prev).add(name))
+     const target = current()
+     const input = { server: name, location: { directory: target.directory } }
+-    // Persist the choice for servers kept in the user config so it survives a restart.
+-    // Servers declared by a project config are toggled for this session only.
+-    try {
+-      setEnabled(userConfigFile(), name, server.status.status !== "connected")
+-    } catch (error) {
+-      toast.error(error)
+-    }
+-    const call =
+-      server.status.status === "connected"
+-        ? client.api.experimental.mcp.disconnect(input)
+-        : client.api.experimental.mcp.connect(input)
+-    void call.catch(toast.error).finally(() =>
+-      setLoading((prev) => {
+-        const next = new Set(prev)
+-        next.delete(name)
+-        return next
+-      }),
+-    )
++    const enable = server.status.status !== "connected"
++    const call = enable ? client.api.experimental.mcp.connect(input) : client.api.experimental.mcp.disconnect(input)
++    // Persist the choice for servers kept in the user config so it survives a restart, but only once the call
++    // worked: a failure must not leave the opposite state saved. Servers declared by a project config are
++    // toggled for this session only.
++    void call
++      .then(() => {
++        try {
++          setEnabled(userConfigFile(), name, enable)
++        } catch (error) {
++          toast.error(error)
++        }
++      })
++      .catch(toast.error)
++      .finally(() =>
++        setLoading((prev) => {
++          const next = new Set(prev)
++          next.delete(name)
++          return next
++        }),
++      )
+   }
+ 
+   return (
+@@ -165,15 +170,17 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+         fallback={
+           <>
+             <DialogSelect
+-              title="MCP servers"
++              title="MCPs"
+               searchInTitle
+-              titlePlaceholder="Search MCP servers"
++              titlePlaceholder="Filter…"
++              escLabel="close"
++              footerKeys="space on/off"
+               options={options()}
+               preserveSelection
+               focusTarget={props.initialServer}
+               onMove={(option) => setFocused(option.value as string)}
+               onSelect={(option) => select(option.value as string)}
+-              // Space connects or disconnects the highlighted server; no key-hint row (a plain list needs no legend).
++              // Space connects or disconnects the highlighted server, like enter; the footer says so.
+               actions={!focusedServer() ? [] : [
+                 {
+                   silent: true,
+@@ -185,7 +192,6 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+                   },
+                 },
+               ]}
+-              footerHints={[]}
+             />
+ 
+           </>
+@@ -193,7 +199,7 @@ export function DialogMcp(props: { initialServer?: string; details?: boolean } =
+       >
+         {(server) => (
+           <DialogErrorDetails
+-            title={`MCP server: ${server().name}`}
++            title={`MCP: ${server().name}`}
+             error={statusError(server().status) ?? "Unknown MCP connection error"}
+             context={`Status: ${server().status.status}\nConfiguration: mcp.servers.${server().name}${
+               server().integrationID ? `\nIntegration: ${server().integrationID}` : ""
+diff --git a/packages/tui/src/component/dialog-open.tsx b/packages/tui/src/component/dialog-open.tsx
+--- a/packages/tui/src/component/dialog-open.tsx
++++ b/packages/tui/src/component/dialog-open.tsx
+@@ -337,7 +337,7 @@ export function DialogOpen(props: { sessions: SessionInfo[]; onLoad: (sessions:
+               restore(previous)
+             }}
+             title={projectID() ? `${projectName(data.project.get(projectID()!)) ?? "Project"} / Worktrees` : "Open"}
+-            placeholder={projectID() ? "Search worktrees…" : "Search sessions and projects…"}
++            placeholder="Filter…"
+             options={projectID() ? worktreeOptions() : options()}
+             current={
+               currentSessionID() ? ({ type: "session", sessionID: currentSessionID()! } as OpenTarget) : undefined
+diff --git a/packages/tui/src/component/dialog-project-context.tsx b/packages/tui/src/component/dialog-project-context.tsx
+--- a/packages/tui/src/component/dialog-project-context.tsx
++++ b/packages/tui/src/component/dialog-project-context.tsx
+@@ -1,6 +1,6 @@
+ import { useTerminalDimensions } from "@opentui/solid"
+ import { TextareaRenderable } from "@opentui/core"
+-import { createSignal, onMount } from "solid-js"
++import { createSignal, onCleanup, onMount, Show } from "solid-js"
+ import path from "node:path"
+ import { useDialog } from "../ui/dialog"
+ import { useTheme } from "../context/theme"
+@@ -9,7 +9,7 @@ import { useConfig } from "../config"
+ import { Keymap } from "../context/keymap"
+ import { loadProjectContext, saveProjectContext } from "../util/project-context"
+ 
+-/** Edit the project's LOCALCODE.md in place: ctrl+s saves, enter adds a line, esc cancels. */
++/** Edit the project's LOCALCODE.md in place: ctrl+s saves, enter adds a line, esc closes (twice with unsaved edits). */
+ export function DialogProjectContext(props: { document: Awaited<ReturnType<typeof loadProjectContext>> }) {
+   const dimensions = useTerminalDimensions()
+   const dialog = useDialog()
+@@ -18,6 +18,19 @@ export function DialogProjectContext(props: { document: Awaited<ReturnType<typeo
+   const config = useConfig().data
+   const [editor, setEditor] = createSignal<TextareaRenderable>()
+   const [saving, setSaving] = createSignal(false)
++  // Esc with unsaved edits asks first: it must be pressed twice, so a slip does not throw the edits away.
++  const [leaving, setLeaving] = createSignal(false)
++  const dirty = () => (editor()?.plainText ?? props.document.content) !== props.document.content
++  let leaveTimer: ReturnType<typeof setTimeout> | undefined
++  onCleanup(() => clearTimeout(leaveTimer))
++  const leave = () => {
++    if (dirty() && !leaving()) {
++      setLeaving(true)
++      leaveTimer = setTimeout(() => setLeaving(false), 6000)
++      return
++    }
++    dialog.clear()
++  }
+   async function save() {
+     const target = editor()
+     if (saving() || !target) return
+@@ -28,7 +41,7 @@ export function DialogProjectContext(props: { document: Awaited<ReturnType<typeo
+       toast.show({
+         variant: "success",
+         title: "Project context saved",
+-        message: "Saved. Use --context full to include project instructions, or ask to read LOCALCODE.md for a specific task.",
++        message: `Saved to ${path.basename(props.document.file)}.`,
+       })
+     } catch (error) {
+       toast.show({ variant: "error", title: "Could not save project context", message: String(error) })
+@@ -49,7 +62,7 @@ export function DialogProjectContext(props: { document: Awaited<ReturnType<typeo
+   Keymap.createLayer(() => ({
+     mode: "modal",
+     priority: 1,
+-    commands: [{ bind: "escape", title: "Cancel", group: "Dialog", run: () => dialog.clear() }],
++    commands: [{ bind: "escape", title: "Close", group: "Dialog", run: leave }],
+   }))
+   onMount(() => {
+     dialog.setSize("large")
+@@ -78,9 +91,18 @@ export function DialogProjectContext(props: { document: Awaited<ReturnType<typeo
+         <text fg={theme.hue.interactive[200]} onMouseUp={() => void save()}>
+           {saving() ? "Saving…" : "Save · ctrl+s"}
+         </text>
+-        <text fg={theme.text.muted} onMouseUp={() => dialog.clear()}>
+-          Cancel · esc
+-        </text>
++        <Show
++          when={leaving()}
++          fallback={
++            <text fg={theme.text.muted} onMouseUp={leave}>
++              Close · esc
++            </text>
++          }
++        >
++          <text fg={theme.text.feedback.warning.base} onMouseUp={() => dialog.clear()}>
++            Unsaved edits. Discard · esc again
++          </text>
++        </Show>
+         <text fg={theme.text.muted}>enter new line</text>
+       </box>
+     </box>
+diff --git a/packages/tui/src/component/dialog-remote.tsx b/packages/tui/src/component/dialog-remote.tsx
+--- a/packages/tui/src/component/dialog-remote.tsx
++++ b/packages/tui/src/component/dialog-remote.tsx
+@@ -145,7 +145,7 @@ export function DialogRemote() {
+       toast.show({ variant: "success", message: `${current.name} can now control LocalCode` })
+       setCodeAttempt((value) => value + 1)
+     } else if (result === "denied") {
+-      toast.show({ variant: "error", message: "Wrong digits three times; the request was denied" })
++      toast.show({ variant: "error", message: "Wrong digits three times. The request was denied." })
+       setCodeAttempt((value) => value + 1)
+     } else toast.show({ variant: "warning", message: "Those digits do not match the iPhone. Try again." })
+   }
+@@ -178,6 +178,23 @@ export function DialogRemote() {
+       })
+   }
+ 
++  // Signing everyone out and stopping the share each need the key pressed twice, so one slip does neither.
++  const [armed, setArmed] = createSignal<"r" | "s">()
++  let armTimer: ReturnType<typeof setTimeout> | undefined
++  onCleanup(() => clearTimeout(armTimer))
++  const confirmKey = (key: "r" | "s", run: () => void) => {
++    clearTimeout(armTimer)
++    if (armed() === key) {
++      setArmed(undefined)
++      run()
++      return
++    }
++    setArmed(key)
++    armTimer = setTimeout(() => setArmed(undefined), 6000)
++  }
++  const askRevoke = () => confirmKey("r", revokeAll)
++  const askStop = () => confirmKey("s", stop)
++
+   Keymap.createLayer(() => ({
+     mode: "modal",
+     commands: [
+@@ -202,8 +219,8 @@ export function DialogRemote() {
+       },
+       { bind: "p", title: "My iPhone already has Tailscale", group: "Dialog", run: () => setPhoneSkipped(true) },
+       { bind: "n", title: "New code", group: "Dialog", run: () => setCodeAttempt((value) => value + 1) },
+-      { bind: "r", title: "Sign out all devices", group: "Dialog", run: revokeAll },
+-      { bind: "s", title: "Stop sharing", group: "Dialog", run: stop },
++      { bind: "r", title: "Sign out all devices", group: "Dialog", run: askRevoke },
++      { bind: "s", title: "Stop sharing", group: "Dialog", run: askStop },
+     ],
+   }))
+ 
+@@ -410,10 +427,23 @@ export function DialogRemote() {
+             </For>
+           </Show>
+         </box>
+-        <text fg={theme.text.muted} wrapMode="word">
+-          Sharing ends when you press s or quit LocalCode. r signs out every paired device; unused ones expire after 30
+-          days.
+-        </text>
++        <Show
++          when={armed()}
++          fallback={
++            <text fg={theme.text.muted} wrapMode="word">
++              Sharing ends when you press s or quit LocalCode. r signs out every paired device; unused ones expire after
++              30 days.
++            </text>
++          }
++        >
++          {(key) => (
++            <text fg={theme.text.feedback.warning.base} attributes={TextAttributes.BOLD} wrapMode="word">
++              {key() === "r"
++                ? "Sign out every paired device? Press r again to confirm."
++                : "Stop sharing? Press s again to confirm."}
++            </text>
++          )}
++        </Show>
+         <text fg={theme.text.muted} wrapMode="word">
+           Experimental: it may change. Tell us what works and what breaks at github.com/mjwsolo/localcode/issues.
+         </text>
+@@ -427,8 +457,8 @@ export function DialogRemote() {
+     if (p === "share")
+       return {
+         secondary: [
+-          { title: "stop", key: "s", onTrigger: stop },
+-          { title: "sign out devices", key: "r", onTrigger: revokeAll },
++          { title: "stop", key: "s", onTrigger: askStop },
++          { title: "sign out devices", key: "r", onTrigger: askRevoke },
+         ],
+         primary: request()
+           ? [{ title: "deny", key: "d", onTrigger: deny }]
+diff --git a/packages/tui/src/component/dialog-session-list.tsx b/packages/tui/src/component/dialog-session-list.tsx
+--- a/packages/tui/src/component/dialog-session-list.tsx
++++ b/packages/tui/src/component/dialog-session-list.tsx
+@@ -1,4 +1,4 @@
+-import { createMemo, createResource, createSignal, onMount, Show, type JSX } from "solid-js"
++import { createMemo, createResource, createSignal, onMount, type JSX } from "solid-js"
+ import path from "path"
+ import type { SessionInfo } from "@opencode/client"
+ import { Project } from "@opencode/schema/project"
+@@ -113,14 +113,14 @@ export function DialogSessionList() {
+   const searchState = createMemo(() => {
+     const query = filter().trim()
+     if (query !== search().trim() || searchResults.loading)
+-      return { message: query ? "Searching sessions…" : "Loading sessions…", error: false }
++      return { message: query ? "Loading…" : "Loading…", error: false }
+     const result = searchResults()
+     if (result?.query === query && result.error)
+       return {
+         message: query ? "Could not search sessions. Change the search to try again." : "Could not load sessions.",
+         error: true,
+       }
+-    return { message: query ? "No sessions found" : "No sessions available", error: false }
++    return { message: "No sessions.", error: false }
+   })
+ 
+   const quickSwitchHint = createMemo(() => {
+@@ -204,12 +204,10 @@ export function DialogSessionList() {
+           <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
+             Sessions
+           </text>
+-          <Show when={!allProjects() && currentProjectName()}>
+-            <text fg={theme.text.muted}> for {currentProjectName()}</text>
+-          </Show>
+         </box>
+       }
+       searchInTitle
++      escLabel="close"
+       titlePlaceholder={
+         !allProjects() && currentProjectName() ? `Search sessions in ${currentProjectName()}` : "Search sessions"
+       }
+@@ -279,7 +277,7 @@ export function DialogSessionList() {
+               .catch((error) => {
+                 setToDelete(undefined)
+                 toast.show({
+-                  message: `Failed to delete session: ${errorMessage(error)}`,
++                  message: `Could not delete session: ${errorMessage(error)}`,
+                   variant: "error",
+                   duration: 5000,
+                 })
+diff --git a/packages/tui/src/component/dialog-skill.tsx b/packages/tui/src/component/dialog-skill.tsx
+--- a/packages/tui/src/component/dialog-skill.tsx
++++ b/packages/tui/src/component/dialog-skill.tsx
+@@ -18,21 +18,6 @@ export type DialogSkillProps = {
+   onSelect: (skill: string) => void
+ }
+ 
+-/** Where a skill folder lives, from its path: project, user config, shared agents folder or other. */
+-export function skillSource(file: string) {
+-  const dir = file.replace(/\/SKILL\.md$/i, "")
+-  if (dir.startsWith("skill://") || dir.includes("/localcode/agent_skills/")) return "built in"
+-  if (dir.includes("/.localcode-agent/skills/")) return "project"
+-  if (dir.includes("/localcode-agent/skills/")) return "user"
+-  if (dir.includes("/.agents/skills/")) return "shared (~/.agents)"
+-  return "other"
+-}
+-
+-/** Rough token cost of a skill's description, which is what the model reads every turn while the skill is on. */
+-export function skillTokens(description: string | undefined) {
+-  return Math.ceil((description?.replace(/\s+/g, " ").trim().length ?? 0) / 4)
+-}
+-
+ /** The list of skills that are off after toggling `id`. */
+ export function toggleDisabled(disabled: readonly string[], id: string) {
+   return disabled.includes(id) ? disabled.filter((item) => item !== id) : [...disabled, id]
+@@ -116,11 +101,13 @@ export function DialogSkill(props: DialogSkillProps) {
+     <DialogSelect
+       title="Skills"
+       searchInTitle
+-      titlePlaceholder="Search skills"
++      titlePlaceholder="Filter…"
++      escLabel="close"
++      footerKeys="space on/off"
+       options={options()}
+       preserveSelection
+       onMove={(option) => setFocusedRow(option.value as string)}
+-      // Space switches the highlighted skill on or off; no key-hint row.
++      // Space switches the highlighted skill on or off, like enter; the footer says so.
+       actions={focusedRow() === IMPORT_SKILLS_ROW ? [] : [
+         {
+           silent: true,
+@@ -135,14 +122,14 @@ export function DialogSkill(props: DialogSkillProps) {
+         <Switch
+           fallback={
+             <box paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET}>
+-              <text fg={theme.text.muted}>No skills available</text>
++              <text fg={theme.text.muted}>No skills.</text>
+             </box>
+           }
+         >
+           <Match when={showError()}>
+             <box paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET}>
+               <text fg={theme.text.feedback.error.base} attributes={TextAttributes.BOLD}>
+-                Could not load skills
++                Could not load skills.
+               </text>
+               <text fg={theme.text.muted}>{errorMessage(loadError())}</text>
+               <text fg={theme.text.muted}>Close and reopen Skills to try again.</text>
+@@ -150,14 +137,14 @@ export function DialogSkill(props: DialogSkillProps) {
+           </Match>
+           <Match when={skills.loading}>
+             <box paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET}>
+-              <text fg={theme.text.muted}>Loading skills…</text>
++              <text fg={theme.text.muted}>Loading…</text>
+             </box>
+           </Match>
+         </Switch>
+       }
+       noMatchView={
+         <box paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET}>
+-          <text fg={theme.text.muted}>No skills found</text>
++          <text fg={theme.text.muted}>No skills.</text>
+         </box>
+       }
+     />
+diff --git a/packages/tui/src/component/dialog-theme-list.tsx b/packages/tui/src/component/dialog-theme-list.tsx
+--- a/packages/tui/src/component/dialog-theme-list.tsx
++++ b/packages/tui/src/component/dialog-theme-list.tsx
+@@ -25,7 +25,7 @@ export function DialogThemeList(props: { onClose?: () => void }) {
+     <DialogSelect
+       title="Themes"
+       searchInTitle
+-      titlePlaceholder="Search themes"
++      titlePlaceholder="Filter…"
+       options={options}
+       current={initial}
+       onCancel={props.onClose}
+diff --git a/packages/tui/src/component/dialog-update.tsx b/packages/tui/src/component/dialog-update.tsx
+--- a/packages/tui/src/component/dialog-update.tsx
++++ b/packages/tui/src/component/dialog-update.tsx
+@@ -120,7 +120,7 @@ export function DialogUpdate(props: {
+             </Match>
+             <Match when={current.type === "installed"}>
+               <text fg={theme.text.muted} wrapMode="word">
+-                Update successful! Restart closes OpenCode, then run opencode to use the new version.
++                Updated. Restart closes LocalCode, then run localcode to use the new version.
+               </text>
+             </Match>
+             <Match when={current.type === "current"}>
+diff --git a/packages/tui/src/component/localcode-bench.tsx b/packages/tui/src/component/localcode-bench.tsx
+--- a/packages/tui/src/component/localcode-bench.tsx
++++ b/packages/tui/src/component/localcode-bench.tsx
+@@ -247,7 +247,7 @@ function BenchHistory(props: { runs: HistoryRun[]; toast: Toast; model?: string
+             <BenchRunDetail run={r} onBack={() => dialog.replace(() => <BenchHistory {...props} />)} />
+           )),
+       }))}
+-      emptyView={<text>No saved results yet.</text>}
++      emptyView={<text>No results.</text>}
+       actions={[
+         {
+           title: "delete",
+diff --git a/packages/tui/src/component/localcode-import.tsx b/packages/tui/src/component/localcode-import.tsx
+--- a/packages/tui/src/component/localcode-import.tsx
++++ b/packages/tui/src/component/localcode-import.tsx
+@@ -48,7 +48,7 @@ export function DialogImport(props: { kind?: "mcp" | "skill" }) {
+       title: it.name,
+       category: group.label,
+       description: it.status === "clash" && !included(it) ? "as " + it.suggestion : undefined,
+-      footer: pending() === it.id ? "Importing…" : included(it) ? "Imported" : "",
++      footer: pending() === it.id ? "importing" : included(it) ? "imported" : "",
+       footerColor: included(it) ? theme.text.feedback.success.base : theme.text.muted,
+       onSelect: () => void apply(it),
+     })),
+@@ -62,12 +62,12 @@ export function DialogImport(props: { kind?: "mcp" | "skill" }) {
+       preserveSelection
+       onBack={() => dialog.clear()}
+       onDismiss={() => { finishStepBack(); dialog.clear() }}
+-      footerHints={[]}
++      enterLabel="import"
+       actions={[{
+         command: "dialog.import.item", title: "Import", bind: "space", silent: true,
+         onTrigger: (option) => option.onSelect?.(dialog),
+       }]}
+-      emptyView={<text fg={theme.text.muted}>{error() || (items() ? "No " + title + " found" : "Searching…")}</text>}
++      emptyView={<text fg={theme.text.muted}>{error() || (items() ? "No " + title + "." : "Loading…")}</text>}
+     />
+   )
+ }
+diff --git a/packages/tui/src/component/localcode-vision.tsx b/packages/tui/src/component/localcode-vision.tsx
+--- a/packages/tui/src/component/localcode-vision.tsx
++++ b/packages/tui/src/component/localcode-vision.tsx
+@@ -44,7 +44,7 @@ export async function visionHint(toast: Toast) {
+   toast.show({
+     variant: "info",
+     title: "Images",
+-    message: `Images: /vision (${st.vision_size_gb ?? "?"} GB)`,
++    message: `Images need ${st.vision_size_gb ?? "?"} GB more. Paste an image to add them.`,
+     duration: 8000,
+   })
+ }
+@@ -52,13 +52,13 @@ export async function visionHint(toast: Toast) {
+ export async function ensureVision(dialog: DialogContext, toast: Toast): Promise<boolean> {
+   const st = await visionStatus()
+   if (!st?.current) {
+-    toast.show({ variant: "warning", title: "Vision", message: "Load a model first (/models)", duration: 4000 })
++    toast.show({ variant: "warning", title: "Images", message: "Load a model first (/models)", duration: 4000 })
+     return false
+   }
+   if (st.vision) {
+     toast.show({
+       variant: "success",
+-      title: "Vision",
++      title: "Images",
+       message: `${st.current} already reads images · drop or paste one`,
+       duration: 4000,
+     })
+@@ -67,7 +67,7 @@ export async function ensureVision(dialog: DialogContext, toast: Toast): Promise
+   if (!st.vision_available) {
+     toast.show({
+       variant: "warning",
+-      title: "Vision",
++      title: "Images",
+       message: `${st.current} can't read images. Pick another model in /models.`,
+       duration: 5000,
+     })
+@@ -77,9 +77,9 @@ export async function ensureVision(dialog: DialogContext, toast: Toast): Promise
+     dialog.replace(
+       () => (
+         <DialogConfirm
+-          title="Enable images for this model?"
++          title="Let this model read images?"
+           message={`Download ${st.vision_size_gb} GB from Hugging Face. The model reloads.`}
+-          label={{ confirm: "Download and enable" }}
++          label={{ confirm: "Download", cancel: "Cancel" }}
+           onConfirm={() => resolve(true)}
+           onCancel={() => resolve(false)}
+         />
+@@ -98,10 +98,10 @@ export async function ensureVision(dialog: DialogContext, toast: Toast): Promise
+     const res = (await r.json()) as { error?: string }
+     if (res.error) throw new Error(res.error)
+   } catch (e) {
+-    toast.show({ variant: "error", title: "Vision", message: String(e), duration: 6000 })
++    toast.show({ variant: "error", title: "Images", message: `Could not download image support: ${String(e)}`, duration: 6000 })
+     return false
+   }
+-  toast.show({ variant: "info", title: "Vision", message: "Downloading image support…", duration: 10 * 60_000 })
++  toast.show({ variant: "info", title: "Images", message: "Downloading image support…", duration: 10 * 60_000 })
+   return await new Promise<boolean>((resolve) => {
+     let last = ""
+     const timer = setInterval(async () => {
+@@ -111,27 +111,27 @@ export async function ensureVision(dialog: DialogContext, toast: Toast): Promise
+         s.state === "downloading"
+           ? `${s.detail ?? "downloading…"}`
+           : s.state === "loading"
+-            ? "restarting with vision…"
++            ? "reloading with images…"
+             : ""
+       if (line && line !== last) {
+         last = line
+-        toast.show({ variant: "info", title: "Vision", message: line, duration: 10 * 60_000 })
++        toast.show({ variant: "info", title: "Images", message: line, duration: 10 * 60_000 })
+       }
+       if (s.state === "ready") {
+         clearInterval(timer)
+         toast.show({
+           variant: s.vision ? "success" : "error",
+-          title: "Vision",
++          title: "Images",
+           message: s.vision
+             ? "Images on · drop or paste one"
+-            : "Image download failed. Run /vision to retry.",
++            : "Could not download image support. Paste an image to try again.",
+           duration: 6000,
+         })
+         resolve(!!s.vision)
+       }
+       if (s.state === "error") {
+         clearInterval(timer)
+-        toast.show({ variant: "error", title: "Vision", message: s.detail ?? "failed", duration: 8000 })
++        toast.show({ variant: "error", title: "Images", message: s.detail ?? "Could not download image support.", duration: 8000 })
+         resolve(false)
+       }
+     }, 1000)
+@@ -140,7 +140,7 @@ export async function ensureVision(dialog: DialogContext, toast: Toast): Promise
+ 
+ export function noVisionExplanation(canDownload: boolean, sizeGb?: number) {
+   if (!canDownload) return "This model can't read images. Switch to one that can, like Gemma 4 or Qwen."
+-  return `This model reads images with a separate${sizeGb != null ? ` ${sizeGb} GB` : ""} add-on. Same as running /vision.`
++  return `This model reads images with a separate${sizeGb != null ? ` ${sizeGb} GB` : ""} add-on.`
+ }
+ 
+ /**
+@@ -172,13 +172,13 @@ export function DialogNoVision(props: {
+       }
+       current={props.canDownload ? "download" : "switch"}
+       renderFilter={false}
+-      footerHints={[{ title: "enter", label: "choose" }]}
++      escLabel="close"
+       options={[
+         ...(props.canDownload
+           ? [
+               {
+                 value: "download",
+-                title: `Download vision support${props.sizeGb != null ? ` (${props.sizeGb} GB)` : ""}`,
++                title: `Download image support${props.sizeGb != null ? ` (${props.sizeGb} GB)` : ""}`,
+                 onSelect: props.onDownload,
+               },
+             ]
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -747,7 +747,7 @@ export function Prompt(props: PromptProps) {
+         },
+       },
+       {
+-        title: "Vision: download this model's image projector",
++        title: "Images",
+         category: "Session",
+         name: "prompt.vision",
+         slash: { name: "vision" },
+diff --git a/packages/tui/src/feature-plugins/prompt/goal.tsx b/packages/tui/src/feature-plugins/prompt/goal.tsx
+--- a/packages/tui/src/feature-plugins/prompt/goal.tsx
++++ b/packages/tui/src/feature-plugins/prompt/goal.tsx
+@@ -110,7 +110,7 @@ function GoalDialog(props: {
+     if (text === "clear") props.context.ui.dialog.clear()
+     void props.context.client.session.command({ sessionID: props.sessionID, name: "goal", text }).catch((error) =>
+       props.context.ui.toast.show({
+-        title: "Failed to update the goal",
++        title: "Could not update the goal",
+         message: error instanceof Error ? error.message : String(error),
+         variant: "error",
+       }),
+diff --git a/packages/tui/src/feature-plugins/sidebar/mcp.tsx b/packages/tui/src/feature-plugins/sidebar/mcp.tsx
+--- a/packages/tui/src/feature-plugins/sidebar/mcp.tsx
++++ b/packages/tui/src/feature-plugins/sidebar/mcp.tsx
+@@ -79,7 +79,7 @@ export function SidebarMcp(props: { context: Plugin.Context; sessionID: string }
+                   <Switch fallback={item.status.status}>
+                     <Match when={item.status.status === "connected"}>Connected</Match>
+                     <Match when={item.status.status === "pending"}>Connecting</Match>
+-                    <Match when={item.status.status === "failed"}>Error</Match>
++                    <Match when={item.status.status === "failed"}>failed</Match>
+                     <Match when={item.status.status === "disabled"}>Disabled</Match>
+                     <Match when={item.status.status === "needs_auth"}>Sign in</Match>
+                   </Switch>
+diff --git a/packages/tui/src/feature-plugins/system/plugins.tsx b/packages/tui/src/feature-plugins/system/plugins.tsx
+--- a/packages/tui/src/feature-plugins/system/plugins.tsx
++++ b/packages/tui/src/feature-plugins/system/plugins.tsx
+@@ -14,6 +14,7 @@ import {
+   DialogLocalcodePlugin,
+   localcodePlugins,
+   pluginFooter,
++  statusMark,
+   type LocalcodePlugin,
+ } from "../../component/dialog-localcode-plugin"
+ 
+@@ -146,7 +147,7 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+         title: p.name,
+         value: `localcode:${p.key}`,
+         description: p.experimental ? "Experimental" : undefined,
+-        footer: pluginFooter(p),
++        footer: statusMark(pluginFooter(p)),
+         footerColor: p.error
+           ? props.context.theme.text.feedback.error.base
+           : pluginFooter(p) === "on"
+@@ -197,7 +198,7 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+     void (current.active ? props.plugins.deactivate(current.id) : props.plugins.activate(current.id))
+       .then((ok) => {
+         if (ok) return
+-        props.context.ui.toast.show({ variant: "error", message: `Failed to update plugin ${current.id}` })
++        props.context.ui.toast.show({ variant: "error", message: `Could not update ${current.id}` })
+       })
+       .catch((cause) => {
+         props.context.ui.toast.show({
+@@ -254,7 +255,7 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+         fallback={
+           <DialogSelect
+             title="Plugins"
+-            emptyView={<text fg={props.context.theme.text.muted}>   No plugins installed</text>}
++            emptyView={<text fg={props.context.theme.text.muted}>   No plugins.</text>}
+             renderFilter={false}
+             options={options()}
+             locked={locked()}
+@@ -277,14 +278,20 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+                 },
+               },
+             ]}
++            escLabel="close"
++            enterLabel={
++              focusedOffered()
++                ? focusedOffered()?.installed
++                  ? "on/off"
++                  : "set up"
++                : pluginError(focusedEntry()) && !focusedTui()
++                  ? "view error"
++                  : focusedTui()
++                    ? "on/off"
++                    : "select"
++            }
+             footerHints={[
+-              ...(pluginFooterForFocus() === "needs permission" ? [{title: "p", label: "permissions"}] : []),
+-              ...(focusedOffered()
+-                ? [{ title:  "enter", label: focusedOffered()?.installed ? "toggle" : "set up", group: "primary" as const }]
+-                : []),
+-              ...(pluginError(focusedEntry()) && !focusedTui()
+-                ? [{ title: "view error", label: "enter", group: "primary" as const }]
+-                : []),
++              ...(pluginFooterForFocus() === "needs permission" ? [{ title: "permissions", label: "p" }] : []),
+             ]}
+             onMove={(option) => setFocused(option.value)}
+             onSelect={(option) => {
+diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
+--- a/packages/tui/src/ui/dialog-select.tsx
++++ b/packages/tui/src/ui/dialog-select.tsx
+@@ -71,6 +71,12 @@ export interface DialogSelectProps<T> {
+   searchInTitle?: boolean
+   /** Placeholder for the search input while it replaces the title, e.g. "Search models". */
+   titlePlaceholder?: string
++  /** Footer: what esc does ("close" at the top level, "back" below it). Defaults to "back" when `onBack` is set. */
++  escLabel?: string
++  /** Footer: what enter does. Defaults to "select". */
++  enterLabel?: string
++  /** Footer: extra keys that work here, e.g. "space on/off". */
++  footerKeys?: string
+ }
+ 
+ type DialogSelectActionBase<T> = {
+@@ -544,7 +550,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+           run: submit,
+         },
+         ...(onDemand() && !searching() && !props.locked ? [{
+-          bind: "/", title: "Filter", group: "Dialog", run: () => setSearching(true),
++          bind: "/", title: "Filter", group: "Dialog", run: () => void setSearching(true),
+         }] : []),
+         ...visible.map((item) => ({
+           id: item.command,
+@@ -554,7 +560,10 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+           bind: item.bind,
+           run: () => trigger(item),
+         })),
+-        ...(props.bindings ?? []),
++        // While a filter is open or has text, left and right belong to the text cursor, not to a row's value.
++        ...(props.bindings ?? []).filter(
++          (item) => !(searching() || store.filter.length > 0) || !["left", "right"].includes(String((item as { bind?: unknown }).bind)),
++        ),
+         // While filtering, Left must keep moving the text cursor.
+         ...(props.onBack && !store.filter && !searching() && !props.locked
+           ? [{ bind: "left", title: "Back", group: "Dialog", run: () => props.onBack?.() }]
+@@ -754,7 +763,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+         },
+       }}
+       legacyFooter={
+-        <Show when={!props.locked && flat().length > 0 && (onDemand() || (!visibleActions().length && !props.footer && flat().length && props.footerHints === undefined))} fallback={
++        <Show when={!props.locked && flat().length > 0} fallback={
+           <Show when={props.footer || visibleActions().length} fallback={<box flexShrink={0} />}>
+           <DialogFooter
+             inset={DIALOG_LIST_INSET - DIALOG_INSET}
+@@ -767,8 +776,15 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+           </DialogFooter>
+           </Show>
+         }>
++          {/* One footer of one form in every menu: the keys that work here, "enter select · esc close · / filter". */}
+           <box flexDirection="row" gap={2} flexWrap="wrap">
+-            <text fg={theme.text.muted}><span style={{fg: theme.text.base, bold: true}}>enter</span> select · <span style={{fg: theme.text.base, bold: true}}>esc</span> {searching() ? "clear" : "back"}{onDemand() && !searching() ? " · / filter" : ""}</text>
++            <text fg={theme.text.muted}>
++              <span style={{fg: theme.text.base, bold: true}}>enter</span> {props.enterLabel ?? "select"}
++              {" · "}<span style={{fg: theme.text.base, bold: true}}>esc</span> {searching() ? "clear" : props.escLabel ?? (props.onBack ? "back" : "close")}
++              {onDemand() && !searching() ? " · / filter" : ""}
++              {props.footerKeys ? ` · ${props.footerKeys}` : ""}
++              {visibleActions().map((item) => ` · ${item.label} ${isActionItem(item) ? actionTitle(item) : item.title}`).join("")}
++            </text>
+             {props.footer}
+           </box>
+         </Show>
+@@ -783,14 +799,14 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+               fallback={
+                 props.emptyView ?? (
+                   <box paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET}>
+-                    <text fg={theme.text.muted}>No items available</text>
++                    <text fg={theme.text.muted}>No items.</text>
+                   </box>
+                 )
+               }
+             >
+               {props.noMatchView ?? (
+                 <box paddingLeft={DIALOG_LIST_INSET} paddingRight={DIALOG_LIST_INSET}>
+-                  <text fg={theme.text.muted}>No results found</text>
++                  <text fg={theme.text.muted}>No results.</text>
+                 </box>
+               )}
+             </Show>
+diff --git a/packages/tui/src/util/error.ts b/packages/tui/src/util/error.ts
+--- a/packages/tui/src/util/error.ts
++++ b/packages/tui/src/util/error.ts
+@@ -24,8 +24,7 @@ export function cliErrorMessage(input: unknown): string | undefined {
+     return [
+       `Model not found: ${field(model, "providerID")}/${field(model, "modelID")}`,
+       ...(suggestions.length ? ["Did you mean: " + suggestions.join(", ")] : []),
+-      "Try: `opencode models` to list available models",
+-      "Or check your config (opencode.json) provider/model names",
++      "Pick another model with /models.",
+     ].join("\n")
+   }
+ 
+diff --git a/packages/tui/test/app-lifecycle.test.tsx b/packages/tui/test/app-lifecycle.test.tsx
+--- a/packages/tui/test/app-lifecycle.test.tsx
++++ b/packages/tui/test/app-lifecycle.test.tsx
+@@ -1072,14 +1072,14 @@ test("error investigations repeatedly seed editable home drafts without creating
+   await setup.waitForFrame((frame) => frame.includes("Ask anything"))
+ 
+   setup.mockInput.pressKey("F6")
+-  await setup.waitForFrame((frame) => frame.includes("MCP servers") && frame.includes("alpha"))
++  await setup.waitForFrame((frame) => frame.includes("MCPs") && frame.includes("alpha"))
+   setup.mockInput.pressEnter()
+   await setup.waitForFrame((frame) => frame.includes("Alpha connection refused") && frame.includes("investigate i"))
+   setup.mockInput.pressKey("i")
+   await setup.waitForFrame((frame) => frame.includes("Alpha connection refused") && !frame.includes("investigate i"))
+ 
+   setup.mockInput.pressKey("F6")
+-  await setup.waitForFrame((frame) => frame.includes("MCP servers"))
++  await setup.waitForFrame((frame) => frame.includes("MCPs"))
+   setup.mockInput.pressArrow("down")
+   setup.mockInput.pressEnter()
+   await setup.waitForFrame((frame) => frame.includes("Beta initialization failed") && frame.includes("investigate i"))
+diff --git a/packages/tui/test/cli/tui/dialog-mcp.test.tsx b/packages/tui/test/cli/tui/dialog-mcp.test.tsx
+--- a/packages/tui/test/cli/tui/dialog-mcp.test.tsx
++++ b/packages/tui/test/cli/tui/dialog-mcp.test.tsx
+@@ -1,6 +1,9 @@
+ /** @jsxImportSource @opentui/solid */
+ import { testRender } from "@opentui/solid"
+ import { expect, test } from "bun:test"
++import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
++import { tmpdir } from "node:os"
++import path from "node:path"
+ import { onMount } from "solid-js"
+ import { DialogMcp } from "../../../src/component/dialog-mcp"
+ import { ConfigProvider } from "../../../src/config"
+@@ -21,7 +24,7 @@ test.each(["enter", "space"])("starts OAuth with %s for an MCP server requiring
+   const fixture = await renderMcp()
+ 
+   try {
+-    await fixture.app.waitForFrame((frame) => frame.includes("Sign in required"))
++    await fixture.app.waitForFrame((frame) => frame.includes("sign in"))
+     expect(fixture.app.captureCharFrame()).not.toContain("view error")
+     if (key === "enter") fixture.app.mockInput.pressEnter()
+     else fixture.app.mockInput.pressKey(" ")
+@@ -38,10 +41,10 @@ test("returns to the MCP server list after OAuth completes", async () => {
+   const fixture = await renderMcp({ complete: true })
+ 
+   try {
+-    await fixture.app.waitForFrame((frame) => frame.includes("Sign in required"))
++    await fixture.app.waitForFrame((frame) => frame.includes("sign in"))
+     fixture.app.mockInput.pressEnter()
+     await fixture.app.waitForFrame((frame) => frame.includes("Waiting for authorization"))
+-    await fixture.app.waitForFrame((frame) => frame.includes("MCP servers"))
++    await fixture.app.waitForFrame((frame) => frame.includes("MCPs"))
+   } finally {
+     fixture.app.renderer.destroy()
+   }
+@@ -52,18 +55,18 @@ test("opens an investigation draft for a failed MCP server at its originating lo
+   const fixture = await renderMcp({ failed: true, location })
+ 
+   try {
+-    await fixture.app.waitForFrame((frame) => frame.includes("Failed !"))
+-    expect(fixture.app.captureCharFrame()).toContain("view error enter")
++    await fixture.app.waitForFrame((frame) => frame.includes("failed"))
++    expect(fixture.app.captureCharFrame()).toContain("enter select · esc close · / filter · space on/off")
+     fixture.app.mockInput.pressEnter()
+     await fixture.app.waitForFrame((frame) => frame.includes("investigate i"))
+     fixture.app.mockInput.pressKey("i")
+-    await fixture.app.waitForFrame((frame) => !frame.includes("MCP server: linear"))
++    await fixture.app.waitForFrame((frame) => !frame.includes("MCP: linear"))
+ 
+     expect(fixture.route.data.type).toBe("home")
+     if (fixture.route.data.type !== "home") throw new Error("Expected investigation to open a new session")
+     expect(fixture.route.data.location).toEqual(location)
+     expect(fixture.route.data.prompt?.text).toContain("LocalCode component failed in the current project")
+-    expect(fixture.route.data.prompt?.text).toContain("MCP server: linear")
++    expect(fixture.route.data.prompt?.text).toContain("MCP: linear")
+     expect(fixture.route.data.prompt?.text).toContain("Status: failed")
+     expect(fixture.route.data.prompt?.text).toContain("Configuration: mcp.servers.linear")
+     expect(fixture.route.data.prompt?.text).toContain("Integration: mcp_linear")
+@@ -75,7 +78,55 @@ test("opens an investigation draft for a failed MCP server at its originating lo
+   }
+ })
+ 
++test("enter switches a disabled MCP server on and saves it only after the call worked", async () => {
++  const dir = mkdtempSync(path.join(tmpdir(), "mcp-test-"))
++  const saved = process.env.XDG_CONFIG_HOME
++  process.env.XDG_CONFIG_HOME = dir
++  mkdirSync(path.join(dir, "localcode-agent"))
++  writeFileSync(
++    path.join(dir, "localcode-agent", "localcode.json"),
++    JSON.stringify({ mcp: { linear: { type: "remote", url: "https://example.test", enabled: false } } }),
++  )
++  const fixture = await renderMcp({ disabled: true })
++  try {
++    await fixture.app.waitForFrame((frame) => frame.includes("○ off"))
++    fixture.app.mockInput.pressEnter()
++    await fixture.app.waitForFrame(() => fixture.connect === 1)
++    await new Promise((resolve) => setTimeout(resolve, 100))
++    expect(JSON.parse(readFileSync(path.join(dir, "localcode-agent", "localcode.json"), "utf8")).mcp.linear.enabled).toBe(true)
++  } finally {
++    fixture.app.renderer.destroy()
++    process.env.XDG_CONFIG_HOME = saved
++    rmSync(dir, { recursive: true, force: true })
++  }
++})
++
++test("a failed connect leaves the saved setting alone", async () => {
++  const dir = mkdtempSync(path.join(tmpdir(), "mcp-test-"))
++  const saved = process.env.XDG_CONFIG_HOME
++  process.env.XDG_CONFIG_HOME = dir
++  mkdirSync(path.join(dir, "localcode-agent"))
++  writeFileSync(
++    path.join(dir, "localcode-agent", "localcode.json"),
++    JSON.stringify({ mcp: { linear: { type: "remote", url: "https://example.test", enabled: false } } }),
++  )
++  const fixture = await renderMcp({ disabled: true, connectFails: true })
++  try {
++    await fixture.app.waitForFrame((frame) => frame.includes("○ off"))
++    fixture.app.mockInput.pressEnter()
++    await fixture.app.waitForFrame(() => fixture.connect === 1)
++    await new Promise((resolve) => setTimeout(resolve, 200))
++    expect(JSON.parse(readFileSync(path.join(dir, "localcode-agent", "localcode.json"), "utf8")).mcp.linear.enabled).toBe(false)
++  } finally {
++    fixture.app.renderer.destroy()
++    process.env.XDG_CONFIG_HOME = saved
++    rmSync(dir, { recursive: true, force: true })
++  }
++})
++
+ async function renderMcp(options?: {
++  disabled?: boolean
++  connectFails?: boolean
+   failed?: boolean
+   complete?: boolean
+   location?: { directory: string; workspaceID?: string }
+@@ -97,9 +148,11 @@ async function renderMcp(options?: {
+         data: [
+           {
+             name: "linear",
+-            status: options?.failed
+-              ? { status: "failed", error: "MCP error -32000: Connection closed" }
+-              : { status: "needs_auth", error: "Authentication required" },
++            status: options?.disabled
++              ? { status: "disabled" }
++              : options?.failed
++                ? { status: "failed", error: "MCP error -32000: Connection closed" }
++                : { status: "needs_auth", error: "Authentication required" },
+             integrationID: "mcp_linear",
+           },
+         ],
+@@ -135,7 +188,7 @@ async function renderMcp(options?: {
+     }
+     if (url.pathname === "/api/experimental/mcp/linear/connect" && request.method === "POST") {
+       connect++
+-      return new Response(null, { status: 204 })
++      return options?.connectFails ? new Response("no", { status: 500 }) : new Response(null, { status: 204 })
+     }
+     return undefined
+   }, events)
+diff --git a/packages/tui/test/component/dialog-skill-source.test.ts b/packages/tui/test/component/dialog-skill-source.test.ts
+--- a/packages/tui/test/component/dialog-skill-source.test.ts
++++ b/packages/tui/test/component/dialog-skill-source.test.ts
+@@ -1,21 +1,5 @@
+ import { expect, test } from "bun:test"
+-import { skillSource } from "../../src/component/dialog-skill"
+-
+-test("skill source is derived from the folder", () => {
+-  expect(skillSource("/p/proj/.localcode-agent/skills/a/SKILL.md")).toBe("project")
+-  expect(skillSource("/h/.config/localcode-agent/skills/a/SKILL.md")).toBe("user")
+-  expect(skillSource("/h/.agents/skills/a/SKILL.md")).toBe("shared (~/.agents)")
+-  expect(skillSource("/elsewhere/a/SKILL.md")).toBe("other")
+-})
+-
+-import { skillTokens, toggleDisabled } from "../../src/component/dialog-skill"
+-
+-test("token cost is the description length over four, rounded up", () => {
+-  expect(skillTokens(undefined)).toBe(0)
+-  expect(skillTokens("abcd")).toBe(1)
+-  expect(skillTokens("abcde")).toBe(2)
+-  expect(skillTokens("  a   b\n c  ")).toBe(2)
+-})
++import { toggleDisabled } from "../../src/component/dialog-skill"
+ 
+ test("toggling adds a skill to the off list and removes it again", () => {
+   expect(toggleDisabled([], "a")).toEqual(["a"])
+diff --git a/packages/tui/test/config-v2.test.tsx b/packages/tui/test/config-v2.test.tsx
+--- a/packages/tui/test/config-v2.test.tsx
++++ b/packages/tui/test/config-v2.test.tsx
+@@ -134,7 +134,7 @@ test("shows transcript verbosity in session settings", () => {
+ test("names tool grouping explicitly in settings", () => {
+   expect(settings.find((setting) => setting.path.join(".") === "session.grouping")).toMatchObject({
+     title: "Tool grouping",
+-    category: "Session",
++    category: "More",
+     default: "auto",
+     values: ["none", "auto"],
+   })
+diff --git a/packages/tui/test/localcode-dialogs.test.tsx b/packages/tui/test/localcode-dialogs.test.tsx
+new file mode 100644
+--- /dev/null
++++ b/packages/tui/test/localcode-dialogs.test.tsx
+@@ -0,0 +1,111 @@
++/** @jsxImportSource @opentui/solid */
++import { testRender } from "@opentui/solid"
++import { expect, test } from "bun:test"
++import { onMount } from "solid-js"
++import { DialogProjectContext } from "../src/component/dialog-project-context"
++import { DialogSelect } from "../src/ui/dialog-select"
++import { ConfigProvider } from "../src/config"
++import { Keymap } from "../src/context/keymap"
++import { ThemeProvider } from "../src/context/theme"
++import { DialogProvider, useDialog } from "../src/ui/dialog"
++import { ToastProvider } from "../src/ui/toast"
++import { emptyThemeSource } from "./fixture/fixture"
++import { TestTuiContexts } from "./fixture/tui-environment"
++import { createTuiResolvedConfig } from "./fixture/tui-runtime"
++
++async function render(open: () => unknown) {
++  function Probe() {
++    const dialog = useDialog()
++    onMount(() => dialog.replace(open as never))
++    return null
++  }
++  const app = await testRender(
++    () => (
++      <TestTuiContexts>
++        <ConfigProvider config={createTuiResolvedConfig()}>
++          <Keymap.Provider>
++            <ToastProvider>
++              <ThemeProvider mode="dark" source={emptyThemeSource}>
++                <DialogProvider>
++                  <Probe />
++                </DialogProvider>
++              </ThemeProvider>
++            </ToastProvider>
++          </Keymap.Provider>
++        </ConfigProvider>
++      </TestTuiContexts>
++    ),
++    { width: 100, height: 30, kittyKeyboard: true },
++  )
++  app.renderer.start()
++  return app
++}
++
++test("esc in project context with unsaved edits asks first, and a second esc discards", async () => {
++  const app = await render(() => (
++    <DialogProjectContext document={{ file: "/tmp/p/LOCALCODE.md", content: "" } as never} />
++  ))
++  try {
++    await app.waitForFrame((frame) => frame.includes("Project context"))
++    await new Promise((resolve) => setTimeout(resolve, 50))
++    app.mockInput.pressKey("q")
++    await app.waitForFrame((frame) => frame.includes("q"))
++    app.mockInput.pressEscape()
++    await app.waitForFrame((frame) => frame.includes("Unsaved edits"))
++    expect(app.captureCharFrame()).toContain("Project context")
++    app.mockInput.pressEscape()
++    await app.waitForFrame((frame) => !frame.includes("Project context"))
++  } finally {
++    app.renderer.destroy()
++  }
++})
++
++test("esc in project context without edits closes at once", async () => {
++  const app = await render(() => (
++    <DialogProjectContext document={{ file: "/tmp/p/LOCALCODE.md", content: "keep" } as never} />
++  ))
++  try {
++    await app.waitForFrame((frame) => frame.includes("Project context"))
++    app.mockInput.pressEscape()
++    await app.waitForFrame((frame) => !frame.includes("Project context"))
++  } finally {
++    app.renderer.destroy()
++  }
++})
++
++test("every menu footer has the same form and says what esc does", async () => {
++  const app = await render(() => (
++    <DialogSelect title="Things" options={[{ value: "a", title: "A" }]} renderFilter={false} escLabel="close" />
++  ))
++  try {
++    await app.waitForFrame((frame) => frame.includes("enter select · esc close"))
++  } finally {
++    app.renderer.destroy()
++  }
++})
++
++test("left and right stay with the text cursor while a filter has text", async () => {
++  const presses: string[] = []
++  const app = await render(() => (
++    <DialogSelect
++      title="Things"
++      options={[{ value: "a", title: "Alpha" }]}
++      bindings={[
++        { bind: "left", title: "Previous", group: "T", run: () => void presses.push("left") },
++        { bind: "right", title: "Next", group: "T", run: () => void presses.push("right") },
++      ]}
++    />
++  ))
++  try {
++    await app.waitForFrame((frame) => frame.includes("Alpha"))
++    app.mockInput.pressArrow("right")
++    expect(presses).toEqual(["right"])
++    app.mockInput.pressKey("/")
++    await app.waitForFrame((frame) => frame.includes("esc clear"))
++    app.mockInput.pressArrow("right")
++    app.mockInput.pressArrow("left")
++    expect(presses).toEqual(["right"])
++  } finally {
++    app.renderer.destroy()
++  }
++})
+diff --git a/packages/tui/test/localcode-hf-search.test.ts b/packages/tui/test/localcode-hf-search.test.ts
+--- a/packages/tui/test/localcode-hf-search.test.ts
++++ b/packages/tui/test/localcode-hf-search.test.ts
+@@ -18,7 +18,7 @@ describe("Hugging Face search rows", () => {
+ 
+   test("catalog models come first, then community, then ones that will not run", () => {
+     expect(hfCategory("verified")).toBe("In LocalCode's list")
+-    expect(hfCategory("community")).toBe("Community, not verified")
++    expect(hfCategory("community")).toBe("Community")
+     expect(hfCategory("blocked")).toBe("Will not run here")
+   })
+ })
+diff --git a/packages/tui/test/localcode-model-drafter.test.ts b/packages/tui/test/localcode-model-drafter.test.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/tui/test/localcode-model-drafter.test.ts
+@@ -0,0 +1,24 @@
++import { describe, expect, test } from "bun:test"
++import { drafterQuestion, selectBody, shouldAskDrafter } from "../src/component/dialog-localcode-model"
++
++describe("drafter question", () => {
++  test("is worded with the size", () => {
++    expect(drafterQuestion(1.84)).toBe("Also download its drafter (1.8 GB)? Replies are faster.")
++  })
++
++  test("is asked once per version, and only for an installed version that lacks one", () => {
++    const q = { downloaded: true, missing_drafter_gb: 1.2 }
++    expect(shouldAskDrafter("g:a", q)).toBe(true)
++    expect(shouldAskDrafter("g:a", q)).toBe(false)
++    expect(shouldAskDrafter("g:b", q)).toBe(true)
++    expect(shouldAskDrafter("g:c", { downloaded: false, missing_drafter_gb: 1.2 })).toBe(false)
++    expect(shouldAskDrafter("g:d", { downloaded: true })).toBe(false)
++    expect(shouldAskDrafter("g:e", { downloaded: true, missing_drafter_gb: 0 })).toBe(false)
++  })
++
++  test("Download sends with_drafter, Not now sends nothing extra", () => {
++    expect(selectBody("gemma", "f.gguf", true)).toEqual({ group: "gemma", filename: "f.gguf", with_drafter: true })
++    expect(selectBody("gemma", "f.gguf", false)).toEqual({ group: "gemma", filename: "f.gguf" })
++    expect(selectBody("gemma", "f.gguf")).toEqual({ group: "gemma", filename: "f.gguf" })
++  })
++})
+diff --git a/packages/tui/test/localcode-settings.test.ts b/packages/tui/test/localcode-settings.test.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/tui/test/localcode-settings.test.ts
+@@ -0,0 +1,25 @@
++import { expect, test } from "bun:test"
++import { settings } from "../src/component/dialog-config"
++
++test("setting titles are unique, so a filtered list never shows two rows with one name", () => {
++  const titles = settings.map((setting) => setting.title)
++  expect(new Set(titles).size).toBe(titles.length)
++})
++
++test("permissions read Ask / Auto accept and thinking display reads Show thinking", () => {
++  const permissions = settings.find((setting) => setting.path.join(".") === "session.permissions")!
++  expect(permissions.labels).toEqual(["Ask", "Auto accept"])
++  expect(settings.find((setting) => setting.path.join(".") === "session.thinking")!.title).toBe("Show thinking")
++})
++
++test("rows that open a screen say what they do, never a bare edit", () => {
++  for (const setting of settings.filter((item) => item.action)) expect(setting.actionLabel).toBeTruthy()
++  expect(settings.filter((setting) => setting.title === "Project context")).toHaveLength(1)
++})
++
++test("rarely used settings sit last under their own heading", () => {
++  const more = settings.map((setting, index) => ({ setting, index })).filter((item) => item.setting.category === "More")
++  expect(more.length).toBeGreaterThan(0)
++  expect(more.at(0)!.index + more.length).toBe(settings.length)
++  expect(more.map((item) => item.setting.title)).toContain("Scroll on send")
++})

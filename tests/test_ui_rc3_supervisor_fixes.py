@@ -122,7 +122,7 @@ def test_watchdog_survives_an_exception_in_start(tmp_path):
     t.start()
     try:
         assert _wait(lambda: s.state["state"] == "error")
-        assert "restart failed" in s.state["detail"] and "/server" in s.state["detail"]
+        assert "Could not restart" in s.state["detail"] and "/server" in s.state["detail"]
         assert s.stops == 1
         assert not s.lock.locked()
         time.sleep(0.05)
@@ -154,6 +154,7 @@ def test_watchdog_stops_a_half_loaded_server_when_start_fails(tmp_path):
 def test_vision_install_failure_stops_and_reports_error(tmp_path, failure):
     s = _bare(tmp_path)
     s.current = "m"
+    s.cancel = threading.Event()
     s.stops = 0
     s.stop = lambda: setattr(s, "stops", s.stops + 1)
     if failure == "exception":

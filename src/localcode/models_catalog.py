@@ -107,6 +107,22 @@ DRAFTER_MUSE = Drafter(
     sha256="93dbfb6f88e4645dec1347cf93f9d6fc80b90d413038722385b2a8e53565c949",
     revision="880882627431093d99d3b2368efb4a6fcf12d4cb",
 )
+# Meta's own DFlash 2 drafter for 1.5, converted by Unsloth. A 1.0 drafter does not fit 1.5.
+DRAFTER_MUSE_15 = Drafter(
+    filename="dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf", hf_repo="unsloth/Muse-Glimmer-1.5-30B-GGUF",
+    hf_filename="dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf", spec_type="draft-dflash",
+    size_gb=1.88, size_bytes=1883987232,
+    sha256="06617fd223cfaaa9ced6eb06d926a63e28b91f3ddfe9601de39933203f0e4be9",
+    revision="29b3d2c34632b7d5f2df1a915c00cba1657d00b2",
+)
+# NemoChonk Nano's MTP layer, which Unsloth ships beside the weights instead of inside them.
+DRAFTER_NEMOCHONK = Drafter(
+    filename="mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf", hf_repo="unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+    hf_filename="mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf", spec_type="draft-mtp",
+    size_gb=3.53, size_bytes=3530492736,
+    sha256="634a6f417421b99bc16e02e1844e55b352406de3adbbd84e4df6fbb536ba69ce",
+    revision="25d0e9572ce7fec24a70273d1b1e745f5f052290",
+)
 # Qwen4's quants carry an MTP layer, but Unsloth retrained it on 2026-12-07 and ships the new head
 # as a separate file (their B200 test: mean accepted length 2.51 -> 3.07; 1.31x -> 1.63x decode).
 # The file beats the layer inside the quants we pin, and it saves re-downloading a 25 GB shard.
@@ -134,7 +150,8 @@ DRAFTER_INKLING = Drafter(
     sha256="3da00cf7c31bbe5662b3c0d373ecf782d74d32ef43990acc158ce60c2add72e0",
     revision="8078d149286eec7193795413b9e0643da6d11fa1",
 )
-DRAFTERS: list[Drafter] = [DRAFTER_GEMMA_12B, DRAFTER_GEMMA_26B, DRAFTER_QWEN36, DRAFTER_MUSE, DRAFTER_QWEN4, DRAFTER_INKLING]
+DRAFTERS: list[Drafter] = [DRAFTER_GEMMA_12B, DRAFTER_GEMMA_26B, DRAFTER_QWEN36, DRAFTER_MUSE, DRAFTER_MUSE_15, DRAFTER_QWEN4,
+                          DRAFTER_INKLING, DRAFTER_NEMOCHONK]
 # Sidecar files earlier releases downloaded on the user's behalf (the user never
 # picked them) that a newer Drafter record has replaced. The supervisor deletes
 # them from the models directory; nothing else ever references these names.
@@ -386,24 +403,33 @@ QWEN4_MTP_REVISION = "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
 # vision encoder, so a Mac that has it keeps image input without downloading the F16 one.
 QWEN4_MMPROJ_PREVIOUS = ("mmproj-Qwen4-35B-A3B-BF16.gguf",)
 
+MUSE_GLIMMER_15_REVISION = "29b3d2c34632b7d5f2df1a915c00cba1657d00b2"
+MUSE_GLIMMER_15_NOTES = (
+    "Meta's Muse Glimmer 1.5 30B (Dec 2026): a dense vision model for coding and "
+    "running agents locally, the same size as 1.0 with a 1M native context. It "
+    "always reasons; its levels are low, medium, high and xhigh (its default). "
+    "Unsloth's quant of Meta's weights, with Meta's DFlash 2 drafter and an "
+    "image encoder."
+)
+
 # NemoChonk Nano (Mistral 5 Nano, Mistral, 2026-12-16 preview): 95B MoE with about 7B active per token.
-# 40 blocks of Gated DeltaProduct mixers (recurrent) and 8 NoPE attention layers with a sparse top-k
-# indexer, and 512 latent experts (10 used, MXFP4 in the original weights). The files are llama.cpp's
-# own conversion (ggml-org, upstream `nemochonk` layout, PRs 35028 + 35052): chat template inside the
-# GGUF, the MTP head inside the GGUF (served as draft-mtp, one draft token), and a BF16 projector for
-# image input.
-NEMOCHONK_NANO_REPO = "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF"
-NEMOCHONK_NANO_REVISION = "5b23cecc099385045e5a93341377e3996b42a536"
+# 40 blocks, 32 of them Gated DeltaProduct mixers (recurrent) and 8 NoPE attention layers with a sparse
+# top-k indexer, and 512 latent experts (10 used, MXFP4 in the original weights). Unsloth's files, which
+# carry Mistral's recommended sampling (temperature 1.0, top_p 1.0, min_p 0.005) for the server to use.
+# The MTP layer is a separate file (DRAFTER_NEMOCHONK) and the BF16 projector adds image input.
+NEMOCHONK_NANO_REPO = "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+NEMOCHONK_NANO_REVISION = "25d0e9572ce7fec24a70273d1b1e745f5f052290"
 NEMOCHONK_NANO_MMPROJ = "mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf"
+NEMOCHONK_NANO_MMPROJ_HF = "mmproj-BF16.gguf"
 NEMOCHONK_NANO_MMPROJ_GB = 3.38
 NEMOCHONK_NANO_NOTES = (
     "Mistral's NemoChonk Nano preview (Mistral 5 Nano): 95B total, about 7B "
     "active per token (10 of 512 experts plus one shared), mostly recurrent "
     "layers with 8 sparse-attention layers, so its cache stays small at long "
     "context. 1M native context. Reasoning levels low, high and max (no off "
-    "level: thinking off asks for low). The official llama.cpp conversion "
-    "(ggml-org), with its built-in MTP head for faster decoding. Image input "
-    "with the BF16 mmproj. Mistral 5 Ecosystem Open-Weight License: free "
+    "level: thinking off asks for low). Unsloth's files, with Mistral's "
+    "MTP head as a separate drafter for faster decoding. Image input with the "
+    "BF16 mmproj. Mistral 5 Ecosystem Open-Weight License: free "
     "to use and redistribute with its notice; a separate license is needed to "
     "sell it as a hosted model API or above $1B yearly revenue."
 )
@@ -615,6 +641,50 @@ CHOICES: list[ModelChoice] = [
         reasoning_budget_tokens=0,
     ),
     ModelChoice(
+        key="muse-glimmer-1.5",
+        # Pinned: more quants are still being uploaded to this repo.
+        revision=MUSE_GLIMMER_15_REVISION,
+        sha256="638bff03d01a73b9a6efb869f8044e629f42664e947d1fc41956cdc192d584fa",
+        size_bytes=15686273120,
+        name="Muse Glimmer 1.5 30B (Q4)",
+        hf_repo="unsloth/Muse-Glimmer-1.5-30B-GGUF",
+        filename="Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+        size_gb=15.7,
+        active_params="30B dense (+ perception encoder for vision)",
+        architecture="muse_glimmer",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=MUSE_GLIMMER_15_NOTES,
+        mmproj_filename="mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+        mmproj_size_gb=2.06,
+        mmproj_hf_filename="mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+        reasoning_control="always",
+        reasoning_budget_tokens=0,
+        drafter=DRAFTER_MUSE_15,
+    ),
+    ModelChoice(
+        key="muse-glimmer-1.5-q8",
+        # Pinned: more quants are still being uploaded to this repo.
+        revision=MUSE_GLIMMER_15_REVISION,
+        sha256="3ecb6a111c87cd1ebf51898b2f5472d2d4faeb639ca9dfa058d34fac19a3e77f",
+        size_bytes=29612982336,
+        name="Muse Glimmer 1.5 30B (Q8)",
+        hf_repo="unsloth/Muse-Glimmer-1.5-30B-GGUF",
+        filename="Muse-Glimmer-1.5-30B-Q8_0.gguf",
+        size_gb=29.6,
+        active_params="30B dense (+ perception encoder for vision)",
+        architecture="muse_glimmer",
+        license="Apache 2.0",
+        humaneval_pass_at_1=None,
+        notes=MUSE_GLIMMER_15_NOTES,
+        mmproj_filename="mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+        mmproj_size_gb=2.06,
+        mmproj_hf_filename="mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+        reasoning_control="always",
+        reasoning_budget_tokens=0,
+        drafter=DRAFTER_MUSE_15,
+    ),
+    ModelChoice(
         key="muse-glimmer",
         sha256="82bece304887a313ece08400bc030f6066c7bff5b906b0cd40308ec8a409fd38",
         size_bytes=15878222368,
@@ -801,36 +871,55 @@ CHOICES: list[ModelChoice] = [
         key="nemochonk-nano",
         # Pinned: a re-upload under the same filename must be a visible change here.
         revision=NEMOCHONK_NANO_REVISION,
-        sha256="52fdf74c8b99e85edf99ba063331668c2001119cc6b1c3d505ac723499928115",
-        size_bytes=59897383776,
-        name="NemoChonk Nano 95B-A7B (MXFP4)",
+        # sha256 is the first shard (the header llama-server reads); every shard is size-checked.
+        sha256="acaa1922b5c5ec587179a7781ae1d144a985b7929406e9a21c4d59dc0a594c8d",
+        size_bytes=53382844864,
+        name="NemoChonk Nano 95B-A7B (Q4)",
         hf_repo=NEMOCHONK_NANO_REPO,
-        filename="NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf",
-        size_gb=59.9,
+        filename="NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+        size_gb=53.4,
         active_params="about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
         architecture="nemochonk",
+        reasoning_control="always",
+        reasoning_budget_tokens=0,
         license="Mistral 5 Ecosystem Open-Weight License",
         humaneval_pass_at_1=None,
-        notes=NEMOCHONK_NANO_NOTES + " MXFP4: Mistral's original MXFP4 experts, for 96 GB Macs and up.",
+        notes=NEMOCHONK_NANO_NOTES + " UD-Q4_K_XL: Unsloth's Dynamic 4-bit quant.",
         mmproj_filename=NEMOCHONK_NANO_MMPROJ,
         mmproj_size_gb=NEMOCHONK_NANO_MMPROJ_GB,
+        mmproj_hf_filename=NEMOCHONK_NANO_MMPROJ_HF,
+        shards=(
+            ("UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf", 49524185280),
+            ("UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf", 3858659584),
+        ),
+        drafter=DRAFTER_NEMOCHONK,
     ),
     ModelChoice(
-        key="nemochonk-nano-q2",
+        key="nemochonk-nano-q8",
+        # Pinned: a re-upload under the same filename must be a visible change here.
         revision=NEMOCHONK_NANO_REVISION,
-        sha256="b5975acc173f6369ba9d2297e2716c54dc2081b31069f719de8e86eba7459a37",
-        size_bytes=37037981248,
-        name="NemoChonk Nano 95B-A7B (Q2)",
+        # sha256 is the first shard (the header llama-server reads); every shard is size-checked.
+        sha256="6ec65a7884ab65aa334d30bdfd8f918a779ee9d35745221f1950abf883701392",
+        size_bytes=58024759744,
+        name="NemoChonk Nano 95B-A7B (Q8)",
         hf_repo=NEMOCHONK_NANO_REPO,
-        filename="NemoChonk-Nano-95B-A7B-Preview-IQ2_M.gguf",
-        size_gb=37.0,
+        filename="NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00001-of-00002.gguf",
+        size_gb=58.0,
         active_params="about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
         architecture="nemochonk",
+        reasoning_control="always",
+        reasoning_budget_tokens=0,
         license="Mistral 5 Ecosystem Open-Weight License",
         humaneval_pass_at_1=None,
-        notes=NEMOCHONK_NANO_NOTES + " IQ2_M: routed experts at IQ2_M (imatrix), MTP experts MXFP4, the rest Q8_0.",
+        notes=NEMOCHONK_NANO_NOTES + " UD-Q8_K_XL: Unsloth's largest quant.",
         mmproj_filename=NEMOCHONK_NANO_MMPROJ,
         mmproj_size_gb=NEMOCHONK_NANO_MMPROJ_GB,
+        mmproj_hf_filename=NEMOCHONK_NANO_MMPROJ_HF,
+        shards=(
+            ("UD-Q8_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00001-of-00002.gguf", 49963182176),
+            ("UD-Q8_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00002-of-00002.gguf", 8061577568),
+        ),
+        drafter=DRAFTER_NEMOCHONK,
     ),
     ModelChoice(
         key="kolibri",
@@ -1100,14 +1189,15 @@ _NO_AUTO_RECOMMEND_ARCHS = {"diffusion_gemma", "kolibri1"}
 # recommended one: OpenJev is a qwen35 like Qwen 3.8, but it is a decision
 # model and must never be a first-run coding default. Flint reasons on every
 # step (no off switch) and timed out where Qwen 3.6 finished on the 48 GB tier.
-# Qwen4 and NemoChonk Nano are new: they become defaults only after the release eval measures them.
+# Qwen4, NemoChonk Nano and Muse Glimmer 1.5 are new: they become defaults only after the release eval measures them.
 # DeepSeek V4 Flash is a 97 GB first download that leaves a 128 GB Mac about
 # 30 GB for everything else, so it is a choice the user makes, never a default.
 _NO_AUTO_RECOMMEND_KEYS = {"openjev", "flint", "flint-q8", "flint-1.1", "flint-1.1-q8",
                            "deepseek-v4-flash", "deepseek-v4.1-flash",
                            "inkling-2-mini", "inkling-2-mini-q8",
                            "qwen4", "qwen4-q2", "qwen4-iq2xs",
-                           "nemochonk-nano", "nemochonk-nano-q2"}
+                           "nemochonk-nano", "nemochonk-nano-q8",
+                           "muse-glimmer-1.5", "muse-glimmer-1.5-q8"}
 
 
 def _auto_recommendable(c: "ModelChoice") -> bool:
@@ -1146,6 +1236,14 @@ def footprint_gb(weights_gb: float, spec) -> float:
     return weights_gb + draft + vision
 
 
+def _saved_repo_path(group, filename: str) -> str:
+    """Where a quant sits in its repo when no listing says: what its download recorded, else the top."""
+    if getattr(group, "community", False):
+        from .hf_community import repo_path_for_file
+        return repo_path_for_file(group.hf_repo, filename) or filename
+    return filename
+
+
 def drafter_for(group, filename: str, repo_path: str | None = None) -> "Drafter | None":
     """The vendor drafter that comes with this quant of ``group``: the curated entry's own when the
     catalog lists this exact file (None there means the quant drafts with the head inside it),
@@ -1154,7 +1252,7 @@ def drafter_for(group, filename: str, repo_path: str | None = None) -> "Drafter 
     canonical = next((c for c in CHOICES if c.filename == filename and c.hf_repo == getattr(group, "hf_repo", None)), None)
     if canonical is None and getattr(group, "community", False) and getattr(group, "sidecars", ()):
         from .hf_community import draft_head_for
-        return draft_head_for(group, repo_path or filename)
+        return draft_head_for(group, repo_path or _saved_repo_path(group, filename))
     return canonical.drafter if canonical is not None else getattr(group, "drafter", None)
 
 
@@ -1531,7 +1629,7 @@ MODEL_GROUPS: list[ModelGroup] = [
     ),
     ModelGroup(
         key="north-mini-code-1.0",
-        display_name="North-Mini-Code 1.0 30B-A3B",
+        display_name="North Mini Code 30B-A3B",
         maker="Cohere",
         hf_repo="unsloth/North-Mini-Code-1.0-GGUF",
         family="cohere",
@@ -1557,6 +1655,21 @@ MODEL_GROUPS: list[ModelGroup] = [
         mmproj_filename="mmproj-Inkling-2-Mini-F16.gguf",
         mmproj_size_gb=0.64,
         mmproj_hf_filename="mmproj-F16.gguf",
+    ),
+    ModelGroup(
+        key="muse-glimmer-1.5-30b",
+        display_name="Muse Glimmer 1.5 30B",
+        maker="Meta",
+        hf_repo="unsloth/Muse-Glimmer-1.5-30B-GGUF",
+        family="muse",
+        architecture="muse_glimmer",
+        license="Apache 2.0",
+        notes=MUSE_GLIMMER_15_NOTES,
+        mmproj_filename="mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+        mmproj_size_gb=2.06,
+        mmproj_hf_filename="mmproj-Muse-Glimmer-1.5-30B-Q8_0.gguf",
+        revision=MUSE_GLIMMER_15_REVISION,
+        drafter=DRAFTER_MUSE_15,
     ),
     ModelGroup(
         key="muse-glimmer-30b",
@@ -1594,7 +1707,9 @@ MODEL_GROUPS: list[ModelGroup] = [
         notes=NEMOCHONK_NANO_NOTES,
         mmproj_filename=NEMOCHONK_NANO_MMPROJ,
         mmproj_size_gb=NEMOCHONK_NANO_MMPROJ_GB,
+        mmproj_hf_filename=NEMOCHONK_NANO_MMPROJ_HF,
         revision=NEMOCHONK_NANO_REVISION,
+        drafter=DRAFTER_NEMOCHONK,
     ),
     ModelGroup(
         key="kolibri-1",
@@ -1739,7 +1854,7 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
         # The pinned file's own size, not a listing of `main` (or the 0.0 callers pass when unknown).
         size_gb = round(exact.size_bytes / 1e9, 3) if exact.size_bytes else (size_gb or exact.size_gb)
         canonical = exact
-    repo_path = str(shards[0][0]) if shards else filename
+    repo_path = str(shards[0][0]) if shards else _saved_repo_path(group, filename)
     mmproj = (group.mmproj_filename, group.mmproj_size_gb, group.mmproj_hf_filename, group.mmproj_previous,
               getattr(group, "mmproj_sha256", None))
     if getattr(group, "community", False) and getattr(group, "sidecars", ()):

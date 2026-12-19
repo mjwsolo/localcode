@@ -1,7 +1,7 @@
 {
   "binaries": {
-    "localcode-ui": "a75250fb04daa858dc52241a8ae00ad4846be84f68de00189bf28c21e54022d5",
-    "localcode-web.bin": "75bacf48f9e30ef1535624da9eafeb743a81d6eb6d131decb4a111ecf1e30e1b"
+    "localcode-ui": "a420965a473956c044cd5c78a027d000f22b12c3218225711b97072dc99ec63c",
+    "localcode-web.bin": "804f85f6b763564e94a497f43b19f2e878eba1fb6a723b7f785a473935fffa9a"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
   "patches": {
@@ -56,6 +56,18 @@
     "0051-picker-references-needs-mac-verifying.patch": "cffe40b09ecf20f77cc49bf378548dd11c891d5a630a3d81b3c93fb88979e8cf",
     "0052-hf-recommended.patch": "32850d42d76107d8e786613d59cefcfc44ad93f89ecb1184d511c5b647322ab8",
     "0053-idle-reload-progress.patch": "1a0f08c68892ec94c5b560a449d9a9368dd46d09ec34bb6f7ccc0bdcd36593da",
-    "0054-community-model-updates.patch": "341ae16cba51c943b0f98e38238da3c76403dd7f983356b6532e02098431999d"
+    "0054-community-model-updates.patch": "341ae16cba51c943b0f98e38238da3c76403dd7f983356b6532e02098431999d",
+    "0055-plugin-sets-model.patch": "d7b040fe33b136d59ba6e536060bac23177bee7805704b3b611ff8e4cd1ed99d",
+    "0056-thinking-slider.patch": "d3d28bd69e2b15cfef261c86b5dd671425c1de56a5f1db3edc9b1c4fbfcc6605",
+    "0057-thinking-options-from-the-model.patch": "0594271713fe5afdc2abe2615068ec8faa3c0d015031e8a910cb9de3178b3d5b",
+    "0058-models-list-and-thinking-choices.patch": "c036dfb034be37275bf1ac28eb5f6b93cfa5bce9a9c5d5310945a73987c7f503",
+    "0059-search-the-typed-name.patch": "dcef78ded6288f5b9e6db52749de1bd0bd5bb8952d507ab19a9e7325820fa93e",
+    "0060-filter-label.patch": "1acb587f000770e0cacf7d985f0cf97cffcf5dd62f3d8e35112ed95fca02209c",
+    "0061-command-match.patch": "2bacc2480a116570dd251ea476c8006d550e9f4c951fef08a5537a620fa7de81",
+    "0062-phone-fixes.patch": "05d7da0993116da77519ed4ec4eab49d55c75b037b7628e7055878d4408226dd",
+    "0063-terminal-menus.patch": "8d9c54d39d6fd48f281df81c7d390fe65d9cdabcdc8532f35ceeeb01b3767a06",
+    "0064-one-phone-undo-about.patch": "211fb586668669b5859b75f4ff3f59d44ff35b69eb7bb205cd27b623e1042378",
+    "0065-local-compaction.patch": "d17f5824be3429b78f918b555d989e4aaeff5192f728cdf258e9d089c51e53b7",
+    "0066-menus-on-input-and-message.patch": "380fbb8ba15ce476f49ef092345fc0fcd094d5ae06b18acf840665b9f8012b09"
   }
 }

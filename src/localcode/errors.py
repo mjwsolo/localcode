@@ -68,12 +68,12 @@ class LocalCodeError(Exception):
 _REGISTRY: list[ErrorCode] = [
     # E1xxx — Setup / startup
     ErrorCode("E1001", "Server failed to start",
-              "Restart LocalCode (setup re-runs automatically) or check ~/.local/share/localcode/server.log",
+              "Restart LocalCode. Setup runs again by itself.",
               cause="system"),
     ErrorCode("E1002", "Server didn't come up in time",
               "Try again. If it persists, restart LocalCode.", cause="system"),
     ErrorCode("E1003", "Model file not found",
-              "Pick a model via /model — it downloads automatically.",
+              "Pick a model in /models. It downloads when you choose it.",
               cause="user"),
     ErrorCode("E1004", "Backend not initialized",
               "Type a message to trigger backend startup.", cause="user"),
@@ -100,11 +100,11 @@ _REGISTRY: list[ErrorCode] = [
 
     # E3xxx — Runtime / model
     ErrorCode("E3101", "The model stopped responding too early",
-              "Try again. If it keeps happening, switch model with /model.",
+              "Try again. If it keeps happening, switch model in /models.",
               cause="model"),
     ErrorCode("E3102", "Lost connection to the model server",
               "Send another message — the server auto-restarts. If it recurs on "
-              "big builds, `/model` to a smaller quant.", cause="system"),
+              "big builds, pick a smaller version in /models.", cause="system"),
     ErrorCode("E3103", "Conversation is too long for this model",
               "Type /clear to start a fresh conversation.", cause="user"),
     ErrorCode("E3104", "The GPU couldn't run the model",
@@ -117,15 +117,15 @@ _REGISTRY: list[ErrorCode] = [
               "macOS paused your model server to protect the system from running out of memory",
               "We auto-restart on your next message — usually no action needed. To prevent it: "
               "close memory-heavy apps (browsers with many tabs, IDEs with large projects, video "
-              "editors), or `/model` to a smaller quant. Your Mac was at critical memory pressure "
+              "editors), or pick a smaller version in /models. Your Mac was at critical memory pressure "
               "during your last request, so the safety monitor freed memory by killing the server "
               "before macOS itself would have force-killed it.",
               cause="system"),
     ErrorCode("E3107", "Diffusion model returned no usable output",
-              "Auto-retried. For heavier agentic work, `/model` to a Gemma 26B-A4B or Qwen quant.",
+              "Auto-retried. For heavier agentic work, pick a Gemma 26B-A4B or Qwen version in /models.",
               cause="model"),
     ErrorCode("E3108", "Model collapsed into repeated junk tokens",
-              "Known Gemma-4 llama.cpp bug. `/model` to Gemma 4 12B, or rebuild the server binary.",
+              "Known Gemma 4 bug. Pick Gemma 4 12B in /models.",
               cause="model"),
 
     # E4xxx — Filesystem / git
@@ -278,7 +278,7 @@ def format_for_user(err: BaseException | LocalCodeError | str,
             detail = text
         else:
             code = BY_CODE.get(fallback_code) or _REGISTRY[-1]
-            detail = f"{type(err).__name__}: {text}" if text else type(err).__name__
+            detail = text
     else:
         code = BY_CODE.get(fallback_code) or _REGISTRY[-1]
         detail = str(err)

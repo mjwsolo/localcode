@@ -26,7 +26,7 @@ DRIVER = HERE / "run_checks.py"
 # system prompt is constant for a whole session by design (0.5.6), so one
 # budget covers every turn.
 SYSTEM_CHARS = 12_000                     # today: 8,882 (planning rules included from turn 1)
-TOOL_SCHEMA_BYTES = 9_000                 # today: 7,142 for 10 tools (lean definitions, 0.5.10)
+TOOL_SCHEMA_BYTES = 9_800                 # today: 9,491 for 13 tools (the localcode tool is about 116 tokens of it)
 
 
 def _run(slots: int, plugin: str | None = None, force_compaction: bool = False, context: str = "minimal") -> dict:

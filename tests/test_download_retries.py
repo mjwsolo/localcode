@@ -38,7 +38,7 @@ def test_a_download_with_no_progress_gives_up(tmp_path, monkeypatch):
         raise OSError("Connection refused")
 
     ok, message = bootstrap._download_with_retries(attempt, dest)
-    assert not ok and "Network error" in message
+    assert not ok and "no connection" in message
     assert slept == list(bootstrap.DOWNLOAD_BACKOFFS)
 
 
@@ -47,7 +47,7 @@ def test_auth_errors_are_not_retried(tmp_path):
         raise OSError("HTTP Error 401: Unauthorized")
 
     ok, message = bootstrap._download_with_retries(attempt, tmp_path / "m.gguf")
-    assert not ok and "rejected" in message
+    assert not ok and "did not allow" in message
 
 
 def test_a_split_with_only_its_first_shard_is_not_downloaded(tmp_path, monkeypatch):

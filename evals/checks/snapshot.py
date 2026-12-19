@@ -28,6 +28,8 @@ def fingerprint(value) -> str:
 
 _DATE_WORDS = r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{1,2} \d{4}"
 _PATTERNS = [
+    # A real account name must never reach a committed snapshot.
+    (re.compile(r"/(?:Users|home)/[^/\s:\"']+"), "<USER_HOME>"),
     (re.compile(_DATE_WORDS), "<DATE>"),
     (re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?\b"), "<DATE>"),
     (re.compile(r"\b(?:127\.0\.0\.1|localhost):\d{2,5}\b"), "127.0.0.1:<PORT>"),

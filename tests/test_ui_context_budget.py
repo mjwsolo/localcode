@@ -41,9 +41,9 @@ def test_no_measurements_means_the_full_context_minus_headroom():
 
 
 def test_prior_from_warmup_prefill_speed():
-    # Slow cold prefill alone should still allow half the loaded window.
+    # Slow cold prefill alone never halves a small window (all but the reserve here); a large one keeps half.
     b, info = cb.budget(32768, 2048, [], prior_pp_tps=300)
-    assert info["basis"] == "prior" and b == 16384
+    assert info["basis"] == "prior" and b == 32768 - 2048
     b2, _ = cb.budget(131072, 8192, [], prior_pp_tps=1800)
     assert b2 == 65536
 
@@ -61,7 +61,7 @@ def test_decode_collapse_bounds_the_budget_even_when_prefill_is_fast():
     n = 65536
     samples = [sample(3000, 5000, 80)] * 5 + [sample(30000, 5000, 30)] * 5   # decode drops to 37% at 30k
     b, info = cb.budget(n, 4096, samples)
-    assert info["limit"] == "decode" and b < 30000 and b >= n // 4
+    assert info["limit"] == "decode" and b == n // 2   # slower decoding never cuts below half the window
 
 
 def test_fast_machine_keeps_the_cap():
@@ -88,14 +88,14 @@ def test_floor_never_drops_below_twice_the_prompt_prefix():
     assert info["prefix"] == 4800
     assert info["floor"] == 8192 and b == 8192        # 2 x 4800 exceeds the cap: the cap is the floor
     b1, info1 = cb.budget(32768, 8192, samples, reread_max_s=1.0)
-    assert info1["floor"] == 9600 and b1 == 16384
+    assert info1["floor"] == 9600 and b1 == 32768 - 8192
     b2, info2 = cb.budget(65536, 8192, [cb.Sample(5000, 100.0, 4800, 20.0, 100)] * 3, reread_max_s=1.0)
     assert b2 >= 2 * 4800 and info2["floor"] == max(65536 // 4, 9600)
 
 
 def test_step_reserve_scales_with_context():
     assert cb.step_reserve(131072, 8192, 50 * 1024) == 8192 + 2 * (50 * 1024 // 4)
-    assert cb.step_reserve(8192, 2048, 50 * 1024) == 4096          # capped at half the context
+    assert cb.step_reserve(8192, 2048, 50 * 1024) == 8192 // 3     # capped at a third of the context
 
 
 def test_launch_config_leaves_the_reserve_to_the_supervisor(tmp_path):
@@ -163,7 +163,18 @@ def test_isolated_slow_request_does_not_evict_context_but_sustained_slowdown_doe
     slow = sample(30000, 5000, 30)
     assert cb.budget(131072, 8192, samples + [slow])[0] == 131072 - 8192
     b, info = cb.budget(131072, 8192, samples + [slow] * 5)
-    assert b == 32768 and info["limit"] == "decode"
+    assert b == 131072 - 8192          # below half the window, slower decoding is not worth a compaction
+    deep = sample(90000, 5000, 30)
+    b, info = cb.budget(131072, 8192, samples + [deep] * 5)
+    assert 65536 <= b < 90000 and info["limit"] == "decode"
+
+
+def test_drafter_speed_swings_do_not_halve_the_limit():
+    """Seen live: drafted text ran at 40 to 200 tokens/s in one chat, and the limit fell to a quarter."""
+    n = 131072
+    samples = [sample(4000 + 500 * i, 800, 60 if i % 2 else 160) for i in range(20)]
+    samples += [sample(33000 + 1000 * i, 800, 52) for i in range(8)]
+    assert cb.budget(n, 33792, samples)[0] >= n // 2
 
 
 def test_new_fast_short_prompts_do_not_reclassify_old_deep_requests():
@@ -171,3 +182,15 @@ def test_new_fast_short_prompts_do_not_reclassify_old_deep_requests():
     before = cb.budget(131072, 8192, samples)[0]
     samples.extend([sample(6000, 5000, 150)] * 10)
     assert cb.budget(131072, 8192, samples)[0] == before == 131072 - 8192
+
+
+def test_small_windows_use_two_thirds_and_the_budget_grows_with_the_window():
+    # Half the window doubled the compactions of a chat on small Macs (evals/checks/cache_sim.py).
+    def slow(n):
+        reserve = cb.step_reserve(n, cb.reply_reserve(n), cb.TOOL_RESULT_MAX_BYTES)
+        return cb.budget(n, reserve, [], prior_pp_tps=100)[0]
+    for n in (16384, 32768, 65536):
+        assert 0.6 * n < slow(n) <= 0.67 * n
+    assert slow(131072) == 65536
+    sizes = [slow(n) for n in (16384, 24576, 32768, 49152, 65536, 73728, 81920, 98304, 131072)]
+    assert sizes == sorted(sizes)

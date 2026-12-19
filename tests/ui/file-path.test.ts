@@ -70,6 +70,10 @@ test("a miscopied project path is corrected, a real outside path is left alone, 
     // never refused: a new file in a new place (the user may have asked for it), and an invented root that matches nothing
     expect(await before("write", path.join(parent, "cd6dvv2519-x", "brand", "new.py"))).toBe(path.join(parent, "cd6dvv2519-x", "brand", "new.py"))
     expect(await before("read", "/nonexistent-root-dir/nope.py")).toBe("/nonexistent-root-dir/nope.py")
+    // a write under a top-level folder that does not exist cannot work on macOS (North, 0.6.0 gate): retry in the project, no permission prompt
+    await expect(before("write", "/nonexistent-root-dir/STATUS.txt")).rejects.toThrow('relative to the project root, for example "STATUS.txt"')
+    // a file straight at the top of the disk is the user's to decide
+    expect(await before("write", "/nonexistent-root-file.txt")).toBe("/nonexistent-root-file.txt")
   } finally {
     await fs.rm(parent, { recursive: true, force: true })
   }

@@ -84,6 +84,7 @@ export function connectRows(s: ConnectInfo): Option[] {
     { title: "Other apps", value: "apps", description: "Set an OpenAI compatible provider to the base URL, model ID and API key", category: "Call the model directly (OpenAI compatible)" },
     { title: "Run a task (command)", value: "run", description: 'localcode run "task" --dir <folder>', category: "Call LocalCode (the agent)" },
     { title: "Add to Claude Code (MCP)", value: "mcp-claude", description: "claude mcp add localcode -- localcode mcp serve", category: "Call LocalCode (the agent)" },
+    { title: "Add to Codex (MCP)", value: "mcp-codex", description: "codex mcp add localcode -- localcode mcp serve", category: "Call LocalCode (the agent)" },
     { title: "MCP config (other clients)", value: "mcp-json", description: "command localcode, args mcp serve (stdio, this Mac only)", category: "Call LocalCode (the agent)" },
   ];
 }
@@ -102,6 +103,7 @@ export function connectText(value: string, s: ConnectInfo, key?: string): string
     case "apps": return `Base URL: ${s.base_url}\nModel: ${model}\nAPI key: ${key ?? ""}`;
     case "run": return 'localcode run "describe this project" --dir .';
     case "mcp-claude": return "claude mcp add localcode -- localcode mcp serve";
+    case "mcp-codex": return "codex mcp add localcode -- localcode mcp serve";
     case "mcp-json": return MCP_CONFIG;
   }
   return undefined;
@@ -154,7 +156,7 @@ export function setupModes(context: ModesContext): () => void {
 
   function rows(): Option[] {
     return [
-      { title: "Model: " + (status?.current ?? "none loaded"), value: "model", description: status?.supports_systemone ? "Ready for decisions" : "Select OpenJev with /models", category: "Decisions" },
+      { title: "Model: " + (status?.current ?? "none loaded"), value: "model", description: status?.supports_systemone ? "Ready for decisions" : "Load a decision model first", category: "Decisions" },
       { title: "Question", value: "question", description: form.question || "What should the model decide?", category: "Input" },
       { title: "Content (optional)", value: "state", description: form.state.slice(0, 60) || "Text or JSON to evaluate", category: "Input" },
       { title: "Answer type: " + form.kind, value: "kind", category: "Input" },
@@ -206,11 +208,11 @@ export function setupModes(context: ModesContext): () => void {
       if (controller.signal.aborted) return;
       const response = await fetch(control + "/decision", { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(65000)]) });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error ?? "Decision request failed");
+      if (!response.ok) throw new Error(data.error ?? "The decision request did not work");
       if (!pageOpen) return;
       result = data as Result;
     } catch (cause) {
-      if (pageOpen && !controller.signal.aborted) error(cause instanceof Error ? cause.message : "Decision request failed");
+      if (pageOpen && !controller.signal.aborted) error(cause instanceof Error ? cause.message : "The decision request did not work");
     } finally {
       busy = false;
       pending = undefined;

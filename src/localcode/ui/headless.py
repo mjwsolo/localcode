@@ -6,7 +6,8 @@ the answer. It joins the model a LocalCode window already serves, or loads one f
 
 ``localcode mcp serve`` is a stdio MCP server for agents such as Claude Code: tool
 ``localcode_task`` runs ``localcode run`` in a folder, tool ``ask_local_model`` asks the loaded
-model directly. Nothing listens on the network: the client starts it as a child process.
+model directly, and ``localcode_control`` changes LocalCode itself: through its open window, or its
+settings while it is closed. The person is asked first, in that window or a macOS dialog. Nothing listens on the network: the client starts it as a child process.
 
 Tool permissions are the interactive defaults; with no one to answer, a step that would ask
 (a command outside the sandbox, a write to a protected path, a package install) is refused.
@@ -14,10 +15,14 @@ Tool permissions are the interactive defaults; with no one to answer, a step tha
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
+import logging
 import os
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 RUN_TIMEOUT_S = 3600
@@ -56,7 +61,44 @@ def run_main(argv: list[str]) -> int:
     return run_task(task, project, model=args.model, json_events=args.json, trust_project=args.trust_project)
 
 
-def run_task(task: str, project: Path, *, model: str | None = None, json_events: bool = False,
+def _end(process: subprocess.Popen, wait_s: float) -> None:
+    """Stop a child and wait for it, so it cannot go on working after us."""
+    process.terminate()
+    try:
+        process.wait(timeout=wait_s)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+@contextlib.contextmanager
+def _exit_on_signal():
+    """SIGTERM and SIGHUP leave through SystemExit, so the running child is stopped and cleanup runs."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    signals = (signal.SIGTERM, signal.SIGHUP)
+
+    def leave(signum, _frame):
+        for s in signals:
+            signal.signal(s, signal.SIG_IGN)   # a second one must not cut the cleanup short
+        raise SystemExit(128 + signum)
+
+    before = {s: signal.signal(s, leave) for s in signals}
+    try:
+        yield
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)
+
+
+def run_task(task: str, project: Path, **options) -> int:
+    """_run_task, stopping the agent when this process is told to stop."""
+    with _exit_on_signal():
+        return _run_task(task, project, **options)
+
+
+def _run_task(task: str, project: Path, *, model: str | None = None, json_events: bool = False,
              trust_project: bool = False, stdout=None) -> int:
     """Run ``task`` in ``project`` with the agent; its output goes to ``stdout`` (default: ours)."""
     from localcode import __version__
@@ -76,7 +118,7 @@ def run_task(task: str, project: Path, *, model: str | None = None, json_events:
         print(f"localcode run: {error}", file=sys.stderr)
         return 1
     if model and alias is None:
-        print(f"localcode run: no installed model named {model!r}", file=sys.stderr)
+        print(f"localcode run: no downloaded model named {model!r}", file=sys.stderr)
         return 1
     rd = run_dir()
     rd.mkdir(parents=True, exist_ok=True)
@@ -86,12 +128,16 @@ def run_task(task: str, project: Path, *, model: str | None = None, json_events:
     def call(current: str, env: dict) -> int:
         env["PWD"] = str(project)   # the runtime's non-TUI modes take their directory from PWD
         argv = [str(ui_bin), "run", *fmt, "-m", f"localcode/{current}", task]
+        agent = subprocess.Popen(argv, cwd=str(project), env=env, stdout=stdout, stdin=subprocess.DEVNULL)
         try:
-            return subprocess.call(argv, cwd=str(project), env=env, stdout=stdout, stdin=subprocess.DEVNULL,
-                                   timeout=RUN_TIMEOUT_S)
+            return agent.wait(timeout=RUN_TIMEOUT_S)
         except subprocess.TimeoutExpired:
+            _end(agent, 5)
             print(f"localcode run: stopped after {RUN_TIMEOUT_S // 60} minutes", file=sys.stderr)
             return 124
+        except BaseException:
+            _end(agent, 5)
+            raise
 
     running = find_running()
     if running is not None:
@@ -118,8 +164,8 @@ def run_task(task: str, project: Path, *, model: str | None = None, json_events:
     if alias is None:
         alias = _default_alias(models_dir)
     if alias is None:
-        print("localcode run: no model is installed. Open LocalCode and pick one with /models, "
-              "or name an installed model with --model.", file=sys.stderr)
+        print("localcode run: no model is downloaded. Open LocalCode and pick one with /models, "
+              "or name a downloaded model with --model.", file=sys.stderr)
         return 1
     try:
         sup, port, ctrl, sup_log = start_supervisor(server, models_dir, alias, trust_project=trust_project)
@@ -163,6 +209,14 @@ TOOLS = [
      "description": "Ask the model LocalCode has loaded on this Mac a question (no tools, no files). Needs LocalCode open.",
      "inputSchema": {"type": "object", "required": ["prompt"], "properties": {
          "prompt": {"type": "string"}}}},
+    # The same actions as the chat's `localcode` tool (plugin/control.ts runs both).
+    {"name": "localcode_control",
+     "description": "Control LocalCode: MCPs, skills, thinking, model, permissions (ask/auto), menus. status lists names.",
+     "inputSchema": {"type": "object", "required": ["action"], "properties": {
+         "action": {"type": "string", "enum": ["status", "mcp_on", "mcp_off", "mcp_add", "mcp_remove",
+                                               "skill_on", "skill_off", "thinking", "model", "permissions", "open"]},
+         "name": {"type": "string"},
+         "value": {"type": "string", "description": "mcp_add: command or URL"}}}},
 ]
 
 
@@ -191,21 +245,87 @@ def _ask(prompt: str) -> dict:
             reply = json.loads(r.read().decode())
         return _text(reply["choices"][0]["message"].get("content") or "")
     except Exception as exc:  # noqa: BLE001
-        return _text(f"The local model did not answer: {type(exc).__name__}", True)
+        logging.getLogger("localcode").warning("local model did not answer: %s", type(exc).__name__)
+        return _text("Could not get an answer from the local model. Try again.", True)
+
+
+def _control_closed(arguments: dict) -> dict:
+    """The same actions on the saved settings, run by the bundled runtime (plugin/control-closed.ts)."""
+    from localcode.installed_models import installed
+    from localcode.model_files import model_files
+    from localcode.ui import plugin_path, run_dir, ui_binary_path
+    from localcode.ui.launch import _models_dir
+    runtime = ui_binary_path()
+    if runtime is None:
+        return _text("This install is incomplete. Reinstall with `pip install -U localcode`.", True)
+    work = run_dir()
+    work.mkdir(parents=True, exist_ok=True)
+    payload = {"request": arguments, "python": sys.executable,
+               "models": installed(list(model_files(_models_dir()).values()))}
+    try:
+        r = subprocess.run([str(runtime), str(plugin_path() / "control-closed.ts")], input=json.dumps(payload),
+                           capture_output=True, text=True, timeout=330, cwd=str(work),
+                           env={**os.environ, "BUN_BE_BUN": "1"})
+        reply = json.loads(r.stdout.strip().splitlines()[-1])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
+        logging.getLogger("localcode").warning("settings change failed: %s", type(exc).__name__)
+        return _text("Could not change LocalCode's settings. Try again.", True)
+    if reply.get("open"):
+        _open_window(str(reply["open"]), work)
+    return _text(str(reply.get("message") or ""), reply.get("ok") is not True)
+
+
+def _open_window(alias: str, work: Path) -> None:
+    """LocalCode in a new terminal window, in the folder the MCP client runs in."""
+    import shlex
+    folder = Path.cwd() if Path.cwd() != Path("/") else Path.home()
+    script = work / "open-localcode.command"
+    script.write_text(f"#!/bin/sh\ncd {shlex.quote(str(folder))}\n"
+                      f"exec {shlex.quote(sys.executable)} -m localcode --model {shlex.quote(alias)}\n")
+    script.chmod(0o700)
+    subprocess.run(["/usr/bin/open", str(script)], check=False, capture_output=True)
+
+
+def _control(arguments: dict) -> dict:
+    from localcode.ui.auth import control_headers
+    from localcode.ui.http import local_urlopen
+    from localcode.ui.ports import find_running
+    import urllib.error
+    import urllib.request
+    running = find_running()
+    if running is None:
+        return _control_closed(arguments)
+    req = urllib.request.Request(f"http://127.0.0.1:{running[0]}/control", data=json.dumps(arguments).encode(),
+                                 headers={**control_headers(), "Content-Type": "application/json"})
+    try:
+        with local_urlopen(req, timeout=330) as r:
+            reply = json.loads(r.read().decode())
+    except urllib.error.HTTPError as exc:
+        return _text("The open LocalCode is an older version. Restart it." if exc.code == 404
+                     else "LocalCode did not accept the request. Try again.", True)
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger("localcode").warning("LocalCode did not answer: %s", type(exc).__name__)
+        return _text("Could not reach LocalCode. Open it and try again.", True)
+    return _text(str(reply.get("message") or ""), reply.get("ok") is not True)
 
 
 def _task(task: str, folder: str) -> dict:
     project = _project(folder) if folder else None
     if project is None:
         return _text(f"Folder not found: {folder}", True)
+    run = subprocess.Popen([sys.executable, "-m", "localcode", "run", "--dir", str(project), task],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
     try:
-        r = subprocess.run([sys.executable, "-m", "localcode", "run", "--dir", str(project), task],
-                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=RUN_TIMEOUT_S + 60)
+        stdout, stderr = run.communicate(timeout=RUN_TIMEOUT_S + 60)
     except subprocess.TimeoutExpired:
+        _end(run, 45)   # it stops its agent and its model first
         return _text("The task ran out of time.", True)
-    out = (r.stdout or "").strip()
-    if r.returncode != 0:
-        return _text((out + "\n" if out else "") + (r.stderr or "").strip()[-2000:], True)
+    except BaseException:
+        _end(run, 45)
+        raise
+    out = (stdout or "").strip()
+    if run.returncode != 0:
+        return _text((out + "\n" if out else "") + (stderr or "").strip()[-2000:], True)
     return _text(out or "(the agent finished without a written answer)")
 
 
@@ -229,6 +349,8 @@ def handle(message: dict) -> dict | None:
             result = _task(str(arguments.get("task") or ""), str(arguments.get("folder") or ""))
         elif name == "ask_local_model":
             result = _ask(str(arguments.get("prompt") or ""))
+        elif name == "localcode_control":
+            result = _control(arguments if isinstance(arguments, dict) else {})
         else:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"Unknown tool {name}"}}
     else:
@@ -238,7 +360,11 @@ def handle(message: dict) -> dict | None:
 
 def mcp_serve(stdin=None, stdout=None) -> int:
     """Newline-delimited JSON-RPC on stdin/stdout (the MCP stdio transport). Calls run one at a time."""
-    stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
+    with _exit_on_signal():
+        return _mcp_loop(stdin or sys.stdin, stdout or sys.stdout)
+
+
+def _mcp_loop(stdin, stdout) -> int:
     for line in stdin:
         line = line.strip()
         if not line:

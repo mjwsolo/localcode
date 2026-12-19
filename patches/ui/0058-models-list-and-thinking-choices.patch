@@ -1,0 +1,334 @@
+diff --git a/packages/app/src/localcode/settings-rows.tsx b/packages/app/src/localcode/settings-rows.tsx
+--- a/packages/app/src/localcode/settings-rows.tsx
++++ b/packages/app/src/localcode/settings-rows.tsx
+@@ -6,7 +6,7 @@
+ import { createResource, createSignal, onCleanup, Show, type JSX } from "solid-js"
+ import { SettingsRow } from "@/settings/row"
+ import { getSettings, localcodeAvailable, setSettings, type PhoneSettings } from "./sheet"
+-import { setThinkingSetting, shownSetting, THINKING_LABELS, THINKING_SETTING } from "./thinking"
++import { canTurnOff, levelLabel, modelLevels, modelLoaded, readCanTurnOff, setThinkingSetting, settingChoices, shownSetting } from "./thinking"
+ import { friendlyError, UNREACHABLE } from "./errors"
+ import { pluginView, type Plugin } from "./plugins-state"
+ 
+@@ -106,6 +106,7 @@
+ }
+ 
+ export function LocalCodePermissions(props: { fallback: JSX.Element }) {
++  void readCanTurnOff()
+   const [available] = createResource(localcodeAvailable)
+   const [settings, setLocal] = createSignal<PhoneSettings>()
+   const [error, setError] = createSignal("")
+@@ -151,17 +152,23 @@
+               {(reasoning) => (
+                 <SettingsRow
+                   title="Thinking"
+-                  description="How long models that can reason think before answering: more is slower, sometimes better. Each model uses its nearest level."
++                  description={
++                    modelLevels().length
++                      ? "How long the model thinks before answering: more is slower, sometimes better."
++                      : modelLoaded() ? "This model has no thinking levels." : "Load a model to choose its thinking level."
++                  }
+                 >
++                  <Show when={modelLevels().length > 0}>
+                   <Select
+                     data-action="localcode-thinking"
+-                    options={[...THINKING_SETTING]}
+-                    current={shownSetting(reasoning())}
+-                    label={(value) => THINKING_LABELS[value]}
++                    options={settingChoices(modelLevels(), canTurnOff())}
++                    current={shownSetting(reasoning(), modelLevels(), canTurnOff())}
++                    label={levelLabel}
+                     placement="bottom-end"
+                     gutter={6}
+                     onSelect={(value) => value && value !== reasoning() && change({ reasoning: value })}
+                   />
++                  </Show>
+                 </SettingsRow>
+               )}
+             </Show>
+diff --git a/packages/app/src/localcode/sheet.tsx b/packages/app/src/localcode/sheet.tsx
+--- a/packages/app/src/localcode/sheet.tsx
++++ b/packages/app/src/localcode/sheet.tsx
+@@ -7,7 +7,6 @@
+ import { load } from "./load"
+ import { hfDescription, hfRowName, hfTag, type HfResult } from "./hf"
+ import { groupState, pickerSections } from "./picker"
+-import type { ThinkingSetting } from "./thinking"
+ import { friendlyError, httpError, UNREACHABLE } from "./errors"
+ import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
+ import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
+@@ -1119,7 +1118,7 @@
+   sandbox_network: boolean
+   permissions: "prompt" | "autoaccept"
+   disabled_skills: string[]
+-  reasoning?: ThinkingSetting
++  reasoning?: string
+   project_context?: boolean
+   experimental?: boolean
+ }
+diff --git a/packages/cli/src/services/remote-access.ts b/packages/cli/src/services/remote-access.ts
+--- a/packages/cli/src/services/remote-access.ts
++++ b/packages/cli/src/services/remote-access.ts
+@@ -202,7 +202,7 @@
+   readonly sandbox_network: boolean
+   readonly permissions: "prompt" | "autoaccept"
+   readonly disabled_skills: ReadonlyArray<string>
+-  /** Settings > Thinking on the Mac: each model uses its nearest level. */
++  /** The level /thinking saved, by the model's own name for it; another model uses its nearest. */
+   readonly reasoning: Thinking
+   /** Settings > Use project context: send the project's LOCALCODE.md with every request. */
+   readonly project_context: boolean
+@@ -210,7 +210,7 @@
+   readonly experimental: boolean
+ }
+ 
+-export const THINKING = ["off", "low", "medium", "high", "max"] as const
++export const THINKING = ["off", "minimal", "low", "medium", "high", "xhigh", "max", "on"] as const
+ export type Thinking = (typeof THINKING)[number]
+ 
+ /** A phone's change to the session switches, or undefined when it is not exactly that shape. */
+diff --git a/packages/cli/test/remote-access.test.ts b/packages/cli/test/remote-access.test.ts
+--- a/packages/cli/test/remote-access.test.ts
++++ b/packages/cli/test/remote-access.test.ts
+@@ -760,8 +760,9 @@
+     expect(RemoteAccess.settingsChange({ sandbox: false })).toEqual({ sandbox: false })
+     expect(RemoteAccess.settingsChange({ disabled_skills: ["tidy", "tidy"] })).toEqual({ disabled_skills: ["tidy"] })
+     expect(RemoteAccess.settingsChange({ reasoning: "high" })).toEqual({ reasoning: "high" })
+-    expect(RemoteAccess.settingsChange({ reasoning: "on" })).toBeUndefined()
+-    expect(RemoteHost.phoneSettings({ session: { reasoning: "on" } }).reasoning).toBe("medium")
++    expect(RemoteAccess.settingsChange({ reasoning: "xhigh" })).toEqual({ reasoning: "xhigh" })
++    expect(RemoteAccess.settingsChange({ reasoning: "loud" })).toBeUndefined()
++    expect(RemoteHost.phoneSettings({ session: { reasoning: "on" } }).reasoning).toBe("on")
+     expect(RemoteHost.phoneSettings({ session: { reasoning: "loud" } }).reasoning).toBe("off")
+     expect(RemoteHost.phoneSettings({}).reasoning).toBe("off")
+     expect(RemoteAccess.settingsChange({ experimental: true, project_context: false })).toEqual({ experimental: true, project_context: false })
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -23,7 +23,7 @@
+   type ThemeMode,
+ } from "@opentui/core"
+ import { RouteProvider, useRoute } from "./context/route"
+-import { thinkingLevel } from "./util/thinking-level"
++import { levelNote, thinkingLevel } from "./util/thinking-level"
+ import { canTurnThinkingOff } from "./util/localcode"
+ import {
+   Switch,
+@@ -628,6 +628,8 @@
+         if (!list) return
+         const want = thinkingLevel(setting, list.split(","), canTurnOff)
+         if (untrack(() => local.model.variant.current()) !== want) local.model.variant.set(want)
++        const note = levelNote(setting, list.split(","), want)
++        if (note) toast.show({ variant: "info", message: note })
+       },
+     ),
+   )
+@@ -1148,9 +1150,10 @@
+         slash: { name: "thinking", aliases: ["effort", "variants"] },
+         run: () => {
+           if (local.model.variant.list().length === 0) {
++            const none = !!controlUrl() && !lastStatus()?.current
+             return toast.show({
+-              title: "No thinking levels",
+-              message: "The loaded model cannot think, or always does.",
++              title: none ? "No model loaded" : "No thinking levels",
++              message: none ? "Load a model first with /models." : "The loaded model cannot think, or always does.",
+               variant: "info",
+             })
+           }
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -167,6 +167,10 @@
+   return home && (path === home || path.startsWith(home + "/")) ? "~" + path.slice(home.length) : path
+ }
+ 
++type Catalog = { ram_gb: number; current: string | null; groups: Group[]; models_dir?: string; experimental?: boolean; error?: string }
++// The list as last read: reopening the picker shows it at once while a fresh copy loads.
++let lastCatalog: Catalog | undefined
++
+ export function DialogLocalcodeModel() {
+   const dialog = useDialog()
+   const theme = useTheme()
+@@ -175,9 +179,10 @@
+   // memos below read it at once, which took the whole UI to its error screen (one missed poll during a
+   // download, or the model service restarting while the picker was open).
+   const [catalog, { refetch }] = createResource(() =>
+-    getJSON<{ ram_gb: number; current: string | null; groups: Group[]; models_dir?: string; experimental?: boolean; error?: string }>(
+-      "/catalog",
+-    ).catch((e) => ({ ram_gb: 0, current: null, groups: [] as Group[], error: String(e?.message ?? e) })),
++    getJSON<Catalog>("/catalog")
++      .then((list) => (lastCatalog = list))
++      .catch((e): Catalog => ({ ram_gb: 0, current: null, groups: [], error: String(e?.message ?? e) })),
++    { initialValue: lastCatalog },
+   )
+   pollWhileDownloading(() => void refetch())
+   // A memo, so the cursor moves only when the loaded model really changes: the list
+@@ -195,7 +200,8 @@
+   ].filter(Boolean).join(" · ")
+   const section = (g: Group) => (g.section === "community" || (!g.section && g.community) ? 1 : 0)
+ 
+-  const options = () => [
++  // Nothing until the models are here: the search and folder rows alone were drawn first, then pushed down.
++  const options = () => !catalog() ? [] : [
+     ...[...(catalog()?.groups ?? [])]
+       .sort((a, b) => section(a) - section(b) || Number(onDisk(b)) - Number(onDisk(a)))
+       .map((g) => ({
+@@ -247,7 +253,8 @@
+       }
+     >
+       <DialogSelect<string>
+-        title={catalog.loading ? "Select a model · loading…" : "Select a model"}
++        title="Select a model"
++        emptyView={catalog() ? undefined : <box paddingLeft={2}><text fg={theme.text.muted}>Loading models…</text></box>}
+         placeholder="Search models…"
+         searchOnDemand
+         options={options()}
+diff --git a/packages/app/src/localcode/thinking.test.ts b/packages/app/src/localcode/thinking.test.ts
+--- a/packages/app/src/localcode/thinking.test.ts
++++ b/packages/app/src/localcode/thinking.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, test } from "bun:test"
+-import { isThinking, levelToApply, shownSetting, thinkingLevel } from "./thinking"
++import { isThinking, levelToApply, levelLabel, settingChoices, shownSetting, thinkingLevel } from "./thinking"
+ 
+ describe("Thinking setting on the phone", () => {
+   test("each model uses its nearest level, as on the Mac", () => {
+@@ -28,8 +28,13 @@
+     expect(thinkingLevel("off", ["on"])).toBeUndefined()
+   })
+ 
+-  test("a level saved on the Mac shows as the nearest setting", () => {
+-    expect(["off", "minimal", "xhigh", "on", "high"].map(shownSetting)).toEqual(["off", "low", "max", "medium", "high"])
++  test("Settings lists the loaded model's own levels and shows the one in use", () => {
++    expect(settingChoices(["low", "high", "max"], false)).toEqual(["low", "high", "max"])
++    expect(settingChoices(["on"], true)).toEqual(["off", "on"])
++    expect(settingChoices([], true)).toEqual([])
++    expect(shownSetting("medium", ["low", "high", "max"], false)).toBe("high")
++    expect(shownSetting("off", ["low", "high"], true)).toBe("off")
++    expect(levelLabel("medium")).toBe("Medium")
+   })
+ 
+   test("a level is applied once per setting and model, so a hand-picked one stays", () => {
+diff --git a/packages/app/src/localcode/thinking.ts b/packages/app/src/localcode/thinking.ts
+--- a/packages/app/src/localcode/thinking.ts
++++ b/packages/app/src/localcode/thinking.ts
+@@ -2,15 +2,7 @@
+ // and each model uses its nearest level. The setting lives in the Mac's settings file, so both screens agree.
+ import { createSignal } from "solid-js"
+ 
+-export const THINKING_SETTING = ["off", "low", "medium", "high", "max"] as const
+-export type ThinkingSetting = (typeof THINKING_SETTING)[number]
+-export const THINKING_LABELS: Record<ThinkingSetting, string> = {
+-  off: "Off",
+-  low: "Low",
+-  medium: "Medium",
+-  high: "High",
+-  max: "Highest",
+-}
++const THINKING_LABELS: Record<string, string> = { xhigh: "Extra high", max: "Highest" }
+ 
+ /** Every level name a model may offer, ascending (chat templates' own effort names and budget levels). */
+ const RANK = ["minimal", "low", "medium", "high", "xhigh", "max"]
+@@ -37,22 +29,30 @@
+ export const isThinking = (variant: string | undefined) => !!variant && variant !== "none" && variant !== "default"
+ 
+ // The Mac's setting as last read or changed on this phone; undefined until it is read.
+-const [setting, setSetting] = createSignal<ThinkingSetting>()
++const [setting, setSetting] = createSignal<string>()
+ export { setting as thinkingSetting, setSetting as setThinkingSetting }
+ 
+-/** The Settings value to show for a level saved on the Mac, which can save any model's own level. */
+-export function shownSetting(value: string): ThinkingSetting {
+-  if ((THINKING_SETTING as readonly string[]).includes(value)) return value as ThinkingSetting
+-  return value === "minimal" ? "low" : value === "xhigh" ? "max" : "medium"
+-}
++/** Settings offers the loaded model's own levels, and off only when it can answer without thinking. */
++export const settingChoices = (levels: readonly string[], off: boolean) => (levels.length ? [...(off ? ["off"] : []), ...levels] : [])
++/** The choice a saved level shows as for this model: the level it really uses. */
++export const shownSetting = (value: string, levels: readonly string[], off: boolean) => thinkingLevel(value, levels, off) ?? "off"
++export const levelLabel = (level: string) =>
++  THINKING_LABELS[level] ?? level.charAt(0).toUpperCase() + level.slice(1)
+ 
+ // Whether the loaded model can answer without thinking, from LocalCode's status.
+ const [canTurnOff, setCanTurnOff] = createSignal(true)
+-export { canTurnOff }
++// The loaded model's own levels; none while no model is loaded or it has no levels.
++const [modelLevels, setModelLevels] = createSignal<readonly string[]>([])
++const [modelLoaded, setModelLoaded] = createSignal(false)
++export { canTurnOff, modelLevels, modelLoaded }
+ export const readCanTurnOff = () =>
+   fetch("/localcode/status", { credentials: "same-origin", cache: "no-store" })
+-    .then((res) => (res.ok ? (res.json() as Promise<{ thinking?: { off?: boolean } }>) : undefined))
+-    .then((status) => setCanTurnOff(status?.thinking?.off !== false))
++    .then((res) => (res.ok ? (res.json() as Promise<{ current?: string | null; thinking?: { off?: boolean; levels?: string[] } }>) : undefined))
++    .then((status) => {
++      setCanTurnOff(status?.thinking?.off !== false)
++      setModelLevels(status?.thinking?.levels ?? [])
++      setModelLoaded(!!status?.current)
++    })
+     .catch(() => undefined)
+ 
+ // The setting and model list a level was last applied for, so a level picked by hand in the composer stays until
+diff --git a/packages/cli/src/services/remote-host.ts b/packages/cli/src/services/remote-host.ts
+--- a/packages/cli/src/services/remote-host.ts
++++ b/packages/cli/src/services/remote-host.ts
+@@ -44,13 +44,7 @@
+     sandbox_network: session.sandbox_network !== false,
+     permissions: session.permissions === "autoaccept" ? "autoaccept" : "prompt",
+     disabled_skills: Array.isArray(session.disabled_skills) ? session.disabled_skills : [],
+-    // "on" is the old on/off setting, read as medium as the Mac reads it.
+-    reasoning:
+-      session.reasoning === "on"
+-        ? "medium"
+-        : RemoteAccess.THINKING.includes(session.reasoning)
+-          ? session.reasoning
+-          : "off",
++    reasoning: RemoteAccess.THINKING.includes(session.reasoning) ? session.reasoning : "off",
+     project_context: session.project_context !== false,
+     experimental: info?.experimental?.enabled === true,
+   }
+diff --git a/packages/tui/src/util/thinking-level.ts b/packages/tui/src/util/thinking-level.ts
+--- a/packages/tui/src/util/thinking-level.ts
++++ b/packages/tui/src/util/thinking-level.ts
+@@ -22,3 +22,9 @@
+   const want = RANK.indexOf(value)
+   return levels.find((level) => RANK.indexOf(level) >= want) ?? levels[levels.length - 1]
+ }
++
++/** Said once when a model has no level of the saved name and uses its nearest; off, on and max always have a match. */
++export function levelNote(setting: string | undefined, levels: readonly string[], used: string | undefined) {
++  if (!setting || !used || ["off", "on", "max"].includes(setting) || levels.includes(setting)) return undefined
++  return `This model has no ${setting} thinking. Using ${used}.`
++}
+diff --git a/packages/tui/test/localcode-thinking-level.test.ts b/packages/tui/test/localcode-thinking-level.test.ts
+--- a/packages/tui/test/localcode-thinking-level.test.ts
++++ b/packages/tui/test/localcode-thinking-level.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, test } from "bun:test"
+-import { thinkingLevel } from "../src/util/thinking-level"
++import { levelNote, thinkingLevel } from "../src/util/thinking-level"
+ 
+ const qwen4 = ["low", "high", "xhigh"]
+ const qwen38 = ["low", "medium", "xhigh"]
+@@ -37,3 +37,8 @@
+     expect(thinkingLevel("max", [])).toBeUndefined()
+   })
+ })
++
++test("a saved level the model does not have is said, with the one used", () => {
++  expect(levelNote("medium", ["low", "high", "max"], "high")).toBe("This model has no medium thinking. Using high.")
++  for (const value of [undefined, "off", "on", "max", "low"]) expect(levelNote(value, ["low", "high"], "high")).toBeUndefined()
++})
+diff --git a/packages/core/src/plugin/provider/localcode.ts b/packages/core/src/plugin/provider/localcode.ts
+--- a/packages/core/src/plugin/provider/localcode.ts
++++ b/packages/core/src/plugin/provider/localcode.ts
+@@ -242,6 +242,8 @@
+         })
+       }
+       if (current || aliases.size > 0) models.remove(PROVIDER_ID, PENDING)
++      // No model yet: the placeholder has no thinking levels, not the generic ones its package gets.
++      else models.update(PROVIDER_ID, PENDING, (model) => void (model.variants = []))
+       if (current) models.default.set(PROVIDER_ID, current.alias)
+     })
+ 

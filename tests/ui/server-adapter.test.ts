@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import plugin, { engineEvents, engineTool, parseTodos, renderChecklist, transformSystem, withToolChoiceNone, withTurnContext } from "../../src/localcode/ui/plugin/server";
-import LocalcodePluginDefault, { promisesBuild } from "../../src/localcode/ui/plugin/localcode";
+import LocalcodePluginDefault, { promisesBuild, stoppedBeforeLooking } from "../../src/localcode/ui/plugin/localcode";
 
 const { editedPaths } = LocalcodePluginDefault as any;
 const directories: string[] = [];
@@ -108,7 +108,7 @@ test("the server plugin registers the todo tool, carries turn context, guards to
   process.env.LOCALCODE_CONTEXT = "full"; // workspace snapshots are opt-in
   const dispose = await plugin.setup(runtime.ctx);
   try {
-    expect(runtime.tools.map((tool) => tool.name)).toEqual(["todowrite", "todoprogress"]);
+    expect(runtime.tools.map((tool) => tool.name)).toEqual(["todowrite", "todoprogress", "localcode"]);
     expect(runtime.tools[0].options).toEqual({ codemode: false });
     expect(runtime.tools[0].input.properties.todos.items.required).toEqual(["content", "status"]);
     for (const name of ["context", "compaction", "generate", "prompt"]) expect(runtime.sessionHooks.has(name)).toBe(true);
@@ -549,6 +549,38 @@ test("a fresh active checklist followed by a promise cannot silently end a build
   } finally { await dispose?.(); }
 });
 
+test("a turn that ends on an announced lookup is asked once to do it", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  const sessionID = "lookup";
+  try {
+    await runtime.sessionHooks.get("prompt")!({sessionID, prompt:{text:"Which file defines the port?"}, metadata:{}});
+    for (let i = 0; i < 2; i++) {
+      runtime.publish({type:"session.text.ended", data:{sessionID, text:"I need to find that file. Let me search for this."}});
+      runtime.publish({type:"session.execution.succeeded", data:{sessionID}});
+      await settle(() => runtime.synthetic.length > 0);
+    }
+    expect(runtime.synthetic).toHaveLength(1);
+    expect(runtime.synthetic[0].text).toContain("no tool ran");
+  } finally { await dispose?.(); }
+});
+
+test("what counts as a lookup that never ran", () => {
+  const ask = "Which file defines the port?";
+  for (const text of ["I need to find it. Let me search for this.", "Let me explore the workspace to understand the project structure and locate this function.",
+    "I'll check the config files:", "grep", 'grep -rn "def.*port" --include="*.py" | head -20']) {
+    expect(stoppedBeforeLooking(ask, text, false)).toBe(true);
+  }
+  for (const text of ["src/inventory/ports.py", "Let me know if you want more.", "I'll check it once you confirm.", "I will look into it if you want.",
+    "Let me read it first?", "I searched the project. The port is 8417.", "Let me search for this.\n\nFound it: src/ports.py", "find the port in src/ports.py\nline 2", "I'll keep it as it is."]) {
+    expect(stoppedBeforeLooking(ask, text, false)).toBe(false);
+  }
+  // A command is the answer when that is the question, and after tools ran.
+  expect(stoppedBeforeLooking("What command lists hidden files?", "ls -la", false)).toBe(false);
+  expect(stoppedBeforeLooking("How do I list hidden files?", "ls -la", false)).toBe(false);
+  expect(stoppedBeforeLooking(ask, "ls -la", true)).toBe(false);
+});
+
 test("a checklist reminder needs a direct request and an unconditional promise", () => {
   const promise = "I'll implement the report.";
   expect(promisesBuild("Input is a CSV. Create a report for files with only the header.", promise)).toBe(true);
@@ -560,4 +592,25 @@ test("a checklist reminder needs a direct request and an unconditional promise",
     "I will not implement it.", "I built it.", "Let me test it?", "I need access."]) {
     expect(promisesBuild("Build the report.", answer)).toBe(false);
   }
+});
+
+test("with tools off, the loaded model's own tool-call token is forbidden too", async () => {
+  // A long run of calls made a model write one more as text; it was shown as the final answer.
+  const seen: string[] = [];
+  const server = Bun.serve({ port: 0, async fetch(req) {
+    if (!new URL(req.url).pathname.endsWith("/tokenize")) return new Response("no", { status: 404 });
+    seen.push(req.headers.get("authorization") ?? "");
+    const { content } = await req.json() as any;
+    return Response.json({ tokens: content === "<tool_call>" ? [248058] : [1, 2, 3] });
+  } });
+  try {
+    const ask = (body: any, base = `http://127.0.0.1:${server.port}`) => withToolChoiceNone(new Request(`${base}/v1/chat/completions`, {
+      method: "POST", headers: { authorization: "Bearer k" }, body: JSON.stringify(body) }));
+    const body = JSON.parse(await (await ask({ tools: [{ a: 1 }], logit_bias: [[5, 1]] }))!.text());
+    expect(body).toEqual({ tools: [{ a: 1 }], tool_choice: "none", logit_bias: [[5, 1], [248058, false]] });
+    expect(seen.every((key) => key === "Bearer k")).toBe(true);
+    // A server that cannot say: the request still goes out.
+    const plain = JSON.parse(await (await ask({ tools: [{ a: 1 }] }, "http://127.0.0.1:1"))!.text());
+    expect(plain).toEqual({ tools: [{ a: 1 }], tool_choice: "none" });
+  } finally { server.stop(true); }
 });

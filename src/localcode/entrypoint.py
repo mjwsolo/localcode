@@ -10,7 +10,7 @@ from pathlib import Path
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="localcode",
-        description="LocalCode — AI coding assistant running entirely on your machine",
+        description="LocalCode: an AI coding assistant that runs on your Mac",
         epilog="Other commands: localcode doctor diagnoses installation (--report saves a support report to send us); localcode api shows connection details; localcode run TASK --dir FOLDER runs one task with the agent and prints the answer; localcode mcp serve lets other agents call LocalCode over MCP; localcode bench measures model speed; localcode serve serves this Mac to your phone or another computer (--install keeps it running); localcode remote pairs and manages those devices. Use localcode monitor to watch a log.",
     )
     parser.add_argument("--version", action="store_true", help="Print the version and exit")
@@ -45,6 +45,10 @@ def main(argv: list[str] | None = None) -> None:
     if argv and argv[0] == "monitor":
         from .monitor import main as monitor_main
         sys.exit(monitor_main(argv[1:]))
+    if argv[:1] == ["doctor"] and argv[1:] in (["--help"], ["-h"]):
+        print("usage: localcode doctor [--report]\n\nlocalcode doctor shows how this Mac and install are set up.\n"
+              "--report saves a support report you can send us.")
+        sys.exit(0)
     if argv == ["doctor"]:
         from .diagnostics import main as doctor_main
         sys.exit(doctor_main())

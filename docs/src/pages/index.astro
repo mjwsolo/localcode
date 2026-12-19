@@ -18,8 +18,7 @@ import tiers from '../data/models.json';
 const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 const href = (path: string) => `${base}/${path.replace(/^\//, '')}`;
 
-const install = 'uv pip install localcode';
-const version = '0.5.49';
+const install = 'uv tool install localcode';
 const changelog = 'https://github.com/mjwsolo/localcode/blob/main/CHANGELOG.md';
 const github = 'https://github.com/mjwsolo/localcode';
 
@@ -34,7 +33,7 @@ const makers = [...new Set(tiers.flatMap((t) => t.models.map((m) => m.maker)).fi
 const facts = [
   { k: 'Subscription', v: 'None' },
   { k: 'API key', v: 'None' },
-  { k: 'Runs on', v: '127.0.0.1' },
+  { k: 'Runs on', v: 'Your Mac' },
   { k: 'Models', v: `${families} families` },
   { k: 'License', v: 'Apache 2.0' },
 ];
@@ -130,8 +129,8 @@ const more = [
         <div class="lc-glow" aria-hidden="true"></div>
         <div class="lc-wrap lc-hero__copy lc-center">
           <a class="lc-pill" href={changelog}>
-            <span class="lc-pill__tag">New in {version}</span>
-            <span>Qwen 4, Flint 1.1 and a tighter sandbox</span>
+            <span class="lc-pill__tag">New</span>
+            <span>Serve a Mac to your phone, and use LocalCode from Claude Code and Codex</span>
             <span aria-hidden="true">→</span>
           </a>
           <h1 class="lc-h1">Agentic coding.<br />Local models.<br />On your Mac.</h1>

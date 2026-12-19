@@ -301,3 +301,10 @@ def test_qwen38_q4_revision_and_previous_install(tmp_path, monkeypatch):
     assert not bootstrap._is_complete_download(path, by_key("qwen38-q8"))
     path.write_bytes(b"tampered")
     assert not bootstrap._is_complete_download(path, choice)
+
+
+def test_a_longer_weight_type_is_not_read_as_a_known_one():
+    """PTQ1_S (Pack of Pups) read as Q1_S, so its sizes list offered a file that cannot run."""
+    assert hf_quants._parse_label("pack-of-pups-PTQ1_S.gguf") is None
+    assert hf_quants._parse_label("model-UD-IQ2_M.gguf") == "UD-IQ2_M"
+    assert hf_quants._parse_label("model.Q8_0.gguf") == "Q8_0"

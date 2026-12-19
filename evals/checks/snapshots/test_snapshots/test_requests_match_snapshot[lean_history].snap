@@ -7,11 +7,12 @@ Lean steps: earlier turns are only abbreviated when that reclaims enough context
 
 ## Prefix (request 1)
 system prompt: 3352 chars, sha=f7aa25e7c638
-settings: {"max_completion_tokens": 28581, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
-tools (12; sha=2be51563f6cf):
+settings: {"max_completion_tokens": 28465, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+tools (13; sha=736a344befbd):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
   - glob: Find files by name pattern, for example "**/*.js" or "src/**/*.ts".; args=[hidden, limit, path, pattern]; sha=7d6bc3f2902f
   - grep: Search file contents with a regular expression (or exact text with literal). Returns fi...; args=[caseSensitive, include, limit, literal, path, pattern]; sha=68e70cf976f7
+  - localcode: Control LocalCode: MCPs, skills, thinking, model, permissions (ask/auto), menus. status...; args=[action, name, value]; sha=4cd42e86bb57
   - question: Ask the user a question with options when instructions are ambiguous or a decision is t...; args=[questions]; sha=c520f318b875
   - read: Read a file or list a directory. - Text lines come back as "N: content"; the prefix is ...; args=[limit, offset, path]; sha=13dc1ccaee94
   - shell: Run in the project root. Use relative paths and workdir for subfolders. Commands run on...; args=[background, command, outside_sandbox, timeout, workdir]; sha=5459f884c85e

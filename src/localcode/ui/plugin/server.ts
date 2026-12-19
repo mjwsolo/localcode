@@ -20,6 +20,7 @@
  *   client.tui.showToast                ->  an RPC event the terminal UI entry (`tui.ts`) shows
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name
  */
+import { CONTROL_DESCRIPTION, ControlSchema, SLOW_WINDOW, control, installedModels, installedSkills, serverList, setComputerUse, switchIn, type ControlHost, type ControlInput } from "./control";
 import { resolve } from "node:path";
 import LocalcodePlugin, { emptySuiteHint, pythonImportHint, pythonTestHint } from "./localcode";
 import { applyPruned, leanMessages, pruneCandidates, pruneLimits, readableToolErrors, turnRefusals, turnStartIndices, turnStarts } from "./context";
@@ -273,6 +274,30 @@ export async function transformSystem(hooks: any, agent: string | undefined, sys
 type Ctx = any;
 
 /** First and longest wait before the runtime's event stream is opened again after it fails or ends. */
+// What models start a tool call with. One that is a single token in the loaded model can be forbidden.
+const CALL_OPENERS = ["<tool_call>", "<|tool_call>", "<|tool_call_start|>", "[TOOL_CALLS]"];
+
+/**
+ * The loaded model's own tool-call tokens. tool_choice "none" only stops calls being parsed: after a long run of
+ * calls a model writes the next one anyway, and the person saw its raw markup as the final answer (2026-12-19).
+ * Empty when the server cannot say; the request then goes out with tool_choice "none" alone.
+ */
+export async function toolCallTokens(request: Request): Promise<number[]> {
+  const headers = new Headers(request.headers);
+  headers.delete("content-length");
+  const url = request.url.replace(/\/(?:v1\/)?chat\/completions.*$/, "/tokenize");
+  if (url === request.url) return [];
+  const found = await Promise.all(CALL_OPENERS.map(async (content) => {
+    try {
+      const reply = await fetch(url, { method: "POST", headers, signal: AbortSignal.timeout(2000),
+        body: JSON.stringify({ content, add_special: false, parse_special: true }) });
+      const tokens = reply.ok ? (await reply.json())?.tokens : undefined;
+      return Array.isArray(tokens) && tokens.length === 1 && Number.isInteger(tokens[0]) ? tokens : [];
+    } catch { return []; }
+  }));
+  return found.flat();
+}
+
 /** The same chat request with tool_choice "none", or undefined when it carries no tools (nothing to forbid)
  * or is not JSON. Every other field, the tool list included, is sent as it was. */
 export async function withToolChoiceNone(request: Request): Promise<Request | undefined> {
@@ -281,6 +306,8 @@ export async function withToolChoiceNone(request: Request): Promise<Request | un
   if (!body || typeof body !== "object" || !Array.isArray(body.tools) || body.tools.length === 0) return undefined;
   if (body.tool_choice === "none") return undefined;
   body.tool_choice = "none";
+  const banned = await toolCallTokens(request);
+  if (banned.length) body.logit_bias = [...(Array.isArray(body.logit_bias) ? body.logit_bias : []), ...banned.map((id) => [id, false])];
   const headers = new Headers(request.headers);
   headers.delete("content-length");
   return new Request(request.url, { method: request.method, headers, body: JSON.stringify(body) });
@@ -375,8 +402,17 @@ export default {
       else if (type === "session.execution.succeeded" || type === "session.execution.failed" || type === "session.execution.interrupted") busy.delete(sessionID);
     };
 
+    // Requests to the window that shows a session, waiting for its answer.
+    const asked = new Map<string, (result: { ok: boolean; message: string }) => void>();
+    let windows: { events: { emit: (name: any, data: any) => Promise<void> } } | undefined;
     try {
-      adapter.setRpc(await ctx.rpc.register(LocalcodeRpc.Definition, {}));
+      windows = await ctx.rpc.register(LocalcodeRpc.Definition, {
+        async controlResult(input: { id: string; ok: boolean; message: string }) {
+          asked.get(input.id)?.({ ok: input.ok, message: input.message });
+          return {};
+        },
+      });
+      adapter.setRpc(windows as any);
     } catch { /* A runtime without RPC still runs every gate; only notifications are lost. */ }
 
     // The checklist tool the planning rule and the open-todo gate rely on (v2 has none built in).
@@ -440,11 +476,67 @@ export default {
           return execute(input, context);
         },
       });
+      tools.add({
+        name: "localcode",
+        description: CONTROL_DESCRIPTION,
+        input: ControlSchema,
+        options: { codemode: false },
+        async execute(input: ControlInput, context: { sessionID: string; agent?: string; messageID: string; id: string }) {
+          const window: ControlHost["window"] = async (request) => {
+            if (!windows) return;
+            const id = crypto.randomUUID();
+            const answer = new Promise<{ ok: boolean; message: string } | undefined>((resolve) => {
+              asked.set(id, resolve);
+              setTimeout(() => resolve({ ok: false, message: SLOW_WINDOW }), 3_000).unref?.();
+            });
+            try {
+              await windows.events.emit("control", { id, sessionID: context.sessionID, ...request });
+              return await answer;
+            } finally {
+              asked.delete(id);
+            }
+          };
+          const content = await control(input, {
+            async servers() {
+              return serverList(await ctx.mcp.list());
+            },
+            skills: () => installedSkills(),
+            // `edit.protected`: these are LocalCode's own settings, and auto-approve never answers it.
+            ask: (what) => ctx.permission.assert({
+              sessionID: context.sessionID, ...(context.agent ? { agent: context.agent } : {}), action: "edit.protected", resources: [what],
+              source: { type: "tool", messageID: context.messageID, id: context.id },
+            }),
+            window,
+            models: installedModels,
+            switchModel: switchIn(window),
+            computerUse: setComputerUse,
+          });
+          return { content };
+        },
+      });
     });
 
     // Old tool output pruning: decided when a new user turn starts (where opencode v1 pruned,
     // at the end of the previous turn), so the prefix stays fixed within a turn.
-    const pruning = new Map<string, { pruned: Set<string>; users: number; budget: number; model: string }>();
+    // Kept with the session's state: after a restart, a resume or the next `localcode run --continue`, the same
+    // results are cleared and the same turns abbreviated, so the request still matches the prompt saved on disk.
+    // `lean` is the budget the abbreviation steps were first decided with; a new measurement must not move them.
+    type Pruning = { pruned: Set<string>; users: number; budget: number; lean: number; model: string };
+    const pruning = new Map<string, Pruning>();
+    const pruningFor = (sessionID: string | undefined): Pruning => {
+      const fresh: Pruning = { pruned: new Set(), users: -1, budget: 0, lean: 0, model: "" };
+      if (!sessionID) return fresh;
+      const known = pruning.get(sessionID);
+      if (known) return known;
+      const saved = (hooks as any)["localcode.loadSession"]?.(sessionID)?.pruning;
+      if (saved && typeof saved.model === "string" && Number.isFinite(saved.lean) && Array.isArray(saved.pruned)) {
+        fresh.model = saved.model;
+        fresh.lean = fresh.budget = saved.lean;
+        fresh.pruned = new Set(saved.pruned.filter((id: unknown) => typeof id === "string"));
+      }
+      pruning.set(sessionID, fresh);
+      return fresh;
+    };
     const inputBudget = async (model: { providerID?: string; id?: string } | undefined) => {
       if (model?.providerID !== "localcode") return 0;
       try {
@@ -496,26 +588,35 @@ export default {
         messages = await withUserRecord(messages, ctx.storage, event.sessionID, userRecordLimit(await inputBudget(event.model)));
       }
       messages = withSessionContext(messages, split.session);
-      const state = pruning.get(event.sessionID) ?? { pruned: new Set<string>(), users: -1, budget: 0, model: "" };
+      const state = pruningFor(event.sessionID);
       const users = messages.filter(turnStarts(messages)).length;
       const model = JSON.stringify([event.model?.providerID, event.model?.id]);
       const refresh = event.sessionID && kind === "context" && (users !== state.users || model !== state.model);
       if (refresh) {
-        state.budget = await inputBudget(event.model);
+        const measured = await inputBudget(event.model);
+        // Another model, or the same one loaded with another context size, shares no cached prompt: its own budget
+        // applies from here on. Measurements alone stay well within a factor of two.
+        if (model !== state.model || !state.lean || measured > state.lean * 2 || measured < state.lean / 2) state.lean = measured;
+        state.budget = measured;
         state.users = users;
         state.model = model;
-        pruning.set(event.sessionID, state);
       }
-      const lean = { messages };
+      const lean = { messages: [...messages] };
       // The summarizer can reuse the coding prefix only if it sees the same
       // abbreviated turns and retained reads. Do not borrow a different model's
       // allowance or apply session history settings to standalone generation.
       const sameSummary = kind === "compaction" && state.model === model;
-      const budget = kind === "context" || sameSummary ? state.budget : 0;
+      const budget = kind === "context" || sameSummary ? state.lean : 0;
+      // A message that made the chat due for compaction was never sent. Counted as a turn it abbreviated one more old
+      // turn here, so the summary request missed the cache and the server read the conversation again.
+      const unsent: any[] = [];
+      while (sameSummary && turnStartIndices(lean.messages).at(-1) === lean.messages.length - 1) unsent.unshift(lean.messages.pop());
       await hooks["experimental.chat.messages.transform"]({ inputBudget: budget }, lean);
+      lean.messages.push(...unsent);
       // Only count savings on the history actually sent to the model.
       if (refresh) {
         for (const id of pruneCandidates(lean.messages, pruneLimits(state.budget), state.pruned)) state.pruned.add(id);
+        (hooks as any)["localcode.saveSession"]?.(event.sessionID, { pruning: { model: state.model, lean: state.lean, pruned: [...state.pruned] } });
       }
       messages = applyPruned(lean.messages, state.pruned);
       // Refusals are read before the errors are rewritten: they are found by the runtime's error type.

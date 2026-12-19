@@ -15,7 +15,8 @@ Open `/settings` and switch on **Experimental features**.
 
 | Feature | What it does |
 | --- | --- |
-| Remote control from your phone (`/remote`) | Use LocalCode on your Mac from your iPhone over Tailscale. See [Control it from your iPhone](/localcode/#control-it-from-your-iphone-experimental). |
+| Remote control from your phone (`/remote`) | Use LocalCode on your Mac from your iPhone over Tailscale. See [Control it from your iPhone](/localcode/guides/iphone/). It shows in `/` only after you switch on Experimental features. |
+| Computer use | The model can see and use your Mac's apps, asking you first. With Experimental features on, install it from `/plugins`. It starts off, and every click and keystroke asks first. |
 
 ## Tell us how it goes
 
@@ -28,7 +29,7 @@ expected and what happened.
 New features first ship in release candidates. To install the newest one:
 
 ```
-uv tool install --force --refresh --prerelease explicit "localcode>=0.5.0rc1"
+uv tool install --force --refresh --prerelease explicit "localcode>=0.6.0rc1"
 ```
 
 To go back to the latest full release: `uv tool install --force --reinstall localcode`.

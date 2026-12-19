@@ -115,6 +115,7 @@ std::map<std::string, bool> caps::to_map() const {
         {"supports_system_role", supports_system_role},
         {"supports_preserve_reasoning", supports_preserve_reasoning},
         {"supports_reasoning_effort", supports_reasoning_effort},
+        {"supports_thinking_off", supports_thinking_off},
         {"supports_object_arguments", supports_object_arguments},
     };
 }
@@ -129,7 +130,20 @@ std::string caps::to_string() const {
     return ss.str();
 }
 
-caps caps_get(jinja::program & prog) {
+// whole-word occurrences of an effort name in the template source
+static size_t caps_count_word(const std::string & src, const std::string & word) {
+    const auto is_word = [](char c) { return std::isalnum((unsigned char) c) || c == '_'; };
+    size_t n = 0;
+    for (size_t pos = src.find(word); pos != std::string::npos; pos = src.find(word, pos + word.size())) {
+        const size_t end = pos + word.size();
+        if ((pos == 0 || !is_word(src[pos - 1])) && (end == src.size() || !is_word(src[end]))) {
+            n++;
+        }
+    }
+    return n;
+}
+
+caps caps_get(jinja::program & prog, const std::string & src) {
     caps result;
 
     static const auto has_op = [](value & v, const std::string & op_name) {
@@ -623,10 +637,14 @@ caps caps_get(jinja::program & prog) {
             return rendered;
         };
 
-        // an unknown level shows the render of the template fallback, a level that renders the same is not honored
-        // levels sharing a render are aliases and the highest one is kept
+        // an unknown level shows the render of the template fallback. Levels sharing a render are aliases: the one
+        // the template names most is kept, the highest one on a tie (LocalCode patch 0052).
+        struct effort_group {
+            std::string render;
+            std::vector<std::string> names;
+        };
         const auto unknown = render("REASONING_EFFORT_UNKNOWN");
-        std::vector<std::string> renders;
+        std::vector<effort_group> groups;
         std::vector<std::string> rejected;
         for (const auto & level : candidates) {
             const auto rendered = render(level);
@@ -637,14 +655,40 @@ caps caps_get(jinja::program & prog) {
                 }
                 continue;
             }
-            if (rendered == unknown) {
+            const auto it = std::find_if(groups.begin(), groups.end(), [&](const auto & g) { return g.render == *rendered; });
+            if (it != groups.end()) {
+                it->names.push_back(level);
+            } else {
+                groups.push_back({ *rendered, { level } });
+            }
+        }
+
+        // the fallback is a level of its own (Kolibri's "high") only next to a level the template honors
+        const bool has_level = std::any_of(groups.begin(), groups.end(), [&](const auto & g) {
+            return (!unknown || g.render != *unknown) && g.names != std::vector<std::string>{ "none" };
+        });
+
+        std::vector<std::string> names;
+        for (const auto & group : groups) {
+            if (unknown && group.render == *unknown && !has_level) {
                 continue;
             }
-            const auto it = std::find(renders.begin(), renders.end(), *rendered);
-            if (it != renders.end()) {
-                result.reasoning_effort_levels[it - renders.begin()] = level;
-            } else {
-                renders.push_back(*rendered);
+            std::string name;
+            size_t      best = 0;
+            for (const auto & level : group.names) {
+                if (level == "none" && group.names.size() > 1) {
+                    continue; // same as a thinking level, so it does not turn thinking off
+                }
+                const size_t n = caps_count_word(src, level);
+                if (name.empty() || n >= best) {
+                    name = level;
+                    best = n;
+                }
+            }
+            names.push_back(name);
+        }
+        for (const auto & level : candidates) {
+            if (std::find(names.begin(), names.end(), level) != names.end()) {
                 result.reasoning_effort_levels.push_back(level);
             }
         }
@@ -653,6 +697,42 @@ caps caps_get(jinja::program & prog) {
         if (!result.reasoning_effort_levels.empty()) {
             result.reasoning_effort_rejected = rejected;
         }
+    }
+
+    JJ_DEBUG("%s\n", ">>> Running capability check: thinking off");
+
+    // case: thinking can be turned off (LocalCode patch 0052)
+    {
+        const auto render = [&](bool thinking) {
+            std::optional<std::string> rendered;
+            caps_try_execute(
+                prog,
+                [&]() {
+                    // messages
+                    return json::array({
+                        {
+                            {"role", "user"},
+                            {"content", "User message"}
+                        },
+                    });
+                },
+                [&](context & ctx) {
+                    ctx.set_val("enable_thinking", mk_val<value_bool>(thinking));
+                },
+                nullptr, // tools_fn
+                [&](context &, bool success, value &, value &, const std::string & output) {
+                    if (success) {
+                        rendered = output;
+                    }
+                }
+            );
+            return rendered;
+        };
+        const auto on  = render(true);
+        const auto off = render(false);
+        const auto & levels = result.reasoning_effort_levels;
+        result.supports_thinking_off = (on && off && *on != *off) ||
+            std::find(levels.begin(), levels.end(), "none") != levels.end();
     }
 
     JJ_DEBUG("%s\n", result.to_string().c_str());

@@ -165,7 +165,7 @@ def test_judge_header_flags_cpu_only_and_unknown_tensor_types():
     ternary = hf_community.judge_header(parse(gguf(tensors=[("w", (256, 64), 34, 0)])))
     assert ternary["ok"] and not ternary["cpu_types"]
     unknown = hf_community.judge_header(parse(gguf(tensors=[("w", (64, 64), 63, 0)])))
-    assert not unknown["ok"] and "tensor types" in unknown["reason"]
+    assert not unknown["ok"] and "weight format" in unknown["reason"]
     arch = hf_community.judge_header(parse(gguf(arch="mystery")))
     assert not arch["ok"] and "mystery" in arch["reason"]
 

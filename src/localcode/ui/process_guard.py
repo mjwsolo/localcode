@@ -12,6 +12,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 
 
 def spawn_owned(command: list[str], *, stdout, lease_fd: int | None = None):
@@ -31,19 +32,25 @@ def main(argv: list[str]) -> int:
     command = argv[split + 1:]
     if not command:
         raise ValueError('model command is required')
-    stop = threading.Event()
+    # A plain flag: Event.set() in a handler deadlocks when the signal lands inside Event.wait().
+    stop = False
+
+    def ask_stop(*_):
+        nonlocal stop
+        stop = True
+
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(signum, lambda *_: stop.set())
+        signal.signal(signum, ask_stop)
 
     def watch_owner():
         try:
             while os.read(sys.stdin.fileno(), 1):
                 pass
         finally:
-            stop.set()
+            ask_stop()
 
     threading.Thread(target=watch_owner, daemon=True).start()
-    if stop.is_set():
+    if stop:
         return 0
     child = subprocess.Popen(
         command, stdin=subprocess.DEVNULL,
@@ -52,8 +59,8 @@ def main(argv: list[str]) -> int:
     sys.stderr.write(f'process guard: model pid {child.pid}\n')
     sys.stderr.flush()
     try:
-        while child.poll() is None and not stop.wait(0.1):
-            pass
+        while child.poll() is None and not stop:
+            time.sleep(0.1)
         if child.poll() is not None:
             code = child.wait()
             # A signal death (-11) would leave as exit status 245; report it as 128 + signal,

@@ -39,7 +39,8 @@ _TIMEOUT_SEC = 15.0
 # (MXFP/NVFP/Q/IQ/BF/F + digits + optional _K / _XL / _S / _M / _0 / _1 / _MOE suffixes).
 # Microscaling 4-bit formats (MXFP4, MXFP4_MOE, NVFP4) are quant codes too.
 _QUANT_RE = re.compile(
-    r"(UD-)?((?:MXFP|NVFP|IQ|Q|BF|F)\d+(?:_[A-Z0-9]+)*(?:-mix)?)\.gguf$", re.IGNORECASE
+    # Not inside a longer name: PTQ1_S is its own weight type, not Q1_S.
+    r"(?<![A-Za-z])(UD-)?((?:MXFP|NVFP|IQ|Q|BF|F)\d+(?:_[A-Z0-9]+)*(?:-mix)?)\.gguf$", re.IGNORECASE
 )
 
 
@@ -360,11 +361,22 @@ def _header_quant(repo: str, revision: str, entry: dict) -> Quant | None:
             or h.metadata.get("split.count", 1) != 1):
         return None
     label = header_label(h)
+    if not label and any(t.type_id not in hf.support()["types"] for t in h.tensors):
+        # A weight type this engine has no name for: listed as unsupported, by the file's own name for it.
+        label = path.rsplit("/", 1)[-1][:-len(".gguf")].rsplit("-", 1)[-1]
     if not label:
         return None
     check = hf.judge_header(h)
     reason = check["reason"] if not check["ok"] or check["cpu_types"] else ""
     return Quant(path, round(size / 1e9, 3), label, False, unsupported=reason, sha256=entry_sha256(entry))
+
+
+_failed: set[str] = set()   # repos whose last listing attempt could not reach Hugging Face
+
+
+def listing_failed(hf_repo: str) -> bool:
+    """The last attempt to list this repo failed (so an empty or old list is not the repo's real content)."""
+    return hf_repo in _failed
 
 
 def fetch_quants(hf_repo: str, revision: str | None = None) -> list[Quant]:
@@ -393,7 +405,9 @@ def fetch_quants(hf_repo: str, revision: str | None = None) -> list[Quant]:
         entries = resp.json()
     except (httpx.HTTPError, ValueError):
         # Any network/HTTP/JSON failure: serve stale cache if we have one, else [].
+        _failed.add(hf_repo)
         return cached[0] if cached else []
+    _failed.discard(hf_repo)
 
     folder = MAINLINE_FOLDERS.get(hf_repo)
     if folder:

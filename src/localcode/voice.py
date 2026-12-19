@@ -114,7 +114,7 @@ def ensure_stt_model(state: VoiceState,
         if target_path.stat().st_size <= 10 * 1024 * 1024:
             return False, "The speech model download was incomplete. Try again."
     except OSError as exc:
-        return False, f"The speech model download failed: {exc}"
+        return False, "Could not download the speech model. Check your connection and try again."
     return True, str(target_path)
 
 
@@ -313,7 +313,7 @@ def detect_vision_capability() -> tuple[bool, str]:
     """
     import subprocess, platform
     if platform.system() != "Darwin":
-        return False, "Vision mode is currently Apple-Silicon-only (Metal mmproj)."
+        return False, "Image support needs an Apple silicon Mac."
     try:
         out = subprocess.run(
             ["/usr/sbin/sysctl", "-n", "hw.memsize"],
@@ -322,8 +322,8 @@ def detect_vision_capability() -> tuple[bool, str]:
         ram_gb = int(out) // (1024 ** 3)
         if ram_gb < 16:
             return False, (
-                f"Vision needs ~16 GB unified memory; this Mac has {ram_gb} GB. "
-                "Stick to text-only mode."
+                f"Image support needs about 16 GB of memory; this Mac has {ram_gb} GB. "
+                "Use text only."
             )
     except Exception:
         pass
@@ -432,7 +432,7 @@ def transcribe(state: VoiceState, audio_wav_path: Path) -> tuple[bool, str]:
             text = _clean_transcript(text)
             return True, text
         except Exception as e:
-            return False, f"Transcription failed: {e}"
+            return False, "Could not turn the speech into text. Try again."
 
 
 # ─────────────────────────── Audio capture ───────────────────────────
@@ -845,7 +845,7 @@ def _ensure_piper_voice(
         return onnx
     except Exception as e:
         if on_progress:
-            on_progress(f"Voice download failed: {e}")
+            on_progress("Could not download the voice files. Check your connection and try again.")
         # Clean up partial files so next attempt is fresh.
         for p in (onnx, cfg):
             try:

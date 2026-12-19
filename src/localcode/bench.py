@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import signal
@@ -408,7 +409,8 @@ def bench_model(path: Path, runs: int, *, progress=print) -> ModelReport:
         report.load_s = round(time.monotonic() - t_launch, 1)
         report.first_reply_s = measure(report, base, key, name, sizes, runs, progress)
     except Exception as exc:  # noqa: BLE001
-        report.status, report.reason = "failed", f"{type(exc).__name__}: {exc}"
+        logging.getLogger("localcode").warning("benchmark failed: %s: %s", type(exc).__name__, exc)
+        report.status, report.reason = "failed", "the benchmark could not finish"
     finally:
         report.peak_memory_mb = round(sampler.finish(), 1) or None
         report.memory_source = sampler.source
@@ -488,7 +490,8 @@ def bench_running(name: str, base: str, key: str, ctx: int, pid: int | None, run
     except Cancelled:
         report.status, report.reason = "cancelled", "cancelled"
     except Exception as exc:  # noqa: BLE001
-        report.status, report.reason = "failed", f"{type(exc).__name__}: {exc}"
+        logging.getLogger("localcode").warning("benchmark failed: %s: %s", type(exc).__name__, exc)
+        report.status, report.reason = "failed", "the benchmark could not finish"
     finally:
         if sampler:
             report.peak_memory_mb = round(sampler.finish(), 1) or None

@@ -20,6 +20,9 @@ struct caps {
     // supports reasoning effort levels
     bool supports_reasoning_effort = false;
 
+    // the prompt changes with enable_thinking, or effort "none" is a level of its own (LocalCode patch 0052)
+    bool supports_thinking_off = false;
+
     // reasoning effort levels the template renders distinctly, from lowest to highest
     std::vector<std::string> reasoning_effort_levels;
 
@@ -39,7 +42,8 @@ struct caps {
     std::string to_string() const;
 };
 
-caps caps_get(jinja::program & prog);
+// src: the template source, used to name a level that several effort names share
+caps caps_get(jinja::program & prog, const std::string & src = "");
 
 void caps_apply_preserve_reasoning(jinja::context & ctx, bool enabled);
 void caps_apply_reasoning_effort(jinja::context & ctx, const std::string & effort);

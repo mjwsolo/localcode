@@ -86,7 +86,9 @@ _EXPECTED_VISION = {
     "north-mini-code": False,
     "kolibri": False,
     "nemochonk-nano": True,
-    "nemochonk-nano-q2": True,
+    "nemochonk-nano-q8": True,
+    "muse-glimmer-1.5": True,
+    "muse-glimmer-1.5-q8": True,
     "flint": False,
     "flint-q8": False,
     "flint-1.1": False,
@@ -341,6 +343,10 @@ def test_drafters_are_pinned_and_attached_to_every_quant_of_their_model():
         "gemma-12b": "mtp-gemma-4-12b-it-Q8_0.gguf", "gemma-12b-bf16": "mtp-gemma-4-12b-it-Q8_0.gguf",
         "qwen": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf", "qwen-q8": "dflash-Qwen3.6-35B-A3B-Q8_0.gguf",
         "muse-glimmer": "dflash2-Muse-Glimmer-30B-Q4_K_M.gguf",
+        "muse-glimmer-1.5": "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+        "muse-glimmer-1.5-q8": "dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf",
+        "nemochonk-nano": "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
+        "nemochonk-nano-q8": "mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
         "qwen4": "mtp-Qwen4-35B-A3B-Q8_0.gguf", "qwen4-q2": "mtp-Qwen4-35B-A3B-Q8_0.gguf",
     }
     # Qwen 3.8 carries its head in the GGUF; the others have no vendor drafter.

@@ -160,18 +160,20 @@ def _ok(url: str) -> bool:
 
 
 def _wait_ready(sup, ready_url: str, status_url: str, rd: Path, *, stall_s: float | None = None,
-                clock=time.monotonic, sleep=time.sleep) -> bool:
+                clock=time.monotonic, sleep=time.sleep, stop=None) -> bool:
     """Wait for ``ready_url`` while the supervisor shows it is still working.
 
     No fixed deadline: a large model can load for many minutes, and the
     supervisor already stops a load that stops progressing. Waiting ends when
     the URL answers, the supervisor exits or reports an error, or the
-    supervisor has not answered /status for ``stall_s``."""
+    supervisor has not answered /status for ``stall_s``, or ``stop()`` is true."""
     stall_s = WAIT_S if stall_s is None else stall_s
     last = clock()
     while not _ok(ready_url):
+        if stop is not None and stop():
+            return False
         if sup.poll() is not None:
-            print(f"localcode: the model server failed to start (see {rd / 'supervisor.log'})", file=sys.stderr)
+            print("localcode: could not start the model server. Run localcode again. If it keeps happening, localcode doctor --report saves a report.", file=sys.stderr)
             return False
         status = _get_json(status_url)
         now = clock()
@@ -179,7 +181,7 @@ def _wait_ready(sup, ready_url: str, status_url: str, rd: Path, *, stall_s: floa
             last = now
             if status.get("state") == "error":
                 detail = status.get("detail") or "the model failed to load"
-                print(f"localcode: {detail} (see {rd / 'server.log'})", file=sys.stderr)
+                print(f"localcode: {detail}", file=sys.stderr)
                 return False
         elif now - last > stall_s:
             print("localcode: timed out waiting for the model server", file=sys.stderr)
@@ -427,7 +429,7 @@ Manage the MCP servers the agent can use. The commands are the runtime's own:
   auth      sign in to a remote server that uses OAuth: localcode mcp auth <name>
   logout    forget a remote server's OAuth tokens
   import    copy MCP servers and skills from Claude Code, Codex or Cursor; asks
-            first, servers start disabled: localcode mcp import --help
+            first; imported servers start switched on: localcode mcp import --help
   serve     run LocalCode itself as a stdio MCP server for another agent
             (tools: localcode_task, ask_local_model). Claude Code:
             claude mcp add localcode -- localcode mcp serve
@@ -654,13 +656,13 @@ def start_supervisor(server: Path, models_dir: Path, alias: str | None, *,
 
 
 def owned_config(sup, alias: str | None, port: int, ctrl: int, models_dir: Path,
-                 config_path: Path) -> bool:
+                 config_path: Path, stop=None) -> bool:
     """Wait for a supervisor this process started (and its model, when one was
     named), then write the runtime config for it. False, with the reason
     printed, when it failed."""
     rd = run_dir()
     ready_url = f"http://127.0.0.1:{port}/health" if alias else f"http://127.0.0.1:{ctrl}/status"
-    if not _wait_ready(sup, ready_url, f"http://127.0.0.1:{ctrl}/status", rd):
+    if not _wait_ready(sup, ready_url, f"http://127.0.0.1:{ctrl}/status", rd, stop=stop):
         return False
     status = _get_json(f"http://127.0.0.1:{ctrl}/status", timeout=2)
     if not status or not status.get("inference_port"):
@@ -733,7 +735,7 @@ def main(model: str | None = None, project: str | None = None,
         # The UI's --continue only searches cwd. Resolve the exact chat first.
         saved = _saved_session("last")
         if not saved:
-            print("localcode: no resumable chat found in this profile. Open /resume to browse chats.", file=sys.stderr)
+            print("localcode: no chats to resume yet. Run localcode to start one.", file=sys.stderr)
             return 1
         resume, project_dir = saved
     else:
@@ -779,7 +781,10 @@ def main(model: str | None = None, project: str | None = None,
             print(f"localcode: loading {alias}; this can take a minute on the first start...", file=sys.stderr)
         config_path = rd / "session.json"
         if not owned_config(sup, alias, port, ctrl, models_dir, config_path):
-            return 1
+            # The named model did not load (the reason is printed, and in /status): open anyway, to pick another.
+            if not alias or sup.poll() is not None or not owned_config(sup, None, port, ctrl, models_dir, config_path):
+                return 1
+            alias = None
 
         env = runtime_env(config_path, ctrl, trust_project=trust_project)
         env["PWD"] = str(project_dir)   # the runtime's non-TUI modes take their directory from PWD
@@ -801,8 +806,7 @@ def main(model: str | None = None, project: str | None = None,
                     frontend.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     frontend.kill()
-                print(f"localcode: the model service stopped unexpectedly (see {rd / 'supervisor.log'}). "
-                      "Run `localcode` again.", file=sys.stderr)
+                print("localcode: the model service stopped unexpectedly. Run `localcode` again. If it keeps happening, localcode doctor --report saves a report.", file=sys.stderr)
                 return 1
             time.sleep(0.5)
     finally:

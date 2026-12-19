@@ -52,9 +52,11 @@ test("the last two turns are never abbreviated, and a step once taken never move
 
 test("the step size follows the input budget in powers of two", () => {
   expect(leanMinimum(0)).toBe(8192 * 4);
-  expect(leanMinimum(24_000)).toBe(2048 * 4);
-  expect(leanMinimum(25_000)).toBe(leanMinimum(24_000));
-  expect(leanMinimum(100_000)).toBe(8192 * 4);
+  expect(leanMinimum(6_000)).toBe(2048 * 4);
+  expect(leanMinimum(24_000)).toBe(4096 * 4);
+  expect(leanMinimum(32_000)).toBe(4096 * 4);
+  expect(leanMinimum(43_690)).toBe(8192 * 4);
+  expect(leanMinimum(65_536)).toBe(16384 * 4);
 });
 
 test("a message typed mid-turn continues that turn; one queued after the answer starts a new one", () => {
@@ -180,7 +182,7 @@ test("a session leaves nothing new in the project folder except the user's own f
     await settle(() => existsSync(projectStateDir(rt.directory)));
     expect(readdirSync(rt.directory)).toEqual(["a.py"]);
     // State and the log live per user instead.
-    expect(projectStateDir(rt.directory).startsWith(process.env.XDG_DATA_HOME!)).toBe(true);
+    expect(projectStateDir(rt.directory).startsWith(rt.directory)).toBe(false);
     expect(readdirSync(projectStateDir(rt.directory)).length).toBeGreaterThan(0);
   } finally { await dispose(); }
 });
@@ -215,7 +217,7 @@ test("same-model compaction retains the coding turn's read allowance and history
   const dispose = await server.setup({ ...rt.ctx, model: { list: async () => [{ ...model, limit: { input: 131072 } }] } });
   try {
     const request = (selected = model) => {
-      const messages = [...turn(0, 4000), ...turn(1, 40000), ...turn(2, 6000), ...turn(3, 6000)];
+      const messages = [...turn(0, 4000), ...turn(1, 160000), ...turn(2, 6000), ...turn(3, 6000)];
       messages[1].content[1].name = "read";
       messages[2].content[0].name = "read";
       return { sessionID: "prefix", agent: "build", model: selected, system: [], messages, tools: {} };
