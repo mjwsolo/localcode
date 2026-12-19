@@ -13,6 +13,7 @@ non-Apple or unreadable machine gets the flat fallback.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 import platform
 import re
 import subprocess
@@ -106,14 +107,21 @@ def _read_gpu_cores() -> int | None:
     return int(m.group(1)) if m else None
 
 
+@lru_cache(maxsize=1)
+def _this_chip() -> tuple[str, int | None]:
+    """Read once: the chip never changes, and the model list asks for it once per model."""
+    brand = _read_brand()
+    return brand, _read_gpu_cores() if brand else None
+
+
 def detect_chip(ram_gb: int | None = None) -> Chip:
     """This Mac's chip. Non-Apple machines get the flat fallback bandwidth."""
     if platform.system().lower() != "darwin":
         return parse_chip("")
-    brand = _read_brand()
+    brand, cores = _this_chip()
     if not brand:
         return parse_chip("")
     if ram_gb is None:
         from .models_catalog import _system_ram_gb
         ram_gb = _system_ram_gb()
-    return parse_chip(brand, _read_gpu_cores(), ram_gb)
+    return parse_chip(brand, cores, ram_gb)

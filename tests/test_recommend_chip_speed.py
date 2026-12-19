@@ -68,6 +68,19 @@ def test_gpu_core_count_read_from_ioreg(monkeypatch):
     assert chipmod._read_gpu_cores() == 40
 
 
+def test_the_chip_is_read_once(monkeypatch):
+    reads = []
+    monkeypatch.setattr(chipmod.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(chipmod, "_read_brand", lambda: reads.append(1) or "Apple M4 Pro")
+    monkeypatch.setattr(chipmod, "_read_gpu_cores", lambda: 20)
+    chipmod._this_chip.cache_clear()
+    try:
+        assert [chipmod.detect_chip(48).generation for _ in range(3)] == ["m4"] * 3
+        assert reads == [1]
+    finally:
+        chipmod._this_chip.cache_clear()
+
+
 # ── estimator calibration against recorded measurements ─────────────
 # llama-bench on an M5 Max (40-core GPU, 614 GB/s), drafter off:
 #   Qwen 3.8 27B Q4_K_XL 17.66 GB   28.5 tok/s

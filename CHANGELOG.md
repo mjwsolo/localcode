@@ -23,6 +23,8 @@ All notable changes to LocalCode will be documented here. The format follows
 - Changing the thinking level in a longer Muse Glimmer 1.5 chat no longer reads the instructions and tools again. The conversation itself is still read again on models that write the level before it (Muse Glimmer 1.5, NemoChonk).
 - Thinking options match each model, read from the model itself. Models that always think (NemoChonk, Muse Glimmer) no longer offer "off"; models that can only think or not (Gemma 4, Qwen 3.6, North Mini Code) offer off and on instead of four levels LocalCode made up; Kolibri gets its missing "high", and DeepSeek V4.1's "high" is no longer called "xhigh". The same on the phone, in chat and through MCP.
 - A model that tries to write to a folder that cannot exist on a Mac (`/workspace/...`) is told the project's path and retries there, instead of asking you for permission and giving up.
+- `/models` opens with the whole list. The Hugging Face search row was drawn alone first, then pushed down when the models arrived; reopening it now shows the list at once, and the list no longer looks up the Mac's chip once per model.
+- The phone's Settings > Thinking lists the loaded model's own levels, as `/thinking` does on the Mac, and asks for a model first when none is loaded. `/thinking` on the Mac does too: it offered generic levels then. A saved level the loaded model does not have is said once, with the level used instead.
 - A model that says "Let me search for this" and then stops, or types a search command as text instead of running it, is asked once to do it. Qwen 3.6 did this in about 1 in 6 lookups.
 - With thinking off, Muse Glimmer thought at its own default (xhigh on 1.5, high on 1.0). Models that always think now use their low level.
 
