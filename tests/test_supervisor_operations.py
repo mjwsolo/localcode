@@ -166,6 +166,14 @@ def test_a_drafter_that_fails_to_download_does_not_reload_the_loaded_model(sup, 
     assert "no connection" in sup.server_status()["detail"]
 
 
+def test_a_new_model_says_what_its_download_left_out(sup, monkeypatch):
+    _missing_drafter(monkeypatch, (False, "Network error: timed out"))
+    assert sup.select(MODEL_GROUPS[0].key, "new.gguf", with_drafter=True)["ok"]
+    settle(sup)
+    assert serving(sup, "new")
+    assert sup.server_status()["detail"].startswith("The drafter could not be downloaded:")
+
+
 def test_extras_never_cut_off_a_reply_or_fetch_the_weights_again(sup, monkeypatch):
     calls = _missing_drafter(monkeypatch)
     sup.phase = "generating"

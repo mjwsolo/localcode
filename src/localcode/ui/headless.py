@@ -111,7 +111,7 @@ def _run_task(task: str, project: Path, *, model: str | None = None, json_events
     from localcode.ui.ports import find_running
     ui_bin, server = ui_binary_path(), _llama_server()
     if ui_bin is None or server is None:
-        print("localcode run: this install is incomplete. Reinstall with `pip install -U localcode`.", file=sys.stderr)
+        print("localcode run: this install is incomplete. Reinstall with `uv tool install --reinstall localcode`.", file=sys.stderr)
         return 1
     models_dir = _models_dir()
     try:
@@ -298,7 +298,7 @@ def _control_closed(arguments: dict) -> dict:
     from localcode.ui.launch import _models_dir
     runtime = ui_binary_path()
     if runtime is None:
-        return _text("This install is incomplete. Reinstall with `pip install -U localcode`.", True)
+        return _text("This install is incomplete. Reinstall with `uv tool install --reinstall localcode`.", True)
     work = run_dir()
     work.mkdir(parents=True, exist_ok=True)
     payload = {"request": arguments, "python": sys.executable,

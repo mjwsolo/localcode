@@ -1,7 +1,7 @@
 {
   "binaries": {
-    "localcode-ui": "a420965a473956c044cd5c78a027d000f22b12c3218225711b97072dc99ec63c",
-    "localcode-web.bin": "804f85f6b763564e94a497f43b19f2e878eba1fb6a723b7f785a473935fffa9a"
+    "localcode-ui": "80997862ac9d8b12755b3e39490450b0423d720d06441e430ceed2177266c95e",
+    "localcode-web.bin": "37778bf7c3a7ae5ead122771ae7e087bb9aa2363e7dd0171b6796d2380b38b0a"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
   "patches": {
@@ -68,6 +68,7 @@
     "0063-terminal-menus.patch": "8d9c54d39d6fd48f281df81c7d390fe65d9cdabcdc8532f35ceeeb01b3767a06",
     "0064-one-phone-undo-about.patch": "211fb586668669b5859b75f4ff3f59d44ff35b69eb7bb205cd27b623e1042378",
     "0065-local-compaction.patch": "d17f5824be3429b78f918b555d989e4aaeff5192f728cdf258e9d089c51e53b7",
-    "0066-menus-on-input-and-message.patch": "380fbb8ba15ce476f49ef092345fc0fcd094d5ae06b18acf840665b9f8012b09"
+    "0066-menus-on-input-and-message.patch": "380fbb8ba15ce476f49ef092345fc0fcd094d5ae06b18acf840665b9f8012b09",
+    "0067-bug-list-checks.patch": "f77854a63ea6d1d143c9cf1567f5e1a0a9324f8e36d1fe1c254f2fc3b853a50f"
   }
 }

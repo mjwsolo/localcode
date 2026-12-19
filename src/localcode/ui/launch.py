@@ -567,7 +567,7 @@ def mcp_main(argv: list[str]) -> int:
         return mcp_remove(args[1:])
     ui_bin = ui_binary_path()
     if ui_bin is None:
-        print("localcode: the UI binary is missing from this install. Reinstall with `pip install -U localcode`.", file=sys.stderr)
+        print("localcode: the UI binary is missing from this install. Reinstall with `uv tool install --reinstall localcode`.", file=sys.stderr)
         return 1
     project_dir = Path.cwd()
     rd = run_dir()
@@ -714,12 +714,12 @@ def main(model: str | None = None, project: str | None = None,
     ui_bin = ui_binary_path()
     if ui_bin is None:
         print("localcode: the UI binary is missing from this install. "
-              "Reinstall with `pip install -U localcode`.",
+              "Reinstall with `uv tool install --reinstall localcode`.",
               file=sys.stderr)
         return 1
     server = _llama_server()
     if server is None:
-        print("localcode: bundled llama-server not found (broken install). Reinstall with `pip install -U localcode`.",
+        print("localcode: bundled llama-server not found (broken install). Reinstall with `uv tool install --reinstall localcode`.",
               file=sys.stderr)
         return 1
     models_dir = _models_dir()

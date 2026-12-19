@@ -24,7 +24,7 @@ description: The pieces localcode is made of, from the launcher down to the infe
 </div>
 
 1. **Launcher** - `localcode` picks free ports, starts the supervisor, writes a per-session config in the run directory, and runs the interface binary in your project. It writes nothing into the project. See [Configuration](/localcode/reference/configuration).
-2. **Supervisor** - a Python process that owns `llama-server`. The model server listens on `127.0.0.1:8123` or the next free port. The supervisor serves the model picker and status API on a control port from `8323`. It downloads a quant when you pick one, reloads the server on the same port when you switch models, and shuts the server down when you exit.
+2. **Supervisor** - a Python process that owns `llama-server`. The model server listens on `127.0.0.1:8123` or the next free port. The supervisor serves the model picker and status API on a control port from `8323`. It downloads a version when you pick one, reloads the server on the same port when you switch models, and shuts the server down when you exit.
 3. **Runtime + plugin** - the interface, `localcode-ui`, is a fork of opencode branded localcode. Every cloud feature is removed. It talks only to `http://127.0.0.1:PORT/v1`. The config loads localcode's discipline plugin from the package.
 4. **Tools** - file reading and editing, glob and grep, shell commands, todo list, web search and fetch, and any MCP servers you configure.
 
@@ -46,7 +46,7 @@ Small local models finish a task when the loop makes them. The plugin adds local
 
 localcode is designed to enable agentic coding with local models on consumer hardware. The prompts, the loop, and the model server are tuned for small quantised models rather than a frontier model:
 
-- **RAM-aware context** - the launcher budgets the selected weights and KV caches against the machine’s RAM. Optional TurboQuant cache formats reduce storage; context still depends on the model and quant. See [Unified Memory](/localcode/concepts/unified-memory).
+- **RAM-aware context** - the launcher budgets the selected weights and KV caches against the machine’s RAM. Optional TurboQuant cache formats reduce storage; context still depends on the model and version. See [Unified Memory](/localcode/concepts/unified-memory).
 - **Fast multi-turn** - the server keeps the prompt prefix between turns, so the next turn does not re-read it.
 - **Speculative drafters and precompiled kernels** - vendor drafters speed up decoding, and the server's Metal kernels ship precompiled so it starts quickly. See [Models](/localcode/start-here/choose-a-model).
 - **Compact tool definitions** - the runtime shortens built-in tool descriptions and large MCP schemas before sending them to the model. This leaves more room for the task and project context, especially on a 16 GB Mac.

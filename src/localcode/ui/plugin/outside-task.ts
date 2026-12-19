@@ -18,21 +18,19 @@ export type TaskContext = {
   readonly data: { readonly session: { status(sessionID: string): "idle" | "running" } };
   readonly ui: {
     readonly router: { current(): { type?: string; sessionID?: string }; navigate(to: { type: "session"; sessionID: string }): void };
-    readonly tabs?: { open(sessionID: string): boolean; focus(sessionID: string): boolean };
     readonly toast: { show(options: { title?: string; message: string; variant?: "info"; duration?: number }): void };
     readonly model: { current(): { providerID?: string; modelID: string; variant?: string } | undefined };
   };
 };
 
-/** Show the task's chat, unless a reply is running in the chat on screen: then it opens as a tab beside it. */
+/** Show the task's chat, unless a reply is running in the chat on screen: then say where it is. */
 function show(context: TaskContext, sessionID: string) {
   const here = context.ui.router.current()?.sessionID;
   if (here && context.data.session.status(here) === "running") {
-    const tab = context.ui.tabs?.open(sessionID) ?? false;
-    context.ui.toast.show({ variant: "info", title: "Task from another app", message: tab ? "It runs in a new tab." : "It runs in a new chat. Find it with /sessions.", duration: 10_000 });
+    context.ui.toast.show({ variant: "info", title: "Task from another app", message: "It runs in a new chat. Open it with /resume.", duration: 10_000 });
     return;
   }
-  if (!context.ui.tabs?.focus(sessionID)) context.ui.router.navigate({ type: "session", sessionID });
+  context.ui.router.navigate({ type: "session", sessionID });
 }
 
 /** The answer of a finished chat, or an error when it was stopped or failed. Messages are newest first. */

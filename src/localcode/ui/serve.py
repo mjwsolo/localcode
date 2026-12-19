@@ -386,11 +386,11 @@ def serve(workspace: Path) -> int:
     log = Log(log_path())
     ui_bin = ui_binary_path()
     if ui_bin is None:
-        log("the UI binary is missing from this install; reinstall with `pip install -U localcode`")
+        log("the UI binary is missing from this install; reinstall with `uv tool install --reinstall localcode`")
         return 1
     llama_server = _llama_server()
     if llama_server is None:
-        log("the bundled llama-server is missing (broken install); reinstall with `pip install -U localcode`")
+        log("the bundled llama-server is missing (broken install); reinstall with `uv tool install --reinstall localcode`")
         return 1
     if not workspace.is_dir():
         log(f"workspace folder not found: {workspace}")
@@ -545,7 +545,7 @@ def _install_cron(workspace: Path | None, log: Path) -> bool:
 def install(workspace: Path | None) -> int:
     if not _importable_without_path():
         print(f"localcode: {sys.executable} cannot import LocalCode on its own (a development checkout?). "
-              "Install LocalCode with `pip install -U localcode` and run this again.", file=sys.stderr)
+              "Install LocalCode with `uv tool install --reinstall localcode` and run this again.", file=sys.stderr)
         return 1
     path = plist_path()
     path.parent.mkdir(parents=True, exist_ok=True)

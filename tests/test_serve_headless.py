@@ -296,7 +296,7 @@ def test_install_refuses_an_interpreter_launchd_cannot_use(monkeypatch, tmp_path
     monkeypatch.setattr(serve, "_importable_without_path", lambda: False)
     assert serve.install(None) == 1
     assert not (tmp_path / "x.plist").exists()
-    assert "pip install -U localcode" in capsys.readouterr().err
+    assert "uv tool install --reinstall localcode" in capsys.readouterr().err
 
 
 def test_status_reports_service_model_address_and_devices(monkeypatch, host, tmp_path, capsys):
