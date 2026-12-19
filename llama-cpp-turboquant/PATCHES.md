@@ -1079,6 +1079,16 @@ Upstream PR 35153 (`b4db4ebf8`), unchanged. Adds the `muse-glimmer-1.5` projecto
 encoding and two-frame video patches) and its converter. The text model needs nothing new. Drop it when
 the pin moves past that commit.
 
+### `0051-server-checkpoint-before-effort.patch` - a new thinking level keeps the cached prompt
+
+`tools/server/server-context.cpp`. Muse Glimmer 1.5's template writes the reasoning level about 250
+tokens before the end of the instructions, after the tools. The checkpoint kept at capacity (0037) is at
+the first user message, after that line, so once older checkpoints were evicted a new level re-read the
+whole prompt. When the template reads `reasoning_effort` (from its capabilities, not a model name) and at
+least 4 checkpoints are allowed, one more is taken a micro-batch before the first user message and is
+never thinned or evicted. Glimmer 1.5 on the CPU, 997-token prompt, 5 checkpoints, level changed in the
+5th message: 997 tokens read before, 324 after.
+
 ## Retired at the 2026-12-18 bump
 
 **Do not resurrect these.** `0018` (upstream #33778), `0027` (upstream #33695,

@@ -5,13 +5,38 @@
  */
 import { LocalcodeRpc, type Toast } from "./rpc";
 import { setupModes, type ModesContext } from "./modes";
+import { windowControl, type WindowContext } from "./control";
 import { existsSync, readdirSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 
-type TuiContext = ModesContext & {
-  readonly client: { rpc(definition: typeof LocalcodeRpc.Definition): { events: { on(name: "toast", handler: (event: { data: Toast }) => void): () => void } } };
+type Control = { id: string; sessionID: string; open?: string; thinking?: string; info?: boolean };
+type TuiContext = ModesContext & WindowContext & {
+  readonly client: { rpc(definition: typeof LocalcodeRpc.Definition): {
+    controlResult(input: { id: string; ok: boolean; message: string }): Promise<unknown>;
+    events: {
+      on(name: "toast", handler: (event: { data: Toast }) => void): () => void;
+      on(name: "control", handler: (event: { data: Control }) => void): () => void;
+    };
+  } };
+  readonly ui: { readonly router: { current(): { type?: string; name?: string; sessionID?: string } } };
 };
+
+/** Act on what the `localcode` tool asked, only in the window that shows its session. */
+export function setupControl(context: TuiContext): () => void {
+  try {
+    const rpc = context.client.rpc(LocalcodeRpc.Definition);
+    return rpc.events.on("control", (event) => {
+      const request = event.data;
+      if (!request?.id || context.ui.router.current()?.sessionID !== request.sessionID) return;
+      let result: { ok: boolean; message: string };
+      try { result = windowControl(context, request); } catch (error) { result = { ok: false, message: String(error) }; }
+      void Promise.resolve(rpc.controlResult({ id: request.id, ...result })).catch(() => {});
+    });
+  } catch {
+    return () => {};
+  }
+}
 
 export function setupToasts(context: TuiContext): () => void {
   try {
@@ -68,10 +93,12 @@ export default {
   id: "localcode",
   setup(context: TuiContext) {
     const stopToasts = setupToasts(context);
+    const stopControl = setupControl(context);
     const stopModes = setupModes(context);
     const stopNotice = setupUpdateNotice(context, path.dirname(fileURLToPath(import.meta.url)));
     return () => {
       stopToasts();
+      stopControl();
       stopModes();
       stopNotice();
     };

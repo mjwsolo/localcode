@@ -108,7 +108,7 @@ test("the server plugin registers the todo tool, carries turn context, guards to
   process.env.LOCALCODE_CONTEXT = "full"; // workspace snapshots are opt-in
   const dispose = await plugin.setup(runtime.ctx);
   try {
-    expect(runtime.tools.map((tool) => tool.name)).toEqual(["todowrite", "todoprogress"]);
+    expect(runtime.tools.map((tool) => tool.name)).toEqual(["todowrite", "todoprogress", "localcode"]);
     expect(runtime.tools[0].options).toEqual({ codemode: false });
     expect(runtime.tools[0].input.properties.todos.items.required).toEqual(["content", "status"]);
     for (const name of ["context", "compaction", "generate", "prompt"]) expect(runtime.sessionHooks.has(name)).toBe(true);

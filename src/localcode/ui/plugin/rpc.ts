@@ -5,8 +5,32 @@
  */
 export const Definition = {
   id: "localcode",
-  methods: {},
+  methods: {
+    // The window's answer to a `control` event.
+    controlResult: {
+      input: {
+        type: "object",
+        properties: { id: { type: "string" }, ok: { type: "boolean" }, message: { type: "string" } },
+        required: ["id", "ok", "message"],
+      },
+      output: { type: "object", properties: {} },
+    },
+  },
   events: {
+    // The `localcode` tool asks the window showing this session to act (see control.ts).
+    control: {
+      schema: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          sessionID: { type: "string" },
+          open: { type: "string" },
+          thinking: { type: "string" },
+          info: { type: "boolean" },
+        },
+        required: ["id", "sessionID"],
+      },
+    },
     toast: {
       schema: {
         type: "object",

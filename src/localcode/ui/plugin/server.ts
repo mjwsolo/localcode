@@ -20,6 +20,7 @@
  *   client.tui.showToast                ->  an RPC event the terminal UI entry (`tui.ts`) shows
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name
  */
+import { CONTROL_DESCRIPTION, ControlSchema, control, installedSkills, type ControlInput } from "./control";
 import { resolve } from "node:path";
 import LocalcodePlugin, { emptySuiteHint, pythonImportHint, pythonTestHint } from "./localcode";
 import { applyPruned, leanMessages, pruneCandidates, pruneLimits, readableToolErrors, turnRefusals, turnStartIndices, turnStarts } from "./context";
@@ -375,8 +376,17 @@ export default {
       else if (type === "session.execution.succeeded" || type === "session.execution.failed" || type === "session.execution.interrupted") busy.delete(sessionID);
     };
 
+    // Requests to the window that shows a session, waiting for its answer.
+    const asked = new Map<string, (result: { ok: boolean; message: string }) => void>();
+    let windows: { events: { emit: (name: any, data: any) => Promise<void> } } | undefined;
     try {
-      adapter.setRpc(await ctx.rpc.register(LocalcodeRpc.Definition, {}));
+      windows = await ctx.rpc.register(LocalcodeRpc.Definition, {
+        async controlResult(input: { id: string; ok: boolean; message: string }) {
+          asked.get(input.id)?.({ ok: input.ok, message: input.message });
+          return {};
+        },
+      });
+      adapter.setRpc(windows as any);
     } catch { /* A runtime without RPC still runs every gate; only notifications are lost. */ }
 
     // The checklist tool the planning rule and the open-todo gate rely on (v2 has none built in).
@@ -438,6 +448,51 @@ export default {
             throw new Error("Send done or start with item numbers only. Use todowrite to revise the list.");
           }
           return execute(input, context);
+        },
+      });
+      tools.add({
+        name: "localcode",
+        description: CONTROL_DESCRIPTION,
+        input: ControlSchema,
+        options: { codemode: false },
+        async execute(input: ControlInput, context: { sessionID: string; agent?: string; messageID: string; id: string }) {
+          const content = await control(input, {
+            async servers() {
+              const list = await ctx.mcp.list();
+              return (list?.data ?? list ?? []).map((s: any) => ({ name: s.name, status: s.status?.status ?? "unknown", error: s.status?.error }));
+            },
+            skills: () => installedSkills(),
+            // `edit.protected`: these are LocalCode's own settings, and auto-approve never answers it.
+            ask: (what) => ctx.permission.assert({
+              sessionID: context.sessionID, ...(context.agent ? { agent: context.agent } : {}), action: "edit.protected", resources: [what],
+              source: { type: "tool", messageID: context.messageID, id: context.id },
+            }),
+            async window(request) {
+              if (!windows) return;
+              const id = crypto.randomUUID();
+              const answer = new Promise<{ ok: boolean; message: string } | undefined>((resolve) => {
+                asked.set(id, resolve);
+                setTimeout(() => resolve(undefined), 3_000).unref?.();
+              });
+              try {
+                await windows.events.emit("control", { id, sessionID: context.sessionID, ...request });
+                return await answer;
+              } finally {
+                asked.delete(id);
+              }
+            },
+            async computerUse(on) {
+              const base = process.env.LOCALCODE_CONTROL_URL;
+              if (!base) throw new Error("The LocalCode service is not running.");
+              const r = await fetch(`${base}/plugins/enable`, {
+                method: "POST", signal: AbortSignal.timeout(10_000), body: JSON.stringify({ key: "computer-use", on }),
+                headers: { "content-type": "application/json", "x-localcode-token": process.env.LOCALCODE_CONTROL_TOKEN ?? "" },
+              });
+              const result: any = await r.json().catch(() => ({}));
+              if (!r.ok || result.error) throw new Error(result.error ?? `HTTP ${r.status}`);
+            },
+          });
+          return { content };
         },
       });
     });

@@ -1,0 +1,111 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 5f1de809..4f46df64 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1187,6 +1187,21 @@ private:
+     // n_swa for server_prompt::get_reuse(): 0 with a recurrent state, which holds one position only
+     int32_t n_swa_reuse;
+ 
++    // the chat template reads `reasoning_effort` (LocalCode patch 0051)
++    bool template_reads_effort = false;
++
++    // Templates that read a reasoning level can write it at the end of the instructions, after the
++    // tools (Muse Glimmer 1.5). The checkpoint at the first user message holds that line, so a new
++    // level made it and every later one unusable and the whole prompt was read again. One more
++    // checkpoint, a micro-batch earlier, ends before the line. -1: none for this prompt.
++    int32_t effort_checkpoint_pos(const server_slot & slot) const {
++        if (!template_reads_effort || params_base.n_ctx_checkpoints < 4 || !slot.task) {
++            return -1;
++        }
++        const int32_t pos = slot.task->params.message_spans.first_user_message_pos() - (int32_t) llama_n_ubatch(ctx_tgt);
++        return pos > 0 ? pos : -1;
++    }
++
+     // slots / clients
+     std::vector<server_slot> slots;
+ 
+@@ -1945,6 +1960,7 @@ private:
+ 
+             {
+                 auto caps = common_chat_templates_get_caps(chat_params.tmpls.get());
++                template_reads_effort = !caps.at("reasoning_effort_levels").empty();
+                 auto it = params_base.default_template_kwargs.find("preserve_reasoning");
+                 bool supported = caps.at("supports_preserve_reasoning").get<bool>();
+                 bool specified = params_base.preserve_reasoning_specified;
+@@ -2996,9 +3012,13 @@ private:
+         // that one instead, so each new chat re-read 4 + n_ubatch tokens. The prefix end is never
+         // thinned and is the checkpoint kept at capacity. Earlier checkpoints are evicted first.
+         const int32_t pos_prefix = slot.task->params.message_spans.first_user_message_pos();
++        const int32_t pos_effort = effort_checkpoint_pos(slot);
+         const auto is_prefix_end = [pos_prefix](const common_prompt_checkpoint & c) {
+             return pos_prefix > 0 && c.n_tokens == pos_prefix;
+         };
++        const auto is_before_effort = [pos_effort](const common_prompt_checkpoint & c) {
++            return pos_effort > 0 && c.n_tokens == pos_effort;
++        };
+ 
+         // the checkpoints of the current task, of the last min-step tokens, the oldest one and the
+         // one that ends the shared prefix are kept
+@@ -3014,6 +3034,7 @@ private:
+                 const bool keep =
+                     cur.id_task == id_task ||
+                     is_prefix_end(cur) ||
++                    is_before_effort(cur) ||
+                     it == slot.prompt.checkpoints.begin() ||
+                     cur.n_tokens + params_base.checkpoint_min_step >= n_tokens_new ||
+                     cur.n_tokens + params_base.checkpoint_min_step <= next;
+@@ -3057,7 +3078,8 @@ private:
+                 }
+             }
+             auto victim = slot.prompt.checkpoints.begin();
+-            if (slot.prompt.checkpoints.size() >= 2 && victim == keep) {
++            // at most two are skipped, and the checkpoint before the effort line needs a cap of 4 or more
++            while (std::next(victim) != slot.prompt.checkpoints.end() && (victim == keep || is_before_effort(**victim))) {
+                 ++victim;
+             }
+             const auto & cur = **victim;
+@@ -5163,6 +5185,7 @@ private:
+ 
+                     const auto & spans = slot.task->params.message_spans;
+                     const auto last_user_pos = spans.last_user_message_pos();
++                    const auto effort_pos    = effort_checkpoint_pos(slot);
+ 
+                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
+ 
+@@ -5208,6 +5231,10 @@ private:
+                         slot.set_batch_decision(batch, slot.prompt.n_tokens());
+                         slot.prompt.tokens.push_back(cur_tok);
+ 
++                        if (do_checkpoint && slot.prompt.n_tokens() == effort_pos) {
++                            break;
++                        }
++
+                         // break at the last user message, or at user messages at least min step past the last checkpoint
+                         if (do_checkpoint && spans.is_user_start(slot.prompt.n_tokens())) {
+                             const auto pos = slot.prompt.n_tokens();
+@@ -5249,6 +5276,7 @@ private:
+ 
+                     const bool is_user_start = spans.is_user_start(n_tokens_start);
+                     const bool is_last_user_message = n_tokens_start == last_user_pos;
++                    const bool is_effort_pos = effort_pos > 0 && n_tokens_start == effort_pos;
+ 
+                     // entire prompt has been processed
+                     if (slot.prompt.n_tokens() == slot.task->n_tokens()) {
+@@ -5271,7 +5299,7 @@ private:
+                     } else {
+                         // skip ordinary mid-prompt checkpoints, unless the batch starts a user
+                         // message or we are near the end of the prompt
+-                        if (!is_user_start && !near_prompt_end) {
++                        if (!is_user_start && !is_effort_pos && !near_prompt_end) {
+                             do_checkpoint = false;
+                         }
+                     }
+@@ -5291,7 +5319,7 @@ private:
+                     // no need to create checkpoints that are too close together, unless it's the last user message
+                     do_checkpoint = do_checkpoint && (
+                             slot.prompt.checkpoints.empty() ||
+-                            is_last_user_message || near_prompt_end ||
++                            is_last_user_message || is_effort_pos || near_prompt_end ||
+                             n_tokens_start > slot.prompt.checkpoints.back()->n_tokens + params_base.checkpoint_min_step);
+                     SLT_DBG(slot, "main/do_checkpoint = %s, pos_min = %d, pos_max = %d\n", do_checkpoint ? "yes" : "no", pos_min, pos_max);
+ 

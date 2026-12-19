@@ -10,10 +10,15 @@ All notable changes to LocalCode will be documented here. The format follows
 ### Added
 
 - Muse Glimmer 1.5 30B, Meta's December 2026 update, from Unsloth: Q4 (15.7 GB) and Q8 (29.6 GB), with image input and its own DFlash 2 drafter for faster replies. It always reasons; /effort sets low, medium, high or xhigh. Muse Glimmer 1.0 stays in the list. Image input needed an upstream llama.cpp change (PR 35153), added to the bundled server.
+- Ask LocalCode to change itself: "turn off my Outlook MCP", "add this MCP", "set thinking to high", "open the models menu". MCP changes apply without a restart. Adding, removing or turning something on asks you first.
 
 ### Changed
 
 - NemoChonk Nano now downloads Unsloth's files: Q4 (53.4 GB) and Q8 (58.0 GB), both for 96 GB Macs and up, with Mistral's MTP head as a separate drafter (3.5 GB). The files carry Mistral's recommended sampling settings. The ggml-org IQ2_M and MXFP4 files are no longer offered; a copy already on disk still opens.
+
+### Fixed
+
+- Changing the thinking level in a longer Muse Glimmer 1.5 chat no longer reads the whole prompt again.
 
 ## 0.6.0rc7 - 2026-12-18
 
