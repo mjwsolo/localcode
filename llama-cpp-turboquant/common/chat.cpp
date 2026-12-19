@@ -1648,7 +1648,7 @@ common_chat_template::common_chat_template(const std::string & src, const std::s
     this->bos_tok = bos_token;
     this->eos_tok = eos_token;
 
-    this->caps = jinja::caps_get(prog);
+    this->caps = jinja::caps_get(prog, this->src);
     // LOG_INF("%s: caps:\n%s\n", __func__, this->caps.to_string().c_str());
 
     this->params_init = common_chat_template_detect_params_init(this->src);

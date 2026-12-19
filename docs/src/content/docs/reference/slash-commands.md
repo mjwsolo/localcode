@@ -38,5 +38,5 @@ Dictation runs on this Mac and shares the GPU with the coding model, so it gives
 ## Notes
 
 - Image support downloads with a vision model. For a model you downloaded without it, pasting or attaching an image offers to add it, with its size, before anything downloads.
-- `/thinking` offers the loaded model's own levels. Left and right move the slider, Enter saves the level for every chat. Hidden reasoning is off by default for every model.
+- `/thinking` offers the loaded model's own levels. Left and right move the slider, Enter saves the level for every chat. A model that only turns thinking on or off shows those two; a model that always thinks has no off and starts at its low level. Hidden reasoning is off by default for every other model.
 - `/models` opens the picker described in [Models](/localcode/start-here/choose-a-model).

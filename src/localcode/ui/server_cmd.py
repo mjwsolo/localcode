@@ -7,6 +7,7 @@ flash-attn, batch sizes, checkpoints. Nothing hardcoded in the front ends.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
@@ -16,17 +17,35 @@ from localcode.config import load_config
 from localcode.runtime import NGRAM_LENGTH_FLAGS, NGRAM_SIMPLE_MATCH, LocalCodeRuntimeGateway
 
 
-def _community_template(path: Path, *, thinking: bool) -> str | None:
-    """Close an unconditional generation prefix without rewriting chat history."""
+def _gguf_template(path: Path) -> str:
+    """The GGUF's chat template, "" when the file has none or cannot be read."""
     from localcode.gguf_header import GGUFError, read_header
     try:
         with path.open("rb") as stream:
             def fetch(start, end):
                 stream.seek(start)
                 return stream.read(end - start)
-            template = read_header(fetch, path.stat().st_size).chat_template
+            return read_header(fetch, path.stat().st_size).chat_template or ""
     except (GGUFError, OSError):
-        return None
+        return ""
+
+
+def _lowest_effort_kwargs(template: str) -> dict:
+    """Template arguments for the least thinking, when the template has no way to turn it off.
+
+    A template with an effort level but no `enable_thinking` and no "none" level always thinks
+    (NemoChonk / Mistral 5, Muse Glimmer). Left alone it uses its own default, often the highest:
+    Muse Glimmer 1.5 thought at "xhigh" with thinking off in LocalCode.
+    """
+    if "enable_thinking" in template or re.search(r"""['"]none['"]""", template):
+        return {}
+    names = [n for n in ("reasoning_effort", "reasoning_strength") if re.search(rf"\b{n}\b", template)]
+    return dict.fromkeys(names, "low")
+
+
+def _community_template(path: Path, *, thinking: bool) -> str | None:
+    """Close an unconditional generation prefix without rewriting chat history."""
+    template = _gguf_template(path)
     if "\0" in template or len(template.encode()) > 65536:
         return None
     # Left trimming after the role token turns e.g. "assistant\nOK" into
@@ -134,7 +153,8 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
         pass
     mode = os.environ.get("LOCALCODE_INTERNAL_THINKING_MODE") or cfg.runtime.internal_thinking_mode or "off"
     from localcode.thinking import thinking_mode_on
-    if _is_nemochonk(gguf, choice):
+    lowest = _lowest_effort_kwargs(_gguf_template(Path(gguf))) if control not in ("none", "reasoning_effort") else {}
+    if lowest:
         control = "effort_low"
     if control in ("server", "chat_template") and not thinking_mode_on(mode):
         cmd += ["--reasoning", "off", "--reasoning-budget", "0"]
@@ -145,15 +165,12 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
         if template:
             cmd += ["--chat-template", template]
     if control == "effort_low":
-        # NemoChonk / Mistral 5: the GGUF's template reads `reasoning_effort`
-        # (low, high or max; default high) and ignores enable_thinking, and the
-        # model has no "off" level. `--reasoning off --reasoning-budget 0` left
-        # it at high effort with its thought cut at zero tokens, so the thought
-        # leaked into the reply and looped ("written, authored, oriented, ...").
-        # Thinking off asks for "low", as the packaged v15 template used to;
-        # the parser stays on so the short thought goes to reasoning_content.
+        # `--reasoning off --reasoning-budget 0` left NemoChonk at high effort with its thought cut at
+        # zero tokens, so the thought leaked into the reply and looped ("written, authored, oriented,
+        # ..."). Thinking off asks for "low"; the parser stays on so the short thought goes to
+        # reasoning_content.
         if not thinking_mode_on(mode):
-            cmd += ["--chat-template-kwargs", '{"reasoning_effort":"low"}']
+            cmd += ["--chat-template-kwargs", json.dumps(lowest, separators=(",", ":"))]
         cmd += ["--reasoning-format", "auto"]
     if control == "reasoning_effort":
         # The template reads its own `reasoning_effort` (Inkling 2: "none" to
@@ -454,10 +471,3 @@ if __name__ == "__main__":
         gguf, port = sys.argv[1], int(sys.argv[2])
         alias = sys.argv[3] if len(sys.argv) > 3 else None
         print("\n".join(server_command(gguf, port, alias)))
-
-
-def _is_nemochonk(gguf, choice) -> bool:
-    """NemoChonk / Mistral 5 GGUF, from the catalog or opened from Hugging Face."""
-    if choice is not None and getattr(choice, "architecture", None) in ("nemochonk", "mistral5"):
-        return True
-    return "nemochonk" in Path(gguf).name.lower()

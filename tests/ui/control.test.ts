@@ -93,6 +93,11 @@ test("the window opens menus, sets levels, and leaves chat-ending commands to th
   expect(windowControl(context, { thinking: "HIGH" }).ok).toBe(true);
   expect(level).toBe("high");
   expect(windowControl(context, { thinking: "max" }).message).toContain("low, high");
+  // A model that always thinks has no off.
+  const always = windowControl(context, { thinking: "off" }, undefined, false);
+  expect(always.ok).toBe(false);
+  expect(always.message).toBe("This model always thinks. Levels: low, high.");
+  expect(windowControl(context, { info: true }, undefined, false).message).not.toContain("off,");
   await expect(control({ action: "open", name: "models" }, host)).rejects.toThrow("not open");
 });
 

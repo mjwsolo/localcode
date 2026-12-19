@@ -61,6 +61,12 @@ common_chat_params common_chat_params_init_ministral_3(const common_chat_templat
         "[ARGS]",
     };
 
+    // the server keeps context checkpoints at the user messages (LocalCode patch 0052)
+    data.message_delimiters = {
+        { COMMON_CHAT_ROLE_USER, "[INST]"         },
+        { COMMON_CHAT_ROLE_TOOL, "[TOOL_RESULTS]" },
+    };
+
     if (inputs.has_continuation()) {
         const auto & msg = inputs.continue_msg;
 

@@ -185,8 +185,12 @@ def test_launcher_only_silences_reasoning_where_a_switch_exists(choice, monkeypa
     from localcode.ui.server_cmd import server_command
 
     monkeypatch.delenv("LOCALCODE_INTERNAL_THINKING_MODE", raising=False)
+    always = choice.architecture in ("nemochonk", "mistral5")
+    if always:
+        # The level comes from the GGUF's template; there is no file here.
+        monkeypatch.setattr("localcode.ui.server_cmd._gguf_template", lambda path: "{{ reasoning_effort | default('high') }}")
     cmd = server_command(f"/models/{choice.filename}", 8081, choice.key)
-    if choice.architecture in ("nemochonk", "mistral5"):
+    if always:
         # No off level: off is the template's own effort "low", the thought parsed out.
         assert "--reasoning" not in cmd and "--reasoning-budget" not in cmd
         assert json.loads(cmd[cmd.index("--chat-template-kwargs") + 1]) == {"reasoning_effort": "low"}

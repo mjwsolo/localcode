@@ -1089,6 +1089,17 @@ least 4 checkpoints are allowed, one more is taken a micro-batch before the firs
 never thinned or evicted. Glimmer 1.5 on the CPU, 997-token prompt, 5 checkpoints, level changed in the
 5th message: 997 tokens read before, 324 after.
 
+### `0052-server-thinking-options.patch` - thinking options as the template has them
+
+`common/jinja/caps.{h,cpp}`, `common/chat.cpp`, `common/parsers/ministral3.cpp`. `/props`
+`chat_template_caps` gains `supports_thinking_off`: the prompt changes with `enable_thinking`, or effort
+"none" is a level of its own. Before, the app guessed, and offered "off" for NemoChonk, which has none.
+Two fixes to the effort levels: the level a template falls back to is listed when it honors others
+(Kolibri's "high" was missing), and levels sharing a render take the name the template uses most
+(DeepSeek V4.1's "high" was listed as "xhigh"). The Ministral 3 parser, which also serves NemoChonk, now
+names its user and tool messages, so checkpoints are taken at them and 0051 works: without them a new
+thinking level re-read the whole chat.
+
 ## Retired at the 2026-12-18 bump
 
 **Do not resurrect these.** `0018` (upstream #33778), `0027` (upstream #33695,

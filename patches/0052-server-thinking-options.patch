@@ -1,0 +1,196 @@
+diff --git a/common/chat.cpp b/common/chat.cpp
+index 30b0c00b..040301b8 100644
+--- a/common/chat.cpp
++++ b/common/chat.cpp
+@@ -1648,7 +1648,7 @@ common_chat_template::common_chat_template(const std::string & src, const std::s
+     this->bos_tok = bos_token;
+     this->eos_tok = eos_token;
+ 
+-    this->caps = jinja::caps_get(prog);
++    this->caps = jinja::caps_get(prog, this->src);
+     // LOG_INF("%s: caps:\n%s\n", __func__, this->caps.to_string().c_str());
+ 
+     this->params_init = common_chat_template_detect_params_init(this->src);
+diff --git a/common/jinja/caps.cpp b/common/jinja/caps.cpp
+index 1f967daf..487c8b3a 100644
+--- a/common/jinja/caps.cpp
++++ b/common/jinja/caps.cpp
+@@ -115,6 +115,7 @@ std::map<std::string, bool> caps::to_map() const {
+         {"supports_system_role", supports_system_role},
+         {"supports_preserve_reasoning", supports_preserve_reasoning},
+         {"supports_reasoning_effort", supports_reasoning_effort},
++        {"supports_thinking_off", supports_thinking_off},
+         {"supports_object_arguments", supports_object_arguments},
+     };
+ }
+@@ -129,7 +130,20 @@ std::string caps::to_string() const {
+     return ss.str();
+ }
+ 
+-caps caps_get(jinja::program & prog) {
++// whole-word occurrences of an effort name in the template source
++static size_t caps_count_word(const std::string & src, const std::string & word) {
++    const auto is_word = [](char c) { return std::isalnum((unsigned char) c) || c == '_'; };
++    size_t n = 0;
++    for (size_t pos = src.find(word); pos != std::string::npos; pos = src.find(word, pos + word.size())) {
++        const size_t end = pos + word.size();
++        if ((pos == 0 || !is_word(src[pos - 1])) && (end == src.size() || !is_word(src[end]))) {
++            n++;
++        }
++    }
++    return n;
++}
++
++caps caps_get(jinja::program & prog, const std::string & src) {
+     caps result;
+ 
+     static const auto has_op = [](value & v, const std::string & op_name) {
+@@ -623,10 +637,14 @@ caps caps_get(jinja::program & prog) {
+             return rendered;
+         };
+ 
+-        // an unknown level shows the render of the template fallback, a level that renders the same is not honored
+-        // levels sharing a render are aliases and the highest one is kept
++        // an unknown level shows the render of the template fallback. Levels sharing a render are aliases: the one
++        // the template names most is kept, the highest one on a tie (LocalCode patch 0052).
++        struct effort_group {
++            std::string render;
++            std::vector<std::string> names;
++        };
+         const auto unknown = render("REASONING_EFFORT_UNKNOWN");
+-        std::vector<std::string> renders;
++        std::vector<effort_group> groups;
+         std::vector<std::string> rejected;
+         for (const auto & level : candidates) {
+             const auto rendered = render(level);
+@@ -637,14 +655,40 @@ caps caps_get(jinja::program & prog) {
+                 }
+                 continue;
+             }
+-            if (rendered == unknown) {
++            const auto it = std::find_if(groups.begin(), groups.end(), [&](const auto & g) { return g.render == *rendered; });
++            if (it != groups.end()) {
++                it->names.push_back(level);
++            } else {
++                groups.push_back({ *rendered, { level } });
++            }
++        }
++
++        // the fallback is a level of its own (Kolibri's "high") only next to a level the template honors
++        const bool has_level = std::any_of(groups.begin(), groups.end(), [&](const auto & g) {
++            return (!unknown || g.render != *unknown) && g.names != std::vector<std::string>{ "none" };
++        });
++
++        std::vector<std::string> names;
++        for (const auto & group : groups) {
++            if (unknown && group.render == *unknown && !has_level) {
+                 continue;
+             }
+-            const auto it = std::find(renders.begin(), renders.end(), *rendered);
+-            if (it != renders.end()) {
+-                result.reasoning_effort_levels[it - renders.begin()] = level;
+-            } else {
+-                renders.push_back(*rendered);
++            std::string name;
++            size_t      best = 0;
++            for (const auto & level : group.names) {
++                if (level == "none" && group.names.size() > 1) {
++                    continue; // same as a thinking level, so it does not turn thinking off
++                }
++                const size_t n = caps_count_word(src, level);
++                if (name.empty() || n >= best) {
++                    name = level;
++                    best = n;
++                }
++            }
++            names.push_back(name);
++        }
++        for (const auto & level : candidates) {
++            if (std::find(names.begin(), names.end(), level) != names.end()) {
+                 result.reasoning_effort_levels.push_back(level);
+             }
+         }
+@@ -655,6 +699,42 @@ caps caps_get(jinja::program & prog) {
+         }
+     }
+ 
++    JJ_DEBUG("%s\n", ">>> Running capability check: thinking off");
++
++    // case: thinking can be turned off (LocalCode patch 0052)
++    {
++        const auto render = [&](bool thinking) {
++            std::optional<std::string> rendered;
++            caps_try_execute(
++                prog,
++                [&]() {
++                    // messages
++                    return json::array({
++                        {
++                            {"role", "user"},
++                            {"content", "User message"}
++                        },
++                    });
++                },
++                [&](context & ctx) {
++                    ctx.set_val("enable_thinking", mk_val<value_bool>(thinking));
++                },
++                nullptr, // tools_fn
++                [&](context &, bool success, value &, value &, const std::string & output) {
++                    if (success) {
++                        rendered = output;
++                    }
++                }
++            );
++            return rendered;
++        };
++        const auto on  = render(true);
++        const auto off = render(false);
++        const auto & levels = result.reasoning_effort_levels;
++        result.supports_thinking_off = (on && off && *on != *off) ||
++            std::find(levels.begin(), levels.end(), "none") != levels.end();
++    }
++
+     JJ_DEBUG("%s\n", result.to_string().c_str());
+ 
+     return result;
+diff --git a/common/jinja/caps.h b/common/jinja/caps.h
+index f231309e..8c66abe7 100644
+--- a/common/jinja/caps.h
++++ b/common/jinja/caps.h
+@@ -20,6 +20,9 @@ struct caps {
+     // supports reasoning effort levels
+     bool supports_reasoning_effort = false;
+ 
++    // the prompt changes with enable_thinking, or effort "none" is a level of its own (LocalCode patch 0052)
++    bool supports_thinking_off = false;
++
+     // reasoning effort levels the template renders distinctly, from lowest to highest
+     std::vector<std::string> reasoning_effort_levels;
+ 
+@@ -39,7 +42,8 @@ struct caps {
+     std::string to_string() const;
+ };
+ 
+-caps caps_get(jinja::program & prog);
++// src: the template source, used to name a level that several effort names share
++caps caps_get(jinja::program & prog, const std::string & src = "");
+ 
+ void caps_apply_preserve_reasoning(jinja::context & ctx, bool enabled);
+ void caps_apply_reasoning_effort(jinja::context & ctx, const std::string & effort);
+diff --git a/common/parsers/ministral3.cpp b/common/parsers/ministral3.cpp
+index 9a37d029..0abf3865 100644
+--- a/common/parsers/ministral3.cpp
++++ b/common/parsers/ministral3.cpp
+@@ -61,6 +61,12 @@ common_chat_params common_chat_params_init_ministral_3(const common_chat_templat
+         "[ARGS]",
+     };
+ 
++    // the server keeps context checkpoints at the user messages (LocalCode patch 0052)
++    data.message_delimiters = {
++        { COMMON_CHAT_ROLE_USER, "[INST]"         },
++        { COMMON_CHAT_ROLE_TOOL, "[TOOL_RESULTS]" },
++    };
++
+     if (inputs.has_continuation()) {
+         const auto & msg = inputs.continue_msg;
+ 

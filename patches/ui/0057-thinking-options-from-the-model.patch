@@ -1,0 +1,431 @@
+diff --git a/packages/app/src/composer/commands.tsx b/packages/app/src/composer/commands.tsx
+--- a/packages/app/src/composer/commands.tsx
++++ b/packages/app/src/composer/commands.tsx
+@@ -11,7 +11,7 @@
+ import { toaster } from "@opencode/ui/toast"
+ import { createConfigReloadState, transitionConfigReload, type ConfigReloadEvent } from "@/composer/reload-machine"
+ import { createEffect, createResource, untrack } from "solid-js"
+-import { isThinking, levelToApply, setThinkingSetting, thinkingLevel, thinkingSetting } from "@/localcode/thinking"
++import { canTurnOff, isThinking, levelToApply, readCanTurnOff, setThinkingSetting, thinkingLevel, thinkingSetting } from "@/localcode/thinking"
+ import { useSettingsDialog } from "@/settings/command"
+ import { PHONE_MENU } from "@/localcode/menu"
+ 
+@@ -95,7 +95,9 @@
+   createEffect(() => {
+     const current = model.current()
+     if (!localcode() || current?.provider.id !== "localcode") return
+-    const next = levelToApply(thinkingSetting(), current.id, model.variant.list())
++    const levels = model.variant.list()
++    if (levels.length) void readCanTurnOff()
++    const next = levelToApply(thinkingSetting(), current.id, levels, canTurnOff())
+     if (next && untrack(() => model.variant.current()) !== next.level) model.variant.set(next.level)
+   })
+ 
+@@ -151,7 +153,7 @@
+       title: isThinking(model.variant.current()) ? "Turn thinking off" : "Turn thinking on",
+       description: "Thinking is slower and shows its reasoning",
+       slash: "thinking",
+-      disabled: !model.variant.list().some(isThinking),
++      disabled: !canTurnOff() || !model.variant.list().some(isThinking),
+       onSelect: () => {
+         const on = isThinking(model.variant.current())
+         const setting = thinkingSetting()
+diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
+--- a/packages/app/src/composer/model.ts
++++ b/packages/app/src/composer/model.ts
+@@ -1,3 +1,4 @@
++import { canTurnOff } from "@/localcode/thinking"
+ import { ImagePreview } from "@opencode/ui/image-preview"
+ import { HIDDEN_SERVER_COMMANDS, macOnlyNotice, PHONE_MENU } from "@/localcode/menu"
+ import { useDialog } from "@opencode/ui/context/dialog"
+@@ -528,7 +529,10 @@
+           const preview = adapter.controls().model.preview
+ 
+           // LocalCode: no level is the model's default, thinking off (as the Mac's /effort menu says).
+-          return (preview ? ["default", ...preview.variants] : variants()).map((value) => ({
++          // A model that always thinks has no Off.
++          const ids = preview ? ["default", ...preview.variants] : variants()
++          const always = !canTurnOff() && ids.length > 1
++          return ids.filter((value) => !always || value !== "default").map((value) => ({
+             id: value,
+             label: value === "default" ? "Off" : value,
+           }))
+diff --git a/packages/app/src/localcode/settings-rows.tsx b/packages/app/src/localcode/settings-rows.tsx
+--- a/packages/app/src/localcode/settings-rows.tsx
++++ b/packages/app/src/localcode/settings-rows.tsx
+@@ -6,7 +6,7 @@
+ import { createResource, createSignal, onCleanup, Show, type JSX } from "solid-js"
+ import { SettingsRow } from "@/settings/row"
+ import { getSettings, localcodeAvailable, setSettings, type PhoneSettings } from "./sheet"
+-import { setThinkingSetting, THINKING_LABELS, THINKING_SETTING } from "./thinking"
++import { setThinkingSetting, shownSetting, THINKING_LABELS, THINKING_SETTING } from "./thinking"
+ import { friendlyError, UNREACHABLE } from "./errors"
+ import { pluginView, type Plugin } from "./plugins-state"
+ 
+@@ -156,7 +156,7 @@
+                   <Select
+                     data-action="localcode-thinking"
+                     options={[...THINKING_SETTING]}
+-                    current={reasoning()}
++                    current={shownSetting(reasoning())}
+                     label={(value) => THINKING_LABELS[value]}
+                     placement="bottom-end"
+                     gutter={6}
+diff --git a/packages/app/src/localcode/thinking.test.ts b/packages/app/src/localcode/thinking.test.ts
+--- a/packages/app/src/localcode/thinking.test.ts
++++ b/packages/app/src/localcode/thinking.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, test } from "bun:test"
+-import { isThinking, levelToApply, thinkingLevel } from "./thinking"
++import { isThinking, levelToApply, shownSetting, thinkingLevel } from "./thinking"
+ 
+ describe("Thinking setting on the phone", () => {
+   test("each model uses its nearest level, as on the Mac", () => {
+@@ -17,6 +17,21 @@
+     expect(thinkingLevel("low", ["none", "thinking"])).toBe("thinking")
+   })
+ 
++  test("a model that always thinks uses its lowest level for off", () => {
++    expect(thinkingLevel("off", ["low", "high", "max"], false)).toBe("low")
++    expect(levelToApply("off", "always", ["low", "high", "max"], false)).toEqual({ level: "low" })
++  })
++
++  test("a model that only turns thinking on or off", () => {
++    expect(thinkingLevel("high", ["on"])).toBe("on")
++    expect(thinkingLevel("on", ["on"])).toBe("on")
++    expect(thinkingLevel("off", ["on"])).toBeUndefined()
++  })
++
++  test("a level saved on the Mac shows as the nearest setting", () => {
++    expect(["off", "minimal", "xhigh", "on", "high"].map(shownSetting)).toEqual(["off", "low", "max", "medium", "high"])
++  })
++
+   test("a level is applied once per setting and model, so a hand-picked one stays", () => {
+     expect(levelToApply(undefined, "m", ["low"])).toBeNull()
+     expect(levelToApply("high", "m", ["low", "high"])).toEqual({ level: "high" })
+diff --git a/packages/app/src/localcode/thinking.ts b/packages/app/src/localcode/thinking.ts
+--- a/packages/app/src/localcode/thinking.ts
++++ b/packages/app/src/localcode/thinking.ts
+@@ -19,11 +19,14 @@
+  * The model's level for a Settings value: off is no level (the model's default, thinking off); max is the model's
+  * highest; anything else is the model's lowest level at or above it, else its highest. Models from before thinking
+  * levels offer only "none" and "thinking": off is "none" there and every other value "thinking".
++ * A model that always thinks has no off: there it is the model's "low", else its lowest level. A model that can
++ * only think or not offers "on" alone.
+  */
+-export function thinkingLevel(setting: string | undefined, levels: readonly string[]): string | undefined {
+-  const value = setting === "on" ? "medium" : (setting ?? "off")
++export function thinkingLevel(setting: string | undefined, levels: readonly string[], canTurnOff = true): string | undefined {
++  const value = setting === "on" && !levels.includes("on") ? "medium" : (setting ?? "off")
+   if (levels.includes("thinking") && levels.includes("none")) return value === "off" ? "none" : "thinking"
+-  if (value === "off" || levels.length === 0) return undefined
++  if (levels.length === 0) return undefined
++  if (value === "off") return canTurnOff ? undefined : levels.includes("low") ? "low" : levels[0]
+   if (value === "max") return levels[levels.length - 1]
+   if (levels.includes(value)) return value
+   const want = RANK.indexOf(value)
+@@ -37,14 +40,29 @@
+ const [setting, setSetting] = createSignal<ThinkingSetting>()
+ export { setting as thinkingSetting, setSetting as setThinkingSetting }
+ 
++/** The Settings value to show for a level saved on the Mac, which can save any model's own level. */
++export function shownSetting(value: string): ThinkingSetting {
++  if ((THINKING_SETTING as readonly string[]).includes(value)) return value as ThinkingSetting
++  return value === "minimal" ? "low" : value === "xhigh" ? "max" : "medium"
++}
++
++// Whether the loaded model can answer without thinking, from LocalCode's status.
++const [canTurnOff, setCanTurnOff] = createSignal(true)
++export { canTurnOff }
++export const readCanTurnOff = () =>
++  fetch("/localcode/status", { credentials: "same-origin", cache: "no-store" })
++    .then((res) => (res.ok ? (res.json() as Promise<{ thinking?: { off?: boolean } }>) : undefined))
++    .then((status) => setCanTurnOff(status?.thinking?.off !== false))
++    .catch(() => undefined)
++
+ // The setting and model list a level was last applied for, so a level picked by hand in the composer stays until
+ // the setting changes or another model loads, as on the Mac (and not every time a composer mounts).
+ let applied = ""
+ /** The level to apply now, or null when nothing changed since the last time. */
+-export function levelToApply(value: string | undefined, model: string, levels: readonly string[]) {
++export function levelToApply(value: string | undefined, model: string, levels: readonly string[], off = true) {
+   if (!value || !levels.length) return null
+-  const key = `${value}|${model}|${levels.join(",")}`
++  const key = `${value}|${model}|${levels.join(",")}|${off}`
+   if (key === applied) return null
+   applied = key
+-  return { level: thinkingLevel(value, levels) }
++  return { level: thinkingLevel(value, levels, off) }
+ }
+diff --git a/packages/core/src/plugin/provider/localcode.ts b/packages/core/src/plugin/provider/localcode.ts
+--- a/packages/core/src/plugin/provider/localcode.ts
++++ b/packages/core/src/plugin/provider/localcode.ts
+@@ -80,16 +80,15 @@
+   return context ? Math.min(8192, Math.max(1, Math.floor(context / 4))) : 8192
+ }
+ 
+-/** Share of the step reserve a budget level may spend thinking; the rest is left for the answer. */
+-export const BUDGET_SHARE: Record<string, number> = { low: 1 / 8, medium: 1 / 4, high: 1 / 2, max: 3 / 4 }
++/** Share of the step reserve one thought may use; the rest is left for the answer. */
++export const BUDGET_SHARE = 3 / 4
+ 
+ /**
+  * Thinking levels for the loaded model; none for any other alias (its levels are unknown until it loads).
+  * The server starts with thinking off and a zero thinking budget, so every level must send both the
+  * switch and a budget: a request that only switched thinking on was cut off before its first thought.
+- * Effort levels are the chat template's own (Qwen 4 low/high/xhigh, Inkling 2 minimal..max); budget
+- * levels size the thought from the step reserve, so a larger context thinks longer. Off is the default
+- * (no level), so it never shows as a level.
++ * Effort levels are the chat template's own (Qwen 4 low/high/xhigh, Inkling 2 minimal..max). A model that
++ * can only think or not (Gemma 4, Qwen 3.6) has one level, "on". Off is no level, so it never shows as one.
+  */
+ export function variants(alias: string, current: ReturnType<typeof loaded>, output: number) {
+   const thinking = current?.alias === alias ? current.thinking : undefined
+@@ -97,13 +96,12 @@
+   const limit = Math.max(1, Math.floor(output))
+   return thinking.levels.map((level) => {
+     const effort = thinking.control === "effort"
+-    const share = effort ? BUDGET_SHARE.max : (BUDGET_SHARE[level] ?? BUDGET_SHARE.medium)
+     return {
+       id: Model.VariantID.make(level),
+       body: {
+         chat_template_kwargs: { enable_thinking: true },
+         ...(effort ? { reasoning_effort: level } : {}),
+-        thinking_budget_tokens: Math.max(1, Math.floor(limit * share)),
++        thinking_budget_tokens: Math.max(1, Math.floor(limit * BUDGET_SHARE)),
+         // Lifts any token ban the server applies while thinking is off (Inkling 2's thought marker).
+         logit_bias: [],
+       },
+diff --git a/packages/core/test/plugin/localcode.test.ts b/packages/core/test/plugin/localcode.test.ts
+--- a/packages/core/test/plugin/localcode.test.ts
++++ b/packages/core/test/plugin/localcode.test.ts
+@@ -42,8 +42,8 @@
+     // Any other alias: its levels are unknown until it loads.
+     expect(variants("gemma", qwen4, 32768)).toEqual([])
+     const gemma = loaded({ current: "gemma", state: "ready", ctx: 32768,
+-      thinking: { control: "budget", levels: ["low", "medium", "high", "max"], off: true } })
+-    expect(variants("gemma", gemma, 8192).map((item) => item.body.thinking_budget_tokens)).toEqual([1024, 2048, 4096, 6144])
++      thinking: { control: "budget", levels: ["on"], off: true } })
++    expect(variants("gemma", gemma, 8192).map((item) => [String(item.id), item.body.thinking_budget_tokens])).toEqual([["on", 6144]])
+     expect(variants("gemma", gemma, 8192)[0].body).not.toHaveProperty("reasoning_effort")
+     expect(variants("diffusion", loaded({ current: "diffusion", state: "ready", thinking: { control: "none", levels: [] } }), 8192)).toEqual([])
+     expect(variants("old", loaded({ current: "old", state: "ready" }), 8192)).toEqual([])
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -24,6 +24,7 @@
+ } from "@opentui/core"
+ import { RouteProvider, useRoute } from "./context/route"
+ import { thinkingLevel } from "./util/thinking-level"
++import { canTurnThinkingOff } from "./util/localcode"
+ import {
+   Switch,
+   Match,
+@@ -620,11 +621,12 @@
+         [
+           config.data.session?.reasoning ?? "off",
+           local.model.current()?.providerID === "localcode" ? local.model.variant.list().join(",") : "",
++          canTurnThinkingOff(),
+         ] as const,
+-      ([setting, list]) => {
++      ([setting, list, canTurnOff]) => {
+         // Only LocalCode's own models: a level an agent or another provider configured is left alone.
+         if (!list) return
+-        const want = thinkingLevel(setting, list.split(","))
++        const want = thinkingLevel(setting, list.split(","), canTurnOff)
+         if (untrack(() => local.model.variant.current()) !== want) local.model.variant.set(want)
+       },
+     ),
+diff --git a/packages/tui/src/component/dialog-variant.tsx b/packages/tui/src/component/dialog-variant.tsx
+--- a/packages/tui/src/component/dialog-variant.tsx
++++ b/packages/tui/src/component/dialog-variant.tsx
+@@ -8,7 +8,7 @@
+ import { useTheme } from "../context/theme"
+ import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
+ import { useToast } from "../ui/toast"
+-import { lastStatus } from "../util/localcode"
++import { canTurnThinkingOff } from "../util/localcode"
+ import { centered, describe, stopWidth, track } from "../util/thinking-slider"
+ 
+ /** LocalCode: /thinking, one slider from no thinking to the model's highest level. Enter saves it for every chat. */
+@@ -20,13 +20,11 @@
+   const theme = useTheme().surface("dialog")
+   const size = useTerminalDimensions()
+ 
+-  // The first stop is no level: thinking off, or the model's own default when it always thinks.
+-  const canTurnOff = () =>
+-    (lastStatus() as { thinking?: { off?: boolean } } | undefined)?.thinking?.off !== false
++  // The stops are the model's own: "off" is there only when it can answer without thinking.
+   const levels = createMemo(() => local.model.variant.list().filter((level) => level !== "default"))
+-  const labels = createMemo(() => [canTurnOff() ? "off" : "default", ...levels()])
++  const labels = createMemo(() => (canTurnThinkingOff() ? ["off", ...levels()] : levels()))
+   const [store, setStore] = createStore({
+-    active: Math.max(0, levels().indexOf(local.model.variant.current() ?? "") + 1),
++    active: Math.max(0, labels().indexOf(local.model.variant.current() ?? "off")),
+   })
+   const width = createMemo(() => stopWidth(labels(), Math.min(size().width - 8, 76)))
+   const line = createMemo(() => track(labels().length, store.active, width()))
+@@ -35,7 +33,8 @@
+     setStore("active", Math.min(labels().length - 1, Math.max(0, store.active + step)))
+ 
+   function save(index = store.active) {
+-    const level = index === 0 ? undefined : levels()[index - 1]
++    const label = labels()[index]
++    const level = label === "off" ? undefined : label
+     dialog.clear()
+     local.model.variant.set(level)
+     void config
+@@ -82,7 +81,7 @@
+         </For>
+       </box>
+       <text fg={theme.text.muted} marginTop={1}>
+-        {margin() + describe(store.active, labels().length, canTurnOff())}
++        {margin() + describe(labels()[store.active], store.active, labels().length)}
+       </text>
+     </DialogLayout>
+   )
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -130,6 +130,7 @@
+ import { rowsAfter, rowsBefore, rowWeight } from "./mount-budget"
+ import { autoApproves } from "../../util/permission"
+ import { thinkingLevel } from "../../util/thinking-level"
++import { canTurnThinkingOff } from "../../util/localcode"
+ export { InlineToolRow } from "./message-parts"
+ export { toolDisplay } from "./message-parts"
+ 
+@@ -1036,7 +1037,8 @@
+             })
+             .catch(toast.error)
+         const levels = local.model.variant.list()
+-        if (levels.length > 0) {
++        // A model that always thinks: the command only shows or hides its thoughts.
++        if (levels.length > 0 && canTurnThinkingOff()) {
+           const on = local.model.variant.current() !== undefined
+           // On uses Settings > Thinking's level, or medium while that is off.
+           const setting = config.session?.reasoning
+diff --git a/packages/tui/src/util/localcode.ts b/packages/tui/src/util/localcode.ts
+--- a/packages/tui/src/util/localcode.ts
++++ b/packages/tui/src/util/localcode.ts
+@@ -91,6 +91,10 @@
+ // Without a control URL (plain config setups) the answer is always "loaded".
+ const [status, setStatus] = createSignal<Status>()
+ export const lastStatus = status
++
++/** Whether the loaded model can answer without thinking; some always think (Muse Glimmer, NemoChonk). */
++export const canTurnThinkingOff = () =>
++  (status() as { thinking?: { off?: boolean } } | undefined)?.thinking?.off !== false
+ const [importHint, setImportHint] = createSignal<string>()
+ export const pendingImportHint = importHint
+ export const clearImportHint = () => setImportHint(undefined)
+diff --git a/packages/tui/src/util/thinking-level.ts b/packages/tui/src/util/thinking-level.ts
+--- a/packages/tui/src/util/thinking-level.ts
++++ b/packages/tui/src/util/thinking-level.ts
+@@ -10,10 +10,13 @@
+  * The model's level for a Settings value: off is no level (the model's default, thinking off); max is the
+  * model's highest; anything else is the model's lowest level at or above it, else its highest.
+  * Levels the scale does not know keep their order and only match exactly or as the highest.
++ * A model that always thinks has no off: there it is the model's "low", else its lowest level. A model that can
++ * only think or not offers "on" alone.
+  */
+-export function thinkingLevel(setting: string | undefined, levels: readonly string[]): string | undefined {
+-  const value = setting === "on" ? "medium" : (setting ?? "off")
+-  if (value === "off" || levels.length === 0) return undefined
++export function thinkingLevel(setting: string | undefined, levels: readonly string[], canTurnOff = true): string | undefined {
++  const value = setting === "on" && !levels.includes("on") ? "medium" : (setting ?? "off")
++  if (levels.length === 0) return undefined
++  if (value === "off") return canTurnOff ? undefined : levels.includes("low") ? "low" : levels[0]
+   if (value === "max") return levels[levels.length - 1]
+   if (levels.includes(value)) return value
+   const want = RANK.indexOf(value)
+diff --git a/packages/tui/src/util/thinking-slider.ts b/packages/tui/src/util/thinking-slider.ts
+--- a/packages/tui/src/util/thinking-slider.ts
++++ b/packages/tui/src/util/thinking-slider.ts
+@@ -23,8 +23,9 @@
+   return " ".repeat(Math.max(0, before)) + label + " ".repeat(Math.max(0, width - Math.max(0, before) - label.length))
+ }
+ 
+-export function describe(active: number, count: number, canTurnOff: boolean) {
+-  if (active === 0) return canTurnOff ? "No thinking: answers right away" : "This model always thinks: its own default"
++export function describe(label: string | undefined, active: number, count: number) {
++  if (label === "off") return "No thinking: answers right away"
++  if (label === "on") return "Thinks before answering: slower, sometimes better"
+   if (active === count - 1) return "Thinks the longest: slowest, best for hard problems"
+-  return active === 1 ? "Thinks briefly before answering" : "Thinks longer before answering"
++  return active <= 1 ? "Thinks briefly before answering" : "Thinks longer before answering"
+ }
+diff --git a/packages/tui/test/localcode-thinking-level.test.ts b/packages/tui/test/localcode-thinking-level.test.ts
+--- a/packages/tui/test/localcode-thinking-level.test.ts
++++ b/packages/tui/test/localcode-thinking-level.test.ts
+@@ -4,12 +4,12 @@
+ const qwen4 = ["low", "high", "xhigh"]
+ const qwen38 = ["low", "medium", "xhigh"]
+ const inkling = ["minimal", "low", "medium", "high", "max"]
+-const budget = ["low", "medium", "high", "max"]
++const onOff = ["on"]
+ 
+ describe("Settings > Thinking maps to each model's own levels", () => {
+   test("off is no level, for every model", () => {
+-    for (const levels of [qwen4, qwen38, inkling, budget]) expect(thinkingLevel("off", levels)).toBeUndefined()
+-    expect(thinkingLevel(undefined, budget)).toBeUndefined()
++    for (const levels of [qwen4, qwen38, inkling, onOff]) expect(thinkingLevel("off", levels)).toBeUndefined()
++    expect(thinkingLevel(undefined, onOff)).toBeUndefined()
+   })
+   test("highest is the model's highest", () => {
+     expect(thinkingLevel("max", qwen4)).toBe("xhigh")
+@@ -19,11 +19,20 @@
+     expect(thinkingLevel("medium", qwen4)).toBe("high")
+     expect(thinkingLevel("high", qwen38)).toBe("xhigh")
+     expect(thinkingLevel("low", inkling)).toBe("low")
+-    expect(thinkingLevel("high", budget)).toBe("high")
+   })
+   test("the old on/off setting's on reads as medium", () => {
+-    expect(thinkingLevel("on", budget)).toBe("medium")
++    expect(thinkingLevel("on", qwen38)).toBe("medium")
+   })
++  test("a model that can only think or not uses on for every level", () => {
++    for (const value of ["low", "medium", "max", "on"]) expect(thinkingLevel(value, onOff)).toBe("on")
++  })
++  test("a model that always thinks uses its lowest level for off", () => {
++    expect(thinkingLevel("off", ["low", "medium", "high", "xhigh"], false)).toBe("low")
++    expect(thinkingLevel(undefined, ["minimal", "low", "high"], false)).toBe("low")
++    expect(thinkingLevel("off", ["high", "max"], false)).toBe("high")
++    expect(thinkingLevel("high", ["low", "high", "max"], false)).toBe("high")
++    expect(thinkingLevel("off", [], false)).toBeUndefined()
++  })
+   test("a model without levels gets none", () => {
+     expect(thinkingLevel("max", [])).toBeUndefined()
+   })
+diff --git a/packages/tui/test/component/dialog-variant.test.tsx b/packages/tui/test/component/dialog-variant.test.tsx
+--- a/packages/tui/test/component/dialog-variant.test.tsx
++++ b/packages/tui/test/component/dialog-variant.test.tsx
+@@ -1,4 +1,5 @@
+-import { expect, test } from "bun:test"
++import { expect, spyOn, test } from "bun:test"
++import * as localcode from "../../src/util/localcode"
+ import { DialogVariant } from "../../src/component/dialog-variant"
+ import { centered, describe, stopWidth, track } from "../../src/util/thinking-slider"
+ import { agent, model, renderLocal } from "../fixture/local"
+@@ -41,5 +42,20 @@
+     const mark = Math.floor(width / 2) + track(labels.length, index, width).left.length
+     expect(mark).toBe(row.indexOf(label) + Math.floor(label.length / 2))
+   })
+-  expect(describe(0, 4, false)).toContain("always thinks")
++  expect(describe("off", 0, 4)).toContain("No thinking")
++  expect(describe("low", 0, 4)).toContain("briefly")
++  expect(describe("on", 1, 2)).toContain("Thinks before answering")
+ })
++
++test("a model that always thinks has no off stop", async () => {
++  const status = spyOn(localcode, "canTurnThinkingOff").mockReturnValue(false)
++  try {
++    await using setup = await open()
++    setup.dialog.replace(() => <DialogVariant />)
++    const frame = await setup.waitForFrame((frame) => frame.includes("Faster"))
++    expect(frame).not.toContain("off")
++    expect(frame).not.toContain("default")
++  } finally {
++    status.mockRestore()
++  }
++})

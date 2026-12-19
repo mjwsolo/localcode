@@ -1,7 +1,7 @@
 {
   "binaries": {
-    "localcode-ui": "fb6f386b254befc4ef94ed47f613a9be32c4a3a4bcf17502add61749437f13d9",
-    "localcode-web.bin": "75bacf48f9e30ef1535624da9eafeb743a81d6eb6d131decb4a111ecf1e30e1b"
+    "localcode-ui": "894ddd901d7ffac47d3ad737817184207fc7907684ca0685f499a777b40d21c0",
+    "localcode-web.bin": "168286b98ef7c2df0900113d494b1aa027c8f02d9bfde200a23dd64c0b8c4552"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
   "patches": {
@@ -58,6 +58,7 @@
     "0053-idle-reload-progress.patch": "1a0f08c68892ec94c5b560a449d9a9368dd46d09ec34bb6f7ccc0bdcd36593da",
     "0054-community-model-updates.patch": "341ae16cba51c943b0f98e38238da3c76403dd7f983356b6532e02098431999d",
     "0055-plugin-sets-model.patch": "d7b040fe33b136d59ba6e536060bac23177bee7805704b3b611ff8e4cd1ed99d",
-    "0056-thinking-slider.patch": "d3d28bd69e2b15cfef261c86b5dd671425c1de56a5f1db3edc9b1c4fbfcc6605"
+    "0056-thinking-slider.patch": "d3d28bd69e2b15cfef261c86b5dd671425c1de56a5f1db3edc9b1c4fbfcc6605",
+    "0057-thinking-options-from-the-model.patch": "0594271713fe5afdc2abe2615068ec8faa3c0d015031e8a910cb9de3178b3d5b"
   }
 }

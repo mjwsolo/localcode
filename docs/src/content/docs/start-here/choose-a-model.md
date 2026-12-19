@@ -73,7 +73,7 @@ localcode does not publish throughput figures, because real speed depends on you
 
 ## Hidden reasoning
 
-Hidden reasoning ("thinking") is off by default for every model, except models such as Flint that cannot turn it off (their thinking is hidden). `/thinking` sets the level for models that have a thinking mode, and **Reasoning shown** in `/settings` sets whether the reasoning is shown collapsed.
+Hidden reasoning ("thinking") is off by default for every model, except models that cannot turn it off: Flint, Muse Glimmer and NemoChonk (their thinking is hidden, and the last two start at their low level). `/thinking` sets the level for models that have a thinking mode, and **Reasoning shown** in `/settings` sets whether the reasoning is shown collapsed.
 
 ## Vision
 

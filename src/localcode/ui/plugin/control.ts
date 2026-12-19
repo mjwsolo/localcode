@@ -96,7 +96,7 @@ export type ControlHost = {
   dir?: string;
 };
 
-const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const LEVELS = ["off", "on", "minimal", "low", "medium", "high", "xhigh", "max"];
 const NO_WINDOW = "LocalCode is not open here. Use model to open it.";
 
 export async function control(input: ControlInput, host: ControlHost): Promise<string> {
@@ -318,24 +318,29 @@ export async function switchModel(model: InstalledModel, select: () => boolean, 
   }
 }
 
+/** Whether the loaded model can answer without thinking (the service reads it from the model). */
+export const canTurnThinkingOff = async (): Promise<boolean> => (await service("/status").catch(() => undefined))?.thinking?.off !== false;
+
 /** Menus that end or replace the chat the model is answering in. The person types these. */
 const PERSON_ONLY = new Set(["exit", "new", "clear", "undo", "redo", "restart", "reload", "cd"]);
 
-export function windowControl(context: WindowContext, request: { open?: string; thinking?: string; info?: boolean; model?: InstalledModel }, switching?: (model: InstalledModel) => void): { ok: boolean; message: string } {
+export function windowControl(context: WindowContext, request: { open?: string; thinking?: string; info?: boolean; model?: InstalledModel }, switching?: (model: InstalledModel) => void, canTurnOff = true): { ok: boolean; message: string } {
   if (request.model) {
     if (!switching || !context.ui.model.set) return { ok: false, message: "This window cannot switch models. Use open models." };
     switching(request.model);
     return { ok: true, message: `Switching to ${request.model.alias} when the current reply ends.` };
   }
   const commands = context.keymap.commands().filter((c) => c.id && c.slash && !PERSON_ONLY.has(c.slash.name));
-  const levels = ["off", ...context.ui.model.variant.list().filter((v) => v !== "default")];
+  // The loaded model's own levels; "off" only when it can answer without thinking.
+  const own = context.ui.model.variant.list().filter((v) => v !== "default");
+  const levels = canTurnOff ? ["off", ...own] : own;
   if (request.info) {
     const model = context.ui.model.current();
-    return { ok: true, message: `Thinking: ${model?.variant ?? "off"} (${levels.join(", ")})\nMenus: ${[...new Set(commands.map((c) => c.slash!.name))].sort().join(", ")}` };
+    return { ok: true, message: `Thinking: ${model?.variant ?? (canTurnOff ? "off" : "always on")} (${levels.join(", ") || "no levels"})\nMenus: ${[...new Set(commands.map((c) => c.slash!.name))].sort().join(", ")}` };
   }
   if (request.thinking) {
     const level = levels.find((v) => v.toLowerCase() === request.thinking!.toLowerCase().replace(/^default$/, "off"));
-    if (!level) return { ok: false, message: `Levels: ${levels.join(", ")}.` };
+    if (!level) return { ok: false, message: `${canTurnOff ? "" : "This model always thinks. "}Levels: ${levels.join(", ") || "none"}.` };
     return context.ui.model.variant.set(level === "off" ? undefined : level)
       ? { ok: true, message: `Thinking: ${level}.` }
       : { ok: false, message: "The thinking level could not be changed." };

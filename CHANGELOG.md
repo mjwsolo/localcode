@@ -11,7 +11,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 - Muse Glimmer 1.5 30B, Meta's December 2026 update, from Unsloth: Q4 (15.7 GB) and Q8 (29.6 GB), with image input and its own DFlash 2 drafter for faster replies. It always reasons; /thinking sets low, medium, high or xhigh. Muse Glimmer 1.0 stays in the list. Image input needed an upstream llama.cpp change (PR 35153), added to the bundled server.
 - Ask LocalCode to change itself: "turn off my Outlook MCP", "add this MCP", "set thinking to high", "switch to Qwen", "open settings". MCP, skill and permission changes apply without a restart; a model switch waits for the reply to end. Adding, removing or turning something on, and auto-accepting permissions, asks you first.
-- `/thinking`: a slider from off to the loaded model's highest thinking level. Left and right move it, Enter saves it for every chat. It replaces the Thinking row in /settings.
+- `/thinking`: a slider with the loaded model's own thinking levels. Left and right move it, Enter saves it for every chat. It replaces the Thinking row in /settings.
 - `localcode mcp serve` offers the same controls to Claude Code, Codex and other MCP clients (`localcode_control`). You confirm in your open LocalCode window, or in a macOS dialog while LocalCode is closed.
 
 ### Changed
@@ -20,7 +20,9 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Fixed
 
-- Changing the thinking level in a longer Muse Glimmer 1.5 chat no longer reads the whole prompt again.
+- Changing the thinking level in a longer Muse Glimmer 1.5 chat no longer reads the instructions and tools again. The conversation itself is still read again on models that write the level before it (Muse Glimmer 1.5, NemoChonk).
+- Thinking options match each model, read from the model itself. Models that always think (NemoChonk, Muse Glimmer) no longer offer "off"; models that can only think or not (Gemma 4, Qwen 3.6, North Mini Code) offer off and on instead of four levels LocalCode made up; Kolibri gets its missing "high", and DeepSeek V4.1's "high" is no longer called "xhigh". The same on the phone, in chat and through MCP.
+- With thinking off, Muse Glimmer thought at its own default (xhigh on 1.5, high on 1.0). Models that always think now use their low level.
 
 ## 0.6.0rc7 - 2026-12-18
 

@@ -5,7 +5,7 @@
  */
 import { LocalcodeRpc, type Toast } from "./rpc";
 import { setupModes, type ModesContext } from "./modes";
-import { control, installedModels, installedSkills, serverList, setComputerUse, switchIn, switchModel, windowControl, type ControlHost, type ControlInput, type InstalledModel, type WindowContext } from "./control";
+import { control, installedModels, installedSkills, serverList, setComputerUse, switchIn, switchModel, canTurnThinkingOff, windowControl, type ControlHost, type ControlInput, type InstalledModel, type WindowContext } from "./control";
 import { existsSync, readdirSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -35,11 +35,11 @@ const switching = (context: TuiContext) => (model: InstalledModel) => void switc
 export function setupControl(context: TuiContext): () => void {
   try {
     const rpc = context.client.rpc(LocalcodeRpc.Definition);
-    return rpc.events.on("control", (event) => {
+    return rpc.events.on("control", async (event) => {
       const request = event.data;
       if (!request?.id || context.ui.router.current()?.sessionID !== request.sessionID) return;
       let result: { ok: boolean; message: string };
-      try { result = windowControl(context, request, switching(context)); } catch (error) { result = { ok: false, message: String(error) }; }
+      try { result = windowControl(context, request, switching(context), await canTurnThinkingOff()); } catch (error) { result = { ok: false, message: String(error) }; }
       void Promise.resolve(rpc.controlResult({ id: request.id, ...result })).catch(() => {});
     });
   } catch {
@@ -59,7 +59,7 @@ export function setupOutsideControl(context: TuiContext): () => void {
   const post = async (path: string, body: unknown): Promise<any> =>
     (await fetch(base + path, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(5_000) })).json();
   const act = async (id: string, request: ControlInput) => {
-    const window: ControlHost["window"] = async (wanted) => windowControl(context, wanted, switching(context));
+    const window: ControlHost["window"] = async (wanted) => windowControl(context, wanted, switching(context), await canTurnThinkingOff());
     try {
       const message = await control(request, {
         servers: async () => serverList(await context.client.mcp.list()),
