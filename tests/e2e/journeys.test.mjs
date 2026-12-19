@@ -909,7 +909,7 @@ test("computer tools connect and disconnect in one chat", {skip: !existsSync(cua
     await s.key("Escape")
     await s.settle()
     await s.key("Escape")
-    await new Promise(r => setTimeout(r, 3000))
+    await new Promise(r => setTimeout(r, 12_000))   // the desktop driver starts and connects
     await send(5)
     for (const count of [0, 5]) {
       await openCommand(s, "plugins")
@@ -918,7 +918,7 @@ test("computer tools connect and disconnect in one chat", {skip: !existsSync(cua
       await s.key(" ")
       await s.waitFor(count ? /Computer use\s+Experimental\s+[●○] on/ : /Computer use\s+Experimental\s+[●○] off/)
       await s.key("Escape")
-      await new Promise(r => setTimeout(r, 2500))
+      await new Promise(r => setTimeout(r, 8_000))
       await send(count)
     }
   })
