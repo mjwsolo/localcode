@@ -30,12 +30,13 @@ from typing import Any, Callable, TextIO
 
 from localcode import computer_policy
 from localcode.addons import ACTION_TOOLS, READ_TOOLS
-from localcode.computer_browser import Browser, FIELDS
+from localcode.computer_browser import Browser, FIELDS, is_browser
 
 INSTRUCTIONS = (
     "Use these to do things for the user in websites and Mac apps: book, buy, fill in, send, change. Web search only finds information. "
     "For a website start with browser op browser_prepare: it opens a fresh browser and returns its tab. Navigate there, read the page "
-    "with get_browser_state, then act. This reads text, so prefer it to screenshots. Desktop control is for Mac apps and pages that need the user's own login. "
+    "with get_browser_state, then act. When the task needs the user's own login, use their open browser, whichever it is: "
+    "inspect list_windows, get_window_state, then act. Both read pages as text, so ask for a screenshot only when the text is not enough. "
     "For desktop actions use the latest window token or screenshot coordinates."
 )
 
@@ -50,7 +51,7 @@ GROUPS = {
 }
 TOOLS = set(READ_TOOLS) | set(ACTION_TOOLS)
 HELP = {
-    "inspect": "See Mac apps and windows. get_window_state uses pid + window_id. verify_state waits for label expect.",
+    "inspect": "See Mac apps and windows. get_window_state uses pid + window_id, optional query. Browsers come as text; include_screenshot adds a picture. verify_state waits for label expect.",
     "act": "Use fresh element_token or x,y. Drag from_x,from_y to to_x,to_y.",
     "launch_app": "Open by name or bundle_id.",
     "get_browser_state": "Read a web page as text: target_id + tab_id, optional query. pid lists a browser's tabs.",
@@ -101,7 +102,7 @@ def short_tool(tool: dict) -> dict:
         name: _short_property(name, spec)
         for name, spec in (schema.get("properties") or {}).items()
         if (name in fields if fields is not None else name in required or
-            (name not in ADVANCED and name not in OMIT.get(tool["name"], ())))
+            (tool["name"], name) == ("get_window_state", "include_screenshot") or (name not in ADVANCED and name not in OMIT.get(tool["name"], ())))
     }
     if tool["name"] == "verify_state":
         props = {"pid": {"type": "integer"}, "window_id": {"type": "integer"},
@@ -211,6 +212,22 @@ def restrict(message: dict, schemas: dict[str, set[str]]) -> dict:
             arguments["expect"] = [{"element": {"selector": {"label_contains": label}, "exists": True}}]
         arguments.update(timeout_ms=2000, include_screenshot=False)
     return dict(message, params=dict(params, arguments=arguments))
+
+
+_browsers: dict[int, bool] = {}
+
+
+def text_only(message: dict) -> None:
+    """A browser window reads as text unless a picture is asked for: a screenshot of every step fills the context."""
+    params = message["params"]
+    args = params.get("arguments") or {}
+    pid = args.get("pid")
+    if params.get("name") != "get_window_state" or "include_screenshot" in args or type(pid) is not int:
+        return
+    if pid not in _browsers:
+        _browsers[pid] = is_browser(pid)
+    if _browsers[pid]:
+        args["include_screenshot"] = False
 
 
 class WindowTokens:
@@ -569,6 +586,7 @@ class Proxy:
                             if message["params"]["name"] in FIELDS:
                                 message = self.browser.prepare(message, self.schemas, computer_policy.refusal)
                             else:
+                                text_only(message)
                                 reason = computer_policy.refusal(message, self.windows.windows)
                                 if reason:
                                     raise ValueError(reason)

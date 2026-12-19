@@ -156,3 +156,18 @@ def test_gives_up_when_no_window_appears(monkeypatch):
     while driver(b, {"id": 6}, windows=[]):
         steps += 1
     assert steps == 4 and not b.opening
+
+
+def test_the_users_own_browser_is_read_through_its_window():
+    b = Browser()
+    call(b, "get_browser_state", pid=100, window_id=20)
+    refused = reply(b, status="refused")
+    assert refused["isError"] and "get_window_state" in refused["content"][0]["text"]
+
+
+def test_browser_windows_come_without_a_screenshot_unless_asked(monkeypatch):
+    monkeypatch.setattr(computer_mcp, "_browsers", {5: True, 6: False})
+    for args, expected in (({"pid": 5}, False), ({"pid": 6}, None), ({"pid": 5, "include_screenshot": True}, True)):
+        msg = {"params": {"name": "get_window_state", "arguments": args}}
+        computer_mcp.text_only(msg)
+        assert msg["params"]["arguments"].get("include_screenshot") is expected
