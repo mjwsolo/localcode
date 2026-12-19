@@ -744,10 +744,16 @@ function repairProjectPath(value: string, directory: string, mustExist: boolean)
     const candidate = join(root, ...rest.slice(k));
     if (existsSync(candidate) || (!mustExist && rest.length - k > 1 && isDir(join(root, rest[k])))) return { path: candidate };
   }
-  // Nothing in the project matches. Say so only when a refusal cannot cost anything:
-  // the tool needs the path to exist, and the model had started down a real
-  // directory toward the project. A new file somewhere else, or an invented
-  // root that matches nothing, is left to the normal flow.
+  // An invented root ("/workspace/STATUS.txt", from models used to containers): macOS allows no new
+  // folder at the top of the disk, so the call cannot work whatever the user answers. Asking for
+  // permission only made the model give up; the retry goes to the project. Writes only: a read that
+  // finds nothing is left to the normal flow below.
+  if (!mustExist && dirname(ancestor) === ancestor && rest.length > 1) {
+    return { error: `/${rest[0]} does not exist on this Mac and cannot be created. Nothing was done. The project root is ${root}. Retry with a path relative to the project root, for example ${JSON.stringify(rest.slice(1).join(sep))}.` };
+  }
+  // Nothing in the project matches. Say so only when a refusal cannot cost anything: the tool needs
+  // the path to exist, and the model had started down a real directory toward the project. A new
+  // file somewhere else is left to the normal flow.
   if (!mustExist || dirname(ancestor) === ancestor) return {};
   return { error: `That path is not inside the project: the directory ${dirname(target)} does not exist. The project root is ${root}. Retry with a path relative to the project root${rest.length ? `, for example ${JSON.stringify(rest[rest.length - 1])}` : ""}.` };
 }
