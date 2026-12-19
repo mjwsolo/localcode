@@ -33,7 +33,9 @@ from localcode.addons import ACTION_TOOLS, READ_TOOLS
 from localcode.computer_browser import Browser, FIELDS
 
 INSTRUCTIONS = (
-    "Prefer get_browser_state for Chrome, Edge and Brave. Use browser_prepare for fresh public browsing only. "
+    "Use these to do things for the user in websites and Mac apps: book, buy, fill in, send, change. Web search only finds information. "
+    "For a website start with browser op browser_prepare: it opens a fresh browser and returns its tab. Navigate there, read the page "
+    "with get_browser_state, then act. This reads text, so prefer it to screenshots. Desktop control is for Mac apps and pages that need the user's own login. "
     "For desktop actions use the latest window token or screenshot coordinates."
 )
 
@@ -48,11 +50,11 @@ GROUPS = {
 }
 TOOLS = set(READ_TOOLS) | set(ACTION_TOOLS)
 HELP = {
-    "inspect": "Desktop. get_window_state uses pid + window_id. verify_state waits for label expect.",
+    "inspect": "See Mac apps and windows. get_window_state uses pid + window_id. verify_state waits for label expect.",
     "act": "Use fresh element_token or x,y. Drag from_x,from_y to to_x,to_y.",
     "launch_app": "Open by name or bundle_id.",
-    "get_browser_state": "Prefer for web. Bind pid + window_id, then read target_id + tab_id. Optional query.",
-    "browser": "Use bound tab and fresh ref. browser_prepare opens a fresh signed-out browser.",
+    "get_browser_state": "Read a web page as text: target_id + tab_id, optional query. pid lists a browser's tabs.",
+    "browser": "Act on a website for the user: navigate, click, type, select. Use a tab and fresh ref from get_browser_state. browser_prepare opens a fresh signed-out browser and returns its tab.",
 }
 
 # Arguments only automation scripts or debugging need. Required arguments are always kept.
@@ -488,6 +490,10 @@ class Proxy:
                     refresh = None
                 if refresh is not None:
                     self._send(proc, refresh)
+                    continue
+                step = self.browser.follow(message, computer_policy.refusal) if self.active() else None
+                if step is not None:
+                    self._send(proc, step)
                     continue
                 if "method" not in message:
                     self.inflight.discard(key)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from urllib.parse import urlsplit
 
@@ -46,6 +47,7 @@ class Browser:
         self.session = "lc-" + uuid.uuid4().hex
         self.pending = {}
         self.targets = {}
+        self.opening = {}   # request id -> {"pid", "tries"} while its window and tabs are looked up
 
     def prepare(self, message, schemas, policy):
         """Only use targets the driver bound exactly. Recheck app policy for each call."""
@@ -59,16 +61,20 @@ class Browser:
         if name == "browser_prepare":
             # Never accept model-supplied profile, endpoint or startup options.
             args = {"allow_launch": True, "profile": {"mode": "isolated_new"}}
-        elif name == "get_browser_state" and not {"target_id", "tab_id"}.intersection(args):
-            if set(args) != {"pid", "window_id"} or any(type(v) is not int or v <= 0 for v in args.values()):
-                raise ValueError("Bind a browser with pid and window_id only.")
+        elif name == "get_browser_state" and type(args.get("pid")) is int and args["pid"] > 0 and not {
+                "window_id", "target_id", "tab_id"}.intersection(args):
+            return self.find_window(message["id"], args["pid"])
+        elif name == "get_browser_state" and self.tab(args) is None and all(
+                type(args.get(k)) is int and args[k] > 0 for k in ("pid", "window_id")):
+            # A window opens its tab list; whatever else came along belongs to the next call.
+            args = {k: args[k] for k in ("pid", "window_id")}
             window = dict(args)
         else:
-            target, tab = args.get("target_id"), args.get("tab_id")
-            if not isinstance(target, str) or not isinstance(tab, str) or (target, tab) not in self.targets:
-                raise ValueError("Bind the browser window again before using this tab.")
-            if "pid" in args or "window_id" in args:
-                raise ValueError("Use only target_id and tab_id after binding.")
+            found = self.tab(args)
+            if found is None:
+                raise ValueError(self.next_step(name))
+            args = {k: v for k, v in args.items() if k not in ("pid", "window_id")}
+            args["target_id"], args["tab_id"] = target, tab = found
             if name == "get_browser_state":
                 args.update(snapshot_format="semantic_v2", include_screenshot=False)
             elif name == "browser_navigate":
@@ -84,6 +90,62 @@ class Browser:
         args["session"] = self.session
         self.pending[message["id"]] = (name, window, "target_id" in args)
         return dict(message, params={"name": name, "arguments": args})
+
+    def tab(self, args):
+        """The bound tab a call means: the one it names, or the only one there is when it names none."""
+        named = {k: args[k] for k in ("target_id", "tab_id") if args.get(k)}
+        window = {k: args[k] for k in ("pid", "window_id") if args.get(k)}
+        hits = [(target, tab) for (target, tab), at in self.targets.items()
+                if named.get("target_id", target) == target and named.get("tab_id", tab) == tab
+                and all(at.get(k) == v for k, v in window.items())]
+        # A window without a tab asks for that window's tab list.
+        return hits[0] if len(hits) == 1 and (named or not window) else None
+
+    def next_step(self, name):
+        """What to call instead, spelled out: a refusal alone sends a model in circles."""
+        if self.targets:
+            tabs = ", ".join(f"target_id {target} tab_id {tab}" for target, tab in list(self.targets)[:8])
+            return f"{name} needs one of these tabs: {tabs}."
+        return ("No page is open yet. Call browser with op browser_prepare for a fresh browser, or get_browser_state with "
+                "the pid of an open Chrome, Edge or Brave. Both return the tabs to use.")
+
+    def find_window(self, key, pid, tries=0):
+        """Look the window up here, so opening a page is one call for the model instead of three."""
+        self.opening[key] = {"pid": pid, "tries": tries}
+        return {"jsonrpc": "2.0", "id": key, "method": "tools/call", "params": {"name": "list_windows", "arguments": {"pid": pid}}}
+
+    def follow(self, message, policy):
+        """The next driver request for an answer that is only a step, or None when it is the answer."""
+        key = message.get("id")
+        if "method" in message or key is None:
+            return None
+        data = (message.get("result") or {}).get("structuredContent") or {}
+        step = self.opening.pop(key, None)
+        if step is None:
+            entry = self.pending.get(key)
+            if entry and entry[0] == "browser_prepare" and type(data.get("prepared_pid")) is int:
+                del self.pending[key]
+                return self.find_window(key, data["prepared_pid"])
+            return None
+        windows = [w for w in data.get("windows") or [] if w.get("pid") == step["pid"] and type(w.get("window_id")) is int]
+        # A browser that has just started needs a moment to show its window.
+        if not windows and step["tries"] < 4:
+            time.sleep(0.4)
+            return self.find_window(key, step["pid"], step["tries"] + 1)
+        # Several windows: the model chooses, and gets the list to choose from.
+        if len(windows) != 1:
+            message["result"] = self.reply(message, json.dumps({"pid": step["pid"], "windows": [
+                {"window_id": w["window_id"], "title": str(w.get("title", ""))[:100]} for w in windows[:12]],
+                "next": "get_browser_state with pid and window_id"}))["result"]
+            return None
+        window = {"pid": step["pid"], "window_id": windows[0]["window_id"]}
+        reason = policy({"method": "tools/call", "params": {"name": "get_browser_state", "arguments": window}}, {})
+        if reason:
+            message["result"] = self.reply(message, reason, True)["result"]
+            return None
+        self.pending[key] = ("get_browser_state", window, False)
+        return {"jsonrpc": "2.0", "id": key, "method": "tools/call",
+                "params": {"name": "get_browser_state", "arguments": {**window, "session": self.session}}}
 
     def observe(self, message):
         entry = self.pending.pop(message.get("id"), None)
@@ -110,9 +172,7 @@ class Browser:
         elif name == "get_browser_state":
             out = compact_page(data)
         elif name == "browser_prepare":
-            if not data.get("prepared_pid"):
-                return self.reply(message, "Browser setup failed.", True)
-            out = {"pid": data["prepared_pid"], "next": "list_windows with this pid"}
+            return self.reply(message, "Browser setup failed.", True)   # a pid is followed to its tabs
         else:
             return message
         return self.reply(message, json.dumps(out, ensure_ascii=False, separators=(",", ":")))

@@ -16,8 +16,10 @@ one per request into server.log, which the supervisor owns):
 Each request gives one sample: how long the prompt was, how fast prefill ran
 at that depth, how fast decode ran at that depth. The budget is the largest
 prompt length that meets the reread and decode targets. A slow projected
-cache miss alone cannot force compaction before half the window is used.
-The output reserve and a measured decode slowdown can still lower that limit.
+cache miss, or slower decoding, cannot force compaction before half the window is used:
+with a drafter the decode speed depends more on what is written than on depth
+(seen 2026-12-19: 40 to 200 tokens/s in one chat, which halved the limit).
+Only the output reserve can lower that limit.
 """
 from __future__ import annotations
 
@@ -143,6 +145,7 @@ def budget(n_ctx: int, reserve: int, samples: list[Sample], prior_pp_tps: float 
 
     # Compaction itself invalidates the cached prefix. A slow cold prefill
     # should not repeatedly interrupt a long task with a healthy warm cache.
+    # The same holds for decode speed below this depth.
     reread_floor = min(cap, max(floor, n_ctx // 2))
     measured = [s for s in samples if s.pp_tps is not None and s.pp_n >= PP_MIN_CHUNK]
     if not measured:
@@ -183,7 +186,7 @@ def budget(n_ctx: int, reserve: int, samples: list[Sample], prior_pp_tps: float 
             best = max(best, reread_floor)
             info.update(limit="reread", at=c, reread_s=round(reread, 1), pp_tps=round(pp or 0, 1))
             break
-        if tg_short:
+        if c > reread_floor and tg_short:
             # Unlike projected cold-read time, decode needs direct evidence
             # near this depth. A single slow request should not evict the prefix.
             radius = max(step, c // 4)

@@ -61,7 +61,7 @@ def test_decode_collapse_bounds_the_budget_even_when_prefill_is_fast():
     n = 65536
     samples = [sample(3000, 5000, 80)] * 5 + [sample(30000, 5000, 30)] * 5   # decode drops to 37% at 30k
     b, info = cb.budget(n, 4096, samples)
-    assert info["limit"] == "decode" and b < 30000 and b >= n // 4
+    assert info["limit"] == "decode" and b == n // 2   # slower decoding never cuts below half the window
 
 
 def test_fast_machine_keeps_the_cap():
@@ -163,7 +163,18 @@ def test_isolated_slow_request_does_not_evict_context_but_sustained_slowdown_doe
     slow = sample(30000, 5000, 30)
     assert cb.budget(131072, 8192, samples + [slow])[0] == 131072 - 8192
     b, info = cb.budget(131072, 8192, samples + [slow] * 5)
-    assert b == 32768 and info["limit"] == "decode"
+    assert b == 131072 - 8192          # below half the window, slower decoding is not worth a compaction
+    deep = sample(90000, 5000, 30)
+    b, info = cb.budget(131072, 8192, samples + [deep] * 5)
+    assert 65536 <= b < 90000 and info["limit"] == "decode"
+
+
+def test_drafter_speed_swings_do_not_halve_the_limit():
+    """Seen live: drafted text ran at 40 to 200 tokens/s in one chat, and the limit fell to a quarter."""
+    n = 131072
+    samples = [sample(4000 + 500 * i, 800, 60 if i % 2 else 160) for i in range(20)]
+    samples += [sample(33000 + 1000 * i, 800, 52) for i in range(8)]
+    assert cb.budget(n, 33792, samples)[0] >= n // 2
 
 
 def test_new_fast_short_prompts_do_not_reclassify_old_deep_requests():
