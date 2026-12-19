@@ -6,7 +6,7 @@ so users see exactly what they're choosing.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -53,6 +53,7 @@ class Drafter:
     size_bytes: int        # exact, from the HF API (download completeness)
     sha256: str            # verified after download
     revision: str = "main"
+    n_max: int = 0         # measured draft length for this pairing; 0 = the kind's usual one
 
     @property
     def local_path(self) -> Path:
@@ -150,6 +151,11 @@ DRAFTER_INKLING = Drafter(
     sha256="3da00cf7c31bbe5662b3c0d373ecf782d74d32ef43990acc158ce60c2add72e0",
     revision="8078d149286eec7193795413b9e0643da6d11fa1",
 )
+# Community models another model's drafter was measured on, by the base model their card names.
+# Only tested pairings: a fine-tune can drift far enough that a drafter slows it down.
+# Pack of Pups (ternary Qwen4 35B, no head of its own), code / prose tok/s: 77 / 78 without,
+# 112 / 90 at length 2, 126 / 75 at Qwen4's length 4.
+DERIVED_DRAFTERS: dict[str, Drafter] = {"loyalai/pack-of-pups": replace(DRAFTER_QWEN4, n_max=2)}
 DRAFTERS: list[Drafter] = [DRAFTER_GEMMA_12B, DRAFTER_GEMMA_26B, DRAFTER_QWEN36, DRAFTER_MUSE, DRAFTER_MUSE_15, DRAFTER_QWEN4,
                           DRAFTER_INKLING, DRAFTER_NEMOCHONK]
 # Sidecar files earlier releases downloaded on the user's behalf (the user never
@@ -1244,7 +1250,7 @@ def drafter_for(group, filename: str, repo_path: str | None = None) -> "Drafter 
     canonical = next((c for c in CHOICES if c.filename == filename and c.hf_repo == getattr(group, "hf_repo", None)), None)
     if canonical is None and getattr(group, "community", False) and getattr(group, "sidecars", ()):
         from .hf_community import draft_head_for
-        return draft_head_for(group, repo_path or filename)
+        return draft_head_for(group, repo_path or filename) or getattr(group, "drafter", None)
     return canonical.drafter if canonical is not None else getattr(group, "drafter", None)
 
 

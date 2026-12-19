@@ -69,7 +69,9 @@ def _drafting_label(group) -> str:
     """How a family speeds up decoding, shown in /models: a drafter that comes with it, the
     model's own MTP head, diffusion block decoding, or nothing."""
     if getattr(group, "drafter", None) is not None:
-        return "Auto draft"
+        # A community model's drafter comes from another repo: say what it adds to the download.
+        extra = f" (+{group.drafter.size_gb:.1f} GB)" if getattr(group, "community", False) else ""
+        return "Auto draft" + extra
     if getattr(group, "community", False) and getattr(group, "sidecars", ()):
         from localcode.hf_community import draft_head_gb
         head = draft_head_gb(group)

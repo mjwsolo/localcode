@@ -631,7 +631,7 @@ class LocalCodeRuntimeGateway:
             cmd.extend(["--model-draft", str(path), "--spec-type", drafter.spec_type + copy])
             if drafter.spec_type == "draft-mtp":
                 # NemoChonk's separate MTP GGUF keeps its own measured length (above).
-                n_max = _MTP_DRAFT_N_MAX.get(architecture, self.config.llama_cpp_mtp_draft)
+                n_max = drafter.n_max or _MTP_DRAFT_N_MAX.get(architecture, self.config.llama_cpp_mtp_draft)
                 cmd.extend(["--spec-draft-n-max", str(n_max)])
             elif drafter.spec_type == "draft-dspark":
                 # Keep Inkling's tested width independent of the MTP setting.
