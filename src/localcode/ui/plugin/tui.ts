@@ -5,7 +5,7 @@
  */
 import { LocalcodeRpc, type Toast } from "./rpc";
 import { setupModes, type ModesContext } from "./modes";
-import { control, installedModels, installedSkills, serverList, setComputerUse, switchIn, switchModel, canTurnThinkingOff, windowControl, type ControlHost, type ControlInput, type InstalledModel, type WindowContext } from "./control";
+import { askOutside, control, NeedsConfirm, type Outside, installedModels, installedSkills, serverList, setComputerUse, switchIn, switchModel, canTurnThinkingOff, windowControl, type ControlHost, type ControlInput, type InstalledModel, type WindowContext } from "./control";
 import { runOutsideTask, type TaskContext } from "./outside-task";
 import { existsSync, readdirSync } from "fs";
 import path from "path";
@@ -59,17 +59,17 @@ export function setupOutsideControl(context: TuiContext): () => void {
   const headers = { "content-type": "application/json", "x-localcode-token": process.env.LOCALCODE_CONTROL_TOKEN ?? "" };
   const post = async (path: string, body: unknown): Promise<any> =>
     (await fetch(base + path, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(5_000) })).json();
-  const act = async (id: string, request: ControlInput) => {
+  const act = async (id: string, request: ControlInput & Outside) => {
     const window: ControlHost["window"] = async (wanted) => windowControl(context, wanted, switching(context), await canTurnThinkingOff());
     try {
       const message = await control(request, {
         servers: async () => serverList(await context.client.mcp.list()),
         skills: () => installedSkills(),
-        async ask(what) {
+        ask: askOutside(request, async (what) => {
           const yes = await context.ui.dialog.confirm({ title: "Another app asks LocalCode to", message: what, label: { confirm: "Allow once", cancel: "Reject" } });
           if (!yes) throw new Error("The user said no. Nothing was changed.");
           if (!(await post("/control/pending", { id })).pending) throw new Error("The request had already ended.");
-        },
+        }),
         window,
         models: installedModels,
         switchModel: switchIn(window),
@@ -77,7 +77,7 @@ export function setupOutsideControl(context: TuiContext): () => void {
       });
       await post("/control/result", { id, ok: true, message });
     } catch (error) {
-      await post("/control/result", { id, ok: false, message: error instanceof Error ? error.message : String(error) }).catch(() => {});
+      await post("/control/result", { id, ok: false, message: error instanceof Error ? error.message : String(error), ...(error instanceof NeedsConfirm ? { confirm: error.what } : {}) }).catch(() => {});
     }
   };
   const runTask = async (id: string, request: { name?: string; value?: string }) => {

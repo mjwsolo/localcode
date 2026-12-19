@@ -96,6 +96,17 @@ export type ControlHost = {
   dir?: string;
 };
 
+/** Set by `localcode mcp serve`: its client can ask the person itself, and `confirmed` is the question they said yes to. */
+export type Outside = { confirm?: string; confirmed?: string };
+/** The question another app has to put to the person before the same request may go through. */
+export class NeedsConfirm extends Error { constructor(readonly what: string) { super(`Needs the person's yes: ${what}`); } }
+/** Ask in the app the person is already in when it can, else here. A yes counts for exactly the question it answered. */
+export const askOutside = (request: Outside, here: ControlHost["ask"]): ControlHost["ask"] => async (what) => {
+  if (request.confirmed === what) return;
+  if (request.confirm === "client") throw new NeedsConfirm(what);
+  return here(what);
+};
+
 const LEVELS = ["off", "on", "minimal", "low", "medium", "high", "xhigh", "max"];
 const NO_WINDOW = "LocalCode is not open here. Use model to open it.";
 /** What the window's side says when it is open but did not answer in time (not the same as not being open). */

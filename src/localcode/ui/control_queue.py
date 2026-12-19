@@ -56,10 +56,10 @@ class ControlQueue:
         with self._changed:
             return key in self._asked
 
-    def finish(self, key: str, ok: bool, message: str) -> bool:
+    def finish(self, key: str, ok: bool, message: str, confirm: str = "") -> bool:
         with self._changed:
             if key not in self._asked:
                 return False
-            self._asked[key] = {"ok": ok, "message": message}
+            self._asked[key] = {"ok": ok, "message": message, **({"confirm": confirm} if confirm else {})}
             self._changed.notify_all()
             return True

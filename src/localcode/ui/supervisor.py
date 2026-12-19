@@ -3186,7 +3186,7 @@ def make_handler(sup: Supervisor):
             if u.path == "/control":
                 if not isinstance(body, dict) or not isinstance(body.get("action"), str):
                     return self._json({"error": "action required"}, 400)
-                request = {k: body[k] for k in ("action", "name", "value") if isinstance(body.get(k), str)}
+                request = {k: body[k] for k in ("action", "name", "value", "confirm", "confirmed") if isinstance(body.get(k), str)}
                 # A task is answered when it is done; everything else when the person has decided.
                 wait = {"answer": float(TASK_TIMEOUT_S)} if request["action"] == "task" else {}
                 return self._json(sup.control_queue.submit(request, **wait))
@@ -3194,7 +3194,8 @@ def make_handler(sup: Supervisor):
                 key = str(body.get("id", "")) if isinstance(body, dict) else ""
                 if u.path == "/control/pending":
                     return self._json({"pending": sup.control_queue.pending(key)})
-                return self._json({"ok": sup.control_queue.finish(key, body.get("ok") is True, str(body.get("message", "")))
+                return self._json({"ok": sup.control_queue.finish(key, body.get("ok") is True, str(body.get("message", "")),
+                                                                     str(body.get("confirm") or ""))
                                    if key else False})
             if u.path == "/windows/attach":
                 pid = _request_pid(body)

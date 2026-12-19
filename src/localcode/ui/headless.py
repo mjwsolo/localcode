@@ -290,7 +290,51 @@ def _ask(prompt: str) -> dict:
         return _text("Could not get an answer from the local model. Try again.", True)
 
 
-def _control_closed(arguments: dict) -> dict:
+# Puts a question to the person through the MCP client; None when the client cannot (then LocalCode asks itself).
+_ask_client = None
+
+
+def _confirm_in_client(stdin, stdout, waiting: list):
+    """Elicitation (MCP 2025-06-18): the client shows the question to its user, whose answer comes back here."""
+    count = 0
+
+    def ask(what: str) -> bool:
+        nonlocal count
+        count += 1
+        key = f"localcode-confirm-{count}"
+        stdout.write(json.dumps({"jsonrpc": "2.0", "id": key, "method": "elicitation/create", "params": {
+            "message": f"Let LocalCode do this? {what}",
+            "requestedSchema": {"type": "object", "required": ["allow"], "properties": {
+                "allow": {"type": "boolean", "title": "Allow", "default": False}}}}}) + "\n")
+        stdout.flush()
+        for line in iter(stdin.readline, ""):
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(message, dict) and message.get("id") == key and "method" not in message:
+                result = message.get("result") or {}
+                # Only an explicit yes: declined, dismissed, left unticked and errors are all a no.
+                return result.get("action") == "accept" and (result.get("content") or {}).get("allow") is True
+            waiting.append(message)
+        return False
+    return ask
+
+
+def _control(arguments: dict) -> dict:
+    """One control request, asking the person in the app they are using when that app can ask."""
+    request = {k: v for k, v in arguments.items() if k in ("action", "name", "value")}
+    if _ask_client is None:
+        return _control_once(request)[0]
+    result, question = _control_once({**request, "confirm": "client"})
+    if not question:
+        return result
+    if not _ask_client(question):
+        return _text("The user said no. Nothing was changed.", True)
+    return _control_once({**request, "confirm": "client", "confirmed": question})[0]
+
+
+def _control_closed(arguments: dict) -> tuple[dict, str]:
     """The same actions on the saved settings, run by the bundled runtime (plugin/control-closed.ts)."""
     from localcode.installed_models import installed
     from localcode.model_files import model_files
@@ -298,7 +342,7 @@ def _control_closed(arguments: dict) -> dict:
     from localcode.ui.launch import _models_dir
     runtime = ui_binary_path()
     if runtime is None:
-        return _text("This install is incomplete. Reinstall with `pip install -U localcode`.", True)
+        return _text("This install is incomplete. Reinstall with `pip install -U localcode`.", True), ""
     work = run_dir()
     work.mkdir(parents=True, exist_ok=True)
     payload = {"request": arguments, "python": sys.executable,
@@ -310,11 +354,11 @@ def _control_closed(arguments: dict) -> dict:
         reply = json.loads(r.stdout.strip().splitlines()[-1])
     except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
         logging.getLogger("localcode").warning("settings change failed: %s", type(exc).__name__)
-        return _text("Could not change LocalCode's settings. Try again.", True)
+        return _text("Could not change LocalCode's settings. Try again.", True), ""
     if reply.get("open"):
         _open_window(str(reply["open"]), work)
-        return _wait_loaded(str(reply["open"]), None)
-    return _text(str(reply.get("message") or ""), reply.get("ok") is not True)
+        return _wait_loaded(str(reply["open"]), None), ""
+    return _text(str(reply.get("message") or ""), reply.get("ok") is not True), str(reply.get("confirm") or "")
 
 
 def _open_window(alias: str, work: Path) -> None:
@@ -328,7 +372,8 @@ def _open_window(alias: str, work: Path) -> None:
     subprocess.run(["/usr/bin/open", str(script)], check=False, capture_output=True)
 
 
-def _control(arguments: dict) -> dict:
+def _control_once(arguments: dict) -> tuple[dict, str]:
+    """(the answer, the question the person has to say yes to first or "")."""
     from localcode.ui import run_dir
     from localcode.ui.auth import control_headers, read_auth_file
     from localcode.ui.http import local_urlopen
@@ -348,17 +393,17 @@ def _control(arguments: dict) -> dict:
             reply = json.loads(r.read().decode())
     except urllib.error.HTTPError as exc:
         return _text("The open LocalCode is an older version. Restart it." if exc.code == 404
-                     else "LocalCode did not accept the request. Try again.", True)
+                     else "LocalCode did not accept the request. Try again.", True), ""
     except Exception as exc:  # noqa: BLE001
         logging.getLogger("localcode").warning("LocalCode did not answer: %s", type(exc).__name__)
-        return _text("Could not reach LocalCode. Open it and try again.", True)
+        return _text("Could not reach LocalCode. Open it and try again.", True), ""
     message, ok = str(reply.get("message") or ""), reply.get("ok") is True
     switching = re.fullmatch(r"Switching to (\S+) when the current reply ends\.", message)
     if ok and arguments.get("action") == "model" and switching:
-        return _wait_loaded(switching[1], running[1])
+        return _wait_loaded(switching[1], running[1]), ""
     if ok and arguments.get("action") == "status" and _load_state(running[1]):
         message = f"{_load_state(running[1])}\n{message}"
-    return _text(message, not ok)
+    return _text(message, not ok), str(reply.get("confirm") or "")
 
 
 def _task_in_window(task: str, project: Path) -> dict | None:
@@ -455,15 +500,32 @@ def mcp_serve(stdin=None, stdout=None) -> int:
 
 
 def _mcp_loop(stdin, stdout) -> int:
-    for line in stdin:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            message = json.loads(line)
-        except ValueError:
+    global _ask_client
+    _ask_client = None
+    waiting: list = []   # messages that arrived while the person was being asked
+
+    def messages():
+        while True:
+            while waiting:
+                yield waiting.pop(0)
+            line = stdin.readline()
+            if not line:
+                return
+            if line.strip():
+                try:
+                    yield json.loads(line)
+                except ValueError:
+                    yield ValueError
+
+    for message in messages():
+        if message is ValueError:
             reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         else:
+            if isinstance(message, dict) and message.get("method") == "initialize":
+                able = ((message.get("params") or {}).get("capabilities") or {}).get("elicitation")
+                # An empty object means forms; a client that only opens links cannot ask this.
+                forms = isinstance(able, dict) and (not able or "form" in able)
+                _ask_client = _confirm_in_client(stdin, stdout, waiting) if forms else None
             reply = handle(message) if isinstance(message, dict) else None
         if reply is not None:
             stdout.write(json.dumps(reply) + "\n")

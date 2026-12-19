@@ -47,3 +47,14 @@ def test_the_mcp_server_offers_the_same_actions_as_the_chat_tool():
     actions = json.loads("[" + re.search(r"const ACTIONS = \[(.*?)\]", source).group(1) + "]")
     tool = next(t for t in headless.TOOLS if t["name"] == "localcode_control")
     assert tool["inputSchema"]["properties"]["action"]["enum"] == actions
+
+
+def test_a_question_for_the_person_travels_back_to_the_caller():
+    queue = ControlQueue()
+
+    def window():
+        queue.finish(queue.next(3)["id"], False, "Needs a yes", "Add MCP mail")
+    thread = threading.Thread(target=window)
+    thread.start()
+    assert queue.submit({"action": "mcp_add"})["confirm"] == "Add MCP mail"
+    thread.join()
