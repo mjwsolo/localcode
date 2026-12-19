@@ -2287,6 +2287,13 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       const idleGuard = g;
       rebaseline(sessionID);
 
+      // Stopped, and the last reply is still a printed call: ask once for words. Tools stay off.
+      if (answerSinceTool && g.stopped && !printedCallNudged && printedToolKind(lastAnswer, outputLimited)) {
+        lastAnswer = "";
+        printedCallNudged = true;
+        await nudge(sessionID, `${PRINTED_CALL_NOTICE} Tools are off now. In plain words, tell the user what is done, what is not, and what you need from them.`);
+        return;
+      }
       // A token cutoff inside markup must not ask the model to finish the
       // XML as prose. A printed call is never authorization to run it.
       if (answerSinceTool && !planMode() && !g.stopped) {

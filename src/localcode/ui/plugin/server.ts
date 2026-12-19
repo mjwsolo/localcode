@@ -274,6 +274,30 @@ export async function transformSystem(hooks: any, agent: string | undefined, sys
 type Ctx = any;
 
 /** First and longest wait before the runtime's event stream is opened again after it fails or ends. */
+// What models start a tool call with. One that is a single token in the loaded model can be forbidden.
+const CALL_OPENERS = ["<tool_call>", "<|tool_call>", "<|tool_call_start|>", "[TOOL_CALLS]"];
+
+/**
+ * The loaded model's own tool-call tokens. tool_choice "none" only stops calls being parsed: after a long run of
+ * calls a model writes the next one anyway, and the person saw its raw markup as the final answer (2026-12-19).
+ * Empty when the server cannot say; the request then goes out with tool_choice "none" alone.
+ */
+export async function toolCallTokens(request: Request): Promise<number[]> {
+  const headers = new Headers(request.headers);
+  headers.delete("content-length");
+  const url = request.url.replace(/\/(?:v1\/)?chat\/completions.*$/, "/tokenize");
+  if (url === request.url) return [];
+  const found = await Promise.all(CALL_OPENERS.map(async (content) => {
+    try {
+      const reply = await fetch(url, { method: "POST", headers, signal: AbortSignal.timeout(2000),
+        body: JSON.stringify({ content, add_special: false, parse_special: true }) });
+      const tokens = reply.ok ? (await reply.json())?.tokens : undefined;
+      return Array.isArray(tokens) && tokens.length === 1 && Number.isInteger(tokens[0]) ? tokens : [];
+    } catch { return []; }
+  }));
+  return found.flat();
+}
+
 /** The same chat request with tool_choice "none", or undefined when it carries no tools (nothing to forbid)
  * or is not JSON. Every other field, the tool list included, is sent as it was. */
 export async function withToolChoiceNone(request: Request): Promise<Request | undefined> {
@@ -282,6 +306,8 @@ export async function withToolChoiceNone(request: Request): Promise<Request | un
   if (!body || typeof body !== "object" || !Array.isArray(body.tools) || body.tools.length === 0) return undefined;
   if (body.tool_choice === "none") return undefined;
   body.tool_choice = "none";
+  const banned = await toolCallTokens(request);
+  if (banned.length) body.logit_bias = [...(Array.isArray(body.logit_bias) ? body.logit_bias : []), ...banned.map((id) => [id, false])];
   const headers = new Headers(request.headers);
   headers.delete("content-length");
   return new Request(request.url, { method: request.method, headers, body: JSON.stringify(body) });
