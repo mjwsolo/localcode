@@ -1,6 +1,6 @@
 ---
 title: Configuration
-description: Environment variables, the run directory, localcode.json, and LOCALCODE.md.
+description: Where LocalCode keeps its files, localcode.json, and LOCALCODE.md.
 ---
 
 There is nothing to configure before the first run. Most day-to-day settings live in the interface: `/models`, `/thinking`, `/settings` (theme, permissions, the shell sandbox, project context), `/mcps` and `/skills`. This page covers what lives outside it.
@@ -47,7 +47,7 @@ supervisor, so an old process cannot silently keep the previous behavior active.
 | `~/.local/share/localcode-agent/projects/<id>/` | Per-project state, one folder per project: `localcode-plugin.log` (why the agent was nudged, stopped, or had a path corrected), the session's plan and workspace snapshot |
 | `<project>/.localcode-agent/` | Project skills and settings, only if you create them |
 
-Nothing LocalCode records is stored in your project: sessions, state and logs live under your home folder, so `git add .` never picks them up.
+LocalCode keeps its own sessions, state and logs under your home folder, so `git add .` does not pick them up. Files in your project are the ones you, the agent or your own settings put there.
 
 ### Saved chat states
 
@@ -76,8 +76,8 @@ tail -f ~/.local/share/localcode-agent/projects/*/localcode-plugin.log
 ## `LOCALCODE.md`
 
 `LOCALCODE.md` stores project instructions: checks to run, conventions and files
-to leave alone. Settings, Project context opens it for editing. It is sent to the
-model with every request; Settings, Use project context switches that off.
+to leave alone. `/settings` has a Project context row that opens it for editing. It is sent to the
+model with every request; the Use project context row switches that off.
 
 ## `localcode.json`
 
@@ -130,7 +130,7 @@ Selecting existing weights does not download a missing speculative drafter. The
 model runs without it, only slower. New model downloads from the picker include the
 drafter the model ships with, and its size is counted in the size the picker shows.
 
-Available quant listings refresh in the background. Local and cached models
+Available version listings refresh in the background. Local and cached models
 remain selectable while the remote listing is slow or unavailable. A failed
 model load releases its new process; validation failures preserve a healthy
 previous process. Model switches also refuse to interrupt requests from other clients.

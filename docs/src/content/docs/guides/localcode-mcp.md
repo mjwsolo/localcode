@@ -8,7 +8,7 @@ Other apps can use LocalCode through its own MCP server. Nothing listens on the 
 
 ## Install
 
-Install LocalCode first (`pip install -U localcode`), then add it to your app:
+Install LocalCode first ([Install](/localcode/start-here/first-change)), then add it to your app:
 
 ```bash
 claude mcp add localcode -- localcode mcp serve   # Claude Code

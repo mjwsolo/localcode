@@ -7,7 +7,7 @@ description: Install localcode, open a repo, pick a model, make one change.
 uv tool install localcode
 ```
 
-Upgrade later with `uv tool upgrade localcode`. (`uv pip install -U localcode` does not upgrade a `uv tool` install. If you installed with pip, use `pip install -U localcode`.) After an upgrade, close any open LocalCode windows before launching again.
+Upgrade later with `uv tool upgrade localcode`. After an upgrade, close any open LocalCode windows before launching again.
 
 | | |
 | --- | --- |
@@ -34,11 +34,11 @@ Choose a project with a runnable test suite. localcode uses your repo's own chec
 
 ## Choose a model
 
-With no model loaded, the model picker opens when you send your first message, or when you type `/models`. The first level lists the models already **On this Mac**, then the ones **Available to download**, with a star on the best fit for your Mac's unified memory. Models that can read images carry an **images** tag. Press Enter on a model to see every quant its Hugging Face repo ships, with its size and the memory left free once it is loaded. Enter on a quant under **Available to download** starts the download and shows a live percentage. Nothing downloads until you choose it and see its size.
+With no model loaded, the models list opens when you send your first message, or when you type `/models`. Models already on your Mac are marked **Installed**, and a star marks the best fit for your Mac's unified memory. Models that can read images carry an **images** tag. Press Enter on a model to see its versions, with each size and the memory left free once it is loaded. Enter on a version under **Available to download** starts the download and shows a live percentage. Nothing downloads until you choose it and see its size.
 
-![The localcode model picker: the model list and the quant options for one model](/localcode/demo/step-2-choose-model.gif?v=865d9449)
+![The localcode models list and the versions of one model](/localcode/demo/step-2-choose-model.gif?v=865d9449)
 
-When the download finishes, the included `llama-server` loads the model on a localhost port and the interface connects to it. Type `/models` at any time to open the picker again. Esc goes back one level.
+When the download finishes, the included `llama-server` loads the model on a localhost port and the interface connects to it. Type `/models` at any time to open the list again. Esc goes back one level.
 
 Learn more in [Models](/localcode/start-here/choose-a-model).
 
@@ -78,10 +78,11 @@ Press Esc to interrupt the current turn. Use `/goal clear` to remove the goal.
 
 | Command | What it does |
 | --- | --- |
-| `/models` | Opens the model picker to download or switch models |
+| `/models` | Download or switch models |
 | `/server` | Shows the model server's status, speed and local API address, and lets you stop or start it |
 | `/thinking` | How long the model thinks before answering |
-| `/settings` | Settings, including Permissions (auto-approve) and Project context |
+| `/permissions` | Ask, or Auto accept routine project requests |
+| `/settings` | Settings, including the shell sandbox and Project context |
 | `/new` | Starts a new chat |
 | `/resume` | Switches to an earlier chat |
 | `/bench` | Measures the loaded model's speed on your Mac |

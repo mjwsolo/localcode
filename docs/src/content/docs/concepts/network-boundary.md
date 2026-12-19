@@ -20,16 +20,16 @@ The table below includes automatic downloads for installed models.
   [where state lives](/localcode/reference/configuration#where-state-lives).
 
 There is no analytics endpoint, usage reporting, update check, or account.
-Every localcode process binds to `127.0.0.1`.
+Every localcode process binds to `127.0.0.1`, with one exception: `/remote` and `localcode serve` also listen on your Tailscale address while they are on, so your own paired devices can reach this Mac. See [Control it from your iPhone](/localcode/guides/iphone) and [Serve a Mac](/localcode/guides/serve).
 Loopback alone is not a boundary, since a web page can send requests to a local port. So each session also has two random secrets: the model service refuses any request without the session token, and the model server refuses any request without the session key. Both are generated at launch and kept owner-only on disk.
 
 ## Where localcode uses the network
 
 | # | What | Where it goes | When |
 | --- | --- | --- | --- |
-| 1 | **Model download** | `huggingface.co` | Only when you press Enter on a `Download` row in the picker. The size is shown first |
-| 1a | **Draft model** | Hugging Face | With a supported model download. When a previously verified model loads without a drafter, LocalCode can fetch a missing one in the background if memory and storage allow. Hugging Face sees the requested file and your IP address. Set `HF_HUB_OFFLINE=1` to skip this background check. |
-| 2 | **Quant listing** | Hugging Face repo API | When you open a model in the picker, to list the quants its repo ships |
+| 1 | **Model download** | `huggingface.co` | Only when you press Enter on a row under Available to download in `/models`. The size is shown first |
+| 1a | **Drafter** | Hugging Face | With a model that has one. The size shown before you download includes it. Nothing is fetched later unless you agree |
+| 2 | **Version listing** | Hugging Face repo API | When you open a model in `/models`, to list the versions its repo ships |
 | 3 | **Image projector** | `huggingface.co` | With a vision model's download, included in the size you agree to, or when you paste an image into a model downloaded without it and confirm the size |
 | 4 | **Voice** | The recorder runtime (about 60 MB) and speech model (about 514 MB) | The first time you use voice input, after a consent screen that lists both |
 | 5 | **`websearch` tool** | DuckDuckGo, with no account or key | Whenever the model calls it |

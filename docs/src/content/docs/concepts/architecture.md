@@ -50,10 +50,10 @@ localcode is designed to enable agentic coding with local models on consumer har
 - **Fast multi-turn** - the server keeps the prompt prefix between turns, so the next turn does not re-read it.
 - **Speculative drafters and precompiled kernels** - vendor drafters speed up decoding, and the server's Metal kernels ship precompiled so it starts quickly. See [Models](/localcode/start-here/choose-a-model).
 - **Compact tool definitions** - the runtime shortens built-in tool descriptions and large MCP schemas before sending them to the model. This leaves more room for the task and project context, especially on a 16 GB Mac.
-- **Hidden reasoning is off by default** - small models finish faster and follow tool calls better without it.
+- **Thinking is off by default** - small models finish faster and follow tool calls better without it. Models that always think use their low level.
 - **Tolerant edits** - an edit still applies when the model writes a different number of blank lines between lines than the file has, as long as the match is unique.
 - **Vision with the model** - the image projector for a vision-capable model downloads with it, and the size you agree to includes it. Nothing is fetched until you ask.
 
 ## Everything is loopback
 
-The launcher, supervisor, model server, and interface all bind to `127.0.0.1`. There is no telemetry, no update check, and no account. The network is used only for downloads you request in the picker or for voice, and for the web tools and MCP servers when the model calls them. See [Network Boundary](/localcode/concepts/network-boundary).
+The launcher, supervisor, model server, and interface all bind to `127.0.0.1`. The one exception is `/remote` and `localcode serve`, which also listen on your Tailscale address while they are on (see [Serve a Mac](/localcode/guides/serve)). There is no telemetry, no update check, and no account. The network is used only for downloads you request in the picker or for voice, and for the web tools and MCP servers when the model calls them. See [Network Boundary](/localcode/concepts/network-boundary).
