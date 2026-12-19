@@ -30,6 +30,11 @@ All notable changes to LocalCode will be documented here. The format follows
 - `/models` opens with the whole list. The Hugging Face search row was drawn alone first, then pushed down when the models arrived; reopening it now shows the list at once, and the list no longer looks up the Mac's chip once per model.
 - A name typed in `/models` or in a list of Hugging Face results can be searched on Hugging Face from there. Typing only narrowed the rows already shown, so a model that exists read "No results found".
 - Hugging Face models with a drafter say "Auto draft" in /models, like every other model. The sizes list already includes the drafter.
+- Typing a command that does not exist no longer picks an unrelated one: /help and enter ran the benchmark. /quit, /clear, /help, /themes and /sessions now find the command that does it.
+- Long chats with a drafter no longer compact at a quarter of the context. Drafted text swings between fast and slow, which was read as the chat being too long.
+- Doing something on a website works in fewer, cheaper steps. Opening the browser returns its page directly, pages are read as text, and a wrong call says what to call next. Before, the agent was refused again and again and fell back to screenshots.
+- When LocalCode stops a task that is going in circles, the last reply is words. Some models wrote one more tool call instead, and its raw code was shown as the answer.
+- Asked which model is loaded, LocalCode answers with its name and where it came from. The tool call failed, and the model searched the web for itself instead.
 - Lists say "/ filter" instead of "/ search": the key narrows the rows already shown.
 - A Hugging Face model in a weight format LocalCode cannot read says so in its sizes list. `PTQ1_S` was read as `Q1_S` and offered, then refused on download.
 - The phone's Settings > Thinking lists the loaded model's own levels, as `/thinking` does on the Mac, and asks for a model first when none is loaded. `/thinking` on the Mac does too: it offered generic levels then. A saved level the loaded model does not have is said once, with the level used instead.

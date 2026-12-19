@@ -99,6 +99,8 @@ export type ControlHost = {
 const LEVELS = ["off", "on", "minimal", "low", "medium", "high", "xhigh", "max"];
 const NO_WINDOW = "LocalCode is not open here. Use model to open it.";
 
+const permissionsNow = (cli: string) => `Permissions: ${readJson(cli).session?.permissions === "autoaccept" ? "auto" : "ask"}`;
+
 export async function control(input: ControlInput, host: ControlHost): Promise<string> {
   const dir = host.dir ?? configDir();
   const file = configFile(dir);
@@ -106,6 +108,15 @@ export async function control(input: ControlInput, host: ControlHost): Promise<s
   const name = (input.name ?? "").trim();
   const action = input.action;
   if (!ACTIONS.includes(action)) throw new Error(`Unknown action. Use one of: ${ACTIONS.join(", ")}.`);
+  // Without a name these three are a question, not a change: say what is set now.
+  if (!name && action === "model") {
+    const { current, models } = await host.models();
+    const loaded = models.find((m) => m.alias === current);
+    const source = loaded?.group.startsWith("hf:") ? `, from huggingface.co/${loaded.group.slice(3)}` : "";
+    return `Loaded: ${loaded ? `${loaded.title || loaded.alias} (${loaded.alias}${source})` : current ?? "none"}\nDownloaded: ${models.map((m) => m.alias).join(", ") || "none"}`;
+  }
+  if (!name && action === "thinking") return (await host.window({ info: true }))?.message.split("\n")[0] ?? `Thinking: ${readJson(cli).session?.reasoning ?? "off"}`;
+  if (!name && action === "permissions") return permissionsNow(cli);
   if (action !== "status" && !name) throw new Error(`${action} needs a name. Use status to see them.`);
 
   if (action === "status") {
@@ -118,7 +129,7 @@ export async function control(input: ControlInput, host: ControlHost): Promise<s
       `Skills: ${skills.map((s) => `${s} (${off.has(s) ? "off" : "on"})`).join(", ") || "none"}`,
       `Models: ${models.map((m) => m.alias + (m.alias === current ? " (loaded)" : "")).join(", ") || "none"}`,
       ...(info ? [] : [`Thinking: ${readJson(cli).session?.reasoning ?? "off"}`]),
-      `Permissions: ${readJson(cli).session?.permissions === "autoaccept" ? "auto" : "ask"}`,
+      permissionsNow(cli),
       info?.message ?? NO_WINDOW,
     ].join("\n");
   }

@@ -164,3 +164,18 @@ test("the thinking level is saved for new chats, with or without a window", asyn
   host.window = async () => undefined;
   await expect(control({ action: "thinking", name: "huge" }, host)).rejects.toThrow("Levels");
 });
+
+test("model, thinking and permissions without a name say what is set and change nothing", async () => {
+  host.models = async () => ({ current: "pups-Q1", models: [...MODELS, { alias: "pups-Q1", title: "Pups", group: "hf:someone/Pups-GGUF", filename: "pups-Q1.gguf" }] });
+  const answer = await control({ action: "model" }, host);
+  expect(answer).toContain("Loaded: Pups (pups-Q1, from huggingface.co/someone/Pups-GGUF)");
+  expect(answer).toContain("Downloaded: Qwen-3.8-Q4");
+  const before = readFileSync(join(dir, "cli.json"), "utf8");
+  expect(await control({ action: "thinking" }, host)).toBe("Thinking: off");
+  host.window = async () => ({ ok: true, message: "Thinking: low (low, high)\nMenus: models" });
+  expect(await control({ action: "thinking", name: " " }, host)).toBe("Thinking: low (low, high)");
+  expect(await control({ action: "permissions" }, host)).toBe("Permissions: ask");
+  expect(readFileSync(join(dir, "cli.json"), "utf8")).toBe(before);
+  expect(asked).toEqual([]);
+  await expect(control({ action: "mcp_off" }, host)).rejects.toThrow("needs a name");
+});

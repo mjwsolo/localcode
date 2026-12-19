@@ -1,0 +1,87 @@
+diff --git a/packages/tui/src/component/prompt/autocomplete.tsx b/packages/tui/src/component/prompt/autocomplete.tsx
+--- a/packages/tui/src/component/prompt/autocomplete.tsx
++++ b/packages/tui/src/component/prompt/autocomplete.tsx
+@@ -36,7 +36,7 @@ import { useFrecency } from "../../prompt/frecency"
+ import { deleteCells } from "../../prompt/content"
+ import { Keymap, type KeymapCommand } from "../../context/keymap"
+ import { mentionTriggerIndex, slashTriggerIndex } from "../../prompt/display"
+-import { menuSlash, offeredNames } from "../../util/localcode-menu"
++import { commandMatches, menuSlash, otherNames, offeredNames } from "../../util/localcode-menu"
+ import type { FileSystemEntry } from "@opencode/client"
+ import { Skill } from "@opencode/schema/skill"
+ import { stringWidth } from "../../util/string-width"
+@@ -492,7 +492,7 @@ export function Autocomplete(props: {
+       if (!slash?.name) return []
+       return offeredNames(command, config.experimental).map((name) => ({
+         display: `/${name}`,
+-        aliases: name === "resume" ? ["sessions"] : undefined,
++        aliases: [...otherNames(name)],
+         description: command.description ?? command.title,
+         onSelect: slash.arguments ? () => insertSlash(name) : command.run,
+       }))
+@@ -568,7 +568,9 @@ export function Autocomplete(props: {
+     }
+ 
+     const fuzziedNonFiles = fuzzysort
+-      .go(stripFileLineRange(searchValue), nonFileOptions, {
++      .go(stripFileLineRange(searchValue), store.visible === "command"
++        ? nonFileOptions.filter((item) => commandMatches(searchValue, item.display.trim().slice(1), item.description, item.aliases))
++        : nonFileOptions, {
+         keys: [
+           (obj) => stripFileLineRange((obj.value ?? obj.display).trimEnd()),
+           // Match description for slash commands only; for "@" it surfaced unrelated items.
+diff --git a/packages/tui/src/util/localcode-menu.ts b/packages/tui/src/util/localcode-menu.ts
+--- a/packages/tui/src/util/localcode-menu.ts
++++ b/packages/tui/src/util/localcode-menu.ts
+@@ -64,3 +64,30 @@ export function offeredNames(command: MenuCommand, experimental?: Readonly<Recor
+       LOCALCODE_MENU.has(name) && (!EXPERIMENTAL_COMMANDS.has(name) || experimental?.enabled === true),
+   )
+ }
++
++/** Names people type for a command that is called something else here. */
++const ALSO: Readonly<Record<string, readonly string[]>> = {
++  exit: ["quit", "q"],
++  new: ["clear"],
++  resume: ["sessions", "continue"],
++  settings: ["help", "themes", "config", "status"],
++  thinking: ["effort"],
++  models: ["model"],
++}
++
++export const otherNames = (name: string): readonly string[] => ALSO[name] ?? []
++
++/**
++ * Whether a command answers to what was typed: letters of its name in order, the start of another name for it, or
++ * the start of a word in its description. Letters scattered over a description do not count: "/help" then matched
++ * "Benchmark the loaded model's speed", and enter ran the benchmark.
++ */
++export function commandMatches(typed: string, name: string, description = "", aliases: readonly string[] = []): boolean {
++  const query = typed.trim().toLowerCase().replace(/^\//, "")
++  if (!query) return true
++  let at = 0
++  for (const letter of name.toLowerCase()) if (letter === query[at]) at++
++  if (at === query.length) return true
++  if (aliases.some((alias) => alias.toLowerCase().startsWith(query))) return true
++  return query.length > 1 && description.toLowerCase().split(/[^a-z0-9]+/).some((word) => word.startsWith(query))
++}
+diff --git a/packages/tui/test/localcode-command-match.test.ts b/packages/tui/test/localcode-command-match.test.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/tui/test/localcode-command-match.test.ts
+@@ -0,0 +1,16 @@
++import { expect, test } from "bun:test"
++import { commandMatches, otherNames } from "../src/util/localcode-menu"
++
++test("a typed command never matches letters scattered over a description", () => {
++  const bench = "Benchmark the loaded model's speed"
++  for (const typed of ["help", "themes", "compact"]) expect(commandMatches(typed, "bench", bench)).toBe(false)
++  expect(commandMatches("init", "cd", "Change working directory")).toBe(false)
++})
++
++test("names, shortened names, other names and whole description words match", () => {
++  expect(commandMatches("/mod", "models")).toBe(true)
++  expect(commandMatches("mdl", "models")).toBe(true)
++  expect(commandMatches("speed", "bench", "Benchmark the loaded model's speed")).toBe(true)
++  for (const [typed, name] of [["quit", "exit"], ["clear", "new"], ["help", "settings"], ["sessions", "resume"]])
++    expect(commandMatches(typed, name, "", otherNames(name))).toBe(true)
++})

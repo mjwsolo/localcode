@@ -593,3 +593,24 @@ test("a checklist reminder needs a direct request and an unconditional promise",
     expect(promisesBuild("Build the report.", answer)).toBe(false);
   }
 });
+
+test("with tools off, the loaded model's own tool-call token is forbidden too", async () => {
+  // A long run of calls made a model write one more as text; it was shown as the final answer.
+  const seen: string[] = [];
+  const server = Bun.serve({ port: 0, async fetch(req) {
+    if (!new URL(req.url).pathname.endsWith("/tokenize")) return new Response("no", { status: 404 });
+    seen.push(req.headers.get("authorization") ?? "");
+    const { content } = await req.json() as any;
+    return Response.json({ tokens: content === "<tool_call>" ? [248058] : [1, 2, 3] });
+  } });
+  try {
+    const ask = (body: any, base = `http://127.0.0.1:${server.port}`) => withToolChoiceNone(new Request(`${base}/v1/chat/completions`, {
+      method: "POST", headers: { authorization: "Bearer k" }, body: JSON.stringify(body) }));
+    const body = JSON.parse(await (await ask({ tools: [{ a: 1 }], logit_bias: [[5, 1]] }))!.text());
+    expect(body).toEqual({ tools: [{ a: 1 }], tool_choice: "none", logit_bias: [[5, 1], [248058, false]] });
+    expect(seen.every((key) => key === "Bearer k")).toBe(true);
+    // A server that cannot say: the request still goes out.
+    const plain = JSON.parse(await (await ask({ tools: [{ a: 1 }] }, "http://127.0.0.1:1"))!.text());
+    expect(plain).toEqual({ tools: [{ a: 1 }], tool_choice: "none" });
+  } finally { server.stop(true); }
+});

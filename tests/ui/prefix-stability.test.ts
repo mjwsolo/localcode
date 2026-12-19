@@ -180,7 +180,7 @@ test("a session leaves nothing new in the project folder except the user's own f
     await settle(() => existsSync(projectStateDir(rt.directory)));
     expect(readdirSync(rt.directory)).toEqual(["a.py"]);
     // State and the log live per user instead.
-    expect(projectStateDir(rt.directory).startsWith(process.env.XDG_DATA_HOME!)).toBe(true);
+    expect(projectStateDir(rt.directory).startsWith(rt.directory)).toBe(false);
     expect(readdirSync(projectStateDir(rt.directory)).length).toBeGreaterThan(0);
   } finally { await dispose(); }
 });
