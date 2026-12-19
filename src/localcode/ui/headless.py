@@ -19,10 +19,12 @@ import contextlib
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 RUN_TIMEOUT_S = 3600
@@ -220,8 +222,42 @@ TOOLS = [
 ]
 
 
+LOAD_WAIT_S = 45   # some MCP clients give a tool call one minute
 NO_MODEL = ("LocalCode is open with no model loaded. Load one with localcode_control (action status lists the names, "
             "then action model), or pick one in LocalCode with /models.")
+
+
+def _load_state(status: dict) -> str:
+    """What the open LocalCode's model is doing, when it is not simply loaded or absent."""
+    model = status.get("model") or "the model"
+    if status.get("state") == "error":
+        return f"{model} did not load: {status.get('detail') or 'unknown reason'}"
+    if status.get("state") in ("loading", "downloading"):
+        pct = status.get("pct")
+        return f"{status['state'].capitalize()} {model}" + (f" ({pct:.0f}%)." if isinstance(pct, (int, float)) else "...")
+    return ""
+
+
+def _no_model(status: dict) -> str:
+    return _load_state(status) or NO_MODEL
+
+
+def _wait_loaded(alias: str, before: dict | None, *, sleep=time.sleep, clock=time.monotonic) -> dict:
+    """How loading `alias` went. `before` is the status when it was asked for: its old error is not this load's."""
+    from localcode.ui.ports import find_running
+    end, changed, state = clock() + LOAD_WAIT_S, before is None, ""
+    old = (before or {}).get("state"), (before or {}).get("model")
+    while clock() < end:
+        running = find_running()
+        status = running[1] if running else {}
+        if status.get("current") == alias and status.get("state") == "ready":
+            return _text(f"{alias} is loaded.")
+        changed = changed or (bool(status) and (status.get("state"), status.get("model")) != old)
+        if changed and status.get("state") == "error" and status.get("model") == alias:
+            return _text(_load_state(status), True)
+        state = _load_state(status) if changed else ""
+        sleep(1)
+    return _text(f"{state or f'{alias} is not loaded yet.'} Use localcode_control with action status to check on it.")
 
 
 def _text(text: str, error: bool = False) -> dict:
@@ -235,7 +271,7 @@ def _ask(prompt: str) -> dict:
     import urllib.request
     running = find_running()
     if running is None or not running[1].get("current"):
-        return _text(NO_MODEL if running else "LocalCode is not open. Open it and pick a model first.", True)
+        return _text(_no_model(running[1]) if running else "LocalCode is not open. Open it and pick a model first.", True)
     status = running[1]
     port = int(status.get("port") or status.get("inference_port"))
     from localcode.ui import run_dir
@@ -276,6 +312,7 @@ def _control_closed(arguments: dict) -> dict:
         return _text("Could not change LocalCode's settings. Try again.", True)
     if reply.get("open"):
         _open_window(str(reply["open"]), work)
+        return _wait_loaded(str(reply["open"]), None)
     return _text(str(reply.get("message") or ""), reply.get("ok") is not True)
 
 
@@ -314,7 +351,13 @@ def _control(arguments: dict) -> dict:
     except Exception as exc:  # noqa: BLE001
         logging.getLogger("localcode").warning("LocalCode did not answer: %s", type(exc).__name__)
         return _text("Could not reach LocalCode. Open it and try again.", True)
-    return _text(str(reply.get("message") or ""), reply.get("ok") is not True)
+    message, ok = str(reply.get("message") or ""), reply.get("ok") is True
+    switching = re.fullmatch(r"Switching to (\S+) when the current reply ends\.", message)
+    if ok and arguments.get("action") == "model" and switching:
+        return _wait_loaded(switching[1], running[1])
+    if ok and arguments.get("action") == "status" and _load_state(running[1]):
+        message = f"{_load_state(running[1])}\n{message}"
+    return _text(message, not ok)
 
 
 def _task(task: str, folder: str) -> dict:
@@ -334,7 +377,8 @@ def _task(task: str, folder: str) -> dict:
     out = (stdout or "").strip()
     if run.returncode != 0:
         if "no model loaded" in (stderr or ""):
-            return _text(NO_MODEL, True)
+            from localcode.ui.ports import find_running
+            return _text(_no_model((find_running() or (0, {}))[1]), True)
         return _text((out + "\n" if out else "") + (stderr or "").strip()[-2000:], True)
     return _text(out or "(the agent finished without a written answer)")
 

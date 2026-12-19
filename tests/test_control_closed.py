@@ -26,6 +26,7 @@ def closed(tmp_path, monkeypatch):
     monkeypatch.setattr("localcode.ui.ports.find_running", lambda: None)
     monkeypatch.setattr("localcode.installed_models.installed",
                         lambda files: [{"alias": "gemma-Q4", "title": "Gemma", "group": "g", "filename": "gemma-Q4.gguf"}])
+    monkeypatch.setattr(headless, "LOAD_WAIT_S", 0)
     monkeypatch.setattr(headless, "_open_window", lambda alias, work: opened.append(alias))
 
     def call(yes, **arguments):

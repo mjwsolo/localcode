@@ -34,17 +34,22 @@ _METAL = re.compile(
     r"|failed to initialize (?:the )?Metal backend|error: failed to initialize .*Metal",
     re.I,
 )
+# Weights in a compressed format the bundled engine does not know. llama.cpp goes on to say "failed to read
+# tensor info", which read as a damaged file and told people to delete a good one.
+_FORMAT = re.compile(r"has invalid ggml type \d+", re.I)
 _PORT = re.compile(r"couldn't bind|address already in use|bind\(\) failed", re.I)
 
 
 def classify(log_text: str) -> tuple[str, str]:
-    """(kind, extra) for the log of one failed launch: memory, architecture, file, port, metal or unknown."""
+    """(kind, extra) for the log of one failed launch: memory, architecture, format, file, port, metal or unknown."""
     text = log_text or ""
     if _PORT.search(text):
         return "port", ""
     arch = _ARCH.search(text)
     if arch:
         return "architecture", arch[1]
+    if _FORMAT.search(text):
+        return "format", ""
     if _FILE.search(text):
         return "file", ""
     if _MEMORY.search(text):
@@ -75,6 +80,9 @@ def describe(kind: str, name: str, *, extra: str = "", need_gb: float | None = N
         what = f" ({extra})" if extra else ""
         return (f"{name} uses a model type{what} this version of LocalCode cannot run. "
                 "Pick another model, or update LocalCode.")
+    if kind == "format":
+        return (f"{name} is compressed in a format this version of LocalCode cannot read. "
+                "Keep the file, and pick another model or update LocalCode.")
     if kind == "file":
         return (f"{name}'s file looks damaged or incomplete. "
                 "Delete it and download it again from Models, or pick another version.")

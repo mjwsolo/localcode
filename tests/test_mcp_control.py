@@ -67,3 +67,36 @@ def test_with_no_model_loaded_the_other_app_is_told_how_to_load_one(open_localco
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     reply = headless._task("x", str(tmp_path))
     assert reply["isError"] is True and "localcode_control" in reply["content"][0]["text"]
+
+
+def _statuses(monkeypatch, *statuses):
+    queue = list(statuses)
+    monkeypatch.setattr(ports, "find_running", lambda *a: (1, queue.pop(0) if len(queue) > 1 else queue[0]))
+
+
+def _wait(before=None):
+    reply = headless._wait_loaded("m-Q4", before, sleep=lambda s: None)
+    return reply["isError"], reply["content"][0]["text"]
+
+
+def test_loading_a_model_reports_how_it_went(monkeypatch):
+    loading = {"state": "loading", "model": "m-Q4", "pct": 40}
+    failed = {"state": "error", "model": "m-Q4", "detail": "Not enough memory."}
+    ready = {"state": "ready", "model": "m-Q4", "current": "m-Q4"}
+    _statuses(monkeypatch, loading, ready)
+    assert _wait() == (False, "m-Q4 is loaded.")
+    _statuses(monkeypatch, loading, failed)
+    assert _wait() == (True, "m-Q4 did not load: Not enough memory.")
+    _statuses(monkeypatch, failed, loading, ready)   # an old failure of the same model is not this load's
+    assert _wait(before=failed) == (False, "m-Q4 is loaded.")
+    ticks = iter(range(0, 1000, 10))
+    _statuses(monkeypatch, loading)
+    slow = headless._wait_loaded("m-Q4", None, sleep=lambda s: None, clock=lambda: next(ticks))
+    assert slow["isError"] is False and slow["content"][0]["text"].startswith("Loading m-Q4 (40%).")
+
+
+def test_status_and_questions_say_why_no_model_is_loaded(open_localcode, monkeypatch):
+    port = ports.find_running()[0]
+    monkeypatch.setattr(ports, "find_running", lambda *a: (port, {"state": "error", "model": "m-Q4", "detail": "Bad format."}))
+    for reply in (headless._control({"action": "status"}), headless._ask("hi")):
+        assert reply["content"][0]["text"].startswith("m-Q4 did not load: Bad format.")

@@ -8,6 +8,10 @@ def test_classify_reads_the_failed_launch():
     assert lf.classify("llama_model_load: error loading model: unknown model architecture: 'gemma9'") == ("architecture", "gemma9")
     assert lf.classify("gguf_init_from_file_impl: failed to read magic")[0] == "file"
     assert lf.classify("tensor 'blk.3' data is not within the file bounds")[0] == "file"
+    # A compressed format this engine does not know: the file is good, whatever the next line says.
+    assert lf.classify("gguf_init_from_reader: tensor 'blk.0.ffn_gate_exps.weight' has invalid ggml type 146. should be in [0, 144)\n"
+                       "gguf_init_from_reader: failed to read tensor info")[0] == "format"
+    assert "Keep the file" in lf.describe("format", "M") and "damaged" not in lf.describe("format", "M")
     assert lf.classify("couldn't bind HTTP server socket, hostname: 127.0.0.1")[0] == "port"
     assert lf.classify("main: loading model\n")[0] == "unknown"
     assert lf.classify("")[0] == "unknown"

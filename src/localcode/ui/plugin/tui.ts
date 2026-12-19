@@ -94,6 +94,21 @@ export function setupOutsideControl(context: TuiContext): () => void {
   return () => stop.abort();
 }
 
+/**
+ * The model LocalCode was started with did not load, so this window opened without one. Say why: the reason was
+ * only printed in the terminal, behind this window.
+ */
+export async function showLoadFailure(context: Pick<ModesContext, "ui">): Promise<void> {
+  const base = (process.env.LOCALCODE_CONTROL_URL ?? "").replace(/\/$/, "");
+  if (!base) return;
+  try {
+    const headers = { "x-localcode-token": process.env.LOCALCODE_CONTROL_TOKEN ?? "" };
+    const status: any = await (await fetch(base + "/status", { headers, signal: AbortSignal.timeout(5_000) })).json();
+    if (status.state !== "error" || status.current || !status.detail) return;
+    context.ui.toast.show({ variant: "error", title: "Model not loaded", message: String(status.detail), duration: 30_000 });
+  } catch { /* The service is not answering: the launcher reports that itself. */ }
+}
+
 export function setupToasts(context: TuiContext): () => void {
   try {
     return context.client.rpc(LocalcodeRpc.Definition).events.on("toast", (event) => {
@@ -152,6 +167,7 @@ export default {
     const stopControl = setupControl(context);
     const stopOutside = setupOutsideControl(context);
     const stopModes = setupModes(context);
+    void showLoadFailure(context);
     const stopNotice = setupUpdateNotice(context, path.dirname(fileURLToPath(import.meta.url)));
     return () => {
       stopToasts();
