@@ -1,0 +1,54 @@
+---
+title: LocalCode as an MCP server
+description: Let Claude Code, Codex and other MCP apps run tasks on your local model and control LocalCode.
+---
+
+Other apps can use LocalCode through its own MCP server. Nothing listens on the network: the app starts
+`localcode mcp serve` as a child process on your Mac.
+
+## Install
+
+Install LocalCode first (`pip install -U localcode`), then add it to your app:
+
+```bash
+claude mcp add localcode -- localcode mcp serve   # Claude Code
+codex mcp add localcode -- localcode mcp serve    # Codex
+```
+
+Other MCP clients take the same command in their config:
+
+```json
+{ "mcpServers": { "localcode": { "command": "localcode", "args": ["mcp", "serve"] } } }
+```
+
+In LocalCode, `/connect` copies any of these.
+
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| `localcode_task` | Runs a coding task in a folder with the LocalCode agent and your local model |
+| `ask_local_model` | Asks the loaded model a question. Needs LocalCode open |
+| `localcode_control` | Changes LocalCode itself |
+
+## What it can control
+
+Ask in plain words, for example "use localcode to turn off my Outlook MCP" or "switch localcode to Qwen".
+The same requests work in LocalCode's own chat.
+
+| | LocalCode open | LocalCode closed |
+| --- | --- | --- |
+| MCP servers: on, off, add, remove | Yes | Yes |
+| Skills: on, off | Yes | Yes |
+| Thinking level | Now, and saved | Saved for next time |
+| Permissions: ask or auto | Yes | Yes |
+| Model | Loads when the current reply ends | Opens LocalCode with it |
+| Open a menu | Yes | No |
+
+It switches between downloaded models only and never starts a download.
+
+## You stay in control
+
+Adding, removing or turning something on, and auto-accepting permissions, asks you first: in the open
+LocalCode window, or in a macOS dialog while it is closed. Adding a server shows its full command. The
+shell sandbox cannot be changed this way, only in its menu.

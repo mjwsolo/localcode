@@ -61,6 +61,17 @@ with `localcode serve --uninstall`.
 - Scaffolds and launches apps, then checks that they respond
 - Remembers the task across messages
 
+## Use it from Claude Code, Codex and other apps
+
+LocalCode is also an MCP server. Other apps can give it coding tasks, ask your local model questions, and control it: switch models, set the thinking level, turn MCP servers and skills on or off.
+
+```bash
+claude mcp add localcode -- localcode mcp serve   # Claude Code
+codex mcp add localcode -- localcode mcp serve    # Codex
+```
+
+Anything that adds, removes or turns something on asks you first. See the [LocalCode MCP guide](https://mjwsolo.github.io/localcode/guides/localcode-mcp/).
+
 ## Requirements
 
 - Mac with Apple Silicon, macOS 13 or newer

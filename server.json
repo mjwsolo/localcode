@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.mjwsolo/localcode",
+  "title": "LocalCode",
+  "description": "Run coding tasks on local models on your Mac, and control the LocalCode app. Apple silicon only.",
+  "websiteUrl": "https://mjwsolo.github.io/localcode/",
+  "repository": { "url": "https://github.com/mjwsolo/localcode", "source": "github" },
+  "version": "0.6.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "localcode",
+      "version": "0.6.0",
+      "runtimeHint": "uvx",
+      "packageArguments": [
+        { "type": "positional", "value": "mcp" },
+        { "type": "positional", "value": "serve" }
+      ],
+      "transport": { "type": "stdio" }
+    }
+  ]
+}

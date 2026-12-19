@@ -75,6 +75,7 @@ export default defineConfig({
             { label: 'Offline', slug: 'guides/offline' },
             { label: 'MCP', slug: 'guides/mcp' },
             { label: 'Local API', slug: 'guides/local-api' },
+            { label: 'LocalCode as an MCP server', slug: 'guides/localcode-mcp' },
             { label: 'VS Code and other editors', slug: 'guides/vs-code' },
             { label: 'Skills & Hooks', slug: 'guides/skills-and-hooks' },
           ],
