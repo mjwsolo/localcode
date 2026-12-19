@@ -1242,6 +1242,14 @@ def footprint_gb(weights_gb: float, spec) -> float:
     return weights_gb + draft + vision
 
 
+def _saved_repo_path(group, filename: str) -> str:
+    """Where a quant sits in its repo when no listing says: what its download recorded, else the top."""
+    if getattr(group, "community", False):
+        from .hf_community import repo_path_for_file
+        return repo_path_for_file(group.hf_repo, filename) or filename
+    return filename
+
+
 def drafter_for(group, filename: str, repo_path: str | None = None) -> "Drafter | None":
     """The vendor drafter that comes with this quant of ``group``: the curated entry's own when the
     catalog lists this exact file (None there means the quant drafts with the head inside it),
@@ -1250,7 +1258,7 @@ def drafter_for(group, filename: str, repo_path: str | None = None) -> "Drafter 
     canonical = next((c for c in CHOICES if c.filename == filename and c.hf_repo == getattr(group, "hf_repo", None)), None)
     if canonical is None and getattr(group, "community", False) and getattr(group, "sidecars", ()):
         from .hf_community import draft_head_for
-        return draft_head_for(group, repo_path or filename) or getattr(group, "drafter", None)
+        return draft_head_for(group, repo_path or _saved_repo_path(group, filename)) or getattr(group, "drafter", None)
     return canonical.drafter if canonical is not None else getattr(group, "drafter", None)
 
 
@@ -1852,7 +1860,7 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
         # The pinned file's own size, not a listing of `main` (or the 0.0 callers pass when unknown).
         size_gb = round(exact.size_bytes / 1e9, 3) if exact.size_bytes else (size_gb or exact.size_gb)
         canonical = exact
-    repo_path = str(shards[0][0]) if shards else filename
+    repo_path = str(shards[0][0]) if shards else _saved_repo_path(group, filename)
     mmproj = (group.mmproj_filename, group.mmproj_size_gb, group.mmproj_hf_filename, group.mmproj_previous,
               getattr(group, "mmproj_sha256", None))
     if getattr(group, "community", False) and getattr(group, "sidecars", ()):

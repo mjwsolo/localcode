@@ -158,12 +158,13 @@ export const LEAN_KEEP_TURNS = 2;
 /**
  * The smallest saving (characters) worth one abbreviation step. Every step changes history the
  * server has cached, so it re-reads everything after the first changed message: a small saving is
- * not worth that. Scaled to the input budget (an eighth, 2-8K tokens), rounded down to a power of
- * two so a re-measured budget does not move the steps.
+ * not worth that. Scaled to the input budget (a quarter, at least 2K tokens), rounded down to a power
+ * of two so a re-measured budget does not move the steps. At an eighth, capped at 8K, a 128K chat
+ * re-read 25K tokens every second message to save 8K (evals/checks/cache_sim.py: a third more read).
  */
 export function leanMinimum(inputBudget: number): number {
   const tokens = !Number.isFinite(inputBudget) || inputBudget <= 0 ? 8192
-    : Math.min(8192, Math.max(2048, 2 ** Math.floor(Math.log2(inputBudget / 8))));
+    : Math.max(2048, 2 ** Math.floor(Math.log2(inputBudget / 4)));
   return tokens * 4;
 }
 
@@ -201,8 +202,10 @@ export function leanBoundary(messages: any[], options: { minimum?: number; keep?
   return boundary;
 }
 
+// Rounded down to a power of two like leanMinimum: an unrounded share changed which old reads stayed whole
+// each time the budget was measured again, and the server read the conversation from that point again.
 function readAllowance(budget = 0) {
-  return { remaining: Number.isFinite(budget) && budget >= 16384 ? Math.min(16384, Math.floor(budget / 8)) : 0 };
+  return { remaining: Number.isFinite(budget) && budget >= 16384 ? Math.min(16384, 2 ** Math.floor(Math.log2(budget / 8))) : 0 };
 }
 
 export function leanMessages(messages: any[], workspaceContext = false, options: { minimum?: number; keep?: number; inputBudget?: number } = {}): any[] {

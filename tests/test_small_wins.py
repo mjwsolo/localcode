@@ -114,7 +114,7 @@ def test_community_projector_hash_from_the_tree_and_the_registry():
 def test_projector_download_is_checked_against_its_own_hash(monkeypatch, tmp_path):
     from localcode.models_catalog import choice_for_quant
     seen = {}
-    monkeypatch.setattr(bootstrap, "download_model", lambda proxy, on_progress=None: (
+    monkeypatch.setattr(bootstrap, "download_model", lambda proxy, **_: (
         seen.update(sha=proxy.sha256, mm=proxy.mmproj_sha256) or (False, "stop")))
     choice = choice_for_quant(_group(mmproj_filename="mm.gguf", mmproj_hf_filename="mmproj-F16.gguf",
                                      mmproj_size_gb=0.5, mmproj_sha256=SHA), "m-Q4_K_M.gguf", 5.0)

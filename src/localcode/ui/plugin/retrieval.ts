@@ -117,6 +117,23 @@ function listFiles(root: string): { files: string[]; git: boolean } {
   };
 }
 
+/** Search terms used at most, and how many `git grep` run at once: a pasted log has hundreds of words. */
+export const MAX_TERMS = 32;
+const GREPS_AT_ONCE = 8;
+
+/** The question's terms, at most MAX_TERMS: those it starts and ends with (a question sits before or after
+ *  what was pasted), then the longest of the rest, plain names before ones with digits (hashes, addresses). */
+export function searchTerms(question: string): string[] {
+  const all = queryTerms(question);
+  if (all.length <= MAX_TERMS) return all;
+  const known = new Set(all);
+  const inOrder = [...new Set(tokens(question))].filter((term) => known.has(term));
+  const ends = new Set([...inOrder.slice(0, 12), ...inOrder.slice(-12)]);
+  const rest = inOrder.filter((term) => !ends.has(term))
+    .sort((a, b) => Number(/\d/.test(a)) - Number(/\d/.test(b)) || b.length - a.length);
+  return [...ends, ...rest.slice(0, MAX_TERMS - ends.size)].sort();
+}
+
 /** `git grep` in the project; resolves to its output, or "" on any failure (no match exits 1). */
 function gitGrep(root: string, args: string[]): Promise<string> {
   return new Promise((done) => {
@@ -132,7 +149,10 @@ function gitGrep(root: string, args: string[]): Promise<string> {
  */
 async function rankedFiles(root: string, files: string[], terms: string[]): Promise<string[]> {
   const allowed = new Set(files);
-  const lists = await Promise.all(terms.map((term) => gitGrep(root, ["-l", "-i", "-F", "-e", term])));
+  const lists: string[] = [];
+  for (let i = 0; i < terms.length; i += GREPS_AT_ONCE) {
+    lists.push(...await Promise.all(terms.slice(i, i + GREPS_AT_ONCE).map((term) => gitGrep(root, ["-l", "-i", "-F", "-e", term]))));
+  }
   const score = new Map<string, number>();
   const pathTokens = files.map((file) => new Set(tokens(file.replace(/\.[A-Za-z0-9]+$/, ""))));
   lists.forEach((list, i) => {
@@ -170,7 +190,7 @@ type Window = { path: string; lo: number; hi: number; tf: Map<string, number>; l
  * with a single term).
  */
 export async function retrieve(root: string, question: string, maxTokens: number): Promise<Excerpt[]> {
-  const terms = queryTerms(question);
+  const terms = searchTerms(question);
   if (!terms.length || !(maxTokens > 0)) return [];
   const termSet = new Set(terms);
   const windows: Window[] = [];

@@ -154,6 +154,7 @@ def test_watchdog_stops_a_half_loaded_server_when_start_fails(tmp_path):
 def test_vision_install_failure_stops_and_reports_error(tmp_path, failure):
     s = _bare(tmp_path)
     s.current = "m"
+    s.cancel = threading.Event()
     s.stops = 0
     s.stop = lambda: setattr(s, "stops", s.stops + 1)
     if failure == "exception":

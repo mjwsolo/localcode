@@ -118,6 +118,10 @@ def _msg_pct(msg: str) -> int | None:
     return None
 
 
+# A switch that failed while the old model kept serving is shown as an error this long, so the windows
+# polling /status (every 1 to 2 s) see why; then the status is ready again and the chat goes on.
+NOTICE_AS_ERROR_S = 4.0
+
 QUANT_COLD_WAIT_SEC = 2.5  # max wait for the first-ever quant listing
 MIN_SPEED_FRACTION = 0.5  # same rule as tui/screens/model_picker.py
 from localcode.ui import run_dir
@@ -312,6 +316,26 @@ class Supervisor:
                 "process_id": getattr(process, "pid", None),
                 "detail": f"Model server {verb} ({reason}). Open /server to restart it or choose another model in /models."}
 
+    def _busy(self) -> bool:
+        """The model server runs and is answering someone, or cannot say that it is not."""
+        process = getattr(self, "proc", None)
+        return process is not None and process.poll() is None and self.progress().get("phase") != "idle"
+
+    def _operation_failed(self, alias: str, detail: str, process) -> None:
+        """End a model operation that failed. While the model that was loaded before it (``process``) still
+        serves, the state goes back to ready and the failure is a notice (see server_status); else it is an error."""
+        if process is not None and process is getattr(self, "proc", None) and self.current and process.poll() is None:
+            self._notice_until = time.monotonic() + NOTICE_AS_ERROR_S
+            self.state = {"state": "ready", "model": self.current, "detail": "", "pct": None,
+                          "notice": {"model": alias, "detail": detail}}
+        else:
+            self.state = {"state": "error", "model": alias, "detail": detail, "pct": None}
+
+    def _operation_cancelled(self, process) -> None:
+        serving = process is not None and process is getattr(self, "proc", None) and process.poll() is None
+        self.state = {"state": "ready" if serving and self.current else "idle", "model": self.current,
+                      "detail": "" if serving else "download cancelled", "pct": None}
+
     def progress(self) -> dict:
         """What the server is doing right now: reading the prompt (with a fraction) or
         generating. Lets the TUI show 'reading context 40%' instead of a bare spinner."""
@@ -360,9 +384,11 @@ class Supervisor:
         from localcode.ui.server_cmd import catalog_choice, mmproj_for
         choice = catalog_choice(str(self._model_path(self.current)))
         ready = mmproj_for(str(self._model_path(self.current))) is not None
+        # Downloaded, but the running server started without it.
+        on = ready and getattr(self, "_vision_waits", None) != self.current
         # A model found on this Mac has no catalog entry: its projector, when one sits beside it, is all there is.
         available = bool(choice is not None and getattr(choice, "supports_vision", False)) or ready
-        return {"vision": ready,
+        return {"vision": on,
                 "vision_available": available,
                 "vision_size_gb": round(float(getattr(choice, "mmproj_size_gb", 0.0) or 0.0), 2) if available else 0.0}
 
@@ -373,14 +399,26 @@ class Supervisor:
             return {"error": "no model loaded"}
         if not self.lock.acquire(blocking=False):
             return {"error": "a model switch is already in progress"}
+        if self._busy():
+            self.lock.release()
+            return {"error": "A reply is in progress. Add image support when it finishes."}
         alias = self.current
+        previous_process = getattr(self, "proc", None)
+        self.cancel.clear()
         def work() -> None:
             try:
                 self.active = {"group": None, "filename": None}
                 problem = self.ensure_mmproj(alias)
+                if self.cancel.is_set():
+                    self._operation_cancelled(previous_process)
+                    return
                 if problem:
-                    self.state = {"state": "error", "model": alias, "pct": None,
-                                  "detail": f"Could not add image support: {problem}."}
+                    self._operation_failed(alias, f"Could not add image support: {problem}.", previous_process)
+                    return
+                if self._busy():   # a reply started during the download: never cut it off
+                    self._vision_waits = alias
+                    self._operation_failed(alias, "Image support is downloaded. Add it again when the reply finishes "
+                                                  "to turn it on.", previous_process)
                     return
                 self.state = {"state": "loading", "model": alias, "detail": "restarting with image support…", "pct": None}
                 if self.start(alias):
@@ -572,18 +610,18 @@ class Supervisor:
         names = found[0] if len(found) == 1 else f"{found[0]} (and {' and '.join(found[1:])})"
         return f"Found settings from {names}. Bring over their MCP servers and skills with Import in /mcps or /skills."
 
-    def _fetch_vision(self, g, filename: str, on_progress) -> str:
+    def _fetch_vision(self, g, filename: str, on_progress, cancel_event=None) -> str:
         """Image support downloads with a vision model, like its drafter: its size was part of the figure the user
         agreed to. Missing it is not fatal: the model runs text-only and /vision can add it later.
         Returns "" or a short plain reason it could not be fetched."""
         if not getattr(g, "mmproj_filename", None):
             return ""
-        choice = choice_for_quant(g, filename, 0.0)
+        choice = choice_for_quant(g, filename, 0.0, self._repo_files(g, filename))
         dest = getattr(choice, "mmproj_path", None)
         if dest is None:
             return ""
         if not dest.is_file():
-            ok, msg = bootstrap.download_mmproj(choice, on_progress=on_progress)
+            ok, msg = bootstrap.download_mmproj(choice, on_progress=on_progress, cancel_event=cancel_event)
             if not ok:
                 log(f"supervisor: vision projector download failed for {filename}: {msg}")
                 return _plain_reason(msg)
@@ -610,7 +648,7 @@ class Supervisor:
                         except ValueError: pct = None
                     self.state = {"state": "downloading", "model": alias, "detail": f"image support: {msg}", "pct": pct}
                 self.state = {"state": "downloading", "model": alias, "detail": "downloading image support…", "pct": None}
-                ok, msg = bootstrap.download_mmproj(choice, on_progress=prog)
+                ok, msg = bootstrap.download_mmproj(choice, on_progress=prog, cancel_event=self.cancel)
                 if not ok:
                     log(f"supervisor: no vision projector for {alias}: {msg}")
                     return _plain_reason(msg)
@@ -647,6 +685,13 @@ class Supervisor:
 
     def _quant_for(self, g, filename: str):
         return next((q for q in self._quant_rows(g) if q.filename == filename), None)
+
+    def _repo_files(self, g, filename: str) -> tuple:
+        """(repo path, bytes) of a community version's files. They can sit in a folder of the repo, and the
+        drafter and projector that go with them are looked up from there."""
+        if not getattr(g, "community", False):
+            return ()
+        return tuple(getattr(self._quant_for(g, filename), "shards", ()) or ())
 
     def _model_ready(self, filename: str, quant=None, found: Path | None = None) -> bool:
         """The file (every shard, at its listed size, for a split) is in the models dir."""
@@ -754,6 +799,7 @@ class Supervisor:
                 self._probe_props(alias)
                 self.current = alias
                 self._current_path = gguf.absolute()
+                self._vision_waits = self._updated_alias = None   # this launch uses the files on disk now
                 self._start_warmup(alias)
                 self._upgrade_drafter(gguf, cmd)
                 return True
@@ -850,6 +896,7 @@ class Supervisor:
                 return
             self._warm_status = "warming" if toks else "cold"
             signature = getattr(self, "_launch_sig", "")
+            restore_failed = False
             if toks and signature and warmup.state_matches(alias, signature, toks):
                 # The prefix-only state saved after an earlier replay: one read from disk instead
                 # of prefilling thousands of tokens. Only into an empty, idle slot (see slot_is_fresh).
@@ -866,6 +913,12 @@ class Supervisor:
                 except Exception as e:  # noqa: BLE001
                     log(f"warmup: restore failed for {alias}, replaying instead: {e}")
                     warmup.drop_state(alias)
+                    restore_failed = True
+            if toks and self._turn_came_first(warmup.slots(port), restore_failed):
+                # The server would run the replay after that turn and cut its context back to the prefix.
+                self._warm_status = "interrupted"
+                log(f"warmup: no replay for {alias}, a request came first")
+                toks = None
             if toks:
                 t0 = time.time()
                 rp = warmup.Replay(port)
@@ -918,7 +971,8 @@ class Supervisor:
         tracker = warmup.CaptureTracker(baseline_task=baseline)
         deadline = time.time() + warmup.CAPTURE_WINDOW_S
         while not stop.is_set() and time.time() < deadline:
-            snap = warmup.slots(port)
+            # Asking an idle-unloaded server for its slots would load the model again.
+            snap = None if self.sleep_state() == "asleep" else warmup.slots(port)
             if snap is not None:
                 slot_id = tracker.observe(snap, time.time())
                 if slot_id is not None:
@@ -931,6 +985,12 @@ class Supervisor:
                         log(f"warmup: capture failed for {alias}: {e}")
                     return
             stop.wait(0.5)
+
+    @staticmethod
+    def _turn_came_first(slots, restore_failed: bool) -> bool:
+        """A request runs or already filled slot 0 (a failed restore can leave its own tokens there)."""
+        return any(s.get("is_processing") or (not restore_failed and s.get("id") == 0 and int(s.get("n_prompt_tokens") or 0))
+                   for s in slots or [])
 
     def cancel_warmup(self) -> dict:
         """The user submitted a turn: stop pre-reading so their request is next."""
@@ -1194,6 +1254,8 @@ class Supervisor:
             state.update(state="error", **failure)
         elif state["state"] == "ready" and not ready:
             state.update(state="error", detail="Model server is unavailable")
+        elif ready and state.get("notice") and time.monotonic() < getattr(self, "_notice_until", 0.0):
+            state.update(state="error", **state["notice"])
         sleep = self.sleep_state() if running else "awake"
         return dict(state, server_running=running, server_ready=ready,
                     sleeping=sleep == "asleep", waking=sleep == "waking",
@@ -1513,6 +1575,7 @@ class Supervisor:
             return {"query": query, "results": [], "error": "Hugging Face search is not available right now. Try again in a moment."}
 
     RECOMMEND_TTL_S = 6 * 3600
+    RECOMMEND_RETRY_S = 45.0   # a failed list is shown as failed this long before it is tried again
 
     def hf_recommended(self) -> dict:
         """"Recommended for this Mac" (hf_community.recommended), computed once in the background
@@ -1522,7 +1585,8 @@ class Supervisor:
         with lock:
             hit = self.__dict__.get("_rec_list")
             running = self.__dict__.get("_rec_running", False)
-            fresh = hit is not None and time.monotonic() - hit[0] < self.RECOMMEND_TTL_S and not hit[1].get("error")
+            fresh = hit is not None and time.monotonic() - hit[0] < (
+                self.RECOMMEND_RETRY_S if hit[1].get("error") else self.RECOMMEND_TTL_S)
             if not fresh and not running:
                 self._rec_running = True
 
@@ -1724,6 +1788,8 @@ class Supervisor:
             try:
                 hf_community.download_update(g.hf_repo, update, self.models_dir, files, on_progress, self.download_cancel)
                 state, detail = "done", "updated"
+                if alias == getattr(self, "current", None):
+                    self._updated_alias = alias   # the server still runs the old copy: select() reloads it
                 self.__dict__.get("_updates", {}).pop((g.key, filename), None)
             except Exception as exc:  # noqa: BLE001 - the installed copy stays as it was
                 cancelled = self.download_cancel.is_set()
@@ -1893,7 +1959,8 @@ class Supervisor:
             # Check liveness before disk/network access: the loaded file may
             # have moved, and reselecting it must never trigger a download.
             process = getattr(self, "proc", None)
-            if alias == getattr(self, "current", None) and process is not None and process.poll() is None and self.healthy():
+            loaded = alias == getattr(self, "current", None) and process is not None and process.poll() is None and self.healthy()
+            if loaded and not self._reload_wanted(g, filename, alias, vision=vision, with_drafter=with_drafter):
                 if self.state["state"] != "ready":
                     self.state = {"state": "ready", "model": alias, "detail": "", "pct": None}
                 return {"ok": True, "model": alias, "state": "ready", "already_loaded": True,
@@ -1947,6 +2014,21 @@ class Supervisor:
                     if was_cancelled:
                         self.cancel.set()
                 self.lock.release()
+
+    def _reload_wanted(self, g, filename: str, alias: str, *, vision: bool, with_drafter: bool) -> bool:
+        """The loaded model must load again: its file was updated, or the user agreed to a drafter or image
+        support it lacks. Never when its weights are not here: that would download them again."""
+        if getattr(self, "_updated_alias", None) != alias and not vision and not with_drafter:
+            return False
+        quant = self._quant_for(g, filename)
+        if not self._model_ready(filename, quant if is_shard(filename) else None):
+            return False
+        if getattr(self, "_updated_alias", None) == alias or (vision and self._vision_missing(g, alias)):
+            return True
+        if quant is None:
+            from types import SimpleNamespace
+            quant = SimpleNamespace(filename=filename, shards=())
+        return with_drafter and self._missing_drafter_gb(quant, g) > 0
 
     def downloading(self, filename: str | None = None) -> bool:
         dl = getattr(self, "download", None)
@@ -2315,10 +2397,11 @@ class Supervisor:
             # The drafter that ships with this model (its size was part of the figure the
             # user picked). Missing it is not fatal: the model runs without speculation.
             from localcode.models_catalog import drafter_for
-            drafter = drafter_for(g, filename)
+            files = self._repo_files(g, filename)
+            drafter = drafter_for(g, filename, files[0][0] if files else None)
             if (drafter is not None and self._drafter_fits(g, filename, drafter)
                     and installed_drafter_path(drafter) is None):
-                ok, res = bootstrap.download_drafter(choice_for_quant(g, filename, 0.0), on_progress=progress("drafter: "),
+                ok, res = bootstrap.download_drafter(choice_for_quant(g, filename, 0.0, files), on_progress=progress("drafter: "),
                                                      cancel_event=self.download_cancel)
                 if self.download_cancel.is_set():
                     return finish("cancelled", "download cancelled")
@@ -2327,7 +2410,7 @@ class Supervisor:
                     failed.append(f"The drafter could not be downloaded: {_plain_reason(res)}.")
                 else:
                     self._drop_retired_sidecars()
-            problem = self._fetch_vision(g, filename, progress("image support: "))
+            problem = self._fetch_vision(g, filename, progress("image support: "), self.download_cancel)
             if problem:
                 failed.append(f"Image support could not be downloaded: {problem}.")
             if self.download_cancel.is_set():
@@ -2351,6 +2434,7 @@ class Supervisor:
     def _select_worker(self, g, filename: str, alias: str, *, force: bool = False, vision: bool = False,
                        with_drafter: bool = False) -> None:
         previous_process = getattr(self, "proc", None)
+        previous_alias = self.current if previous_process is not None and previous_process.poll() is None else None
         load_started = False
         combined = _CombinedProgress({"": 1.0})
         try:
@@ -2370,10 +2454,10 @@ class Supervisor:
 
                 ok, res = bootstrap.download_model(choice, on_progress=on_progress, cancel_event=self.cancel)
                 if self.cancel.is_set():
-                    self.state = {"state": "idle", "model": self.current, "detail": "download cancelled", "pct": None}
+                    self._operation_cancelled(previous_process)
                     return
                 if not ok:
-                    self.state = {"state": "error", "model": alias, "detail": res, "pct": None}
+                    self._operation_failed(alias, res, previous_process)
                     return
                 if getattr(g, "community", False):
                     from localcode import hf_community
@@ -2389,62 +2473,82 @@ class Supervisor:
             # figure the user picked). Missing it is not fatal: the model runs
             # without speculation. Opening existing weights alone never downloads it.
             from localcode.models_catalog import drafter_for
-            drafter = drafter_for(g, filename)
+            files = self._repo_files(g, filename)
+            drafter = drafter_for(g, filename, files[0][0] if files else None)
             if (drafter is not None and self._drafter_fits(g, filename, drafter)
                     and (download_requested or with_drafter)
                     and installed_drafter_path(drafter) is None):
                 def on_draft_progress(msg: str) -> None:
                     self.state = {"state": "downloading", "model": alias, "detail": f"drafter: {msg}",
                                   "pct": combined.pct("drafter: ", _msg_pct(msg))}
-                ok, res = bootstrap.download_drafter(choice_for_quant(g, filename, 0.0), on_progress=on_draft_progress, cancel_event=self.cancel)
+                ok, res = bootstrap.download_drafter(choice_for_quant(g, filename, 0.0, files), on_progress=on_draft_progress, cancel_event=self.cancel)
                 if self.cancel.is_set():
-                    self.state = {"state": "idle", "model": self.current, "detail": "download cancelled", "pct": None}
+                    self._operation_cancelled(previous_process)
                     return
                 if not ok:
                     log(f"supervisor: drafter download failed for {alias}: {res}")
+                    if alias == previous_alias and getattr(self, "_updated_alias", None) != alias and not vision:
+                        # Loaded already, and nothing new to load it with.
+                        self._operation_failed(alias, f"The drafter could not be downloaded: {_plain_reason(res)}.", previous_process)
+                        return
                 else:
                     self._drop_retired_sidecars()
             if download_requested or (vision and self._vision_missing(g, alias)):
                 def on_vision_progress(msg: str) -> None:
                     self.state = {"state": "downloading", "model": alias, "detail": f"image support: {msg}",
                                   "pct": combined.pct("image support: ", _msg_pct(msg))}
-                problem = self._fetch_vision(g, filename, on_vision_progress)
+                problem = self._fetch_vision(g, filename, on_vision_progress, self.cancel)
                 if self.cancel.is_set():
-                    self.state = {"state": "idle", "model": self.current, "detail": "download cancelled", "pct": None}
+                    self._operation_cancelled(previous_process)
                     return
                 if problem and vision and not download_requested:
                     # The user asked for image support on a model already here: say it failed, do not load as if it worked.
-                    self.state = {"state": "error", "model": alias, "pct": None,
-                                  "detail": f"Could not add image support: {problem}."}
+                    self._operation_failed(alias, f"Could not add image support: {problem}.", previous_process)
                     return
             # Downloads may take minutes; another client can start a request
             # before the switch gets here. Never terminate that active reply.
             process = getattr(self, "proc", None)
             # With force the user agreed the reply stops: start() stops the old server (SIGTERM, then waits).
             if not force and process is not None and process.poll() is None and self.progress().get("phase") != "idle":
-                self.state = {"state": "error", "model": alias,
-                              "detail": "Model files are ready, but another request is active. Retry the selection when it finishes.", "pct": None}
+                self._operation_failed(alias, "Model files are ready, but another request is active. Retry the selection when it finishes.", process)
                 return
             self.state = {"state": "loading", "model": alias, "detail": "loading model…", "pct": None}
             load_started = True
             if self.start(alias):
                 self.state = {"state": "ready", "model": alias, "detail": "", "pct": None}
             else:
+                detail = getattr(self, "load_failure", "") or "The model could not load. Try again, or pick another model or a smaller version."
                 if getattr(self, "proc", None) is not previous_process:
                     self.stop()
-                self.state = {"state": "error", "model": alias,
-                              "detail": getattr(self, "load_failure", "") or "The model could not load. Try again, or pick another model or a smaller version.",
-                              "pct": None}
+                self._reload_previous(previous_alias, alias, detail)
         except Exception as e:  # noqa: BLE001
-            if load_started and getattr(self, "proc", None) is not previous_process:
-                self.stop()
             import traceback
             log(traceback.format_exc())
-            self.state = {"state": "error", "model": alias, "detail": str(e), "pct": None}
+            if load_started and getattr(self, "proc", None) is not previous_process:
+                self.stop()
+                self._reload_previous(previous_alias, alias, str(e))
+            else:
+                self._operation_failed(alias, str(e), previous_process)
         finally:
             self.active = {}
             log(f"supervisor: switch to {alias} -> {self.state['state']}")
             self.lock.release()
+
+    def _reload_previous(self, previous: str | None, alias: str, detail: str) -> None:
+        """After a switch to ``alias`` failed: load the model that was running before, once."""
+        process = getattr(self, "proc", None)
+        if process is not None:   # nothing was stopped
+            return self._operation_failed(alias, detail, process)
+        closing = getattr(self, "_closing", None)
+        if previous and previous != alias and not self.cancel.is_set() and not (closing and closing.is_set()):
+            self.state = {"state": "loading", "model": previous, "detail": "loading the previous model again…", "pct": None}
+            try:
+                if self.start(previous):
+                    return self._operation_failed(alias, f"{detail} The previous model is loaded again.", self.proc)
+            except Exception as exc:  # noqa: BLE001 - the first failure is the one to report
+                log(f"supervisor: could not load {previous} again: {type(exc).__name__}")
+            self.stop()
+        self.state = {"state": "error", "model": alias, "detail": detail, "pct": None}
 
     def _vision_missing(self, g, alias: str, path: Path | None = None) -> bool:
         """The group ships image support whose projector is not on disk for this model (it can be downloaded)."""
@@ -3173,6 +3277,21 @@ def make_handler(sup: Supervisor):
     return H
 
 
+def load_named(sup: Supervisor, alias: str) -> None:
+    """Load the model named at launch. A failure stays in /status, where the launcher reads the reason."""
+    sup.state = {"state": "loading", "model": alias, "detail": "", "pct": None}
+    with sup.lock:
+        try:
+            ok, detail = sup.start(alias), getattr(sup, "load_failure", "")
+        except Exception as exc:  # noqa: BLE001 - such as a model too big for this Mac
+            ok, detail = False, str(exc)
+        if not ok:
+            log(f"llama-server failed to load {alias}: {detail}")
+            sup.stop()
+        sup.state = {"state": "ready" if ok else "error", "model": alias, "pct": None,
+                     "detail": "" if ok else detail or "The model could not load. Try again, or pick another model."}
+
+
 def main() -> int:
     import argparse
     ap = argparse.ArgumentParser()
@@ -3279,11 +3398,7 @@ def main() -> int:
         threading.Thread(target=watch_windows, daemon=True).start()
 
     if a.model:
-        sup.state = {"state": "loading", "model": a.model, "detail": "", "pct": None}
-        if not sup.start(a.model):
-            log(f"llama-server failed to load {a.model}")
-            return 1
-        sup.state = {"state": "ready", "model": a.model, "detail": "", "pct": None}
+        load_named(sup, a.model)
     else:
         # First-run journey: the TUI opens first and its /models picker loads a model.
         sup.state = {"state": "idle", "model": None, "detail": "no model loaded", "pct": None}

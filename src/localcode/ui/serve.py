@@ -202,10 +202,11 @@ class Server:
             self.say_once(f"could not start the model service: {error}")
             return False
         config_path = rd / "serve.json"
-        if not launch.owned_config(process, alias, port, ctrl, self.models_dir, config_path):
+        if not launch.owned_config(process, alias, port, ctrl, self.models_dir, config_path,
+                                   self.stopping.is_set):
             launch._shutdown_supervisor(process)
             sup_log.close()
-            if alias:
+            if alias and not self.stopping.is_set():
                 self.log(f"{alias} did not load (see {rd / 'supervisor.log'}); serving without a model")
                 self.skip_model = True
                 self.retry_s = 1.0
@@ -228,6 +229,8 @@ class Server:
             return s.owned or self._status_misses < 3
         self._status_misses = 0
         current = status.get("current") or None
+        if current and status.get("state") == "ready":
+            self.skip_model = False   # a model works here again: load one after a restart
         if current != s.model:
             s.model = current
             self.log(f"model is now {current or 'none'}")
@@ -363,13 +366,17 @@ def _serve_lock(log: Log):
         return handle
 
 
+def workspace_path() -> Path:
+    return Path.home() / "LocalCode"
+
+
 def default_workspace() -> Path:
     """Where a phone's chats work unless told otherwise: ~/LocalCode, never the whole home folder.
 
     The home folder holds Desktop, Documents and Downloads, which macOS guards: an agent listing or searching
     there makes the Mac show "python wants to access your Downloads folder" on a screen nobody is watching.
     The phone can still move a chat into any folder with /cd, deliberately."""
-    folder = Path.home() / "LocalCode"
+    folder = workspace_path()
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 
@@ -581,7 +588,7 @@ def install(workspace: Path | None) -> int:
     if headless:
         print("Nobody is logged in at this Mac's screen, so it runs without a desktop session: it starts at boot "
               "and comes back within a minute if it stops. No password or automatic login needed.")
-    print(f"Workspace: {_home_relative(workspace or Path.home())}")
+    print(f"Workspace: {_home_relative(workspace or workspace_path())}")
     print(f"Service file: {_home_relative(path)}")
     print(f"Log: {_home_relative(log)}")
     print("Next: pair your phone with `localcode remote pair`. Check on it with `localcode serve --status`.")
@@ -669,7 +676,7 @@ Serve LocalCode from this Mac so you can use it from your phone or another
 computer, through Tailscale. Without options it runs in this terminal until
 Ctrl-C. Pair a device with `localcode remote pair`.
 
-  --dir FOLDER   the folder the agent works in (default: your home folder)
+  --dir FOLDER   the folder the agent works in (default: ~/LocalCode)
   --install      keep serving in the background: starts now, at every login and
                  after a crash (a LaunchAgent)
   --uninstall    stop the background service and remove it

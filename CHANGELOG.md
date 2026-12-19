@@ -9,6 +9,21 @@ All notable changes to LocalCode will be documented here. The format follows
 
 - Pack of Pups and other models in the `PTQ1_S` format (ternary experts, about 2.25 bits per weight) run on the Mac's GPU. Search "Pack of Pups" in /models: `DogukanUrker/Pack-of-Pups-PTQ1_S-GGUF`, 17.1 GB. It uses Qwen 4's drafter (2.0 GB, shared with Qwen 4 if you have it).
 
+### Changed
+
+- Long chats re-read much less text: the point where old tool output is shortened stays put between turns, and compaction reuses what the model already read. Small context windows keep more of the conversation before compacting.
+- North Mini Code uses the normal context size for your Mac from 48 GB of memory.
+
+### Fixed
+
+- A model switch that fails goes back to the model you were using.
+- Cancelling an image support download stops it, and a running reply is never cut off to turn image support on.
+- The agent no longer stops early on work that was making progress.
+- Stopping `localcode run` or `localcode mcp serve` also stops its agent and model.
+- A typo in config.toml no longer loses your settings: the file is kept as config.toml.bad.
+- A model file updated on Hugging Face is noticed before its download starts, and a dropped connection is no longer reported as a sign-in problem.
+- A projector from another model is never picked up by mistake.
+
 ## 0.6.0 - 2026-12-19
 
 The main changes since 0.5.49. CHANGELOG.md has the details under each 0.6.0 release candidate.
