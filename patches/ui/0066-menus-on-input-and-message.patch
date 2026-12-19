@@ -1,0 +1,121 @@
+diff --git a/packages/tui/src/component/prompt/autocomplete.tsx b/packages/tui/src/component/prompt/autocomplete.tsx
+--- a/packages/tui/src/component/prompt/autocomplete.tsx
++++ b/packages/tui/src/component/prompt/autocomplete.tsx
+@@ -83,6 +83,8 @@ export function Autocomplete(props: {
+   setPrompt: (input: (prompt: PromptInfo) => void) => void
+   setExtmark: (part: PromptPartRef, extmarkId: number) => void
+   anchor: () => BoxRenderable
++  /** The box this menu is positioned in, when the anchor sits deeper. */
++  origin?: () => { x: number; y: number } | null
+   input: () => TextareaRenderable
+   ref: (ref: AutocompleteRef) => void
+   fileStyleId: number
+@@ -140,7 +142,7 @@ export function Autocomplete(props: {
+     dimensions()
+     positionTick()
+     const anchor = props.anchor()
+-    const parent = anchor.parent
++    const parent = props.origin ? props.origin() : anchor.parent
+     const parentX = parent?.x ?? 0
+     const parentY = parent?.y ?? 0
+ 
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -206,6 +206,7 @@ function argumentSlash(input: string, commands: readonly KeymapCommand[]) {
+ export function Prompt(props: PromptProps) {
+   let input: TextareaRenderable
+   let anchor: BoxRenderable
++  let panel: BoxRenderable
+   const [inputTarget, setInputTarget] = createSignal<TextareaRenderable | undefined>()
+ 
+   const enabled = useInteractivity()
+@@ -1996,7 +1997,8 @@ export function Prompt(props: PromptProps) {
+             <text fg={theme.text.muted}>{preparationNote()}</text>
+           </box>
+         </Show>
+-        <box width="100%" {...messagePanelStyle(promptBg())}>
++        {/* LocalCode: menus open on this box, over the activity line, so no gap separates them from what is typed. */}
++        <box ref={(r: BoxRenderable) => (panel = r)} width="100%" {...messagePanelStyle(promptBg())}>
+           <box
+             paddingLeft={dimensions().width < 44 ? 1 : 2}
+             paddingRight={dimensions().width < 44 ? 1 : 2}
+@@ -2327,7 +2329,8 @@ export function Prompt(props: PromptProps) {
+         ref={(r) => {
+           setAuto(() => r)
+         }}
+-        anchor={() => anchor}
++        anchor={() => panel}
++        origin={() => anchor.parent}
+         input={() => input}
+         setPrompt={(cb) => {
+           setStore("prompt", produce(cb))
+diff --git a/packages/tui/src/routes/session/dialog-message.tsx b/packages/tui/src/routes/session/dialog-message.tsx
+--- a/packages/tui/src/routes/session/dialog-message.tsx
++++ b/packages/tui/src/routes/session/dialog-message.tsx
+@@ -22,35 +22,12 @@ export function DialogMessage(props: { messageID: string; sessionID: string }) {
+ 
+   return (
+     <DialogSelect
+-      title="Message Actions"
++      title="Message"
+       renderFilter={!newDesigns()}
+       options={[
+-        {
+-          title: "Jump to",
+-          value: "message.jump",
+-          description: "view message in session",
+-          onSelect: (dialog) => dialog.clear(),
+-        },
+-        {
+-          title: "Revert",
+-          value: "session.revert",
+-          description: "undo messages and file changes",
+-          onSelect: (dialog) => {
+-            const value = message()
+-            const { sessionID, messageID } = props
+-            // The composer changes only once the revert is staged, so a failed revert leaves the draft alone.
+-            void (async () => {
+-              const restored = value?.type === "user" ? await restorePrompt(value) : undefined
+-              await client.api.session.revert.stage({ sessionID, messageID })
+-              if (restored) appendToSessionPrompt(sessionID, restored, renderer.widthMethod)
+-            })().catch((error) => toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }))
+-            dialog.clear()
+-          },
+-        },
+         {
+           title: "Copy",
+           value: "message.copy",
+-          description: "message text to clipboard",
+           onSelect: async (dialog) => {
+             const value = message()
+             if (!value) return
+@@ -73,6 +50,28 @@ export function DialogMessage(props: { messageID: string; sessionID: string }) {
+             }
+           },
+         },
++        {
++          title: "Undo from here",
++          value: "session.revert",
++          description: "removes this message and everything after it, and puts files back",
++          onSelect: (dialog) => {
++            // Same rule as /undo: never stop a running reply by surprise.
++            if (data.session.status(props.sessionID) === "running") {
++              toast.show({ message: "A reply is running. Press esc to stop it, then undo.", variant: "info", duration: 4000 })
++              dialog.clear()
++              return
++            }
++            const value = message()
++            const { sessionID, messageID } = props
++            // The composer changes only once the revert is staged, so a failed revert leaves the draft alone.
++            void (async () => {
++              const restored = value?.type === "user" ? await restorePrompt(value) : undefined
++              await client.api.session.revert.stage({ sessionID, messageID })
++              if (restored) appendToSessionPrompt(sessionID, restored, renderer.widthMethod)
++            })().catch((error) => toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }))
++            dialog.clear()
++          },
++        },
+       ]}
+     />
+   )

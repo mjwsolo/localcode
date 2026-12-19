@@ -51,6 +51,8 @@ The main changes since 0.5.49. CHANGELOG.md has the details under each 0.6.0 rel
 
 ### Fixed
 
+- The `/` and `@` menus sit right on the input while a reply is running, with no gap.
+- Clicking one of your messages offers Copy and "Undo from here". Undo there also waits for a running reply.
 - Sign out one phone: pick it in `/remote` and press `x` twice, or run `localcode remote signout "My iPhone"`. The others stay signed in.
 - Undo no longer interrupts a reply that is running. It asks you to stop the reply first.
 - Permissions and plugins each open one way, with `/permissions` and `/plugins`. Import is a row in `/mcps` and `/skills`.
