@@ -46,7 +46,7 @@ def open_localcode(monkeypatch, tmp_path):
 def test_another_app_can_control_the_open_localcode(open_localcode):
     start, seen = open_localcode
     reply = headless._control({"action": "status"})
-    assert reply["isError"] is False and reply["content"][0]["text"] == "Model: none"
+    assert reply["isError"] is False and reply["content"][0]["text"] == "No model is loaded now.\nModel: none"
     start("second")   # LocalCode was closed and opened again while the MCP server kept running
     assert headless._control({"action": "status"})["isError"] is False
     assert [why for why, _ in seen] == [None, None]
@@ -119,8 +119,14 @@ def test_a_task_runs_in_the_open_window_and_only_by_itself_without_one(open_loca
         monkeypatch.setattr("localcode.ui.run_dir", lambda: tmp_path)
 
 
-def test_every_app_is_told_when_to_use_localcode():
-    result = headless.handle({"id": 1, "method": "initialize", "params": {}})["result"]
-    text = result["instructions"]
-    assert "localcode_task" in text and "ask_local_model" in text and "does not see this conversation" in text
-    assert len(text) < 700   # it is in the app's context in every session
+def test_every_app_is_told_what_localcode_is_and_which_model_is_loaded(monkeypatch):
+    def told(status):
+        monkeypatch.setattr(ports, "find_running", lambda *a: None if status is None else (1, status))
+        return headless.handle({"id": 1, "method": "initialize", "params": {}})["result"]["instructions"]
+    text = told({"current": "Qwen3.6-35B-Q4", "state": "ready", "ctx": 131072, "vision": True})
+    assert "Loaded now: Qwen3.6-35B-Q4, 128K context, reads images." in text and "not this conversation" in text
+    assert "text only" in told({"current": "m", "state": "ready", "ctx": 8192})
+    assert "No model is loaded now." in told({"current": None, "state": "idle"})
+    assert "m did not load: Too big." in told({"current": None, "state": "error", "model": "m", "detail": "Too big."})
+    assert "LocalCode is closed now" in told(None)
+    assert len(text) < 900   # it is in the app's context in every session

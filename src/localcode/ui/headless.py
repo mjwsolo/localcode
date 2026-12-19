@@ -201,13 +201,35 @@ def _default_alias(models_dir: Path) -> str | None:
 # ---------------------------------------------------------------- MCP (stdio)
 
 PROTOCOL = "2025-06-18"
-# Sent to every client on connect; most pass it to their model. The one place that says when to use LocalCode.
+# Sent to every client on connect; most pass it to their model. Facts only: that model decides what to hand over.
 INSTRUCTIONS = (
-    "LocalCode is a coding agent on the user's Mac that runs a local model, at no cost per token. "
-    "Give it work that is simple or long and does not need you: summaries, searching a folder, first drafts, "
-    "routine edits, tests. Use localcode_task for work with files or the web, ask_local_model for a plain question. "
-    "It does not see this conversation, so state the goal, the details it needs and what to return. "
-    "Check its result before you rely on it. Keep hard problems yourself.")
+    "This is LocalCode, a coding agent on the user's Mac that runs a local model. In a folder you name it can read, "
+    "search, write and edit files, run commands in a sandbox, search the web and read pages (localcode_task). "
+    "It can also just answer a question (ask_local_model). It sees only what you send, not this conversation, and "
+    "does one task at a time. {model} What it can do well depends on that model, so judge each task by it. "
+    "localcode_control: status tells what is loaded now and which other models are downloaded, model loads one.")
+
+
+def _loaded(status: dict | None) -> str:
+    """The loaded model in one sentence, for the model that decides what to send it."""
+    if status is None:
+        return "LocalCode is closed now; a task loads the user's usual model."
+    if not status.get("current"):
+        return _load_state(status) or "No model is loaded now."
+    ctx = int(status.get("ctx") or 0)
+    return (f"Loaded now: {status['current']}" + (f", {ctx // 1024}K context" if ctx else "")
+            + (", reads images." if status.get("vision") else ", text only."))
+
+
+def _instructions() -> str:
+    from localcode.ui.ports import find_running
+    try:
+        running = find_running()
+    except Exception:  # noqa: BLE001 - connecting must not fail over this
+        running = None
+    return INSTRUCTIONS.format(model=_loaded(running[1] if running else None))
+
+
 TOOLS = [
     {"name": "localcode_task",
      "description": ("Give a task to the LocalCode agent on this Mac, in a folder, with its own tools "
@@ -408,8 +430,8 @@ def _control_once(arguments: dict) -> tuple[dict, str]:
     switching = re.fullmatch(r"Switching to (\S+) when the current reply ends\.", message)
     if ok and arguments.get("action") == "model" and switching:
         return _wait_loaded(switching[1], running[1]), ""
-    if ok and arguments.get("action") == "status" and _load_state(running[1]):
-        message = f"{_load_state(running[1])}\n{message}"
+    if ok and arguments.get("action") == "status":
+        message = f"{_loaded(running[1])}\n{message}"
     return _text(message, not ok), str(reply.get("confirm") or "")
 
 
@@ -488,7 +510,7 @@ def handle(message: dict) -> dict | None:
         from localcode import __version__
         result = {"protocolVersion": (message.get("params") or {}).get("protocolVersion") or PROTOCOL,
                   "capabilities": {"tools": {}}, "serverInfo": {"name": "localcode", "version": __version__},
-                  "instructions": INSTRUCTIONS}
+                  "instructions": _instructions()}
     elif method == "ping":
         result = {}
     elif method == "tools/list":
