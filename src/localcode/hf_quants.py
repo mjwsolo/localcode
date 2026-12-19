@@ -39,7 +39,8 @@ _TIMEOUT_SEC = 15.0
 # (MXFP/NVFP/Q/IQ/BF/F + digits + optional _K / _XL / _S / _M / _0 / _1 / _MOE suffixes).
 # Microscaling 4-bit formats (MXFP4, MXFP4_MOE, NVFP4) are quant codes too.
 _QUANT_RE = re.compile(
-    r"(UD-)?((?:MXFP|NVFP|IQ|Q|BF|F)\d+(?:_[A-Z0-9]+)*(?:-mix)?)\.gguf$", re.IGNORECASE
+    # Not inside a longer name: PTQ1_S is its own weight type, not Q1_S.
+    r"(?<![A-Za-z])(UD-)?((?:MXFP|NVFP|IQ|Q|BF|F)\d+(?:_[A-Z0-9]+)*(?:-mix)?)\.gguf$", re.IGNORECASE
 )
 
 
@@ -360,6 +361,9 @@ def _header_quant(repo: str, revision: str, entry: dict) -> Quant | None:
             or h.metadata.get("split.count", 1) != 1):
         return None
     label = header_label(h)
+    if not label and any(t.type_id not in hf.support()["types"] for t in h.tensors):
+        # A weight type this engine has no name for: listed as unsupported, by the file's own name for it.
+        label = path.rsplit("/", 1)[-1][:-len(".gguf")].rsplit("-", 1)[-1]
     if not label:
         return None
     check = hf.judge_header(h)

@@ -1,0 +1,76 @@
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -167,6 +167,9 @@
+   return home && (path === home || path.startsWith(home + "/")) ? "~" + path.slice(home.length) : path
+ }
+ 
++/** The row that takes a typed name to Hugging Face: typing in a list only narrows what it already shows. */
++const searchFor = (name: string) => `Search Hugging Face for “${name}”`
++
+ type Catalog = { ram_gb: number; current: string | null; groups: Group[]; models_dir?: string; experimental?: boolean; error?: string }
+ // The list as last read: reopening the picker shows it at once while a fresh copy loads.
+ let lastCatalog: Catalog | undefined
+@@ -200,6 +203,7 @@
+   ].filter(Boolean).join(" · ")
+   const section = (g: Group) => (g.section === "community" || (!g.section && g.community) ? 1 : 0)
+ 
++  const [typed, setTyped] = createSignal("")
+   // Nothing until the models are here: the search and folder rows alone were drawn first, then pushed down.
+   const options = () => !catalog() ? [] : [
+     ...[...(catalog()?.groups ?? [])]
+@@ -216,10 +220,10 @@
+       })),
+     {
+       value: "__hf_search__",
+-      title: "Search Hugging Face…",
++      title: typed() ? searchFor(typed()) : "Search Hugging Face…",
+       description: "",
+       category: "Hugging Face search",
+-      onSelect: () => dialog.replace(() => <DialogHfSearch />),
++      onSelect: () => (typed() ? openHfResults(dialog, typed()) : dialog.replace(() => <DialogHfSearch />)),
+     },
+     {
+       value: "__models_dir__",
+@@ -257,6 +261,7 @@
+         emptyView={catalog() ? undefined : <box paddingLeft={2}><text fg={theme.text.muted}>Loading models…</text></box>}
+         placeholder="Search models…"
+         searchOnDemand
++        onFilter={(value) => setTyped(value.trim())}
+         options={options()}
+ 
+         current={currentGroup()}
+@@ -468,10 +473,11 @@
+     }
+     dialog.replace(() => <DialogLocalcodeQuant group={g} want={want} onBack={() => openHfResults(dialog, props.query)} />)
+   }
++  const [typed, setTyped] = createSignal("")
+   // Several repos share a model name (the maker's own, bartowski's, …), so rows name the repo.
+   const rowName = (r: HfResult) => (r.status === "verified" ? r.display_name : r.repo.replace(/[-_]GGUF$/i, ""))
+-  const options = () =>
+-    (found()?.results ?? [])
++  const options = () => [
++    ...(found()?.results ?? [])
+       .map((r) => ({
+         value: r.repo,
+         title: rowName(r),
+@@ -479,13 +485,18 @@
+         description: [r.params, r.downloads ? "↓ " + countLabel(r.downloads) : ""].filter(Boolean).join(" · "),
+         footer: r.status === "blocked" ? "Unsupported" : r.status === "verified" ? "Verified" : undefined,
+         onSelect: () => openResult(r),
+-      }))
++      })),
++    ...(typed() && typed().toLowerCase() !== props.query.toLowerCase()
++      ? [{ value: "__hf_search__", title: searchFor(typed()), onSelect: () => openHfResults(dialog, typed()) }]
++      : []),
++  ]
+   const error = () => found.error ?? found()?.error
+   return (
+     <DialogSelect<string>
+       title={found.loading ? `Hugging Face · “${props.query}” · searching…` : `Hugging Face · “${props.query}”`}
+       searchOnDemand
+       placeholder="Filter results…"
++      onFilter={(value) => setTyped(value.trim())}
+       onBack={() => dialog.replace(() => <DialogHfSearch query={props.query} />)}
+       options={options()}
+       emptyView={

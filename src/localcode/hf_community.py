@@ -789,7 +789,7 @@ def judge_header(h) -> dict:
                 "cpu_types": [], "arch": arch}
     unknown = sorted({t.type_id for t in h.tensors if t.type_id not in s["types"]})
     if unknown:
-        return {"ok": False, "reason": f"Uses tensor types this model server does not know ({unknown})",
+        return {"ok": False, "reason": f"Its weight format is not supported yet (type {', '.join(map(str, unknown))})",
                 "cpu_types": [], "arch": arch}
     # Only weight matrices need a matmul kernel; 1-D norms and biases stay F32 anyway.
     cpu = sorted({s["types"][t.type_id] for t in h.tensors
