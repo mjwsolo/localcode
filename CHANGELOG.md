@@ -7,7 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## 0.6.0 - 2026-12-19
 
-Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc11 below have the details.
+Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc12 below have the details.
 
 ### Added
 
@@ -77,6 +77,13 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc11 below have t
 - LocalCode's control token is sent only to LocalCode itself, and support reports remove more kinds of secrets.
 - Computer use can no longer write a screenshot over a file, and asks before each action.
 - Read aloud cannot be made to write files by the text of a reply.
+
+## 0.6.0rc12 - 2026-12-19
+
+### Fixed
+
+- Finished code is no longer sent back as unfinished because a comment contains a word like "placeholder", "stub" or "coming soon". The comment has to say that the work is missing.
+- Follow-ups sent after an answer (open todos, a failed check, an untested page) ask only for what is new, not for the answer again.
 
 ## 0.6.0rc11 - 2026-12-19
 

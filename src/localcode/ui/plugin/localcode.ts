@@ -74,6 +74,8 @@ export function verifyNudgeText(when: "plan-done" | "answered" | "idle", browser
   if (when === "answered") return `${NUDGE_PREFIX} Your answer is already shown to the user, but nothing has checked these changes. Now ${VERIFY_ASK}${extra} Begin your reply with one short line saying you are checking the work (for example: "Checking that it actually runs."). Do not repeat your summary or announce the work as ready again: afterwards report only what the check showed, and correct your earlier answer if it was wrong.`;
   return `${NUDGE_PREFIX} Before finishing, ${VERIFY_ASK}${extra}`;
 }
+/** Ends a follow-up sent after the model answered: the user has read that answer, so only what is new belongs in the next one. */
+const onScreen = (answer: string) => answer ? " Your earlier answer is already shown to the user: do not write it again. When you are done, add only what changed or what you found, in a few lines." : "";
 /** A call that loads the deliverable and looks at it: a headless browser rendering a page, or a screenshot of a window. */
 const HEADLESS_LOOK = /--headless\b[\s\S]*--(?:dump-dom|screenshot|print-to-pdf)\b|--(?:dump-dom|screenshot)\b[\s\S]*--headless\b|\bchrome-headless-shell\b[\s\S]*--(?:dump-dom|screenshot)\b|\bplaywright\s+(?:test|screenshot)\b/;
 function looksAtResult(ev: ToolEvent): boolean {
@@ -156,7 +158,9 @@ function serverRefusal(cmd: string): string {
 // flagged. A # opens a comment only as its own word: colors, anchors and Tailwind's bg-[#fff] do not.
 const COMMENT_OPEN = String.raw`(?:(?<!:)\/\/|(?:^|\s)#+(?=\s|TODO|FIXME)|\/\*|<!--|^\s*\*|^\s*--\s)`;
 const MARKER_RE = new RegExp(COMMENT_OPEN + String.raw`.*?(?<![A-Za-z0-9_])(?:TODO|FIXME)(?:[^A-Za-z0-9_]|$)|(?:^|[^A-Za-z0-9_])(?:TODO|FIXME)(?:\([^)]*\))?:\s+[A-Za-z]`);
-const COMMENT_PHRASE_RE = new RegExp(COMMENT_OPEN + String.raw`.*?\b(?:placeholder|stub|not implemented|demo[ -]only|coming soon)\b`, "i");
+// The comment has to say the work is missing, not just contain the word: "placeholder text colour", "stub the
+// network client in tests" and "Coming soon badge" describe finished code, which was sent back as unfinished.
+const COMMENT_PHRASE_RE = new RegExp(COMMENT_OPEN + String.raw`(?:[\s*]*(?:(?:this|it) is )?(?:just |only |currently )?(?:an? )?(?:simple |temporary |mock )?(?:placeholder|stub(?:bed)?|not implemented|demo[ -]only|coming soon)(?=\s*(?:$|[.,;:!(*}]|-->|-\s|\b(?:for (?:the|now|a|an|real|actual|future)|implementation|function|method|handler|logic|until|yet|version)\b))|.*?\b(?:not implemented yet|not yet implemented|(?:placeholder|stub) (?:implementation|for now|until)|(?:is|are|as) (?:just |only |currently )?(?:an? )?(?:placeholder|stub)s?\s*(?:$|[.,;*]|-->)))`, "i");
 const STUB_CODE_RE = /raise NotImplementedError|throw new Error\(\s*["'`](?:not implemented|todo)/i;
 export function isStubLine(line: string): boolean {
   line = line.slice(0, 2000);   // a minified line is not a note, and scanning it whole takes seconds
@@ -2625,7 +2629,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           const asked = lastTyped.length > 400 ? `${lastTyped.slice(0, 150)} … ${lastTyped.slice(-250)}` : lastTyped;
           // Todos from an earlier request: the user may have moved on to something else.
           const moved = todosThisTurn ? "" : ` These todos are from an earlier request: if the latest message asks for something else, cancel them with todowrite and finish.`;
-          await nudge(sessionID, `${NUDGE_PREFIX} You still have ${open.length} unfinished todo(s). Re-read the user's latest message: "${asked}".${moved} If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: ${next.content}. Mark a todo completed via todoprogress only when it is genuinely done.`);
+          await nudge(sessionID, `${NUDGE_PREFIX} You still have ${open.length} unfinished todo(s). Re-read the user's latest message: "${asked}".${moved} If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: ${next.content}. Mark a todo completed via todoprogress only when it is genuinely done; if it already is, just mark it.${onScreen(lastAnswer)}`);
           return;
         }
       }
@@ -2647,7 +2651,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           log(`placeholders found in ${stubs.length} line(s) — sending back`);
           g.plateau.freshInstruction();
           try { void client.tui?.showToast?.({ body: { title: "Continuing", message: `${stubs.length} placeholder line(s) still to implement`, variant: "info", duration: 6000 } })?.catch?.(() => {}); } catch {}
-          await nudge(sessionID, `${NUDGE_PREFIX} your changes still contain placeholders — the user asked for complete, working features, not stubs:\n${stubs.join("\n")}\nImplement each one for real (reopen it as a todo if needed), or tell the user explicitly which requirement you cannot meet and why.`);
+          await nudge(sessionID, `${NUDGE_PREFIX} your changes still contain placeholders — the user asked for complete, working features, not stubs:\n${stubs.join("\n")}\nImplement each one for real (reopen it as a todo if needed), or tell the user explicitly which requirement you cannot meet and why. A line that describes finished code is not a placeholder: leave it.${onScreen(lastAnswer)}`);
           return;
         }
       }
@@ -2667,7 +2671,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         // gates: without the reset the first round spent on it could trip "no new progress".
         g.plateau.freshInstruction();
         if (unresolved) {
-          await nudge(sessionID, `${NUDGE_PREFIX} There are unresolved ${unresolved} results. A different check or project cannot verify them. If relevant and permitted, address the failure and rerun the affected check in its original project. Otherwise report the gap and finish. Do not repeat unrelated passing checks.`);
+          await nudge(sessionID, `${NUDGE_PREFIX} There are unresolved ${unresolved} results. A different check or project cannot verify them. If relevant and permitted, address the failure and rerun the affected check in its original project. Otherwise report the gap and finish. Do not repeat unrelated passing checks.${onScreen(lastAnswer)}`);
           return;
         }
         await nudge(sessionID, verifyNudgeText(lastAnswer ? "answered" : "idle", browser));
@@ -2679,14 +2683,14 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         failedCheckNudged = true;
         g.plateau.freshInstruction();
         log("the last check failed and the answer does not mention it: asking once");
-        await nudge(sessionID, `${NUDGE_PREFIX} The last check you ran failed, and your answer does not say so. If your changes caused it, make one focused repair and rerun that check. Otherwise tell the user what fails and why. Do not claim success.`);
+        await nudge(sessionID, `${NUDGE_PREFIX} The last check you ran failed, and your answer does not say so. If your changes caused it, make one focused repair and rerun that check. Otherwise tell the user what fails and why. Do not claim success.${onScreen(lastAnswer)}`);
         return;
       }
       // Asked to verify a page, the model ran only a syntax check or a search and called it verified. Once per turn.
       if (verificationRequested && !plateauNudged && browser && verifyEvidence === "shallow" && !browserVerifyNudged) {
         browserVerifyNudged = true;
         log("a browser deliverable was \"verified\" with only syntax checks or searches; asking for a real run");
-        await nudge(sessionID, `${NUDGE_PREFIX} A syntax check, grep or file read does not verify a page: it does not show that it loads or that its controls work. ${BROWSER_VERIFY} Until then, do not call it verified or working.`);
+        await nudge(sessionID, `${NUDGE_PREFIX} A syntax check, grep or file read does not verify a page: it does not show that it loads or that its controls work. ${BROWSER_VERIFY} Until then, do not call it verified or working.${onScreen(lastAnswer)}`);
         return;
       }
     },
