@@ -71,6 +71,41 @@ test("command palette opens on /", () =>
     await snap(s, "palette")
   }))
 
+test("the / menu sits on the input while a reply is running", () =>
+  journey("palette-running", {}, async (s) => {
+    await s.waitFor("E2e Model")
+    await s.type("slow goal test")
+    await s.key("Enter")
+    await s.waitFor("interrupt")
+    await s.type("/")
+    await s.waitFor("/cd")
+    const rows = (await s.screen()).split("\n")
+    const last = rows.findLastIndex((row) => /^\s*\/[a-z]+\s{2,}\S/.test(row))
+    const input = rows.findIndex((row, i) => i > last && row.trim().startsWith("/"))
+    // Only the input's own top padding lies between them: no activity line, no gap.
+    assert.equal(input - last, 2, rows.slice(last, input + 1).join("\n"))
+    assert.doesNotMatch(rows.slice(last).join("\n"), /interrupt/)
+    // Closing it brings the activity line back.
+    await s.key("Backspace")
+    await s.waitFor("interrupt")
+    await s.waitFor("Slow task finished")
+  }))
+
+test("clicking a message offers copy and undo, and undo waits for a running reply", () =>
+  journey("message-menu", {}, async (s) => {
+    await s.waitFor("E2e Model")
+    await s.type("slow goal test")
+    await s.key("Enter")
+    await s.waitFor("interrupt")
+    await s.term.getByText("slow goal test").last().click()
+    await s.waitFor("Undo from here")
+    assert.doesNotMatch(await s.screen(), /Jump to|Revert|Message Actions/)
+    await s.key("Down")
+    await s.key("Enter")
+    await s.waitFor("A reply is running. Press esc to stop it, then undo.")
+    await s.waitFor("Slow task finished")
+  }))
+
 test("/models picker and quant list", () =>
   journey("models", {}, async (s) => {
     await s.waitFor("E2e Model")

@@ -44,7 +44,8 @@ def _venv_bin(venv_dir: Path, name: str) -> Path:
 def installed_venv(tmp_path_factory):
     """A throwaway venv with `localcode` pip-installed from this repo."""
     venv_dir = tmp_path_factory.mktemp("lc_install") / "venv"
-    venv.EnvBuilder(with_pip=True).create(venv_dir)
+    # symlinks: a copied interpreter cannot find its library when pytest itself runs in a venv (Python 3.10).
+    venv.EnvBuilder(with_pip=True, symlinks=sys.platform != "win32").create(venv_dir)
     pip = _venv_bin(venv_dir, "pip")
 
     # Upgrade pip first (old pip can choke on modern metadata), then install.
