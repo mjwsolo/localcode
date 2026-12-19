@@ -7,7 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## 0.6.0 - 2026-12-19
 
-Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc19 below have the details.
+Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc20 below have the details.
 
 ### Added
 
@@ -79,6 +79,12 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc19 below have t
 - LocalCode's control token is sent only to LocalCode itself, and support reports remove more kinds of secrets.
 - Computer use can no longer write a screenshot over a file, and asks before each action.
 - Read aloud cannot be made to write files by the text of a reply.
+
+## 0.6.0rc20 - 2026-12-19
+
+### Fixed
+
+- Wrong answers from most models in 0.6.0rc16 to 0.6.0rc19. Their precompiled GPU libraries came from a new version of Apple's compiler that builds them incorrectly. Only compiler versions checked with real models are used now.
 
 ## 0.6.0rc19 - 2026-12-19
 

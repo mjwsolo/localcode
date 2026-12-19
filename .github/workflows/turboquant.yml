@@ -82,7 +82,16 @@ jobs:
         # The server compiles its embedded Metal sources at startup, 20-30 s with
         # a cold shader cache. These libraries let it skip that (see
         # scripts/build_metallibs.py); download this artifact into src/localcode/bin.
-        run: python3 scripts/build_metallibs.py llama-cpp-turboquant/build-ci metallibs
+        # The newest Xcode on the image is not always one whose libraries were verified (GOOD_COMPILERS).
+        run: |
+          for x in /Applications/Xcode*.app; do
+            v=$(DEVELOPER_DIR="$x/Contents/Developer" xcrun -sdk macosx metal --version 2>/dev/null | grep -oE 'metal version [0-9.]+' || true)
+            echo "$x: ${v:-no metal compiler}"
+            if python3 -c "import sys; sys.path.insert(0,'scripts'); from build_metallibs import GOOD_COMPILERS as g; sys.exit(sys.argv[1].split()[-1:] == [] or sys.argv[1].split()[-1] not in g)" "$v"; then
+              export DEVELOPER_DIR="$x/Contents/Developer"; echo "using $x"; break
+            fi
+          done
+          python3 scripts/build_metallibs.py llama-cpp-turboquant/build-ci metallibs
 
       - uses: actions/upload-artifact@v4
         with:

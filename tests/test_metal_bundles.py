@@ -20,6 +20,9 @@ def test_both_metal_bundles_are_compressed():
         if sys.platform == "darwin":
             raw = builder["unpack_bundle"](packed)
             assert struct.unpack_from("<I", raw, 8)[0] == len(builder["kinds"]())
+            # Built by a compiler whose libraries made real models answer correctly: one that had not been tried
+            # made Gemma 4 and Qwen 3.6 answer nonsense, and every test without a model passed.
+            assert builder["built_with"](raw) and builder["built_with"](raw) <= builder["GOOD_COMPILERS"]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Apple libcompression")
