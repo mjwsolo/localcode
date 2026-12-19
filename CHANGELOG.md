@@ -5,21 +5,6 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
-### Changed
-
-- Long chats re-read much less text: the point where old tool output is shortened stays put between turns, and compaction reuses what the model already read. Small context windows keep more of the conversation before compacting.
-- North Mini Code uses the normal context size for your Mac from 48 GB of memory.
-
-### Fixed
-
-- A model switch that fails goes back to the model you were using.
-- Cancelling an image support download stops it, and a running reply is never cut off to turn image support on.
-- The agent no longer stops early on work that was making progress.
-- Stopping `localcode run` or `localcode mcp serve` also stops its agent and model.
-- A typo in config.toml no longer loses your settings: the file is kept as config.toml.bad.
-- A model file updated on Hugging Face is noticed before its download starts, and a dropped connection is no longer reported as a sign-in problem.
-- A projector from another model is never picked up by mistake.
-
 ## 0.6.0 - 2026-12-19
 
 The main changes since 0.5.49. CHANGELOG.md has the details under each 0.6.0 release candidate.
@@ -58,10 +43,19 @@ The main changes since 0.5.49. CHANGELOG.md has the details under each 0.6.0 rel
 
 ### Changed
 
+- Long chats re-read much less text: the point where old tool output is shortened stays put between turns, and compaction reuses what the model already read. Small context windows keep more of the conversation before compacting.
+- North Mini Code uses the normal context size for your Mac from 48 GB of memory.
 - NemoChonk Nano now downloads Unsloth's files: Q4 (53.4 GB) and Q8 (58.0 GB), both for 96 GB Macs and up, with Mistral's MTP head as a separate drafter (3.5 GB). The files carry Mistral's recommended sampling settings. The ggml-org IQ2_M and MXFP4 files are no longer offered; a copy already on disk still opens.
 
 ### Fixed
 
+- A model switch that fails goes back to the model you were using.
+- Cancelling an image support download stops it, and a running reply is never cut off to turn image support on.
+- The agent no longer stops early on work that was making progress.
+- Stopping `localcode run` or `localcode mcp serve` also stops its agent and model.
+- A typo in config.toml no longer loses your settings: the file is kept as config.toml.bad.
+- A model file updated on Hugging Face is noticed before its download starts, and a dropped connection is no longer reported as a sign-in problem.
+- A projector from another model is never picked up by mistake.
 - The `/` and `@` menus sit right on the input while a reply is running, with no gap.
 - Clicking one of your messages offers Copy and "Undo from here". Undo there also waits for a running reply.
 - Sign out one phone: pick it in `/remote` and press `x` twice, or run `localcode remote signout "My iPhone"`. The others stay signed in.
