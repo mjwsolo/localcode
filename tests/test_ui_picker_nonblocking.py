@@ -12,8 +12,8 @@ def test_drafting_status_is_explicit_for_every_family():
         "gemma-4-12b": "Auto draft",
         "qwen-4-35b-a3b": "Auto draft",
         "inkling-2-mini": "Auto draft",
-        "diffusiongemma-26b-a4b": "Block decoding",
-        "qwen-3.8-27b": "Built-in MTP",
+        "diffusiongemma-26b-a4b": "",
+        "qwen-3.8-27b": "Auto draft",
         "nemochonk-nano": "Auto draft",
         "muse-glimmer-1.5-30b": "Auto draft",
         "north-mini-code-1.0": "No drafter",
@@ -40,7 +40,7 @@ def test_catalog_and_quant_picker_expose_drafting_status(tmp_path, monkeypatch):
     assert catalog["gemma-4-12b"]["drafting"] == "Auto draft"
     assert catalog["kolibri-1"]["drafting"] == "No drafter"
     assert sup.quants("north-mini-code-1.0")["drafting"] == "No drafter"
-    assert sup.quants("diffusiongemma-26b-a4b")["drafting"] == "Block decoding"
+    assert sup.quants("diffusiongemma-26b-a4b")["drafting"] == ""
 
 
 def test_drafter_download_needs_a_gpu_plan_that_keeps_the_drafter(tmp_path, monkeypatch):

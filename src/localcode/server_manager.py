@@ -590,10 +590,8 @@ class ServerManager:
             return True
         self._verified_model = reported
         self._verification_error = (
-            f"Wrong model on port {port}: asked for {model_path}, "
-            f"server is serving {reported}. A llama-server from another "
-            f"session is holding this port (localcode never kills a healthy "
-            f"one). Quit that session, or set LOCALCODE_PORT to a free port."
+            f"Another LocalCode session is already using this model port. It is serving {Path(reported).name} "
+            f"instead of {Path(model_path).name}. Close that session, then try again."
         )
         _lifecycle_log("model_verify_mismatch", port=port,
                        requested=model_path, actual=reported)

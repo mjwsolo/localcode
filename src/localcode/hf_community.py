@@ -764,7 +764,8 @@ def _shards_to_check(repo: str, revision: str, repo_path: str, size_bytes: int |
 def check_file(repo: str, revision: str, repo_path: str, size_bytes: int | None = None, shards=None) -> dict:
     """Read the chosen file's header and check it can run here. A split quant's every part is
     read (headers only): each holds its own tensors, and any of them may need a kernel the
-    model server lacks. Returns ``{"ok": bool, "reason": str, "cpu_types": [...], "arch": str}``."""
+    model server lacks. Returns ``{"ok": bool, "reason": str, "cpu_types": [...], "arch": str}``;
+    ``"network": True`` is added when the check could not be made for lack of a connection."""
     from .gguf_header import GGUFError, read_header
     first = None
     tensors = []
@@ -774,9 +775,13 @@ def check_file(repo: str, revision: str, repo_path: str, size_bytes: int | None 
         try:
             h = read_header(fetch, size)
         except RateLimited:
-            return {"ok": False, "reason": RATE_LIMITED, "cpu_types": [], "arch": ""}
-        except (GGUFError, httpx.HTTPError) as exc:
-            return {"ok": False, "reason": f"Could not read the model file header ({type(exc).__name__})", "cpu_types": [], "arch": ""}
+            return {"ok": False, "reason": RATE_LIMITED, "cpu_types": [], "arch": "", "network": True}
+        except httpx.HTTPError:
+            # No connection (or Hugging Face down): that says nothing about whether the model runs here.
+            return {"ok": False, "reason": "Could not reach Hugging Face to check this model. Check your connection and try again.",
+                    "cpu_types": [], "arch": "", "network": True}
+        except GGUFError:
+            return {"ok": False, "reason": "The model file could not be read", "cpu_types": [], "arch": ""}
         finally:
             client.close()
         if first is None:

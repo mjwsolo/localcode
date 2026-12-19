@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 from pathlib import Path
+import errno
+import logging
+import urllib.error
+import socket
 import os
 import re
 import threading
@@ -14,37 +18,9 @@ from typing import Callable
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
 
-# ── Background model-download manager ────────────────────────────────
-#
-# Guards _DOWNLOADS and _DOWNLOAD_QUEUE together. Every read/mutation of
-# either structure happens inside this lock. Callers NEVER hold the lock
-# while doing I/O — copies are returned, not live references.
-_DOWNLOAD_LOCK = threading.Lock()
-
-# model_key -> status dict (the EXACT shape in the contract).
-_DOWNLOADS: dict[str, dict] = {}
-
-# model_keys waiting for a free slot, FIFO. Each also has a "queued"
-# entry in _DOWNLOADS.
-_DOWNLOAD_QUEUE: list[str] = []
-
-# model_key -> choice, captured at enqueue so the worker still has its
-# ModelChoice after waiting in the queue.
-_DOWNLOAD_CHOICES: dict[str, object] = {}
-
-# model_key -> cancel Event. Set by cancel_download; polled by the parallel
-# downloader (and the hub progress hook) so an in-flight transfer aborts
-# promptly instead of running to completion after the user backs out.
-_DOWNLOAD_CANCEL: dict[str, "threading.Event"] = {}
-
-
 class DownloadCancelled(Exception):
     """Raised inside the download machinery when a cancel Event fires, so the
     aborted transfer is not reported as a network failure."""
-
-# Max concurrent ACTIVE downloads (status == "downloading"). The rest sit
-# in _DOWNLOAD_QUEUE with status "queued" until a slot frees.
-_MAX_ACTIVE_DOWNLOADS = 2
 
 
 def _find_turboquant_source() -> Path | None:
@@ -434,7 +410,7 @@ def download_model(
             return False, (
                 f"Not enough disk space: {choice.name} needs ~{need_gb:.1f} GB "
                 f"but only {free_gb:.1f} GB is free in {model_dir}. Free up space "
-                f"or pick a smaller quant in /model."
+                f"or pick a smaller version in /models."
             )
     except Exception:
         # Never let the preflight itself block a download — if disk_usage
@@ -506,7 +482,7 @@ def _download_split(
                 return False, (
                     f"Not enough disk space: {choice.name} needs ~{need / 1000 ** 3:.1f} GB "
                     f"but only {free / 1000 ** 3:.1f} GB is free in {model_dir}. Free up space "
-                    f"or pick a smaller quant in /model."
+                    f"or pick a smaller version in /models."
                 )
         except Exception:
             pass
@@ -580,7 +556,7 @@ def _download_with_retries(attempt_once, dest: Path, on_progress=None, cancel_ev
             return False, "cancelled"
         except Exception as e:  # noqa: BLE001 - classified below
             category = _classify_download_error(e)
-            if category in ("disk_full", "auth", "not_found"):
+            if category in ("disk_full", "permission", "auth", "not_found"):
                 return False, _format_download_error(category, e)
             failures = 1 if _download_done_bytes(dest) > before else failures + 1
             if failures > len(DOWNLOAD_BACKOFFS):
@@ -600,8 +576,12 @@ def _classify_download_error(e: Exception) -> str:
     """Map a download exception to a stable category for UI + retry policy."""
     msg = (str(e) or "").lower()
     et = type(e).__name__
-    if "no space" in msg or "disk full" in msg or "enospc" in msg or et == "OSError" and "28" in msg:
+    code = getattr(e, "errno", None) if isinstance(e, OSError) else None
+    if "no space" in msg or "disk full" in msg or "enospc" in msg or code == errno.ENOSPC:
         return "disk_full"
+    # Our own folder refusing a write is not Hugging Face refusing the request.
+    if isinstance(e, PermissionError) or code in (errno.EACCES, errno.EPERM, errno.EROFS):
+        return "permission"
     if et == "RateLimited" or "too many requests" in msg or re.search(r"\b429\b", msg):
         return "rate_limited"
     # A handshake or read that timed out is a network hiccup, not a certificate problem.
@@ -617,48 +597,35 @@ def _classify_download_error(e: Exception) -> str:
         return "not_found"
     if "timeout" in msg or "timed out" in msg:
         return "timeout"
-    if "connection" in msg or "network" in msg or "dns" in msg or "resolve" in msg:
+    # By kind first: "nodename nor servname provided" (no DNS) says nothing about a network.
+    if isinstance(e, ConnectionError | socket.gaierror | urllib.error.URLError) or _is_transport_error(e):
+        return "network"
+    if any(word in msg for word in ("connection", "network", "dns", "resolve", "resolution", "nodename", "unreachable", "offline")):
         return "network"
     return "unknown"
 
 
+def _is_transport_error(e: Exception) -> bool:
+    """An httpx connection error, without importing httpx for a check that most downloads never need."""
+    return any(c.__name__ == "TransportError" and c.__module__.startswith("httpx") for c in type(e).__mro__)
+
+
 def _format_download_error(category: str, e: Exception) -> str:
-    """User-facing error string for a classified download failure."""
-    raw = str(e)[:200].replace("\n", " ").strip()
+    """User-facing error string for a classified download failure. The raw detail goes to the log only."""
+    logging.getLogger("localcode").info("download failed (%s): %s", category, str(e)[:200].replace("\n", " "))
     by_cat = {
-        "disk_full":  f"Not enough disk space to finish the download. Free up space and retry.\n[{raw}]",
-        "auth":       f"Hugging Face rejected the request — model may be gated or require a token.\n[{raw}]",
-        "not_found":  f"Model file not found on Hugging Face — the catalog entry's filename may be stale.\n[{raw}]",
+        "disk_full":  "Could not finish the download: the disk is full. Free up space and try again.",
+        "permission": "Could not save the download: LocalCode cannot write to the models folder. Fix the folder's permissions and try again.",
+        "auth":       "Hugging Face did not allow the download. The model may need a sign-in or token. Check your Hugging Face token and try again.",
+        "not_found":  "Could not find the model file on Hugging Face. It may have been moved or removed. Try again later.",
         "rate_limited": "Hugging Face is limiting downloads right now, try again in a few minutes.",
-        "timeout":    f"Download timed out. Check your connection and retry.\n[{raw}]",
-        "proxy":      "Proxy blocked the download. Ask IT for the approved proxy configuration; do not share proxy credentials.",
-        "network":    f"Network error during download. Check your connection and retry.\n[{raw}]",
-        "ssl":        f"SSL/TLS error during download — ask your IT team to configure the corporate CA in your Python trust store. Do not disable TLS verification.\n[{raw}]",
-        "unknown":    f"Model download failed: {raw}",
+        "timeout":    "The download timed out. Check your connection and try again.",
+        "proxy":      "Could not download through your proxy. Ask your IT team for the approved proxy settings, and do not share proxy passwords.",
+        "network":    "Could not download: no connection. Check your internet and try again.",
+        "ssl":        "Could not make a secure connection. Ask your IT team to trust your network's certificate on this Mac. Do not turn off security checks.",
+        "unknown":    "Could not download the model. Try again.",
     }
     return by_cat.get(category, by_cat["unknown"])
-
-
-# ── Background model-download public API ─────────────────────────────
-#
-# Built ON TOP of download_model() — its resume / disk-preflight /
-# retry / progress behaviour is reused unchanged. These functions only
-# manage a thread-safe registry of in-flight downloads and a 2-slot
-# scheduler; the actual byte-moving is still download_model().
-
-
-def model_key_for(choice) -> str:
-    """Stable registry key for a catalog choice — its unique filename."""
-    return choice.filename
-
-
-def is_download_complete(choice) -> bool:
-    """True iff a fully-downloaded, correctly-sized file exists on disk.
-
-    Reuses get_model_path's existing completeness logic (which runs
-    _is_complete_download against the catalog entry) — no new size math.
-    """
-    return get_model_path(choice.filename) is not None
 
 
 def _parse_progress(line: str) -> tuple[int | None, int | None, int | None]:
@@ -700,178 +667,6 @@ def _parse_progress(line: str) -> tuple[int | None, int | None, int | None]:
     except Exception:
         pass
     return (downloaded_mb, total_mb, pct)
-
-
-def _apply_progress(key: str, line: str) -> None:
-    """Parse a progress line and update the registry entry under the lock."""
-    downloaded_mb, total_mb, pct = _parse_progress(line)
-    if downloaded_mb is None and total_mb is None and pct is None:
-        return
-    with _DOWNLOAD_LOCK:
-        entry = _DOWNLOADS.get(key)
-        if entry is None:
-            return
-        # A progress line that arrives after the download finished (a worker
-        # flushing its last output, or a stale worker for the same key) must
-        # never move a finished entry backwards: 'done' stays at 100.
-        if entry.get("status") in ("done", "failed"):
-            return
-        if downloaded_mb is not None:
-            entry["downloaded_mb"] = downloaded_mb
-        if total_mb is not None:
-            entry["total_mb"] = total_mb
-        if pct is not None:
-            entry["progress_pct"] = pct
-
-
-def _maybe_start_next() -> None:
-    """Promote queued downloads into running threads up to the slot cap.
-
-    MUST be called while holding _DOWNLOAD_LOCK.
-    """
-    active = sum(1 for e in _DOWNLOADS.values() if e["status"] == "downloading")
-    while active < _MAX_ACTIVE_DOWNLOADS and _DOWNLOAD_QUEUE:
-        key = _DOWNLOAD_QUEUE.pop(0)
-        entry = _DOWNLOADS.get(key)
-        choice = _DOWNLOAD_CHOICES.get(key)
-        if entry is None or choice is None:
-            continue
-        entry["status"] = "downloading"
-        threading.Thread(
-            target=_run_download, args=(key, choice), daemon=True
-        ).start()
-        active += 1
-
-
-def _run_download(key: str, choice) -> None:
-    """Daemon worker — runs download_model OUTSIDE the lock during I/O."""
-    on_progress = lambda line: _apply_progress(key, line)
-    with _DOWNLOAD_LOCK:
-        cancel_event = _DOWNLOAD_CANCEL.get(key)
-    try:
-        ok, result = download_model(
-            choice, on_progress=on_progress, cancel_event=cancel_event
-        )
-    except Exception as exc:  # pragma: no cover - defensive; download_model traps its own
-        ok, result = False, str(exc)
-    try:
-        with _DOWNLOAD_LOCK:
-            entry = _DOWNLOADS.get(key)
-            # A cancelled download has already had its entry dropped by
-            # cancel_download; don't resurrect it as "failed".
-            if entry is not None and not (
-                cancel_event is not None and cancel_event.is_set()
-            ):
-                if ok:
-                    entry["status"] = "done"
-                    entry["progress_pct"] = 100
-                    entry["error"] = None
-                else:
-                    entry["status"] = "failed"
-                    entry["error"] = result
-    finally:
-        with _DOWNLOAD_LOCK:
-            _maybe_start_next()
-
-
-def start_background_download(choice) -> str:
-    """Enqueue a background download for `choice`; return its model_key.
-
-    Returns immediately. The actual download runs on a daemon thread via
-    download_model(), respecting the _MAX_ACTIVE_DOWNLOADS slot cap.
-    Idempotent: an already-complete model registers as "done" with no
-    thread, and a second caller for an in-flight key joins the existing
-    download rather than starting a parallel one.
-    """
-    key = model_key_for(choice)
-    seeded_total = int(choice.size_gb * 1000)
-    with _DOWNLOAD_LOCK:
-        if is_download_complete(choice):
-            _DOWNLOADS[key] = {
-                "model_key": key,
-                "name": choice.name,
-                "progress_pct": 100,
-                "downloaded_mb": seeded_total,
-                "total_mb": seeded_total,
-                "status": "done",
-                "error": None,
-            }
-            return key
-        existing = _DOWNLOADS.get(key)
-        if existing is not None and existing["status"] in ("queued", "downloading"):
-            return key
-        _DOWNLOADS[key] = {
-            "model_key": key,
-            "name": choice.name,
-            "progress_pct": 0,
-            "downloaded_mb": 0,
-            "total_mb": seeded_total,
-            "status": "queued",
-            "error": None,
-        }
-        _DOWNLOAD_CHOICES[key] = choice
-        # Fresh (cleared) cancel Event per download; cancel_download sets it.
-        _DOWNLOAD_CANCEL[key] = threading.Event()
-        _DOWNLOAD_QUEUE.append(key)
-        _maybe_start_next()
-    return key
-
-
-def cancel_download(key: str) -> bool:
-    """Cancel an in-flight (or queued) background download, retaining its
-    checkpointed partial file. Returns True iff there was something to cancel.
-
-    Sets the download's cancel Event (so the worker thread aborts promptly),
-    drops the registry/queue entry so the row reverts to "not downloaded",
-    while preserving partial bytes for a later retry. Safe to call when nothing is
-    downloading (returns False) and safe to call twice.
-    """
-    with _DOWNLOAD_LOCK:
-        event = _DOWNLOAD_CANCEL.get(key)
-        entry = _DOWNLOADS.get(key)
-        # Only queued/downloading entries are cancellable; a done/failed entry
-        # (or no entry at all) means there's nothing in flight to stop.
-        active = entry is not None and entry["status"] in ("queued", "downloading")
-        if event is not None:
-            event.set()
-        if key in _DOWNLOAD_QUEUE:
-            _DOWNLOAD_QUEUE.remove(key)
-        _DOWNLOADS.pop(key, None)
-        _DOWNLOAD_CHOICES.pop(key, None)
-        _DOWNLOAD_CANCEL.pop(key, None)
-    if not active:
-        return False
-    # Keep checkpointed bytes so selecting the model again resumes.
-    # A freed slot may let a queued download start now.
-    with _DOWNLOAD_LOCK:
-        _maybe_start_next()
-    return True
-
-
-def download_status(key: str) -> dict | None:
-    """Return a shallow copy of the registry entry for `key`, or None."""
-    with _DOWNLOAD_LOCK:
-        entry = _DOWNLOADS.get(key)
-        return dict(entry) if entry is not None else None
-
-
-def list_active_downloads() -> list[dict]:
-    """Return copies of all in-flight entries: downloading first, then queued.
-
-    Terminal (done/failed) entries are excluded — query those via
-    download_status. "queued" entries are ordered by their position in
-    the FIFO _DOWNLOAD_QUEUE.
-    """
-    with _DOWNLOAD_LOCK:
-        downloading = [
-            dict(e) for e in _DOWNLOADS.values() if e["status"] == "downloading"
-        ]
-        queued = [
-            dict(_DOWNLOADS[k])
-            for k in _DOWNLOAD_QUEUE
-            if k in _DOWNLOADS and _DOWNLOADS[k]["status"] == "queued"
-        ]
-        return downloading + queued
 
 
 def download_mmproj(

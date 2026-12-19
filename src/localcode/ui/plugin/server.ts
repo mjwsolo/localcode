@@ -20,7 +20,7 @@
  *   client.tui.showToast                ->  an RPC event the terminal UI entry (`tui.ts`) shows
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name
  */
-import { CONTROL_DESCRIPTION, ControlSchema, control, installedModels, installedSkills, serverList, setComputerUse, switchIn, type ControlHost, type ControlInput } from "./control";
+import { CONTROL_DESCRIPTION, ControlSchema, SLOW_WINDOW, control, installedModels, installedSkills, serverList, setComputerUse, switchIn, type ControlHost, type ControlInput } from "./control";
 import { resolve } from "node:path";
 import LocalcodePlugin, { emptySuiteHint, pythonImportHint, pythonTestHint } from "./localcode";
 import { applyPruned, leanMessages, pruneCandidates, pruneLimits, readableToolErrors, turnRefusals, turnStartIndices, turnStarts } from "./context";
@@ -487,7 +487,7 @@ export default {
             const id = crypto.randomUUID();
             const answer = new Promise<{ ok: boolean; message: string } | undefined>((resolve) => {
               asked.set(id, resolve);
-              setTimeout(() => resolve(undefined), 3_000).unref?.();
+              setTimeout(() => resolve({ ok: false, message: SLOW_WINDOW }), 3_000).unref?.();
             });
             try {
               await windows.events.emit("control", { id, sessionID: context.sessionID, ...request });

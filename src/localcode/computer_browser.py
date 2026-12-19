@@ -3,9 +3,18 @@
 from __future__ import annotations
 
 import json
+import plistlib
+import re
+import subprocess
 import time
 import uuid
+from pathlib import Path
 from urllib.parse import urlsplit
+
+# Connecting Chrome's own profile to the page tools brings it forward, types in its address bar and turns on remote
+# debugging (tried 2026-12-19), so the user's browser is read through its window instead. That works in any browser.
+OWN_WINDOW = ("The page tools only work in the browser opened with browser_prepare. Read the user's own browser as text with "
+              "inspect op get_window_state (pid and window_id), and act with act and its element_token.")
 
 FIELDS = {
     "get_browser_state": ("pid", "window_id", "target_id", "tab_id", "query", "continuation"),
@@ -40,6 +49,18 @@ def compact_page(data: dict) -> dict:
     if snap.get("continuation"):
         out["continuation"] = snap["continuation"]
     return out
+
+
+def is_browser(pid: int) -> bool:
+    """Whether the app opens web links: true for any browser, with no list of names to keep."""
+    try:
+        out = subprocess.run(["/usr/bin/lsappinfo", "info", "-only", "bundlepath", str(pid)], capture_output=True,
+                             text=True, timeout=2, env={"PATH": "/usr/bin:/bin"}).stdout
+        path = re.search(r'="(/.+)"', out)
+        info = plistlib.loads((Path(path[1]) / "Contents/Info.plist").read_bytes()) if path else {}
+    except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException, ValueError):
+        return False
+    return any("https" in (kind.get("CFBundleURLSchemes") or []) for kind in info.get("CFBundleURLTypes") or [])
 
 
 class Browser:
@@ -106,8 +127,8 @@ class Browser:
         if self.targets:
             tabs = ", ".join(f"target_id {target} tab_id {tab}" for target, tab in list(self.targets)[:8])
             return f"{name} needs one of these tabs: {tabs}."
-        return ("No page is open yet. Call browser with op browser_prepare for a fresh browser, or get_browser_state with "
-                "the pid of an open Chrome, Edge or Brave. Both return the tabs to use.")
+        return ("No page is open yet. Call browser with op browser_prepare for a fresh browser, or read the "
+                "user's own browser with inspect op get_window_state.")
 
     def find_window(self, key, pid, tries=0):
         """Look the window up here, so opening a page is one call for the model instead of three."""
@@ -155,12 +176,13 @@ class Browser:
         result = message.get("result") or {}
         data = result.get("structuredContent") or {}
         if result.get("isError") or data.get("refusal") or data.get("status") == "refused":
-            return self.reply(message, "Browser action unavailable. Do not retry it. Use desktop controls for setup issues only, respect denials.", True)
+            return self.reply(message, OWN_WINDOW if name == "get_browser_state" and not bound
+                              else "Browser action unavailable. Do not retry it. Respect denials.", True)
         if name == "get_browser_state" and not bound:
             self.targets = {k: v for k, v in self.targets.items() if v != window}
             target = data.get("target_id")
             if not target or data.get("binding_quality") != "exact":
-                return self.reply(message, "No exact tab binding. Use desktop controls for this window.", True)
+                return self.reply(message, OWN_WINDOW, True)
             tabs = []
             for t in data.get("tabs") or []:
                 tab = t.get("tab_id")

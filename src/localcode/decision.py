@@ -83,7 +83,7 @@ def validate_request(data) -> dict:
             raise DecisionError("Unknown question type")
     images = data.get("images", [])
     if not isinstance(images, list) or len(images) > 1:
-        raise DecisionError("OpenJev supports one image per decision request")
+        raise DecisionError("A decision request takes one image at most")
     for value in images:
         if not isinstance(value, str) or not value.startswith(("data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,")):
             raise DecisionError("Images must be PNG, JPEG or WebP data URLs")
@@ -134,11 +134,11 @@ def post(url: str, body: dict, headers: dict, timeout=60) -> dict:
             return json.load(response)
     except urllib.error.HTTPError as exc:
         try:
-            message = json.load(exc).get("error", "Decision request failed")
+            message = json.load(exc).get("error", "The decision request did not work")
             if isinstance(message, dict):
-                message = message.get("message", "Decision request failed")
+                message = message.get("message", "The decision request did not work")
         except (ValueError, OSError):
-            message = "Decision request failed"
+            message = "The decision request did not work"
         raise DecisionError(str(message), exc.code) from exc
     except (OSError, ValueError) as exc:
         raise DecisionError("The local decision service did not return a usable response", 502) from exc
@@ -175,7 +175,7 @@ def main(argv=None) -> int:
         running = find_running()
         credentials = read_auth_file(run_dir())
         if running is None or credentials is None:
-            raise DecisionError("Start LocalCode and load OpenJev before using decide", 409)
+            raise DecisionError("Start LocalCode and load a decision model before using decide", 409)
         data = post(f"http://127.0.0.1:{running[0]}/decision", body, control_headers(credentials[0]))
         validate_response(data, body)
         print(json.dumps(data, indent=2, ensure_ascii=False))

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -77,7 +78,7 @@ def run_task(task: str, project: Path, *, model: str | None = None, json_events:
         print(f"localcode run: {error}", file=sys.stderr)
         return 1
     if model and alias is None:
-        print(f"localcode run: no installed model named {model!r}", file=sys.stderr)
+        print(f"localcode run: no downloaded model named {model!r}", file=sys.stderr)
         return 1
     rd = run_dir()
     rd.mkdir(parents=True, exist_ok=True)
@@ -119,8 +120,8 @@ def run_task(task: str, project: Path, *, model: str | None = None, json_events:
     if alias is None:
         alias = _default_alias(models_dir)
     if alias is None:
-        print("localcode run: no model is installed. Open LocalCode and pick one with /models, "
-              "or name an installed model with --model.", file=sys.stderr)
+        print("localcode run: no model is downloaded. Open LocalCode and pick one with /models, "
+              "or name a downloaded model with --model.", file=sys.stderr)
         return 1
     try:
         sup, port, ctrl, sup_log = start_supervisor(server, models_dir, alias, trust_project=trust_project)
@@ -200,7 +201,8 @@ def _ask(prompt: str) -> dict:
             reply = json.loads(r.read().decode())
         return _text(reply["choices"][0]["message"].get("content") or "")
     except Exception as exc:  # noqa: BLE001
-        return _text(f"The local model did not answer: {type(exc).__name__}", True)
+        logging.getLogger("localcode").warning("local model did not answer: %s", type(exc).__name__)
+        return _text("Could not get an answer from the local model. Try again.", True)
 
 
 def _control_closed(arguments: dict) -> dict:
@@ -222,7 +224,8 @@ def _control_closed(arguments: dict) -> dict:
                            env={**os.environ, "BUN_BE_BUN": "1"})
         reply = json.loads(r.stdout.strip().splitlines()[-1])
     except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
-        return _text(f"LocalCode's settings could not be changed: {type(exc).__name__}", True)
+        logging.getLogger("localcode").warning("settings change failed: %s", type(exc).__name__)
+        return _text("Could not change LocalCode's settings. Try again.", True)
     if reply.get("open"):
         _open_window(str(reply["open"]), work)
     return _text(str(reply.get("message") or ""), reply.get("ok") is not True)
@@ -255,9 +258,10 @@ def _control(arguments: dict) -> dict:
             reply = json.loads(r.read().decode())
     except urllib.error.HTTPError as exc:
         return _text("The open LocalCode is an older version. Restart it." if exc.code == 404
-                     else f"LocalCode refused the request ({exc.code}).", True)
+                     else "LocalCode did not accept the request. Try again.", True)
     except Exception as exc:  # noqa: BLE001
-        return _text(f"LocalCode did not answer: {type(exc).__name__}", True)
+        logging.getLogger("localcode").warning("LocalCode did not answer: %s", type(exc).__name__)
+        return _text("Could not reach LocalCode. Open it and try again.", True)
     return _text(str(reply.get("message") or ""), reply.get("ok") is not True)
 
 

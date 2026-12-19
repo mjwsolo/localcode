@@ -1627,7 +1627,7 @@ MODEL_GROUPS: list[ModelGroup] = [
     ),
     ModelGroup(
         key="north-mini-code-1.0",
-        display_name="North-Mini-Code 1.0 30B-A3B",
+        display_name="North Mini Code 30B-A3B",
         maker="Cohere",
         hf_repo="unsloth/North-Mini-Code-1.0-GGUF",
         family="cohere",

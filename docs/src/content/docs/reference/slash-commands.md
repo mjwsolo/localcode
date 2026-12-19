@@ -9,19 +9,22 @@ Type `/` in the prompt to open the command palette. Text that starts with `/` is
 | --- | --- |
 | `/bench` | Measure the loaded model's speed, and see past results |
 | `/cd` | Move this chat to another folder |
+| `/connect` | How other apps can use LocalCode: the model's local address and LocalCode as a command or MCP server, each with a copy action |
 | `/compact` | Summarise the chat so far to free context |
 | `/exit` | Quit LocalCode |
 | `/export` | Export the chat as Markdown or JSON |
 | `/mcps` | MCP servers: switch them on or off, import from Claude Code, Codex or Cursor |
 | `/models` | Switch or download a model |
 | `/new` | Start a new chat |
+| `/permissions` | Ask or Auto accept |
+| `/plugins` | Optional features you install, such as computer use |
 | `/rename` | Rename the chat (`/rename My title`, or empty to name it from the chat) |
 | `/resume` | Switch to another chat |
 | `/server` | The model server: status, speed, start or stop, API address and port |
-| `/settings` | Settings, including Permissions, the shell sandbox, Project context (LOCALCODE.md), a support report and Experimental features |
+| `/settings` | Settings, including the shell sandbox, Project context (LOCALCODE.md), a support report and Experimental features |
 | `/skills` | Skills: switch them on or off, import from other agents. Use one by typing `@` and its name |
 | `/thinking` | How long the model thinks before answering: a slider from off to its highest level |
-| `/remote` | Control LocalCode from your iPhone. [Experimental](/localcode/reference/experimental/): shown once Settings, Experimental features is on |
+| `/remote` | Control LocalCode from your iPhone. [Experimental](/localcode/reference/experimental/): shown once Experimental features is on in `/settings`. See [Control it from your iPhone](/localcode/guides/iphone/) |
 
 ## Shell commands
 
@@ -38,5 +41,5 @@ Dictation runs on this Mac and shares the GPU with the coding model, so it gives
 ## Notes
 
 - Image support downloads with a vision model. For a model you downloaded without it, pasting or attaching an image offers to add it, with its size, before anything downloads.
-- `/thinking` offers the loaded model's own levels. Left and right move the slider, Enter saves the level for every chat. A model that only turns thinking on or off shows those two; a model that always thinks has no off and starts at its low level. Hidden reasoning is off by default for every other model.
-- `/models` opens the picker described in [Models](/localcode/start-here/choose-a-model).
+- `/thinking` offers the loaded model's own levels. Left and right move the slider, Enter saves the level for every chat. A model that only turns thinking on or off shows those two. A model that always thinks has no off and uses its low level when you turn thinking off. Every other model starts with thinking off.
+- `/models` opens the list described in [Models](/localcode/start-here/choose-a-model).

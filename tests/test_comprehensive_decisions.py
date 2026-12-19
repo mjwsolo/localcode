@@ -58,7 +58,7 @@ def test_supervisor_uses_only_systemone(monkeypatch):
 
 def test_unsupported_model_never_calls_inference(monkeypatch):
     monkeypatch.setattr("localcode.decision.post", lambda *a: pytest.fail("must not infer"))
-    with pytest.raises(DecisionError, match="Select OpenJev"):
+    with pytest.raises(DecisionError, match="decision model"):
         Supervisor.decision(service("Qwen3.8-27B-UD-Q4_K_XL"), build_request("Question", "yes-no", []))
 
 

@@ -15,7 +15,7 @@ macOS lets the GPU use part of unified memory: about two thirds on Macs up to 36
 
 The rest of memory stays free for macOS and everything else you have open.
 
-localcode recommends the most capable production-ready model that fits within this budget, and the picker marks every quant as fits, tight or too big. See [Choose a Model](/localcode/start-here/choose-a-model) for the recommended models.
+localcode recommends the most capable production-ready model that fits within this budget, and the picker marks every version as fits, tight or too big. See [Choose a Model](/localcode/start-here/choose-a-model) for the recommended models.
 
 ## Keeping the KV cache small
 
@@ -32,5 +32,5 @@ An MoE model uses only a few billion of its parameters for each token. It theref
 ## Memory headroom in practice
 
 - Close memory-heavy apps before a long session, including browsers, IDEs, and Docker.
-- A smaller quantisation leaves more memory for a longer context.
+- A smaller version leaves more memory for a longer context.
 - If there is not enough memory to launch, localcode raises `E1010` instead of thrashing.

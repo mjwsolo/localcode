@@ -1,7 +1,7 @@
 {
   "binaries": {
-    "localcode-ui": "c7e2dd6f2ecbd0b73f40a4fc84b4ffad2320cbcaa822f8d3fb145fb6863863d9",
-    "localcode-web.bin": "52eee73e92b8a150700ed954bfc281b49079d209e905ca4d4479574eb7b78f4a"
+    "localcode-ui": "dc21385615610c79ff5cc0f032e434d51d3e8cd7d2d21ff13183ffd6c7e8d955",
+    "localcode-web.bin": "55c4c85fb9b90f97b2ab1d4b2897a1e91a7d6d8fab7643a5617c5871b1990fa4"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
   "patches": {
@@ -63,6 +63,8 @@
     "0058-models-list-and-thinking-choices.patch": "c036dfb034be37275bf1ac28eb5f6b93cfa5bce9a9c5d5310945a73987c7f503",
     "0059-search-the-typed-name.patch": "dcef78ded6288f5b9e6db52749de1bd0bd5bb8952d507ab19a9e7325820fa93e",
     "0060-filter-label.patch": "1acb587f000770e0cacf7d985f0cf97cffcf5dd62f3d8e35112ed95fca02209c",
-    "0061-command-match.patch": "2bacc2480a116570dd251ea476c8006d550e9f4c951fef08a5537a620fa7de81"
+    "0061-command-match.patch": "2bacc2480a116570dd251ea476c8006d550e9f4c951fef08a5537a620fa7de81",
+    "0062-phone-fixes.patch": "05d7da0993116da77519ed4ec4eab49d55c75b037b7628e7055878d4408226dd",
+    "0063-terminal-menus.patch": "8d9c54d39d6fd48f281df81c7d390fe65d9cdabcdc8532f35ceeeb01b3767a06"
   }
 }

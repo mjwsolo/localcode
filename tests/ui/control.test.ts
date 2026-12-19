@@ -2,7 +2,7 @@ import { beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { control, ControlSchema, CONTROL_DESCRIPTION, savedServers, switchModel, mcpSpec, splitCommand, windowControl, type ControlHost } from "../../src/localcode/ui/plugin/control";
+import { control, ControlSchema, SLOW_WINDOW, CONTROL_DESCRIPTION, savedServers, switchModel, mcpSpec, splitCommand, windowControl, type ControlHost } from "../../src/localcode/ui/plugin/control";
 
 const MODELS = ["Qwen-3.8-Q4", "Qwen-3.8-Q8", "gemma-4-12b-Q4"].map((alias) => ({ alias, title: alias, group: "g", filename: alias + ".gguf" }));
 let dir: string, asked: string[], allow: boolean, computer: boolean[], host: ControlHost;
@@ -154,7 +154,7 @@ test("with LocalCode closed, servers come from the settings file", () => {
 
 test("the thinking level is saved for new chats, with or without a window", async () => {
   const saved = () => JSON.parse(readFileSync(join(dir, "cli.json"), "utf8")).session;
-  expect(await control({ action: "thinking", name: "High" }, host)).toBe("Thinking: high.");
+  expect(await control({ action: "thinking", name: "High" }, host)).toContain("Saved Thinking: high for new chats");
   expect(saved()).toEqual({ tps: true, reasoning: "high" });
   host.window = async (r) => ({ ok: r.thinking === "low", message: "from the window" });
   expect(await control({ action: "thinking", name: "low" }, host)).toBe("from the window");
@@ -178,4 +178,13 @@ test("model, thinking and permissions without a name say what is set and change 
   expect(readFileSync(join(dir, "cli.json"), "utf8")).toBe(before);
   expect(asked).toEqual([]);
   await expect(control({ action: "mcp_off" }, host)).rejects.toThrow("needs a name");
+});
+
+test("a window that is open but slow is not reported as closed, and changes nothing", async () => {
+  const saved = () => JSON.parse(readFileSync(join(dir, "cli.json"), "utf8")).session;
+  const before = JSON.stringify(saved());
+  host.window = async () => ({ ok: false, message: SLOW_WINDOW });
+  await expect(control({ action: "thinking", name: "high" }, host)).rejects.toThrow("did not answer in time");
+  expect(JSON.stringify(saved())).toBe(before);
+  await expect(control({ action: "open", name: "models" }, host)).rejects.toThrow("did not answer in time");
 });
