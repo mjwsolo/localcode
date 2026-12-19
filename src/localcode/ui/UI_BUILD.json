@@ -1,7 +1,7 @@
 {
   "binaries": {
-    "localcode-ui": "dc21385615610c79ff5cc0f032e434d51d3e8cd7d2d21ff13183ffd6c7e8d955",
-    "localcode-web.bin": "55c4c85fb9b90f97b2ab1d4b2897a1e91a7d6d8fab7643a5617c5871b1990fa4"
+    "localcode-ui": "885127bbcf8bb6b668f76273e94afddf588d926f972535584b3d3bca5c2f246d",
+    "localcode-web.bin": "804f85f6b763564e94a497f43b19f2e878eba1fb6a723b7f785a473935fffa9a"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
   "patches": {
@@ -65,6 +65,7 @@
     "0060-filter-label.patch": "1acb587f000770e0cacf7d985f0cf97cffcf5dd62f3d8e35112ed95fca02209c",
     "0061-command-match.patch": "2bacc2480a116570dd251ea476c8006d550e9f4c951fef08a5537a620fa7de81",
     "0062-phone-fixes.patch": "05d7da0993116da77519ed4ec4eab49d55c75b037b7628e7055878d4408226dd",
-    "0063-terminal-menus.patch": "8d9c54d39d6fd48f281df81c7d390fe65d9cdabcdc8532f35ceeeb01b3767a06"
+    "0063-terminal-menus.patch": "8d9c54d39d6fd48f281df81c7d390fe65d9cdabcdc8532f35ceeeb01b3767a06",
+    "0064-one-phone-undo-about.patch": "211fb586668669b5859b75f4ff3f59d44ff35b69eb7bb205cd27b623e1042378"
   }
 }

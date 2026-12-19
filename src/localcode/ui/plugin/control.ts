@@ -255,7 +255,7 @@ export function installedSkills(dir = configDir()): string[] {
   }
 }
 
-/** Turn computer use on or off through the LocalCode service, as Settings > Plugins does. */
+/** Turn computer use on or off through the LocalCode service, as /plugins does. */
 export async function setComputerUse(on: boolean) {
   const r = await service("/plugins/enable", { key: "computer-use", on });
   if (r.error || r.status >= 400) throw new Error(r.error ?? `HTTP ${r.status}`);

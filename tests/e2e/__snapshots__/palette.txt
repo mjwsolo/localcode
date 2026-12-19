@@ -21,10 +21,10 @@
    /cd            Change working directory
    /exit          Exit the app
    /goal          Work toward a goal
-   /mcps          MCP servers
-   /models        Switch model
+   /mcps          MCPs
+   /models        Models
    /new           New session
-   /permissions   Permission preferences
+   /permissions   Permissions
    /plugins       Plugins
    /resume        Switch session
 

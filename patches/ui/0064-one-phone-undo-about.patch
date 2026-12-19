@@ -1,0 +1,649 @@
+diff --git a/packages/app/src/session/revert.ts b/packages/app/src/session/revert.ts
+--- a/packages/app/src/session/revert.ts
++++ b/packages/app/src/session/revert.ts
+@@ -242,6 +242,8 @@ export function createSessionRevert(input: {
+     }
+ 
+     if (operation.type === "rewind") {
++      // LocalCode: undo must not stop a reply by surprise.
++      if (data.session.status(sessionID) === "running") throw new Error("A reply is running. Stop it, then undo.")
+       // Interrupt acknowledges before the execution settles, and staging a busy Session fails. The local status can
+       // lag the server either way, so always settle first; both are idle no-ops. Like the TUI, stop at the first
+       // failure instead of waiting on work that was never interrupted.
+diff --git a/packages/app/src/settings/about/about.tsx b/packages/app/src/settings/about/about.tsx
+--- a/packages/app/src/settings/about/about.tsx
++++ b/packages/app/src/settings/about/about.tsx
+@@ -6,10 +6,6 @@ import { useLanguage } from "@/runtime/i18n/language"
+ import { usePlatform } from "@/runtime/platform/platform"
+ import { ExternalLink } from "@/runtime/platform/external-link"
+ import { showToast } from "@/shell/notifications/toast"
+-import legal from "./legal.svg"
+-import anomalyBrush from "./anomaly-brush.svg"
+-import { AnimatedWordmark } from "./animated-wordmark"
+-import { FALLBACK_OTHER_CONTRIBUTORS } from "./contributors"
+ import {
+   INITIAL_ABOUT_COPY_STATE,
+   selectAboutCopyView,
+@@ -18,27 +14,6 @@ import {
+   type AboutCopyEvent,
+ } from "./machine"
+ 
+-const writers = [
+-  "thdxr",
+-  "adamdotdev",
+-  "rekram1-node",
+-  "kitlangton",
+-  "iamdavidhill",
+-  "jayair",
+-  "fwang",
+-  "brendonovich",
+-  "nexxeln",
+-  "hona",
+-  "kommander",
+-  "jlongster",
+-  "vimtor",
+-  "r44vcorp",
+-  "simonklee",
+-  "arvsrn",
+-] as const
+-
+-const illustrators = ["usrnk1", "ludvigrask_", "arvsrn", "iamdavidhill"] as const
+-
+ export function SettingsAbout(props: { active: boolean }) {
+   const language = useLanguage()
+   const platform = usePlatform()
+@@ -49,9 +24,6 @@ export function SettingsAbout(props: { active: boolean }) {
+   const versionLabel = () => language.t("settings.about.version", { version: version() })
+   let copyTimer: ReturnType<typeof setTimeout> | undefined
+ 
+-  // LocalCode: a fixed count. Upstream asked GitHub's API for it each time this page opened.
+-  const otherContributors = { latest: FALLBACK_OTHER_CONTRIBUTORS }
+-
+   const dispatchCopy = (event: AboutCopyEvent) =>
+     untrack(() => {
+       const previous = copyState()
+@@ -89,21 +61,6 @@ export function SettingsAbout(props: { active: boolean }) {
+   })
+   onCleanup(() => dispatchCopy({ type: "disposed" }))
+ 
+-  const credit = (name: string) => (
+-    <bdi dir="ltr">
+-      <ExternalLink href={profile(name)}>{name}</ExternalLink>
+-    </bdi>
+-  )
+-
+-  const writerCredits = () => [
+-    ...writers.map(credit),
+-    <ExternalLink href="https://github.com/anomalyco/opencode/graphs/contributors">
+-      {language.plural("settings.about.otherContributor", otherContributors.latest, {
+-        count: otherContributors.latest,
+-      })}
+-    </ExternalLink>,
+-  ]
+-
+   const showNotices = async () => {
+     // The license texts load only when someone reads them.
+     const loaded = await import("./notices/dialog").catch(() => undefined)
+@@ -141,23 +98,7 @@ export function SettingsAbout(props: { active: boolean }) {
+             </button>
+           </Tooltip>
+         </div>
+-        <p>{language.t("settings.about.license")}</p>
+-      </div>
+-
+-      <AnimatedWordmark active={props.active} />
+-
+-      <div class="settings-about-credits">
+-        <p>{language.rich("settings.about.writtenByNames", { names: language.list(writerCredits()) })}</p>
+-        <p>
+-          {language.rich("settings.about.illustratedByNames", {
+-            names: language.list(illustrators.map(credit)),
+-          })}
+-        </p>
+-      </div>
+-
+-      <div class="settings-about-publication">
+-        <p>{language.t("settings.about.firstPublished")}</p>
+-        <p>{language.t("settings.about.firstIllustrated")}</p>
++        <p>LocalCode, a coding agent that runs on your Mac.</p>
+       </div>
+ 
+       <p class="settings-about-faint">
+@@ -166,31 +107,12 @@ export function SettingsAbout(props: { active: boolean }) {
+         </ExternalLink>
+       </p>
+ 
+-      <div class="settings-about-details">
+-        <p>{language.t("settings.about.description")}</p>
+-        <p>{language.t("settings.about.trademark")}</p>
+-        <p>{language.t("settings.about.typeset")}</p>
+-        <p>
+-          <button type="button" class="settings-about-link" onClick={() => void showNotices()}>
+-            {language.t("settings.about.notices.title")}
+-          </button>
+-        </p>
+-      </div>
+-
+-      <p>{language.t("settings.about.tagline")}</p>
+-      <img class="settings-about-legal" src={legal} alt="" />
+-      <div class="settings-about-copyright">
+-        <p>{language.t("settings.about.copyright")}</p>
+-        <img class="settings-about-anomaly-brush" src={anomalyBrush} alt="" />
+-      </div>
++      <p>
++        {/* LocalCode: who made what, and every license, is in the notices; the page does not repeat upstream's credits. */}
++        <button type="button" class="settings-about-link" onClick={() => void showNotices()}>
++          Open source licenses
++        </button>
++      </p>
+     </div>
+   )
+ }
+-
+-function profile(name: string) {
+-  if (name === "r44vcorp") return "https://github.com/R44VC0RP"
+-
+-  if (name === "ludvigrask_") return "https://x.com/ludvigrask_"
+-
+-  return `https://github.com/${name}`
+-}
+diff --git a/packages/app/src/settings/about/notices/notices.ts b/packages/app/src/settings/about/notices/notices.ts
+--- a/packages/app/src/settings/about/notices/notices.ts
++++ b/packages/app/src/settings/about/notices/notices.ts
+@@ -1,12 +1,22 @@
+ import apache from "./apache-2.0.txt?raw"
+ import betterOfficeNotice from "./betteroffice-notice.txt?raw"
+ import { crates, crateTexts } from "./crates"
++import opencode from "./opencode-license.txt?raw"
+ 
+ /**
+  * Third-party software that ships inside the app, with the attribution its license asks redistributions to carry.
+  * Notices and license texts are reproduced verbatim from each project, so they are not translated.
+  */
+ export const notices = [
++  {
++    name: "OpenCode",
++    detail: "LocalCode is built on OpenCode. OpenCode is a registered trademark of Anomaly Innovations, Inc.",
++    detailKey: undefined,
++    url: "https://github.com/anomalyco/opencode",
++    license: "MIT License",
++    notice: "Copyright (c) 2025 opencode",
++    text: opencode,
++  },
+   {
+     name: "BetterOffice",
+     detail: "@betteroffice/docx, @betteroffice/xlsx, @betteroffice/pptx, @betteroffice/fonts",
+diff --git a/packages/app/src/settings/about/notices/opencode-license.txt b/packages/app/src/settings/about/notices/opencode-license.txt
+new file mode 100644
+--- /dev/null
++++ b/packages/app/src/settings/about/notices/opencode-license.txt
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2025 opencode
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/packages/cli/src/services/remote-access.ts b/packages/cli/src/services/remote-access.ts
+--- a/packages/cli/src/services/remote-access.ts
++++ b/packages/cli/src/services/remote-access.ts
+@@ -82,6 +82,16 @@ export type DeviceStore = {
+   readonly save: (list: ReadonlyArray<StoredDevice>) => boolean | void
+ }
+ 
++/** Sign-outs, kept apart from the device list so that a list that could not be rewritten cannot undo them. */
++export type SignOutStore = {
++  /** When every device was last signed out. */
++  readonly load: () => number
++  readonly save: (at: number) => boolean
++  /** Token hashes of devices signed out one at a time. */
++  readonly loadDevices?: () => ReadonlyArray<string>
++  readonly saveDevice?: (hash: string) => boolean
++}
++
+ const PREFERRED_PORT = 4097
+ const PAIRING_TTL_MS = 5 * 60 * 1000
+ const APPROVAL_TTL_MS = 2 * 60 * 1000
+@@ -300,7 +310,7 @@ export function make(input: {
+   /** Tests only: whether another network on this Mac uses Tailscale's address range. */
+   readonly overlap?: () => boolean
+   /** Tests only: where the last "sign out every device" time is kept, apart from the device list. */
+-  readonly signOuts?: { readonly load: () => number; readonly save: (at: number) => boolean }
++  readonly signOuts?: SignOutStore
+   readonly discover?: () => ReadonlyArray<Address>
+   readonly verifyPeer?: (address: string) => Promise<boolean>
+   readonly tailscaleAvailable?: () => boolean
+@@ -332,7 +342,11 @@ export function make(input: {
+   // locked Keychain, a slow `security`) can never bring a signed-out phone back: anything paired before it is refused.
+   const signOuts = input.signOuts ?? signOutFile()
+   let signedOutAt = signOuts.load()
+-  const valid = (device: StoredDevice) => now() - device.lastSeen < DEVICE_IDLE_MS && device.created > signedOutAt
++  // One phone signed out is kept the same way, by its token hash: the list is stored in two places and merged on read, so
++  // a copy that could not be rewritten would otherwise bring that phone back.
++  const signedOutDevices = new Set(signOuts.loadDevices?.() ?? [])
++  const valid = (device: StoredDevice) =>
++    now() - device.lastSeen < DEVICE_IDLE_MS && device.created > signedOutAt && !signedOutDevices.has(device.hash)
+   let devices: StoredDevice[] = (store.load() ?? []).filter(valid)
+   
+   let lastWrite = now()
+@@ -365,6 +379,7 @@ export function make(input: {
+   // Every write starts from what is stored now, so two LocalCode windows never undo each other's changes.
+   const live = (list: StoredDevice[]) => {
+     signedOutAt = Math.max(signedOutAt, signOuts.load())
++    for (const hash of signOuts.loadDevices?.() ?? []) signedOutDevices.add(hash)
+     return list.filter(valid)
+   }
+   // Under a lock shared by every LocalCode window, so a sign-out cannot be undone by another window's write landing after
+@@ -993,6 +1008,18 @@ export function make(input: {
+       changed()
+       return kept
+     },
++    /** Signs one device out. False when the sign-out could not be saved, as for revoke. */
++    revokeDevice: (id: string) => {
++      const device = devices.find((item) => item.id === id)
++      if (!device) return true
++      signedOutDevices.add(device.hash)
++      const kept = signOuts.saveDevice?.(device.hash) ?? true
++      write((stored) => stored.filter((item) => item.hash !== device.hash))
++      cut(id)
++      if (!kept) log("could not save the sign-out; other LocalCode windows may still accept that device")
++      changed()
++      return kept
++    },
+     stop,
+   }
+ }
+@@ -1151,7 +1178,7 @@ function notify(message: string) {
+ 
+ // What the proxy refused, and why: an audit trail for the owner and for debugging a phone that cannot load something.
+ // Never contains tokens or codes beyond the path (pairing paths are cut before the code).
+-function signOutFile() {
++function signOutFile(): SignOutStore {
+   const file = path.join(
+     process.env.LOCALCODE_AGENT_RUN_DIR || path.join(os.homedir(), ".local", "share", "localcode-agent", "run"),
+     "remote-signed-out",
+@@ -1175,6 +1202,23 @@ function signOutFile() {
+         return false
+       }
+     },
++    loadDevices: () => {
++      try {
++        return readFileSync(file + "-devices", "utf8").split("\n").filter((line) => /^[0-9a-f]{64}$/.test(line))
++      } catch {
++        return []
++      }
++    },
++    // Appended, so two windows signing phones out at once keep both lines.
++    saveDevice: (hash) => {
++      try {
++        mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 })
++        appendFileSync(file + "-devices", hash + "\n", { mode: 0o600 })
++        return true
++      } catch {
++        return false
++      }
++    },
+   }
+ }
+ 
+diff --git a/packages/cli/src/services/remote-host.ts b/packages/cli/src/services/remote-host.ts
+--- a/packages/cli/src/services/remote-host.ts
++++ b/packages/cli/src/services/remote-host.ts
+@@ -18,6 +18,7 @@ import { RemoteAccess } from "./remote-access"
+ //   {"op":"approve","digits":"123456"}  -> {"result":"approved"|"wrong"|"denied"}
+ //   {"op":"deny","id":"..."}            -> {"ok":true}
+ //   {"op":"revoke"}                     -> {"ok":boolean}
++//   {"op":"revoke-device","id":"..."}   -> {"ok":boolean}
+ //   anything else                       -> {"error":"..."}
+ 
+ const RETRY_MS = 30_000
+@@ -76,7 +77,7 @@ export function pairingLink(state: RemoteAccess.State, code: string) {
+   return `http://${first.host}:${state.port}/auth/connect/${code}`
+ }
+ 
+-type Remote = Pick<RemoteAccess.Host, "start" | "state" | "pair" | "approve" | "deny" | "revoke" | "stop" | "onChange">
++type Remote = Pick<RemoteAccess.Host, "start" | "state" | "pair" | "approve" | "deny" | "revoke" | "revokeDevice" | "stop" | "onChange">
+ 
+ export async function serve(input: {
+   readonly remote: Remote
+@@ -168,6 +169,10 @@ export async function serve(input: {
+         return { ok: true }
+       case "revoke":
+         return { ok: remote.revoke() }
++      // Its own op: an older host answers "unknown op" instead of signing every device out.
++      case "revoke-device":
++        if (typeof request.id !== "string" || request.id.length > 128) return { error: "id must be a string" }
++        return { ok: remote.revokeDevice(request.id) }
+       default:
+         return { error: `unknown op: ${String(request.op).slice(0, 40)}` }
+     }
+diff --git a/packages/cli/test/remote-access.test.ts b/packages/cli/test/remote-access.test.ts
+--- a/packages/cli/test/remote-access.test.ts
++++ b/packages/cli/test/remote-access.test.ts
+@@ -846,6 +846,44 @@ describe("sign out every device sticks", () => {
+     expect((await fetch(`${base}/api/x`, { headers: { cookie: fresh.cookie } })).status).toBe(200)
+   })
+ 
++  test("signing out one phone leaves the other, and a stale copy of the list does not bring it back", async () => {
++    const lost = await pairDevice()
++    const kept = await pairDevice()
++    const before = [...saved]
++    const hashes: string[] = []
++    const make = () =>
++      RemoteAccess.make({
++        target: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`,
++        authorization: AUTH,
++        // A store whose writes do not land: every read still holds both phones.
++        store: { load: () => [...before], save: () => true },
++        signOuts: { load: () => 0, save: () => true, loadDevices: () => hashes, saveDevice: (h) => (hashes.push(h), true) },
++        discover: () => [{ kind: "tailscale", host: "127.0.0.1" }],
++        verifyPeer: async () => true,
++        tailscaleAvailable: () => true,
++        notify: () => {},
++        now: () => clock,
++        isLocal: () => false,
++        lock: (fn) => fn(),
++        log: () => {},
++      })
++    const status = async (cookie: string) => (await fetch(`${base}/api/x`, { headers: { cookie } })).status
++    await remote.stop()
++    remote = make()
++    base = `http://127.0.0.1:${(await remote.start()).port}`
++    expect([await status(lost.cookie), await status(kept.cookie)]).toEqual([200, 200])
++    expect(remote.revokeDevice("no-such-device")).toBe(true)
++    expect(remote.revokeDevice(before[0]!.id)).toBe(true)
++    expect([await status(lost.cookie), await status(kept.cookie)]).toEqual([401, 200])
++    clock += 11_000 // the stale list is read again
++    expect([await status(lost.cookie), await status(kept.cookie)]).toEqual([401, 200])
++    // Another LocalCode window, or the next start.
++    await remote.stop()
++    remote = make()
++    base = `http://127.0.0.1:${(await remote.start()).port}`
++    expect([await status(lost.cookie), await status(kept.cookie)]).toEqual([401, 200])
++  })
++
+   test("a sign-out that cannot be saved anywhere says so", async () => {
+     await remote.stop()
+     remote = RemoteAccess.make({
+diff --git a/packages/cli/test/remote-host.test.ts b/packages/cli/test/remote-host.test.ts
+--- a/packages/cli/test/remote-host.test.ts
++++ b/packages/cli/test/remote-host.test.ts
+@@ -158,6 +158,20 @@ describe("host control socket", () => {
+     expect((await ask({ op: "state" }))[0].devices).toEqual([])
+   })
+ 
++  test("revoke-device signs out that device only", async () => {
++    for (let i = 0; i < 2; i++) {
++      const [pair] = await ask({ op: "pair" })
++      const { wait, base, digits } = await phoneRequests(pair.link)
++      await ask({ op: "approve", digits })
++      await fetch(`${base}${wait}`, { redirect: "manual" })
++    }
++    const before = (await ask({ op: "state" }))[0].devices
++    expect(await ask({ op: "revoke-device", id: 7 })).toEqual([{ error: "id must be a string" }])
++    expect(before.length).toBeGreaterThanOrEqual(2)
++    expect(await ask({ op: "revoke-device", id: before[0].id })).toEqual([{ ok: true }])
++    expect((await ask({ op: "state" }))[0].devices).toEqual(before.slice(1))
++  })
++
+   test("unknown ops, bad JSON and bad arguments get an error, and the connection stays usable", async () => {
+     const replies = await ask(
+       { op: "launch-missiles" },
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -63,7 +63,6 @@ import {
+   watchSupervisor,
+   type Download,
+ } from "./util/localcode"
+-import { DialogImport } from "./component/localcode-import"
+ import { ErrorComponent } from "./component/error-component"
+ import { PluginRouteMissing } from "./component/plugin-route-missing"
+ import { EditorContextProvider } from "./context/editor"
+@@ -1121,16 +1120,6 @@ function App() {
+           dialog.replace(() => <DialogMcp />)
+         },
+       },
+-      {
+-        name: "mcp.import",
+-        title: "Import from other agents",
+-        category: "Agent",
+-        slash: { name: "import" },
+-        enabled: !!controlUrl(),
+-        run: () => {
+-          dialog.replace(() => <DialogImport />)
+-        },
+-      },
+       {
+         name: "agent.cycle",
+         title: "Agent cycle",
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -129,16 +129,6 @@ export const settings: Setting[] = [
+     labels: ["off", "on"],
+     keywords: ["tokens per second", "throughput"],
+   },
+-  {
+-    title: "Permissions",
+-    category: "Session",
+-    path: ["session", "permissions"],
+-    description: "Auto accept routine project requests. Sensitive actions still ask.",
+-    default: "prompt",
+-    values: ["prompt", "autoaccept"],
+-    labels: ["Ask", "Auto accept"],
+-    keywords: ["approve", "accept", "permission requests"],
+-  },
+   {
+     title: "Sandbox shell commands",
+     category: "Session",
+@@ -352,16 +342,6 @@ export const settings: Setting[] = [
+     labels: ["off", "on"],
+     keywords: ["experimental", "labs", "beta", "remote", "phone", "iphone", "preview"],
+   },
+-  {
+-    title: "Plugins",
+-    actionLabel: "open",
+-    category: "Session",
+-    path: ["localcode", "plugins"],
+-    description: "Manage installed plugins (/plugins)",
+-    default: "",
+-    keywords: ["plugins", "extensions", "add-ons", "computer use", "install", "failed", "loaded"],
+-    action: ({ run }) => run("plugins.list"),
+-  },
+   {
+     title: "Developer tools",
+     category: "Debug",
+diff --git a/packages/tui/src/component/dialog-remote.tsx b/packages/tui/src/component/dialog-remote.tsx
+--- a/packages/tui/src/component/dialog-remote.tsx
++++ b/packages/tui/src/component/dialog-remote.tsx
+@@ -178,11 +178,32 @@ export function DialogRemote() {
+       })
+   }
+ 
+-  // Signing everyone out and stopping the share each need the key pressed twice, so one slip does neither.
+-  const [armed, setArmed] = createSignal<"r" | "s">()
++  // The paired device that x signs out; ↑ and ↓ move between them.
++  const [picked, setPicked] = createSignal<string>()
++  const devices = () => live()?.devices ?? []
++  const device = () => devices().find((item) => item.id === picked()) ?? devices()[0]
++  const move = (step: number) => {
++    const list = devices()
++    if (list.length < 2) return
++    setArmed(undefined)
++    setPicked(list[(list.findIndex((item) => item.id === device()?.id) + step + list.length) % list.length]!.id)
++  }
++  const revokeOne = () => {
++    const current = device()
++    if (!host || !current) return
++    if (host.revokeDevice(current.id)) toast.show({ variant: "info", message: `${current.name} signed out` })
++    else
++      toast.show({
++        variant: "error",
++        message: `${current.name} is signed out in this window, but that could not be saved. Quit every LocalCode window to be sure.`,
++      })
++  }
++
++  // Signing out and stopping the share each need the key pressed twice, so one slip does neither.
++  const [armed, setArmed] = createSignal<"r" | "s" | "x">()
+   let armTimer: ReturnType<typeof setTimeout> | undefined
+   onCleanup(() => clearTimeout(armTimer))
+-  const confirmKey = (key: "r" | "s", run: () => void) => {
++  const confirmKey = (key: "r" | "s" | "x", run: () => void) => {
+     clearTimeout(armTimer)
+     if (armed() === key) {
+       setArmed(undefined)
+@@ -193,6 +214,14 @@ export function DialogRemote() {
+     armTimer = setTimeout(() => setArmed(undefined), 6000)
+   }
+   const askRevoke = () => confirmKey("r", revokeAll)
++  const askRevokeOne = () => {
++    const current = device()
++    if (!current) return
++    // Held from the first press, so a list that changes in between cannot put another device under the second.
++    if (armed() !== "x") setPicked(current.id)
++    else if (picked() !== current.id) return setArmed(undefined)
++    confirmKey("x", revokeOne)
++  }
+   const askStop = () => confirmKey("s", stop)
+ 
+   Keymap.createLayer(() => ({
+@@ -219,6 +248,9 @@ export function DialogRemote() {
+       },
+       { bind: "p", title: "My iPhone already has Tailscale", group: "Dialog", run: () => setPhoneSkipped(true) },
+       { bind: "n", title: "New code", group: "Dialog", run: () => setCodeAttempt((value) => value + 1) },
++      { bind: "up", title: "Previous device", group: "Dialog", run: () => move(-1) },
++      { bind: "down", title: "Next device", group: "Dialog", run: () => move(1) },
++      { bind: "x", title: "Sign out this device", group: "Dialog", run: askRevokeOne },
+       { bind: "r", title: "Sign out all devices", group: "Dialog", run: askRevoke },
+       { bind: "s", title: "Stop sharing", group: "Dialog", run: askStop },
+     ],
+@@ -419,9 +451,10 @@ export function DialogRemote() {
+           <text fg={theme.text.muted}>Paired devices</text>
+           <Show when={state.devices.length > 0} fallback={<text fg={theme.text.muted}>none yet</text>}>
+             <For each={state.devices}>
+-              {(device) => (
+-                <text fg={theme.text.base}>
+-                  {device.name} · last used {new Date(device.lastSeen).toLocaleDateString()}
++              {(item) => (
++                <text fg={theme.text.base} onMouseUp={() => { setArmed(undefined); setPicked(item.id) }}>
++                  {state.devices.length > 1 ? (item.id === device()?.id ? "› " : "  ") : ""}
++                  {item.name} · last used {new Date(item.lastSeen).toLocaleDateString()}
+                 </text>
+               )}
+             </For>
+@@ -431,8 +464,8 @@ export function DialogRemote() {
+           when={armed()}
+           fallback={
+             <text fg={theme.text.muted} wrapMode="word">
+-              Sharing ends when you press s or quit LocalCode. r signs out every paired device; unused ones expire after
+-              30 days.
++              Sharing ends when you press s or quit LocalCode. x signs out {state.devices.length > 1 ? "the marked device (↑/↓)" : "the device"}, r
++              signs out all of them; unused ones expire after 30 days.
+             </text>
+           }
+         >
+@@ -440,6 +473,8 @@ export function DialogRemote() {
+             <text fg={theme.text.feedback.warning.base} attributes={TextAttributes.BOLD} wrapMode="word">
+               {key() === "r"
+                 ? "Sign out every paired device? Press r again to confirm."
++                : key() === "x"
++                  ? `Sign out ${device()?.name}? Press x again to confirm.`
+                 : "Stop sharing? Press s again to confirm."}
+             </text>
+           )}
+@@ -458,7 +493,8 @@ export function DialogRemote() {
+       return {
+         secondary: [
+           { title: "stop", key: "s", onTrigger: askStop },
+-          { title: "sign out devices", key: "r", onTrigger: askRevoke },
++          ...(devices().length > 0 ? [{ title: "sign out", key: "x", onTrigger: askRevokeOne }] : []),
++          ...(devices().length > 1 ? [{ title: "sign out all", key: "r", onTrigger: askRevoke }] : []),
+         ],
+         primary: request()
+           ? [{ title: "deny", key: "d", onTrigger: deny }]
+diff --git a/packages/tui/src/component/localcode-import.tsx b/packages/tui/src/component/localcode-import.tsx
+--- a/packages/tui/src/component/localcode-import.tsx
++++ b/packages/tui/src/component/localcode-import.tsx
+@@ -17,7 +17,7 @@ export function DialogImport(props: { kind?: "mcp" | "skill" }) {
+   const [error, setError] = createSignal<string>()
+   const [pending, setPending] = createSignal<string>()
+   const [added, setAdded] = createSignal<ReadonlySet<string>>(new Set())
+-  const title = props.kind === "mcp" ? "MCP servers" : props.kind === "skill" ? "skills" : "MCP servers and skills"
++  const title = props.kind === "skill" ? "skills" : "MCPs"
+ 
+   getJSON<{ items: ImportItem[] }>("/import/detect")
+     .then((d) => setItems(d.items.filter((i) => !props.kind || i.kind === props.kind)))
+diff --git a/packages/tui/src/remote.ts b/packages/tui/src/remote.ts
+--- a/packages/tui/src/remote.ts
++++ b/packages/tui/src/remote.ts
+@@ -57,6 +57,8 @@ export type RemoteHost = {
+   readonly deny: (id: string) => void
+   /** False when the sign-out could not be saved, so another LocalCode window may still accept those devices. */
+   readonly revoke: () => boolean
++  /** Signs out one device; false as for revoke. */
++  readonly revokeDevice: (id: string) => boolean
+   readonly stop: () => Promise<void>
+   readonly onChange: (listener: () => void) => () => void
+   /** Tells the phone which chat is open here, so it lands in the same one. */
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -980,7 +980,13 @@ export function Session(props: {
+           (message): message is SessionMessageUser => message.type === "user" && !!message.text.trim(),
+         )
+         if (!message) {
+-          toast.show({ message: "Nothing to undo", variant: "error", duration: 3000 })
++          toast.show({ message: "Nothing to undo", variant: "info", duration: 3000 })
++          dialog.clear()
++          return
++        }
++        // Undo must not stop a reply by surprise. A message still waiting to be sent can always be taken back.
++        if (data.session.status(sessionID) === "running" && !pendingDeliveries().has(message.id)) {
++          toast.show({ message: "A reply is running. Press esc to stop it, then undo.", variant: "info", duration: 4000 })
+           dialog.clear()
+           return
+         }
+diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
+--- a/packages/tui/src/ui/dialog-select.tsx
++++ b/packages/tui/src/ui/dialog-select.tsx
+@@ -782,7 +782,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
+               <span style={{fg: theme.text.base, bold: true}}>enter</span> {props.enterLabel ?? "select"}
+               {" · "}<span style={{fg: theme.text.base, bold: true}}>esc</span> {searching() ? "clear" : props.escLabel ?? (props.onBack ? "back" : "close")}
+               {onDemand() && !searching() ? " · / filter" : ""}
+-              {props.footerKeys ? ` · ${props.footerKeys}` : ""}
++              {props.footerKeys && !searching() && !store.filter ? ` · ${props.footerKeys}` : ""}
+               {visibleActions().map((item) => ` · ${item.label} ${isActionItem(item) ? actionTitle(item) : item.title}`).join("")}
+             </text>
+             {props.footer}
+diff --git a/packages/tui/test/localcode-settings.test.ts b/packages/tui/test/localcode-settings.test.ts
+--- a/packages/tui/test/localcode-settings.test.ts
++++ b/packages/tui/test/localcode-settings.test.ts
+@@ -6,9 +6,9 @@ test("setting titles are unique, so a filtered list never shows two rows with on
+   expect(new Set(titles).size).toBe(titles.length)
+ })
+ 
+-test("permissions read Ask / Auto accept and thinking display reads Show thinking", () => {
+-  const permissions = settings.find((setting) => setting.path.join(".") === "session.permissions")!
+-  expect(permissions.labels).toEqual(["Ask", "Auto accept"])
++test("what has its own command is not repeated as a setting", () => {
++  const titles = settings.map((setting) => setting.title)
++  for (const command of ["Permissions", "Plugins", "Thinking", "Models", "MCPs", "Skills"]) expect(titles).not.toContain(command)
+   expect(settings.find((setting) => setting.path.join(".") === "session.thinking")!.title).toBe("Show thinking")
+ })
+ 

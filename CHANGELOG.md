@@ -47,6 +47,10 @@ The main changes since 0.5.49. CHANGELOG.md has the details under each 0.6.0 rel
 
 ### Fixed
 
+- Sign out one phone: pick it in `/remote` and press `x` twice, or run `localcode remote signout "My iPhone"`. The others stay signed in.
+- Undo no longer interrupts a reply that is running. It asks you to stop the reply first.
+- Permissions and plugins each open one way, with `/permissions` and `/plugins`. Import is a row in `/mcps` and `/skills`.
+- The phone's About page is LocalCode's own. The open source licenses, including OpenCode's, are one tap away.
 - Changing the thinking level in a longer Muse Glimmer 1.5 chat no longer reads the instructions and tools again. The conversation itself is still read again on models that write the level before it (Muse Glimmer 1.5, NemoChonk).
 - Thinking options match each model, read from the model itself. Models that always think (NemoChonk, Muse Glimmer) no longer offer "off"; models that can only think or not (Gemma 4, Qwen 3.6, North Mini Code) offer off and on instead of four levels LocalCode made up; Kolibri gets its missing "high", and DeepSeek V4.1's "high" is no longer called "xhigh". The same on the phone, in chat and through MCP.
 - A model that tries to write to a folder that cannot exist on a Mac (`/workspace/...`) is told the project's path and retries there, instead of asking you for permission and giving up.

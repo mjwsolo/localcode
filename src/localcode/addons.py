@@ -1,4 +1,4 @@
-"""Optional plugins LocalCode installs only when the user asks (Settings > Plugins).
+"""Optional plugins LocalCode installs only when the user asks (/plugins).
 
 Each one is pinned: a fixed URL, size and sha256, so what installs is exactly what
 was reviewed. Nothing here downloads on its own; `install` needs `confirmed=True`,

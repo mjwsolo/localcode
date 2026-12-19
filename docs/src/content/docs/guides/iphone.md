@@ -22,7 +22,7 @@ The phone shows the same chat. You can read it, send messages and answer permiss
 
 ## Stop it
 
-In `/remote`, press `s` to stop sharing and `r` to sign out every paired device. The same two actions work from a terminal: `localcode remote devices` and `localcode remote signout`.
+In `/remote`, press `s` to stop sharing. Pick a phone with ↑ and ↓ and press `x` twice to sign out only that one, or `r` to sign out every paired device. The same actions work from a terminal: `localcode remote devices` and `localcode remote signout`.
 
 ## Privacy
 
