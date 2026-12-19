@@ -99,16 +99,16 @@ def test_built_in_mtp_head_drafts_one_token_without_ngram(tmp_path):
     assert cmd[cmd.index("--spec-draft-n-max") + 1] == "1"
 
 
-def test_catalog_ships_the_official_ggml_org_files_pinned_and_never_a_default():
+def test_catalog_ships_unsloth_files_pinned_and_never_a_default():
     from localcode import models_catalog as mc
     from localcode.fit import fit
     group = next(g for g in mc.MODEL_GROUPS if g.key == "nemochonk-nano")
-    assert group.hf_repo == mc.NEMOCHONK_NANO_REPO == "ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF"
+    assert group.hf_repo == mc.NEMOCHONK_NANO_REPO == "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF"
     assert group.section == "official" and not group.community and group.architecture == "nemochonk"
     assert group.supports_vision
     expected = {
-        "nemochonk-nano": ("NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf", 59897383776, 59.9),
-        "nemochonk-nano-q2": ("NemoChonk-Nano-95B-A7B-Preview-IQ2_M.gguf", 37037981248, 37.0),
+        "nemochonk-nano": ("NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf", 53382844864, 53.4),
+        "nemochonk-nano-q8": ("NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00001-of-00002.gguf", 58024759744, 58.0),
     }
     for key, (filename, size, gb) in expected.items():
         c = mc.by_key(key)
@@ -116,14 +116,15 @@ def test_catalog_ships_the_official_ggml_org_files_pinned_and_never_a_default():
         assert c.hf_repo == group.hf_repo and c.revision == mc.NEMOCHONK_NANO_REVISION and len(c.revision) == 40
         assert c.architecture == "nemochonk" and len(c.sha256) == 64
         assert c.supports_vision and c.mmproj_filename == "mmproj-NemoChonk-Nano-95B-A7B-Preview-BF16.gguf"
+        assert sum(n for _, n in c.shards) == c.size_bytes and c.shards[0][0].endswith(c.filename)
+        assert c.drafter is mc.DRAFTER_NEMOCHONK is group.drafter
         assert not mc._auto_recommendable(c)
         assert mc._catalog_group_for_filename(c.filename) is group
     # no community NemoChonk file is left in the catalog
     assert not [c for c in mc.CHOICES if "NemoChonk" in c.filename and c.hf_repo != group.hf_repo]
     for ram in (16, 24, 32, 48, 64, 96, 128):
         assert not mc.recommend(ram).key.startswith("nemochonk")
-    q2, mx = mc.by_key("nemochonk-nano-q2"), mc.by_key("nemochonk-nano")
-    assert fit(mc.footprint_gb(q2.size_gb, q2), 64, q2.filename) == "fits"
-    assert fit(mc.footprint_gb(mx.size_gb, mx), 64, mx.filename) == "too_big"
-    assert fit(mc.footprint_gb(mx.size_gb, mx), 96, mx.filename) == "fits"
+    q4 = mc.by_key("nemochonk-nano")
+    assert fit(mc.footprint_gb(q4.size_gb, q4), 64, q4.filename) == "too_big"
+    assert fit(mc.footprint_gb(q4.size_gb, q4), 96, q4.filename) == "fits"
     assert "\u2014" not in mc.NEMOCHONK_NANO_NOTES

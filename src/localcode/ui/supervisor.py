@@ -62,7 +62,7 @@ from localcode.models_catalog import (
 
 
 # Families whose own GGUF carries the multi-token-prediction head LocalCode drafts with.
-_BUILT_IN_MTP_GROUPS = frozenset({"qwen-3.8-27b", "nemochonk-nano"})
+_BUILT_IN_MTP_GROUPS = frozenset({"qwen-3.8-27b"})
 
 
 def _drafting_label(group) -> str:

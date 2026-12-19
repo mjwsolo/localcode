@@ -1073,6 +1073,12 @@ about 16 KB. Drop it if upstream ships a `llama` multi-tool that LocalCode bundl
 The same change adds `vendor/wuffs/*.c` to the tree: the 2026-12-18 bump left them out (the repo's
 `.gitignore` ignores `*.c`), so `vendor-wuffs` had no sources and the TurboQuant CI build failed.
 
+### `0050-muse-glimmer-1.5-vision.patch` - the Muse Glimmer 1.5 image encoder
+
+Upstream PR 35153 (`b4db4ebf8`), unchanged. Adds the `muse-glimmer-1.5` projector type (image position
+encoding and two-frame video patches) and its converter. The text model needs nothing new. Drop it when
+the pin moves past that commit.
+
 ## Retired at the 2026-12-18 bump
 
 **Do not resurrect these.** `0018` (upstream #33778), `0027` (upstream #33695,

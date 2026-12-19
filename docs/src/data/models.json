@@ -304,6 +304,20 @@
         "experimental": true
       },
       {
+        "name": "Muse Glimmer 1.5 30B (Q4)",
+        "base": "Muse Glimmer 1.5 30B",
+        "quant": "Q4",
+        "total": "30B",
+        "active": "30B dense (+ perception encoder for vision)",
+        "kind": "Dense",
+        "detail": "+ perception encoder for vision",
+        "file": "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+        "size": 15.7,
+        "maker": "Meta",
+        "logo": "meta",
+        "experimental": false
+      },
+      {
         "name": "Muse Glimmer 30B (Q4)",
         "base": "Muse Glimmer 30B",
         "quant": "Q4",
@@ -494,6 +508,20 @@
         "experimental": true
       },
       {
+        "name": "Muse Glimmer 1.5 30B (Q4)",
+        "base": "Muse Glimmer 1.5 30B",
+        "quant": "Q4",
+        "total": "30B",
+        "active": "30B dense (+ perception encoder for vision)",
+        "kind": "Dense",
+        "detail": "+ perception encoder for vision",
+        "file": "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+        "size": 15.7,
+        "maker": "Meta",
+        "logo": "meta",
+        "experimental": false
+      },
+      {
         "name": "Muse Glimmer 30B (Q4)",
         "base": "Muse Glimmer 30B",
         "quant": "Q4",
@@ -620,6 +648,20 @@
         "experimental": false
       },
       {
+        "name": "Muse Glimmer 1.5 30B (Q8)",
+        "base": "Muse Glimmer 1.5 30B",
+        "quant": "Q8",
+        "total": "30B",
+        "active": "30B dense (+ perception encoder for vision)",
+        "kind": "Dense",
+        "detail": "+ perception encoder for vision",
+        "file": "Muse-Glimmer-1.5-30B-Q8_0.gguf",
+        "size": 29.6,
+        "maker": "Meta",
+        "logo": "meta",
+        "experimental": false
+      },
+      {
         "name": "Qwen 3.8 27B (Q8)",
         "base": "Qwen 3.8 27B",
         "quant": "Q8",
@@ -645,20 +687,6 @@
         "size": 36.2,
         "maker": "Alibaba",
         "logo": "qwen",
-        "experimental": false
-      },
-      {
-        "name": "NemoChonk Nano 95B-A7B (Q2)",
-        "base": "NemoChonk Nano 95B-A7B",
-        "quant": "Q2",
-        "total": "95B",
-        "active": "about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
-        "kind": "MoE",
-        "detail": "95B total MoE, top-10 of 512 experts + 1 shared",
-        "file": "NemoChonk-Nano-95B-A7B-Preview-IQ2_M.gguf",
-        "size": 37.0,
-        "maker": "Mistral",
-        "logo": null,
         "experimental": false
       },
       {
@@ -754,6 +782,20 @@
         "experimental": true
       },
       {
+        "name": "Muse Glimmer 1.5 30B (Q4)",
+        "base": "Muse Glimmer 1.5 30B",
+        "quant": "Q4",
+        "total": "30B",
+        "active": "30B dense (+ perception encoder for vision)",
+        "kind": "Dense",
+        "detail": "+ perception encoder for vision",
+        "file": "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+        "size": 15.7,
+        "maker": "Meta",
+        "logo": "meta",
+        "experimental": false
+      },
+      {
         "name": "Muse Glimmer 30B (Q4)",
         "base": "Muse Glimmer 30B",
         "quant": "Q4",
@@ -880,6 +922,20 @@
         "experimental": false
       },
       {
+        "name": "Muse Glimmer 1.5 30B (Q8)",
+        "base": "Muse Glimmer 1.5 30B",
+        "quant": "Q8",
+        "total": "30B",
+        "active": "30B dense (+ perception encoder for vision)",
+        "kind": "Dense",
+        "detail": "+ perception encoder for vision",
+        "file": "Muse-Glimmer-1.5-30B-Q8_0.gguf",
+        "size": 29.6,
+        "maker": "Meta",
+        "logo": "meta",
+        "experimental": false
+      },
+      {
         "name": "Qwen 3.8 27B (Q8)",
         "base": "Qwen 3.8 27B",
         "quant": "Q8",
@@ -905,20 +961,6 @@
         "size": 36.2,
         "maker": "Alibaba",
         "logo": "qwen",
-        "experimental": false
-      },
-      {
-        "name": "NemoChonk Nano 95B-A7B (Q2)",
-        "base": "NemoChonk Nano 95B-A7B",
-        "quant": "Q2",
-        "total": "95B",
-        "active": "about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
-        "kind": "MoE",
-        "detail": "95B total MoE, top-10 of 512 experts + 1 shared",
-        "file": "NemoChonk-Nano-95B-A7B-Preview-IQ2_M.gguf",
-        "size": 37.0,
-        "maker": "Mistral",
-        "logo": null,
         "experimental": false
       },
       {
@@ -964,15 +1006,29 @@
         "experimental": true
       },
       {
-        "name": "NemoChonk Nano 95B-A7B (MXFP4)",
+        "name": "NemoChonk Nano 95B-A7B (Q4)",
         "base": "NemoChonk Nano 95B-A7B",
-        "quant": "MXFP4",
+        "quant": "Q4",
         "total": "95B",
         "active": "about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
         "kind": "MoE",
         "detail": "95B total MoE, top-10 of 512 experts + 1 shared",
-        "file": "NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf",
-        "size": 59.9,
+        "file": "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+        "size": 53.4,
+        "maker": "Mistral",
+        "logo": null,
+        "experimental": false
+      },
+      {
+        "name": "NemoChonk Nano 95B-A7B (Q8)",
+        "base": "NemoChonk Nano 95B-A7B",
+        "quant": "Q8",
+        "total": "95B",
+        "active": "about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "95B total MoE, top-10 of 512 experts + 1 shared",
+        "file": "NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00001-of-00002.gguf",
+        "size": 58.0,
         "maker": "Mistral",
         "logo": null,
         "experimental": false
@@ -1042,6 +1098,20 @@
         "experimental": true
       },
       {
+        "name": "Muse Glimmer 1.5 30B (Q4)",
+        "base": "Muse Glimmer 1.5 30B",
+        "quant": "Q4",
+        "total": "30B",
+        "active": "30B dense (+ perception encoder for vision)",
+        "kind": "Dense",
+        "detail": "+ perception encoder for vision",
+        "file": "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+        "size": 15.7,
+        "maker": "Meta",
+        "logo": "meta",
+        "experimental": false
+      },
+      {
         "name": "Muse Glimmer 30B (Q4)",
         "base": "Muse Glimmer 30B",
         "quant": "Q4",
@@ -1168,6 +1238,20 @@
         "experimental": false
       },
       {
+        "name": "Muse Glimmer 1.5 30B (Q8)",
+        "base": "Muse Glimmer 1.5 30B",
+        "quant": "Q8",
+        "total": "30B",
+        "active": "30B dense (+ perception encoder for vision)",
+        "kind": "Dense",
+        "detail": "+ perception encoder for vision",
+        "file": "Muse-Glimmer-1.5-30B-Q8_0.gguf",
+        "size": 29.6,
+        "maker": "Meta",
+        "logo": "meta",
+        "experimental": false
+      },
+      {
         "name": "Qwen 3.8 27B (Q8)",
         "base": "Qwen 3.8 27B",
         "quant": "Q8",
@@ -1193,20 +1277,6 @@
         "size": 36.2,
         "maker": "Alibaba",
         "logo": "qwen",
-        "experimental": false
-      },
-      {
-        "name": "NemoChonk Nano 95B-A7B (Q2)",
-        "base": "NemoChonk Nano 95B-A7B",
-        "quant": "Q2",
-        "total": "95B",
-        "active": "about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
-        "kind": "MoE",
-        "detail": "95B total MoE, top-10 of 512 experts + 1 shared",
-        "file": "NemoChonk-Nano-95B-A7B-Preview-IQ2_M.gguf",
-        "size": 37.0,
-        "maker": "Mistral",
-        "logo": null,
         "experimental": false
       },
       {
@@ -1252,6 +1322,20 @@
         "experimental": true
       },
       {
+        "name": "NemoChonk Nano 95B-A7B (Q4)",
+        "base": "NemoChonk Nano 95B-A7B",
+        "quant": "Q4",
+        "total": "95B",
+        "active": "about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "95B total MoE, top-10 of 512 experts + 1 shared",
+        "file": "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+        "size": 53.4,
+        "maker": "Mistral",
+        "logo": null,
+        "experimental": false
+      },
+      {
         "name": "Qwen 3.8 27B (BF16, full)",
         "base": "Qwen 3.8 27B",
         "quant": "BF16, full",
@@ -1266,15 +1350,15 @@
         "experimental": false
       },
       {
-        "name": "NemoChonk Nano 95B-A7B (MXFP4)",
+        "name": "NemoChonk Nano 95B-A7B (Q8)",
         "base": "NemoChonk Nano 95B-A7B",
-        "quant": "MXFP4",
+        "quant": "Q8",
         "total": "95B",
         "active": "about 7B active (95B total MoE, top-10 of 512 experts + 1 shared)",
         "kind": "MoE",
         "detail": "95B total MoE, top-10 of 512 experts + 1 shared",
-        "file": "NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf",
-        "size": 59.9,
+        "file": "NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00001-of-00002.gguf",
+        "size": 58.0,
         "maker": "Mistral",
         "logo": null,
         "experimental": false
