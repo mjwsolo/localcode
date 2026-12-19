@@ -11,7 +11,7 @@ import socketserver
 import threading
 import time
 
-from .ports import available, save_port
+from .ports import available, lingering, save_port
 
 
 class PortChangeError(Exception):
@@ -84,6 +84,8 @@ class Listener(socketserver.ThreadingTCPServer):
     def __init__(self, port: int, backend: int, capacity: threading.BoundedSemaphore):
         self.backend = backend
         self.capacity = capacity
+        # LocalCode's own port from a moment ago, with nobody listening on it, may be taken again.
+        self.allow_reuse_address = bool(port) and lingering(port)
         super().__init__(("127.0.0.1", port), Forward)
 
     def process_request(self, request, client_address):

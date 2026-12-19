@@ -163,8 +163,7 @@ def _is_complete_download(p: Path, catalog_entry) -> bool:
     shards = getattr(catalog_entry, "shards", ())
     if shards:
         # Split quant: p is the first shard; every shard must be beside it at its exact size.
-        from .split_gguf import shard_names, split_complete
-        if not split_complete(p, {name: n for name, (_, n) in zip(shard_names(p.name), shards)}):
+        if not _has_every_shard(p, catalog_entry):
             return False
         # The pinned hash is the first shard's (what _download_split verifies).
         return not sha or _matches_pinned_sha(p, sha)
@@ -189,6 +188,16 @@ def _is_complete_download(p: Path, catalog_entry) -> bool:
     expected = int(catalog_entry.size_gb * 1000 ** 3)
     # Allow 3% tolerance for rounding in the catalog's GB figure.
     return size >= int(expected * 0.97)
+
+
+def _has_every_shard(p: Path, choice) -> bool:
+    """False for a split model with a shard missing or cut short: its first shard alone does not
+    load. True for a single file."""
+    shards = getattr(choice, "shards", ())
+    if not shards:
+        return True
+    from .split_gguf import shard_names, split_complete
+    return split_complete(p, {name: n for name, (_, n) in zip(shard_names(p.name), shards)})
 
 
 def _verify_download_integrity(choice, path: Path, on_progress=None) -> tuple[bool, str]:
@@ -324,7 +333,7 @@ def get_model_path(preferred_filename: str | None = None) -> Path | None:
         # No preference — pick any catalog model that's already downloaded,
         # preferring the first in CHOICES order.
         for c in CHOICES:
-            if c.local_path.is_file():
+            if c.local_path.is_file() and _has_every_shard(c.local_path, c):
                 return c.local_path
 
     # 4. Common locations (only if no filename preference)
@@ -334,7 +343,7 @@ def get_model_path(preferred_filename: str | None = None) -> Path | None:
             if search_dir.is_dir():
                 for f in search_dir.rglob("*.gguf"):
                     # Match against any catalog filename
-                    if any(c.filename == f.name for c in CHOICES):
+                    if any(c.filename == f.name and _has_every_shard(f, c) for c in CHOICES):
                         return f
 
     return None
@@ -351,11 +360,14 @@ def download_model(
     choice=None,
     on_progress: Callable[[str], None] | None = None,
     cancel_event: "threading.Event | None" = None,
+    dest: Path | None = None,
 ) -> tuple[bool, str]:
     """Download a GGUF model selected from `models_catalog.CHOICES`.
 
     If `choice` is None, falls back to `recommend()` — the RAM-appropriate model
     for this machine, not a hardcoded default.
+    ``dest`` saves to exactly that file, without looking for one that has the repo's name: a
+    projector is "mmproj-F16.gguf" in every repo, so one already on disk can be another model's.
     Returns (success, path_or_error_message).
     """
     from .models_catalog import recommend
@@ -369,7 +381,7 @@ def download_model(
     # A split counts only with every shard beside the first at its size: the first shard alone
     # (an interrupted download) read as "downloaded", and on a first run the supervisor then
     # loaded, failed, and "downloaded" it again in a loop.
-    existing = get_model_path(choice.filename)
+    existing = get_model_path(choice.filename) if dest is None else None
     if existing and (not getattr(choice, "shards", ()) or _is_complete_download(existing, choice)):
         return True, str(existing)
 
@@ -379,9 +391,9 @@ def download_model(
     # Direct HuggingFace download (parallel, resumable via our own implementation).
     # We don't attempt Ollama pull here because Ollama's named tags don't map
     # 1:1 to unsloth's GGUF filenames — the catalog is the single source of truth.
-    model_dir = choice.local_path.parent
+    model_file = dest or choice.local_path
+    model_dir = model_file.parent
     model_dir.mkdir(parents=True, exist_ok=True)
-    model_file = choice.local_path
 
     # A file at the final name only counts when it's the full size — a
     # partial from an interrupted attempt must fall through to the
@@ -453,7 +465,7 @@ def _download_split(
     shard names). Shards already complete on disk are skipped; partial shards
     resume like single files. Progress is combined across shards. Returns the
     FIRST shard's path, which is what llama-server loads."""
-    from .hf_quants import local_name
+    from .hf_quants import forget_listing, local_name
     shards = [(path, int(n)) for path, n in choice.shards]
     model_dir = choice.local_path.parent
     model_dir.mkdir(parents=True, exist_ok=True)
@@ -506,13 +518,18 @@ def _download_split(
             on_progress(f"Downloading: {got // 1048576}/{total // 1048576} MB ({min(100, got * 100 // total)}%){tail}")
 
         url = f"https://huggingface.co/{choice.hf_repo}/resolve/{rev}/{repo_path}"
-        last_err: Exception | None = None
+        # The exact size stops a re-uploaded shard before its gigabytes arrive, not after.
+        size_check = {"expected_size": n} if n else {}
         ok, message = _download_with_retries(
-            lambda: _download_parallel(url, dest, num_threads=16, on_progress=shard_progress, cancel_event=cancel_event),
+            lambda: _download_parallel(url, dest, num_threads=16, on_progress=shard_progress,
+                                       cancel_event=cancel_event, **size_check),
             dest, on_progress, cancel_event)
         if not ok:
+            if message == _FILE_CHANGED:
+                forget_listing(choice.hf_repo)
             return False, message
         if n and dest.stat().st_size != n:
+            forget_listing(choice.hf_repo)
             try:
                 dest.unlink()
             except OSError:
@@ -525,6 +542,9 @@ def _download_split(
         return False, reason
     return True, str(first)
 
+
+_FILE_CHANGED = ("The file on Hugging Face is not the size LocalCode expected: it was probably updated. "
+                 "Pick the model again in /models.")
 
 # A failed attempt waits this long before the next. A download keeps going while it
 # makes progress: it gives up only after this many failures in a row with no new
@@ -556,7 +576,7 @@ def _download_with_retries(attempt_once, dest: Path, on_progress=None, cancel_ev
             return False, "cancelled"
         except Exception as e:  # noqa: BLE001 - classified below
             category = _classify_download_error(e)
-            if category in ("disk_full", "permission", "auth", "not_found"):
+            if category in ("disk_full", "permission", "auth", "not_found", "changed"):
                 return False, _format_download_error(category, e)
             failures = 1 if _download_done_bytes(dest) > before else failures + 1
             if failures > len(DOWNLOAD_BACKOFFS):
@@ -582,6 +602,8 @@ def _classify_download_error(e: Exception) -> str:
     # Our own folder refusing a write is not Hugging Face refusing the request.
     if isinstance(e, PermissionError) or code in (errno.EACCES, errno.EPERM, errno.EROFS):
         return "permission"
+    if "differs from the catalog" in msg:  # transfer.download: the remote size is not the listed one
+        return "changed"
     if et == "RateLimited" or "too many requests" in msg or re.search(r"\b429\b", msg):
         return "rate_limited"
     # A handshake or read that timed out is a network hiccup, not a certificate problem.
@@ -589,11 +611,12 @@ def _classify_download_error(e: Exception) -> str:
         return "timeout"
     if "certificate" in msg or "ssl" in msg:
         return "ssl"
-    if "proxy" in msg or "407" in msg:
+    if "proxy" in msg or re.search(r"\b407\b", msg):
         return "proxy"
-    if "401" in msg or "403" in msg or "gated" in msg or "permission" in msg:
+    # Whole numbers only: "IncompleteRead(4038656 bytes read)" is a dropped connection, not a 403.
+    if re.search(r"\b40[13]\b", msg) or "gated" in msg or "permission" in msg:
         return "auth"
-    if "404" in msg or "not found" in msg:
+    if re.search(r"\b404\b", msg) or "not found" in msg:
         return "not_found"
     if "timeout" in msg or "timed out" in msg:
         return "timeout"
@@ -618,6 +641,7 @@ def _format_download_error(category: str, e: Exception) -> str:
         "permission": "Could not save the download: LocalCode cannot write to the models folder. Fix the folder's permissions and try again.",
         "auth":       "Hugging Face did not allow the download. The model may need a sign-in or token. Check your Hugging Face token and try again.",
         "not_found":  "Could not find the model file on Hugging Face. It may have been moved or removed. Try again later.",
+        "changed":    _FILE_CHANGED,
         "rate_limited": "Hugging Face is limiting downloads right now, try again in a few minutes.",
         "timeout":    "The download timed out. Check your connection and try again.",
         "proxy":      "Could not download through your proxy. Ask your IT team for the approved proxy settings, and do not share proxy passwords.",
@@ -672,6 +696,7 @@ def _parse_progress(line: str) -> tuple[int | None, int | None, int | None]:
 def download_mmproj(
     choice,
     on_progress: Callable[[str], None] | None = None,
+    cancel_event: "threading.Event | None" = None,
 ) -> tuple[bool, str]:
     """Download the vision projector (mmproj.gguf) for a catalog entry.
 
@@ -690,10 +715,9 @@ def download_mmproj(
 
     from dataclasses import replace
     # `mmproj_hf_filename` is what's actually in the HF repo (often
-    # just "mmproj-F16.gguf" — shared across model families). We download
-    # under THAT name, then rename to `mmproj_filename` (which is unique
-    # per model family) so the Gemma and Qwen projectors don't overwrite
-    # each other in the shared model_dir.
+    # just "mmproj-F16.gguf" — shared across model families). It is saved
+    # straight to `mmproj_filename` (unique per model family), so a generic
+    # file already in the folder is neither adopted nor moved.
     hf_name = choice.mmproj_hf_filename or choice.mmproj_filename
     proxy = replace(
         choice,
@@ -712,22 +736,7 @@ def download_mmproj(
         # A split model's shard list must not ride along: the projector is one file.
         shards=(),
     )
-    ok, result = download_model(proxy, on_progress=on_progress)
-    if not ok:
-        return ok, result
-    # Rename to the catalog's local filename if it differs from the HF name.
-    from pathlib import Path as _P
-    downloaded = _P(result)
-    if downloaded.name != choice.mmproj_filename:
-        target = dest  # choice.mmproj_path resolved earlier
-        try:
-            if target.exists():
-                target.unlink()
-            downloaded.rename(target)
-            return True, str(target)
-        except Exception as e:
-            return False, f"Couldn't rename mmproj to {target.name}: {e}"
-    return ok, result
+    return download_model(proxy, on_progress=on_progress, cancel_event=cancel_event, dest=dest)
 
 
 def download_drafter(
@@ -762,21 +771,7 @@ def download_drafter(
         drafter=None,
         shards=(),  # the drafter is one file even when the model is split
     )
-    ok, result = download_model(proxy, on_progress=on_progress, cancel_event=cancel_event)
-    if not ok:
-        return ok, result
-    downloaded = Path(result)
-    if downloaded != dest:
-        try:
-            downloaded.replace(dest)
-            # the HF path may have put it in a subfolder (MTP/...); drop it if empty
-            try:
-                downloaded.parent.rmdir()
-            except OSError:
-                pass
-        except Exception as e:  # noqa: BLE001
-            return False, f"Couldn't rename drafter to {dest.name}: {e}"
-    return True, str(dest)
+    return download_model(proxy, on_progress=on_progress, cancel_event=cancel_event, dest=dest)
 
 
 def remove_retired_sidecars(models_dir: Path) -> list[str]:

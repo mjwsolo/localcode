@@ -133,7 +133,7 @@ def test_opening_an_installed_model_with_image_support_that_fails_is_an_error(tm
     (tmp_path / "m.gguf").write_bytes(b"GGUF")
     s = _sup(tmp_path)
     s._vision_missing = lambda *a, **k: True
-    s._fetch_vision = lambda g, f, p: "no connection"
+    s._fetch_vision = lambda *a: "no connection"
     s._select_worker(SimpleNamespace(key="g"), "m.gguf", "m", vision=True)
     assert s.state["state"] == "error" and "no connection" in s.state["detail"]
 

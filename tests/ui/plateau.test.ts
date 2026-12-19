@@ -199,11 +199,12 @@ describe("PlateauTracker thresholds", () => {
   });
   test("never acts before round 4; nudges once at 6 consecutive no-progress rounds", () => {
     const t = new PlateauTracker();
-    t.observe(edit("/p/a.ts")); t.endRound(); // round 1, progress
+    stall(t, 2); // the calls it will repeat
+    t.observe(edit("/p/a.ts")); t.endRound(); // progress
     const d = stall(t, PLATEAU_NUDGE_AFTER);
     expect(d.slice(0, -1).every((x) => x === "none")).toBe(true);
     expect(d.at(-1)).toBe("nudge");
-    expect(t.round).toBe(1 + PLATEAU_NUDGE_AFTER);
+    expect(t.round).toBe(3 + PLATEAU_NUDGE_AFTER);
     expect(t.round).toBeGreaterThanOrEqual(PLATEAU_MIN_ROUND);
   });
   test("a tracker that only repeats itself still waits for the 6th no-progress round (>= round 4)", () => {
@@ -552,11 +553,28 @@ describe("exploration (nothing delivered yet)", () => {
     for (let i = 0; i < PLATEAU_NUDGE_AFTER; i++) { t.observe({ tool: "bash", args: { command: "cat a.txt " } }); t.endRound(); }
     expect(t.noProgress === 0 && t.nudged).toBe(true);
   });
-  test("once something is delivered, only deliverables count", () => {
+  test("after a delivery new reads still count, within a bound that an edit or a completed todo resets", () => {
+    const { PLATEAU_LOOK_ROUNDS } = LocalcodePluginDefault as any;
+    for (const deliver of [(n: number) => edit(`/p/${n}.ts`), (n: number) => todo(n)]) {
+      const t = new PlateauTracker();
+      let n = 0;
+      const reads = (count: number) => Array.from({ length: count }, () => { t.observe(read(`/p/new${++n}.ts`)); return t.endRound(); });
+      t.observe(deliver(1)); t.endRound();
+      expect(reads(PLATEAU_LOOK_ROUNDS).every((x) => x === "none")).toBe(true);
+      t.observe(deliver(2)); t.endRound();
+      expect(reads(PLATEAU_LOOK_ROUNDS).every((x) => x === "none")).toBe(true);
+      // Endless reading is still asked to finish, then stopped.
+      const d = reads(PLATEAU_NUDGE_AFTER + PLATEAU_STOP_AFTER);
+      expect(d[PLATEAU_NUDGE_AFTER - 1]).toBe("nudge");
+      expect(d.at(-1)).toBe("stop");
+    }
+  });
+  test("after a delivery, reads already made and failed reads are not new ground", () => {
     const t = new PlateauTracker();
-    t.observe(edit("/p/a.ts")); expect(t.endRound()).toBe("none");
+    t.observe(read("/p/a.ts")); t.endRound();
+    t.observe(edit("/p/a.ts")); t.endRound();
     const d: string[] = [];
-    for (let i = 0; i < PLATEAU_NUDGE_AFTER; i++) { t.observe(read(`/p/new${i}.ts`)); d.push(t.endRound()); }
+    for (let i = 0; i < PLATEAU_NUDGE_AFTER; i++) { t.observe(i % 2 ? read("/p/a.ts") : { ...read(`/p/guess${i}.ts`), metadata: { error: true } }); d.push(t.endRound()); }
     expect(d.at(-1)).toBe("nudge");
   });
   test("a research turn is never stopped while it keeps trying new things", async () => {

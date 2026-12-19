@@ -82,7 +82,7 @@ def _no_real_projector_downloads(monkeypatch, request):
     if request.node.get_closest_marker("projector_download"):
         return
     from localcode import bootstrap
-    monkeypatch.setattr(bootstrap, "download_mmproj", lambda choice, on_progress=None: (False, "no downloads in tests"))
+    monkeypatch.setattr(bootstrap, "download_mmproj", lambda choice, on_progress=None, cancel_event=None: (False, "no downloads in tests"))
 
 
 @pytest.fixture(autouse=True)

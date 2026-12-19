@@ -15,11 +15,14 @@ Tool permissions are the interactive defaults; with no one to answer, a step tha
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import os
+import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 RUN_TIMEOUT_S = 3600
@@ -58,7 +61,44 @@ def run_main(argv: list[str]) -> int:
     return run_task(task, project, model=args.model, json_events=args.json, trust_project=args.trust_project)
 
 
-def run_task(task: str, project: Path, *, model: str | None = None, json_events: bool = False,
+def _end(process: subprocess.Popen, wait_s: float) -> None:
+    """Stop a child and wait for it, so it cannot go on working after us."""
+    process.terminate()
+    try:
+        process.wait(timeout=wait_s)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+@contextlib.contextmanager
+def _exit_on_signal():
+    """SIGTERM and SIGHUP leave through SystemExit, so the running child is stopped and cleanup runs."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    signals = (signal.SIGTERM, signal.SIGHUP)
+
+    def leave(signum, _frame):
+        for s in signals:
+            signal.signal(s, signal.SIG_IGN)   # a second one must not cut the cleanup short
+        raise SystemExit(128 + signum)
+
+    before = {s: signal.signal(s, leave) for s in signals}
+    try:
+        yield
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)
+
+
+def run_task(task: str, project: Path, **options) -> int:
+    """_run_task, stopping the agent when this process is told to stop."""
+    with _exit_on_signal():
+        return _run_task(task, project, **options)
+
+
+def _run_task(task: str, project: Path, *, model: str | None = None, json_events: bool = False,
              trust_project: bool = False, stdout=None) -> int:
     """Run ``task`` in ``project`` with the agent; its output goes to ``stdout`` (default: ours)."""
     from localcode import __version__
@@ -88,12 +128,16 @@ def run_task(task: str, project: Path, *, model: str | None = None, json_events:
     def call(current: str, env: dict) -> int:
         env["PWD"] = str(project)   # the runtime's non-TUI modes take their directory from PWD
         argv = [str(ui_bin), "run", *fmt, "-m", f"localcode/{current}", task]
+        agent = subprocess.Popen(argv, cwd=str(project), env=env, stdout=stdout, stdin=subprocess.DEVNULL)
         try:
-            return subprocess.call(argv, cwd=str(project), env=env, stdout=stdout, stdin=subprocess.DEVNULL,
-                                   timeout=RUN_TIMEOUT_S)
+            return agent.wait(timeout=RUN_TIMEOUT_S)
         except subprocess.TimeoutExpired:
+            _end(agent, 5)
             print(f"localcode run: stopped after {RUN_TIMEOUT_S // 60} minutes", file=sys.stderr)
             return 124
+        except BaseException:
+            _end(agent, 5)
+            raise
 
     running = find_running()
     if running is not None:
@@ -269,14 +313,19 @@ def _task(task: str, folder: str) -> dict:
     project = _project(folder) if folder else None
     if project is None:
         return _text(f"Folder not found: {folder}", True)
+    run = subprocess.Popen([sys.executable, "-m", "localcode", "run", "--dir", str(project), task],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
     try:
-        r = subprocess.run([sys.executable, "-m", "localcode", "run", "--dir", str(project), task],
-                           capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=RUN_TIMEOUT_S + 60)
+        stdout, stderr = run.communicate(timeout=RUN_TIMEOUT_S + 60)
     except subprocess.TimeoutExpired:
+        _end(run, 45)   # it stops its agent and its model first
         return _text("The task ran out of time.", True)
-    out = (r.stdout or "").strip()
-    if r.returncode != 0:
-        return _text((out + "\n" if out else "") + (r.stderr or "").strip()[-2000:], True)
+    except BaseException:
+        _end(run, 45)
+        raise
+    out = (stdout or "").strip()
+    if run.returncode != 0:
+        return _text((out + "\n" if out else "") + (stderr or "").strip()[-2000:], True)
     return _text(out or "(the agent finished without a written answer)")
 
 
@@ -311,7 +360,11 @@ def handle(message: dict) -> dict | None:
 
 def mcp_serve(stdin=None, stdout=None) -> int:
     """Newline-delimited JSON-RPC on stdin/stdout (the MCP stdio transport). Calls run one at a time."""
-    stdin, stdout = stdin or sys.stdin, stdout or sys.stdout
+    with _exit_on_signal():
+        return _mcp_loop(stdin or sys.stdin, stdout or sys.stdout)
+
+
+def _mcp_loop(stdin, stdout) -> int:
     for line in stdin:
         line = line.strip()
         if not line:

@@ -43,7 +43,7 @@ def _sup(tmp_path, monkeypatch, current=None):
     s._quant_for = lambda g, f: next((q for q in listed if q.filename == f), None)
     s._model_ready = lambda f, q=None, found=None: (s.models_dir / f).is_file()
     s._drop_retired_sidecars = lambda: None
-    s._fetch_vision = lambda g, f, p: None
+    s._fetch_vision = lambda *a: None
     s.loads = []
     s.select = lambda key, filename, **kw: s.loads.append((key, filename)) or {"ok": True}
     g = SimpleNamespace(**{**MODEL_GROUPS[0].__dict__, "drafter": None})

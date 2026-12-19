@@ -75,7 +75,8 @@ const saidList = (saved: unknown): string[] => (Array.isArray(saved) ? saved.fil
 export async function recordReplies(store: KeyValue | undefined, sessionID: string, messages: any[]): Promise<void> {
   if (!store || !sessionID) return;
   try {
-    const said = new Set(saidList(await store.get(saidKey(sessionID))));
+    const list = saidList(await store.get(saidKey(sessionID)));
+    const said = new Set(list);
     if (!said.size) return;
     const asked = (message: any): string | undefined => {
       const parts = typeof message?.content === "string" ? [message.content]
@@ -83,6 +84,10 @@ export async function recordReplies(store: KeyValue | undefined, sessionID: stri
       return parts.map((text: string) => text.trim()).find((text: string) => said.has(text));
     };
     const found = new Map<string, string>();
+    // Replies are kept by the message's text. One sent again ("continue") has several replies, and showing the
+    // first beside each would tell the model something untrue: it keeps none ("").
+    const repeated = new Set(list.filter((text, i) => list.indexOf(text) !== i));
+    const seen = new Set<string>();
     let turn: string | undefined;
     let reply = "";
     for (const message of messages) {
@@ -90,6 +95,8 @@ export async function recordReplies(store: KeyValue | undefined, sessionID: stri
         const text = asked(message);
         if (text === undefined) continue;
         if (turn !== undefined && reply) found.set(turn, reply);
+        if (seen.has(text)) repeated.add(text);
+        seen.add(text);
         turn = text; reply = "";
       } else if (message?.role === "assistant" && turn !== undefined) {
         const text = textOf(message).trim();
@@ -101,6 +108,7 @@ export async function recordReplies(store: KeyValue | undefined, sessionID: stri
     const next: Record<string, string> = {};
     for (const [text, answer] of Object.entries(before)) if (said.has(text) && typeof answer === "string") next[text] = answer;
     for (const [text, answer] of found) if (!(text in next)) next[text] = clip(answer, REPLY_MAX);
+    for (const text of repeated) next[text] = "";
     if (JSON.stringify(next) !== JSON.stringify(before)) await store.set(repliesKey(sessionID), next);
   } catch {}
 }

@@ -145,9 +145,11 @@ def runtime_overhead_gb(filename: str | None, files_gb: float) -> float:
 # Qwen 3.8: a 96K Q8 launch reserved 3264 MiB for q8_0 target KV and 384 MiB for MTP.
 # Gemma 4 26B: KV 10,880 B/token (global layers, q8_0) plus the model's and drafter's compute
 # buffers, which grew by 5,000 B/token each between 32K and 64K (measured 2026-12-17).
+# North: KV only (q8_0, from the header); it has no drafter.
 CTX_GROWTH_BYTES_PER_TOKEN: tuple[tuple[str, int], ...] = (
     ("Qwen3.8-27B", 34816 + 4096),
     ("gemma-4-26B-A4B", 10880 + 2 * 5000),
+    ("North-Mini-Code", 14144),
 )
 
 
@@ -187,8 +189,9 @@ def _launch_overhead_gb(filename: str | None, files_gb: float, ram_gb: float) ->
     for prefix, per_token in CTX_GROWTH_BYTES_PER_TOKEN:
         if (filename or "").startswith(prefix):
             # 64K is already included; budget the rest before the headers are known.
-            from .model_config import ram_ctx_ceiling
-            overhead += max(0, ram_ctx_ceiling(ram_gb) - 65536) * per_token / 1e9
+            from .model_config import cohere_ctx_ceiling, ram_ctx_ceiling
+            window = (cohere_ctx_ceiling if prefix == "North-Mini-Code" else ram_ctx_ceiling)(ram_gb)
+            overhead += max(0, window - 65536) * per_token / 1e9
             break
     # A family measured with `footprint` keeps that figure unless its fit-params estimate is
     # higher: the estimate can only make the verdict more careful, never less.

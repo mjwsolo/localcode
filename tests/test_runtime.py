@@ -407,8 +407,8 @@ COHERE_GGUF = "North-Mini-Code-1.0-UD-Q4_K_M.gguf"  # catalog filename (cohere2_
 
 class TestCohereBounds:
     """North-Mini-Code (cohere2moe) must be RAM-bounded in BOTH context and
-    per-turn generation so its unconditional reasoning can't grow the
-    (uncompressed f16) KV cache until the stock server OOM-kills."""
+    per-turn generation: tighter windows than the ladder on smaller Macs, the
+    ladder itself from 48 GB."""
 
     def _make_gw(self, ram_gb: int, **overrides) -> LocalCodeRuntimeGateway:
         defaults = dict(
@@ -431,25 +431,19 @@ class TestCohereBounds:
         assert gw._is_cohere_gguf("/models/" + COHERE_GGUF) is True
         assert gw._is_cohere_gguf("/models/gemma-4-26B-A4B-it.gguf") is False
 
-    def test_ctx_bounded_well_below_turbo_ceiling(self) -> None:
-        # On a 96 GB Mac the TurboQuant ceiling is 256K; cohere (f16 KV) must
-        # be clamped far lower. Model path unreadable → _model_max_ctx doesn't
-        # interfere, so the cohere RAM ceiling is the binding cap.
-        for ram, expected in [(16, 16384), (32, 32768), (48, 49152), (128, 65536)]:
+    def test_ctx_is_tight_on_small_macs_and_the_ladder_from_48_gb(self) -> None:
+        for ram, expected in [(16, 16384), (32, 32768), (36, 40960), (48, 98304), (128, 131072)]:
             gw = self._make_gw(ram)
             assert gw._target_num_ctx(model_path=COHERE_GGUF) == expected, ram
-
-    def test_ctx_never_exceeds_turbo_ceiling_for_cohere(self) -> None:
-        gw = self._make_gw(128)
-        assert gw._target_num_ctx(model_path=COHERE_GGUF) < gw._ram_ctx_ceiling(128)
+            assert expected <= gw._ram_ctx_ceiling(ram)
 
     def test_launch_ctx_size_is_bounded(self) -> None:
-        # The actual --ctx-size handed to the stock cohere server must reflect
-        # the conservative ceiling, not the 500K trained length / 256K turbo cap.
-        gw = self._make_gw(128)
-        cmd = gw.llama_server_command("/models/" + COHERE_GGUF, port=8081)
-        ctx = int(cmd[cmd.index("--ctx-size") + 1])
-        assert ctx == 65536
+        # The --ctx-size handed to the server is the ceiling, not the 500K trained length,
+        # whatever the saved max_context_chars is.
+        for chars in (200_000, 2_000_000):
+            gw = self._make_gw(128, max_context_chars=chars)
+            cmd = gw.llama_server_command("/models/" + COHERE_GGUF, port=8081)
+            assert int(cmd[cmd.index("--ctx-size") + 1]) == 131072
 
     def test_unlimited_generation_is_capped(self) -> None:
         # The agent loop passes num_predict=-1 (MAX_OUTPUT_TOKENS). For the
