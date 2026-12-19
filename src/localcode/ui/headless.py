@@ -220,6 +220,10 @@ TOOLS = [
 ]
 
 
+NO_MODEL = ("LocalCode is open with no model loaded. Load one with localcode_control (action status lists the names, "
+            "then action model), or pick one in LocalCode with /models.")
+
+
 def _text(text: str, error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": error}
 
@@ -231,7 +235,7 @@ def _ask(prompt: str) -> dict:
     import urllib.request
     running = find_running()
     if running is None or not running[1].get("current"):
-        return _text("LocalCode is not open with a model loaded. Open LocalCode and pick a model first.", True)
+        return _text(NO_MODEL if running else "LocalCode is not open. Open it and pick a model first.", True)
     status = running[1]
     port = int(status.get("port") or status.get("inference_port"))
     from localcode.ui import run_dir
@@ -287,7 +291,8 @@ def _open_window(alias: str, work: Path) -> None:
 
 
 def _control(arguments: dict) -> dict:
-    from localcode.ui.auth import control_headers
+    from localcode.ui import run_dir
+    from localcode.ui.auth import control_headers, read_auth_file
     from localcode.ui.http import local_urlopen
     from localcode.ui.ports import find_running
     import urllib.error
@@ -295,8 +300,11 @@ def _control(arguments: dict) -> dict:
     running = find_running()
     if running is None:
         return _control_closed(arguments)
+    # Another app started this process, so the session's secret is not in its environment: read what the
+    # open LocalCode saved. Read for every call, since LocalCode can be restarted while this server runs.
+    auth = read_auth_file(run_dir())
     req = urllib.request.Request(f"http://127.0.0.1:{running[0]}/control", data=json.dumps(arguments).encode(),
-                                 headers={**control_headers(), "Content-Type": "application/json"})
+                                 headers={**control_headers(auth[0] if auth else ""), "Content-Type": "application/json"})
     try:
         with local_urlopen(req, timeout=330) as r:
             reply = json.loads(r.read().decode())
@@ -325,6 +333,8 @@ def _task(task: str, folder: str) -> dict:
         raise
     out = (stdout or "").strip()
     if run.returncode != 0:
+        if "no model loaded" in (stderr or ""):
+            return _text(NO_MODEL, True)
         return _text((out + "\n" if out else "") + (stderr or "").strip()[-2000:], True)
     return _text(out or "(the agent finished without a written answer)")
 
