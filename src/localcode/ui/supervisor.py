@@ -127,6 +127,7 @@ MIN_SPEED_FRACTION = 0.5  # same rule as tui/screens/model_picker.py
 from localcode.ui import run_dir
 
 IMPORT_SOURCES = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor"}
+from localcode.ui.control_queue import TASK_TIMEOUT_S
 from localcode.ui.auth import KEY_ENV, control_token, new_secret, request_allowed, server_headers, server_key, write_auth_file
 
 HERE = run_dir()
@@ -3186,7 +3187,9 @@ def make_handler(sup: Supervisor):
                 if not isinstance(body, dict) or not isinstance(body.get("action"), str):
                     return self._json({"error": "action required"}, 400)
                 request = {k: body[k] for k in ("action", "name", "value") if isinstance(body.get(k), str)}
-                return self._json(sup.control_queue.submit(request))
+                # A task is answered when it is done; everything else when the person has decided.
+                wait = {"answer": float(TASK_TIMEOUT_S)} if request["action"] == "task" else {}
+                return self._json(sup.control_queue.submit(request, **wait))
             if u.path in ("/control/pending", "/control/result"):
                 key = str(body.get("id", "")) if isinstance(body, dict) else ""
                 if u.path == "/control/pending":

@@ -49,6 +49,10 @@ It switches between downloaded models only and never starts a download.
 
 ## You stay in control
 
+A task sent while LocalCode is open runs as a chat in its window: you see it work, answer its permission
+questions there, and can stop it with Esc. If a reply is already running, it opens in a new tab. With no
+window open, the task runs by itself, and steps that need a permission are refused.
+
 Adding, removing or turning something on, and auto-accepting permissions, asks you first: in the open
 LocalCode window, or in a macOS dialog while it is closed. Adding a server shows its full command. The
 shell sandbox cannot be changed this way, only in its menu.

@@ -100,3 +100,19 @@ def test_status_and_questions_say_why_no_model_is_loaded(open_localcode, monkeyp
     monkeypatch.setattr(ports, "find_running", lambda *a: (port, {"state": "error", "model": "m-Q4", "detail": "Bad format."}))
     for reply in (headless._control({"action": "status"}), headless._ask("hi")):
         assert reply["content"][0]["text"].startswith("m-Q4 did not load: Bad format.")
+
+
+def test_a_task_runs_in_the_open_window_and_only_by_itself_without_one(open_localcode, monkeypatch, tmp_path):
+    from localcode.ui.control_queue import NO_WINDOW
+    _, seen = open_localcode
+    port = ports.find_running()[0]
+    monkeypatch.setattr(ports, "find_running", lambda *a: (port, {"current": "m-Q4", "state": "ready"}))
+    monkeypatch.setattr(headless.subprocess, "Popen", lambda *a, **k: pytest.fail("ran twice"))
+    assert headless._task("count files", str(tmp_path))["content"][0]["text"] == "Model: none"   # the window's answer
+    assert seen[-1][1] == {"action": "task", "name": str(tmp_path.resolve()), "value": "count files"}
+    for message in (NO_WINDOW, "Unknown action. Use one of: status."):
+        monkeypatch.setattr(json, "loads", lambda text, _m=message: {"ok": False, "message": _m})
+        assert headless._task_in_window("x", tmp_path) is None
+        monkeypatch.undo()
+        monkeypatch.setattr(ports, "find_running", lambda *a: (port, {"current": "m-Q4", "state": "ready"}))
+        monkeypatch.setattr("localcode.ui.run_dir", lambda: tmp_path)

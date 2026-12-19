@@ -202,8 +202,9 @@ PROTOCOL = "2025-06-18"
 TOOLS = [
     {"name": "localcode_task",
      "description": ("Run a coding task with the LocalCode agent on this Mac, in a folder, with its own tools "
-                     "and sandbox and a local model. Returns the agent's final answer. Steps that need a "
-                     "person's permission are refused. Can take minutes."),
+                     "and sandbox and a local model. Returns the agent's final answer. Runs as a chat in the open "
+                     "LocalCode window, which asks the person for permissions; with no window open, such steps "
+                     "are refused. Can take minutes."),
      "inputSchema": {"type": "object", "required": ["task", "folder"], "properties": {
          "task": {"type": "string", "description": "What to do, in plain words"},
          "folder": {"type": "string", "description": "Absolute path of the folder to work in"}}}},
@@ -360,10 +361,45 @@ def _control(arguments: dict) -> dict:
     return _text(message, not ok)
 
 
+def _task_in_window(task: str, project: Path) -> dict | None:
+    """Run the task as a chat in the open LocalCode window. None when there is no window that can: it runs by itself."""
+    from localcode.ui import run_dir
+    from localcode.ui.auth import control_headers, read_auth_file
+    from localcode.ui.control_queue import NO_WINDOW, TASK_TIMEOUT_S
+    from localcode.ui.http import local_urlopen
+    from localcode.ui.ports import find_running
+    import urllib.error
+    import urllib.request
+    running = find_running()
+    if running is None or not running[1].get("current"):
+        return None
+    auth = read_auth_file(run_dir())
+    req = urllib.request.Request(f"http://127.0.0.1:{running[0]}/control",
+                                 data=json.dumps({"action": "task", "name": str(project), "value": task}).encode(),
+                                 headers={**control_headers(auth[0] if auth else ""), "Content-Type": "application/json"})
+    try:
+        with local_urlopen(req, timeout=TASK_TIMEOUT_S + 30) as r:
+            reply = json.loads(r.read().decode())
+    except urllib.error.HTTPError:
+        return None   # refused before any window saw it
+    except Exception as exc:  # noqa: BLE001 - the window may have it already: running it twice would be worse
+        if isinstance(getattr(exc, "reason", exc), ConnectionRefusedError):
+            return None
+        logging.getLogger("localcode").warning("the task's window did not answer: %s", type(exc).__name__)
+        return _text("LocalCode stopped answering while the task ran. Check its window.", True)
+    message = str(reply.get("message") or "")
+    if reply.get("ok") is not True and (message == NO_WINDOW or message.startswith("Unknown action")):
+        return None
+    return _text(message, reply.get("ok") is not True)
+
+
 def _task(task: str, folder: str) -> dict:
     project = _project(folder) if folder else None
     if project is None:
         return _text(f"Folder not found: {folder}", True)
+    shown = _task_in_window(task, project)
+    if shown is not None:
+        return shown
     run = subprocess.Popen([sys.executable, "-m", "localcode", "run", "--dir", str(project), task],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
     try:

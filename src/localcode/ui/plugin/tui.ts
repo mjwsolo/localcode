@@ -6,6 +6,7 @@
 import { LocalcodeRpc, type Toast } from "./rpc";
 import { setupModes, type ModesContext } from "./modes";
 import { control, installedModels, installedSkills, serverList, setComputerUse, switchIn, switchModel, canTurnThinkingOff, windowControl, type ControlHost, type ControlInput, type InstalledModel, type WindowContext } from "./control";
+import { runOutsideTask, type TaskContext } from "./outside-task";
 import { existsSync, readdirSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -79,13 +80,21 @@ export function setupOutsideControl(context: TuiContext): () => void {
       await post("/control/result", { id, ok: false, message: error instanceof Error ? error.message : String(error) }).catch(() => {});
     }
   };
+  const runTask = async (id: string, request: { name?: string; value?: string }) => {
+    let result: { ok: boolean; message: string };
+    try { result = { ok: true, message: await runOutsideTask(context as unknown as TaskContext, request.name ?? "", request.value ?? "") }; }
+    catch (error) { result = { ok: false, message: error instanceof Error ? error.message : String(error) }; }
+    await post("/control/result", { id, ...result }).catch(() => {});
+  };
   void (async () => {
     while (!stop.signal.aborted) {
       try {
         const r = await fetch(base + "/control/next", { headers, signal: AbortSignal.any([stop.signal, AbortSignal.timeout(15_000)]) });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const next: any = await r.json();
-        if (next.id) await act(next.id, next.request);
+        // A task can take an hour: other requests go on meanwhile.
+        if (next.id && next.request?.action === "task") void runTask(next.id, next.request);
+        else if (next.id) await act(next.id, next.request);
       } catch {
         if (!stop.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 3_000));
       }

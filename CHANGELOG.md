@@ -7,7 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## 0.6.0 - 2026-12-19
 
-Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc14 below have the details.
+Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc15 below have the details.
 
 ### Added
 
@@ -77,6 +77,12 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc14 below have t
 - LocalCode's control token is sent only to LocalCode itself, and support reports remove more kinds of secrets.
 - Computer use can no longer write a screenshot over a file, and asks before each action.
 - Read aloud cannot be made to write files by the text of a reply.
+
+## 0.6.0rc15 - 2026-12-19
+
+### Changed
+
+- A task another app sends while LocalCode is open now runs as a chat in that window. You see it work, answer its permission questions and can stop it. If a reply is already running there, it opens in a new tab.
 
 ## 0.6.0rc14 - 2026-12-19
 
