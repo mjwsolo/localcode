@@ -9,6 +9,7 @@ import threading
 import time
 import uuid
 
+TASK_TIMEOUT_S = 3600   # a task sent from another app
 NO_WINDOW = "No LocalCode window is open. Open LocalCode, then try again."
 
 

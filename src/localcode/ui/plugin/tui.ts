@@ -6,6 +6,7 @@
 import { LocalcodeRpc, type Toast } from "./rpc";
 import { setupModes, type ModesContext } from "./modes";
 import { control, installedModels, installedSkills, serverList, setComputerUse, switchIn, switchModel, canTurnThinkingOff, windowControl, type ControlHost, type ControlInput, type InstalledModel, type WindowContext } from "./control";
+import { runOutsideTask, type TaskContext } from "./outside-task";
 import { existsSync, readdirSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -79,19 +80,42 @@ export function setupOutsideControl(context: TuiContext): () => void {
       await post("/control/result", { id, ok: false, message: error instanceof Error ? error.message : String(error) }).catch(() => {});
     }
   };
+  const runTask = async (id: string, request: { name?: string; value?: string }) => {
+    let result: { ok: boolean; message: string };
+    try { result = { ok: true, message: await runOutsideTask(context as unknown as TaskContext, request.name ?? "", request.value ?? "") }; }
+    catch (error) { result = { ok: false, message: error instanceof Error ? error.message : String(error) }; }
+    await post("/control/result", { id, ...result }).catch(() => {});
+  };
   void (async () => {
     while (!stop.signal.aborted) {
       try {
         const r = await fetch(base + "/control/next", { headers, signal: AbortSignal.any([stop.signal, AbortSignal.timeout(15_000)]) });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const next: any = await r.json();
-        if (next.id) await act(next.id, next.request);
+        // A task can take an hour: other requests go on meanwhile.
+        if (next.id && next.request?.action === "task") void runTask(next.id, next.request);
+        else if (next.id) await act(next.id, next.request);
       } catch {
         if (!stop.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 3_000));
       }
     }
   })();
   return () => stop.abort();
+}
+
+/**
+ * The model LocalCode was started with did not load, so this window opened without one. Say why: the reason was
+ * only printed in the terminal, behind this window.
+ */
+export async function showLoadFailure(context: Pick<ModesContext, "ui">): Promise<void> {
+  const base = (process.env.LOCALCODE_CONTROL_URL ?? "").replace(/\/$/, "");
+  if (!base) return;
+  try {
+    const headers = { "x-localcode-token": process.env.LOCALCODE_CONTROL_TOKEN ?? "" };
+    const status: any = await (await fetch(base + "/status", { headers, signal: AbortSignal.timeout(5_000) })).json();
+    if (status.state !== "error" || status.current || !status.detail) return;
+    context.ui.toast.show({ variant: "error", title: "Model not loaded", message: String(status.detail), duration: 30_000 });
+  } catch { /* The service is not answering: the launcher reports that itself. */ }
 }
 
 export function setupToasts(context: TuiContext): () => void {
@@ -152,6 +176,7 @@ export default {
     const stopControl = setupControl(context);
     const stopOutside = setupOutsideControl(context);
     const stopModes = setupModes(context);
+    void showLoadFailure(context);
     const stopNotice = setupUpdateNotice(context, path.dirname(fileURLToPath(import.meta.url)));
     return () => {
       stopToasts();

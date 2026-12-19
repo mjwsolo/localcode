@@ -91,7 +91,7 @@ export type ControlHost = {
   window(request: { open?: string; thinking?: string; info?: boolean; model?: InstalledModel }): Promise<{ ok: boolean; message: string } | undefined>;
   models(): Promise<{ current?: string; models: InstalledModel[] }>;
   /** Start loading a downloaded model; resolves with what to tell the model that asked. */
-  switchModel(model: InstalledModel, ask: (what: string) => Promise<void>): Promise<string>;
+  switchModel(model: InstalledModel): Promise<string>;
   computerUse(on: boolean): Promise<void>;
   dir?: string;
 };
@@ -158,7 +158,7 @@ export async function control(input: ControlInput, host: ControlHost): Promise<s
     const { current, models } = await host.models();
     const model = findModel(name, models);
     if (model.alias === current) return `${model.alias} is already loaded.`;
-    return host.switchModel(model, host.ask);
+    return host.switchModel(model);
   }
 
   if (action === "permissions") {

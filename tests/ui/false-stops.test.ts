@@ -310,3 +310,10 @@ test("skill files are read only when the message speaks of a skill", async () =>
     await e.user("use my changelog skill"); expect(parse).toHaveBeenCalledTimes(1);
   } finally { parse.mockRestore(); if (before === undefined) delete process.env.OPENCODE_CONFIG_DIR; else process.env.OPENCODE_CONFIG_DIR = before; }
 });
+
+test("a comment that only contains the word placeholder, stub or coming soon is finished code", () => {
+  for (const line of ["/* placeholder text colour */", "<!-- search box placeholder -->", "# stub the network client in tests", "// Coming soon badge for unreleased products",
+    "// shows a placeholder while the image loads", "# HTTP 501 not implemented is returned for PATCH"]) expect(isStubLine(line), line).toBe(false);
+  for (const line of ["# placeholder implementation", "# stub", "// not implemented yet", "// placeholder for the real API call", "// stub: returns nothing yet", "/* placeholder */",
+    "// Coming soon", "// export is not yet implemented", "// This is just a placeholder", "# the parser is a stub", "<!-- placeholder for now -->"]) expect(isStubLine(line), line).toBe(true);
+});

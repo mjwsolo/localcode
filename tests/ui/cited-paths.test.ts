@@ -60,3 +60,39 @@ test("a big checkout: a file the bounded walk never reached is not reported as m
     rmSync(dir, { recursive: true, force: true });
   }
 }, 60000);
+
+test("a short file name that fits several files is wrong only when no file fits the line", async () => {
+  // Seen 2026-12-19: runtime.py:1339 was right, but another runtime.py with 136 lines was found first.
+  const dir = project();
+  try {
+    for (const [folder, lines] of [["aa", 3], ["zz", 50], ["mm", 5]] as const) {
+      mkdirSync(join(dir, folder));
+      writeFileSync(join(dir, folder, "runtime.py"), "x\n".repeat(lines));
+    }
+    expect(await missingCitations(dir, "see runtime.py:40")).toEqual([]);
+    writeFileSync(join(dir, "runtime.py"), "x\n"); // one at the top of the project does not hide the others
+    expect(await missingCitations(dir, "see runtime.py:40")).toEqual([]);
+    expect(await missingCitations(dir, "see runtime.py:400")).toHaveLength(1);
+    expect(await missingCitations(dir, "see aa/runtime.py:40")).toEqual(["aa/runtime.py:40 (the file has 4 lines)"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an answer is never sent back over a location once the model has looked at files in the session", async () => {
+  const directory = project();
+  const prompts: any[] = [];
+  try {
+    const hooks = await (Plugin as any)({ directory, client: { session: { prompt: async (p: any) => { prompts.push(p); } }, tui: { showToast: async () => {} } } });
+    const part = (p: any) => hooks.event({ event: { type: "message.part.updated", properties: { part: { sessionID: "s", ...p } } } });
+    const idle = () => hooks.event({ event: { type: "session.idle", properties: { sessionID: "s" } } });
+    const ask = (text: string) => hooks["chat.message"]({ sessionID: "s", agent: "build" }, { parts: [{ type: "text", text }] });
+    await ask("Where is the port set?");
+    await hooks["tool.execute.before"]({ sessionID: "s", tool: "grep", callID: "c1" }, { args: { pattern: "port" } });
+    await hooks["tool.execute.after"]({ sessionID: "s", tool: "grep", callID: "c1", args: { pattern: "port" } }, { title: "", output: "/other/app/runtime.py:1339: port", metadata: {} });
+    await part({ type: "text", text: "It is set in runtime.py:1339" }); await idle();
+    expect(prompts).toHaveLength(0);
+    // A follow-up answered from what it read before, with no tool in this turn.
+    await ask("And where is that file?");
+    await part({ type: "text", text: "runtime.py:1339, in src/app/runtime.py" }); await idle();
+    expect(prompts).toHaveLength(0);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});

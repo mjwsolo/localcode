@@ -74,6 +74,8 @@ export function verifyNudgeText(when: "plan-done" | "answered" | "idle", browser
   if (when === "answered") return `${NUDGE_PREFIX} Your answer is already shown to the user, but nothing has checked these changes. Now ${VERIFY_ASK}${extra} Begin your reply with one short line saying you are checking the work (for example: "Checking that it actually runs."). Do not repeat your summary or announce the work as ready again: afterwards report only what the check showed, and correct your earlier answer if it was wrong.`;
   return `${NUDGE_PREFIX} Before finishing, ${VERIFY_ASK}${extra}`;
 }
+/** Ends a follow-up sent after the model answered: the user has read that answer, so only what is new belongs in the next one. */
+const onScreen = (answer: string) => answer ? " Your earlier answer is already shown to the user: do not write it again. When you are done, add only what changed or what you found, in a few lines." : "";
 /** A call that loads the deliverable and looks at it: a headless browser rendering a page, or a screenshot of a window. */
 const HEADLESS_LOOK = /--headless\b[\s\S]*--(?:dump-dom|screenshot|print-to-pdf)\b|--(?:dump-dom|screenshot)\b[\s\S]*--headless\b|\bchrome-headless-shell\b[\s\S]*--(?:dump-dom|screenshot)\b|\bplaywright\s+(?:test|screenshot)\b/;
 function looksAtResult(ev: ToolEvent): boolean {
@@ -86,7 +88,8 @@ function looksAtResult(ev: ToolEvent): boolean {
 /** Words of an answer that reports a problem. Wide on purpose: a missed nudge costs less than a false one. */
 const ADMITS_FAILURE = /\b(?:fail\w*|errors?|broken|unresolved|not (?:pass\w*|work\w*|fixed|resolved|able)|(?:could|does|do|did|is|are|was|were|can)(?: not|n['’]t)|cannot|unable|still|issues?|problems?|incomplete|unverified|untested)\b/i;
 // The user never sees a nudge, so a reply that answers it ("You're right, ...") answers words they never wrote.
-const HIDDEN_CHECK = "This message is an automatic check by LocalCode, not from the user, who does not see it. Do not reply to it, thank it or mention it: write your answer to the user's question again, corrected, as if it were your first.";
+// It has also already read the answer, so only the correction is wanted, not the whole answer a second time.
+const HIDDEN_CHECK = "This message is an automatic check by LocalCode, not from the user, who does not see it. Do not reply to it, thank it or mention it. The user has already read your answer: do not write it again. Write only what changes, in a few lines starting with \"Correction:\"; if the answer as a whole was wrong, give the right one briefly.";
 // Tool calls in a row without a todowrite, while the plan has open items, before
 // the model is reminded once to bring its plan up to date (the sidebar shows it).
 const PLAN_REMINDER_AFTER = 8;
@@ -155,7 +158,9 @@ function serverRefusal(cmd: string): string {
 // flagged. A # opens a comment only as its own word: colors, anchors and Tailwind's bg-[#fff] do not.
 const COMMENT_OPEN = String.raw`(?:(?<!:)\/\/|(?:^|\s)#+(?=\s|TODO|FIXME)|\/\*|<!--|^\s*\*|^\s*--\s)`;
 const MARKER_RE = new RegExp(COMMENT_OPEN + String.raw`.*?(?<![A-Za-z0-9_])(?:TODO|FIXME)(?:[^A-Za-z0-9_]|$)|(?:^|[^A-Za-z0-9_])(?:TODO|FIXME)(?:\([^)]*\))?:\s+[A-Za-z]`);
-const COMMENT_PHRASE_RE = new RegExp(COMMENT_OPEN + String.raw`.*?\b(?:placeholder|stub|not implemented|demo[ -]only|coming soon)\b`, "i");
+// The comment has to say the work is missing, not just contain the word: "placeholder text colour", "stub the
+// network client in tests" and "Coming soon badge" describe finished code, which was sent back as unfinished.
+const COMMENT_PHRASE_RE = new RegExp(COMMENT_OPEN + String.raw`(?:[\s*]*(?:(?:this|it) is )?(?:just |only |currently )?(?:an? )?(?:simple |temporary |mock )?(?:placeholder|stub(?:bed)?|not implemented|demo[ -]only|coming soon)(?=\s*(?:$|[.,;:!(*}]|-->|-\s|\b(?:for (?:the|now|a|an|real|actual|future)|implementation|function|method|handler|logic|until|yet|version)\b))|.*?\b(?:not implemented yet|not yet implemented|(?:placeholder|stub) (?:implementation|for now|until)|(?:is|are|as) (?:just |only |currently )?(?:an? )?(?:placeholder|stub)s?\s*(?:$|[.,;*]|-->)))`, "i");
 const STUB_CODE_RE = /raise NotImplementedError|throw new Error\(\s*["'`](?:not implemented|todo)/i;
 export function isStubLine(line: string): boolean {
   line = line.slice(0, 2000);   // a minified line is not a note, and scanning it whole takes seconds
@@ -334,27 +339,43 @@ export async function missingCitations(root: string, text: string, home = proces
   const textLines = text.split("\n");
   const out: string[] = [];
   let listing: { files: string[]; complete: boolean } | undefined;
+  const list = async () => {
+    if (listing) return listing;
+    const walk = { complete: false };
+    const files = await walkFiles(root, 20000, undefined, walk);
+    return listing = { files, complete: walk.complete };
+  };
+  const lineCount = (file: string) => { try { return readFileSync(file, "utf8").split("\n").length; } catch { return Infinity; } };
   for (const [path, line] of found) {
     let full = path.startsWith("~/") ? join(home, path.slice(2)) : resolve(root, path);
     let st; try { st = statSync(full); } catch {}
+    const tail = "/" + path.replace(/^(\.{1,2}\/|\/)+/, "");
     if (!st && !path.startsWith("~/")) {
-      const tail = "/" + path.replace(/^(\.{1,2}\/|\/)+/, "");
       // Removed or renamed this turn: the answer is reporting it, not inventing it.
       if (gone.some((g) => g === full || g.endsWith(tail))) continue;
       if (textLines.some((l) => l.includes(path) && REMOVED_WORDS.test(l))) continue;
       // Shortened paths are not made up: `runtime.py:12`, `ui/launch.py` or `/src/x.py` for a file in the project.
-      if (!listing) { const walk = { complete: false }; listing = { files: await walkFiles(root, 20000, undefined, walk), complete: walk.complete }; }
-      const hit = listing.files.find((f) => (f + "/").endsWith(tail + "/") || f.endsWith(tail));
+      const { files, complete } = await list();
+      const hit = files.find((f) => f.endsWith(tail));
       if (hit) { full = hit; try { st = statSync(full); } catch {} }
       // Not every file was looked at: say nothing rather than call a real file made up.
-      else if (!listing.complete) continue;
+      else if (!complete) continue;
     }
     if (!st) { out.push(path); continue; }
     // A folder with line numbers is not a location: `src/localcode:1-1` was given as an answer.
     if (st.isDirectory() && line > 0) { out.push(`${path}:${line} (a folder, not a file)`); continue; }
     if (!st.isFile() || line <= 1) continue;
-    let lines = 0; try { lines = readFileSync(full, "utf8").split("\n").length; } catch { continue; }
-    if (line > lines) out.push(`${path}:${line} (the file has ${lines} lines)`);
+    const lines = lineCount(full);
+    if (line <= lines) continue;
+    // A short name fits several files (`runtime.py`): it is wrong only when the line is past the end of
+    // every one of them, and only when every file was looked at. Seen 2026-12-19: started in the home
+    // folder, a correct runtime.py:1339 was held against another runtime.py and the answer written twice.
+    if (!isAbsolute(path) && !path.startsWith("~/") && !/^\.{1,2}\//.test(path)) {
+      const { files, complete } = await list();
+      if (!complete) continue;
+      if (files.some((f) => f.endsWith(tail) && line <= lineCount(f))) continue;
+    }
+    out.push(`${path}:${line} (the file has ${lines} lines)`);
   }
   return out.slice(0, 8);
 }
@@ -1755,6 +1776,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   let bashThisTurn = false;
   // Paths this turn deleted or moved away; an answer that cites them is reporting the change.
   let removedThisTurn = new Set<string>();
+  const looked = new Set<string>(); // sessions where a tool read, searched or changed files: their answers are never sent back over a location
   // When each session's current typed turn started: an interrupt from before it is stale.
   const turnStartedAt = new Map<string, number>();
   let todos: Todo[] = [];
@@ -2256,7 +2278,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       toolsUsed = true;
       if (input.tool.startsWith("computer_")) computerUsed = true;
       toolsSinceTodoNudge = true;
-      if (["read", "glob", "grep", "bash", "write", "edit", "multiedit", "apply_patch"].includes(input.tool)) workspaceActive = true;
+      if (["read", "glob", "grep", "bash", "write", "edit", "multiedit", "apply_patch"].includes(input.tool)) { workspaceActive = true; if (input.sessionID) looked.add(input.sessionID); }
       g.plateau.observe({ tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata });
       if (input.tool === "bash" && output && g.plateau.mem.lastCheckPassed && g.plateau.repeated.unresolved &&
           isCheckCommand(String(input.args?.command ?? "")) && !checkUnfinished({ tool: input.tool, args: input.args, ...output })) {
@@ -2331,7 +2353,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         }
         throw new Error(refusal);
       }
-      if (["read", "glob", "grep", "bash", "write", "edit", "multiedit", "apply_patch"].includes(input.tool)) workspaceActive = true;
+      if (["read", "glob", "grep", "bash", "write", "edit", "multiedit", "apply_patch"].includes(input.tool)) { workspaceActive = true; if (input.sessionID) looked.add(input.sessionID); }
       if (["read", "write", "edit", "multiedit"].includes(input.tool)) {
         for (const name of ["filePath", "file_path", "path"]) {
           const value = output.args?.[name];
@@ -2548,15 +2570,18 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         await nudge(sessionID, `${NUDGE_PREFIX} You ran tools but ended without answering. Reply to the user now with your answer, based on what the tools returned.`);
         return;
       }
-      if ((!computerUsed || workspaceActive) && lastAnswer && !citationsNudged && !planMode() && !g.stopped) {
+      if (!computerUsed && !looked.has(sessionID) && lastAnswer && !citationsNudged && !planMode() && !g.stopped) {
+        // Only an answer given without looking at a single file can have made its locations up out of nothing.
+        // Once a search or a read ran, the locations came from its output: judging them again here only guessed
+        // which file was meant, and made the model write a right answer twice (seen 2026-12-19).
         // A file whose write was refused this turn does not exist, and saying so is the honest answer: no nudge.
-        const missing = (await missingCitations(directory, lastAnswer, undefined, { gone: removedThisTurn, bare: workspaceActive || ABOUT_PROJECT.test(userText) }))
+        const missing = (await missingCitations(directory, lastAnswer, undefined, { gone: removedThisTurn, bare: ABOUT_PROJECT.test(userText) }))
           .filter((cited) => !citesRefused(cited, refusals, directory));
         if (g !== idleGuard || interrupted.has(sessionID)) return;
         if (missing.length) {
           citationsNudged = true;
           log(`answer cites ${missing.length} location(s) that are not there — sending back`);
-          await nudge(sessionID, `${NUDGE_PREFIX} Your answer cites locations that do not exist in this project:\n${missing.join("\n")}\nSearch the project and read the code, then answer again with only locations you have read. If you meant a file that does not exist yet, say so plainly. ${HIDDEN_CHECK}`);
+          await nudge(sessionID, `${NUDGE_PREFIX} Your answer cites locations that do not exist in this project:\n${missing.join("\n")}\nSearch the project and read the code, then give the right locations, only ones you have read. If you meant a file that does not exist yet, say so plainly. ${HIDDEN_CHECK}`);
           return;
         }
       }
@@ -2604,7 +2629,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           const asked = lastTyped.length > 400 ? `${lastTyped.slice(0, 150)} … ${lastTyped.slice(-250)}` : lastTyped;
           // Todos from an earlier request: the user may have moved on to something else.
           const moved = todosThisTurn ? "" : ` These todos are from an earlier request: if the latest message asks for something else, cancel them with todowrite and finish.`;
-          await nudge(sessionID, `${NUDGE_PREFIX} You still have ${open.length} unfinished todo(s). Re-read the user's latest message: "${asked}".${moved} If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: ${next.content}. Mark a todo completed via todoprogress only when it is genuinely done.`);
+          await nudge(sessionID, `${NUDGE_PREFIX} You still have ${open.length} unfinished todo(s). Re-read the user's latest message: "${asked}".${moved} If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: ${next.content}. Mark a todo completed via todoprogress only when it is genuinely done; if it already is, just mark it.${onScreen(lastAnswer)}`);
           return;
         }
       }
@@ -2626,7 +2651,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
           log(`placeholders found in ${stubs.length} line(s) — sending back`);
           g.plateau.freshInstruction();
           try { void client.tui?.showToast?.({ body: { title: "Continuing", message: `${stubs.length} placeholder line(s) still to implement`, variant: "info", duration: 6000 } })?.catch?.(() => {}); } catch {}
-          await nudge(sessionID, `${NUDGE_PREFIX} your changes still contain placeholders — the user asked for complete, working features, not stubs:\n${stubs.join("\n")}\nImplement each one for real (reopen it as a todo if needed), or tell the user explicitly which requirement you cannot meet and why.`);
+          await nudge(sessionID, `${NUDGE_PREFIX} your changes still contain placeholders — the user asked for complete, working features, not stubs:\n${stubs.join("\n")}\nImplement each one for real (reopen it as a todo if needed), or tell the user explicitly which requirement you cannot meet and why. A line that describes finished code is not a placeholder: leave it.${onScreen(lastAnswer)}`);
           return;
         }
       }
@@ -2646,7 +2671,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         // gates: without the reset the first round spent on it could trip "no new progress".
         g.plateau.freshInstruction();
         if (unresolved) {
-          await nudge(sessionID, `${NUDGE_PREFIX} There are unresolved ${unresolved} results. A different check or project cannot verify them. If relevant and permitted, address the failure and rerun the affected check in its original project. Otherwise report the gap and finish. Do not repeat unrelated passing checks.`);
+          await nudge(sessionID, `${NUDGE_PREFIX} There are unresolved ${unresolved} results. A different check or project cannot verify them. If relevant and permitted, address the failure and rerun the affected check in its original project. Otherwise report the gap and finish. Do not repeat unrelated passing checks.${onScreen(lastAnswer)}`);
           return;
         }
         await nudge(sessionID, verifyNudgeText(lastAnswer ? "answered" : "idle", browser));
@@ -2658,14 +2683,14 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         failedCheckNudged = true;
         g.plateau.freshInstruction();
         log("the last check failed and the answer does not mention it: asking once");
-        await nudge(sessionID, `${NUDGE_PREFIX} The last check you ran failed, and your answer does not say so. If your changes caused it, make one focused repair and rerun that check. Otherwise tell the user what fails and why. Do not claim success.`);
+        await nudge(sessionID, `${NUDGE_PREFIX} The last check you ran failed, and your answer does not say so. If your changes caused it, make one focused repair and rerun that check. Otherwise tell the user what fails and why. Do not claim success.${onScreen(lastAnswer)}`);
         return;
       }
       // Asked to verify a page, the model ran only a syntax check or a search and called it verified. Once per turn.
       if (verificationRequested && !plateauNudged && browser && verifyEvidence === "shallow" && !browserVerifyNudged) {
         browserVerifyNudged = true;
         log("a browser deliverable was \"verified\" with only syntax checks or searches; asking for a real run");
-        await nudge(sessionID, `${NUDGE_PREFIX} A syntax check, grep or file read does not verify a page: it does not show that it loads or that its controls work. ${BROWSER_VERIFY} Until then, do not call it verified or working.`);
+        await nudge(sessionID, `${NUDGE_PREFIX} A syntax check, grep or file read does not verify a page: it does not show that it loads or that its controls work. ${BROWSER_VERIFY} Until then, do not call it verified or working.${onScreen(lastAnswer)}`);
         return;
       }
     },

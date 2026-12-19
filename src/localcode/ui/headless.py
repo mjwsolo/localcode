@@ -19,10 +19,12 @@ import contextlib
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 RUN_TIMEOUT_S = 3600
@@ -200,8 +202,9 @@ PROTOCOL = "2025-06-18"
 TOOLS = [
     {"name": "localcode_task",
      "description": ("Run a coding task with the LocalCode agent on this Mac, in a folder, with its own tools "
-                     "and sandbox and a local model. Returns the agent's final answer. Steps that need a "
-                     "person's permission are refused. Can take minutes."),
+                     "and sandbox and a local model. Returns the agent's final answer. Runs as a chat in the open "
+                     "LocalCode window, which asks the person for permissions; with no window open, such steps "
+                     "are refused. Can take minutes."),
      "inputSchema": {"type": "object", "required": ["task", "folder"], "properties": {
          "task": {"type": "string", "description": "What to do, in plain words"},
          "folder": {"type": "string", "description": "Absolute path of the folder to work in"}}}},
@@ -220,6 +223,44 @@ TOOLS = [
 ]
 
 
+LOAD_WAIT_S = 45   # some MCP clients give a tool call one minute
+NO_MODEL = ("LocalCode is open with no model loaded. Load one with localcode_control (action status lists the names, "
+            "then action model), or pick one in LocalCode with /models.")
+
+
+def _load_state(status: dict) -> str:
+    """What the open LocalCode's model is doing, when it is not simply loaded or absent."""
+    model = status.get("model") or "the model"
+    if status.get("state") == "error":
+        return f"{model} did not load: {status.get('detail') or 'unknown reason'}"
+    if status.get("state") in ("loading", "downloading"):
+        pct = status.get("pct")
+        return f"{status['state'].capitalize()} {model}" + (f" ({pct:.0f}%)." if isinstance(pct, (int, float)) else "...")
+    return ""
+
+
+def _no_model(status: dict) -> str:
+    return _load_state(status) or NO_MODEL
+
+
+def _wait_loaded(alias: str, before: dict | None, *, sleep=time.sleep, clock=time.monotonic) -> dict:
+    """How loading `alias` went. `before` is the status when it was asked for: its old error is not this load's."""
+    from localcode.ui.ports import find_running
+    end, changed, state = clock() + LOAD_WAIT_S, before is None, ""
+    old = (before or {}).get("state"), (before or {}).get("model")
+    while clock() < end:
+        running = find_running()
+        status = running[1] if running else {}
+        if status.get("current") == alias and status.get("state") == "ready":
+            return _text(f"{alias} is loaded.")
+        changed = changed or (bool(status) and (status.get("state"), status.get("model")) != old)
+        if changed and status.get("state") == "error" and status.get("model") == alias:
+            return _text(_load_state(status), True)
+        state = _load_state(status) if changed else ""
+        sleep(1)
+    return _text(f"{state or f'{alias} is not loaded yet.'} Use localcode_control with action status to check on it.")
+
+
 def _text(text: str, error: bool = False) -> dict:
     return {"content": [{"type": "text", "text": text}], "isError": error}
 
@@ -231,7 +272,7 @@ def _ask(prompt: str) -> dict:
     import urllib.request
     running = find_running()
     if running is None or not running[1].get("current"):
-        return _text("LocalCode is not open with a model loaded. Open LocalCode and pick a model first.", True)
+        return _text(_no_model(running[1]) if running else "LocalCode is not open. Open it and pick a model first.", True)
     status = running[1]
     port = int(status.get("port") or status.get("inference_port"))
     from localcode.ui import run_dir
@@ -272,6 +313,7 @@ def _control_closed(arguments: dict) -> dict:
         return _text("Could not change LocalCode's settings. Try again.", True)
     if reply.get("open"):
         _open_window(str(reply["open"]), work)
+        return _wait_loaded(str(reply["open"]), None)
     return _text(str(reply.get("message") or ""), reply.get("ok") is not True)
 
 
@@ -287,7 +329,8 @@ def _open_window(alias: str, work: Path) -> None:
 
 
 def _control(arguments: dict) -> dict:
-    from localcode.ui.auth import control_headers
+    from localcode.ui import run_dir
+    from localcode.ui.auth import control_headers, read_auth_file
     from localcode.ui.http import local_urlopen
     from localcode.ui.ports import find_running
     import urllib.error
@@ -295,8 +338,11 @@ def _control(arguments: dict) -> dict:
     running = find_running()
     if running is None:
         return _control_closed(arguments)
+    # Another app started this process, so the session's secret is not in its environment: read what the
+    # open LocalCode saved. Read for every call, since LocalCode can be restarted while this server runs.
+    auth = read_auth_file(run_dir())
     req = urllib.request.Request(f"http://127.0.0.1:{running[0]}/control", data=json.dumps(arguments).encode(),
-                                 headers={**control_headers(), "Content-Type": "application/json"})
+                                 headers={**control_headers(auth[0] if auth else ""), "Content-Type": "application/json"})
     try:
         with local_urlopen(req, timeout=330) as r:
             reply = json.loads(r.read().decode())
@@ -306,13 +352,54 @@ def _control(arguments: dict) -> dict:
     except Exception as exc:  # noqa: BLE001
         logging.getLogger("localcode").warning("LocalCode did not answer: %s", type(exc).__name__)
         return _text("Could not reach LocalCode. Open it and try again.", True)
-    return _text(str(reply.get("message") or ""), reply.get("ok") is not True)
+    message, ok = str(reply.get("message") or ""), reply.get("ok") is True
+    switching = re.fullmatch(r"Switching to (\S+) when the current reply ends\.", message)
+    if ok and arguments.get("action") == "model" and switching:
+        return _wait_loaded(switching[1], running[1])
+    if ok and arguments.get("action") == "status" and _load_state(running[1]):
+        message = f"{_load_state(running[1])}\n{message}"
+    return _text(message, not ok)
+
+
+def _task_in_window(task: str, project: Path) -> dict | None:
+    """Run the task as a chat in the open LocalCode window. None when there is no window that can: it runs by itself."""
+    from localcode.ui import run_dir
+    from localcode.ui.auth import control_headers, read_auth_file
+    from localcode.ui.control_queue import NO_WINDOW, TASK_TIMEOUT_S
+    from localcode.ui.http import local_urlopen
+    from localcode.ui.ports import find_running
+    import urllib.error
+    import urllib.request
+    running = find_running()
+    if running is None or not running[1].get("current"):
+        return None
+    auth = read_auth_file(run_dir())
+    req = urllib.request.Request(f"http://127.0.0.1:{running[0]}/control",
+                                 data=json.dumps({"action": "task", "name": str(project), "value": task}).encode(),
+                                 headers={**control_headers(auth[0] if auth else ""), "Content-Type": "application/json"})
+    try:
+        with local_urlopen(req, timeout=TASK_TIMEOUT_S + 30) as r:
+            reply = json.loads(r.read().decode())
+    except urllib.error.HTTPError:
+        return None   # refused before any window saw it
+    except Exception as exc:  # noqa: BLE001 - the window may have it already: running it twice would be worse
+        if isinstance(getattr(exc, "reason", exc), ConnectionRefusedError):
+            return None
+        logging.getLogger("localcode").warning("the task's window did not answer: %s", type(exc).__name__)
+        return _text("LocalCode stopped answering while the task ran. Check its window.", True)
+    message = str(reply.get("message") or "")
+    if reply.get("ok") is not True and (message == NO_WINDOW or message.startswith("Unknown action")):
+        return None
+    return _text(message, reply.get("ok") is not True)
 
 
 def _task(task: str, folder: str) -> dict:
     project = _project(folder) if folder else None
     if project is None:
         return _text(f"Folder not found: {folder}", True)
+    shown = _task_in_window(task, project)
+    if shown is not None:
+        return shown
     run = subprocess.Popen([sys.executable, "-m", "localcode", "run", "--dir", str(project), task],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
     try:
@@ -325,6 +412,9 @@ def _task(task: str, folder: str) -> dict:
         raise
     out = (stdout or "").strip()
     if run.returncode != 0:
+        if "no model loaded" in (stderr or ""):
+            from localcode.ui.ports import find_running
+            return _text(_no_model((find_running() or (0, {}))[1]), True)
         return _text((out + "\n" if out else "") + (stderr or "").strip()[-2000:], True)
     return _text(out or "(the agent finished without a written answer)")
 

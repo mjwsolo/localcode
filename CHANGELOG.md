@@ -5,51 +5,127 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-19
+
+Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc15 below have the details.
+
 ### Added
 
+**Models**
+
+- Muse Glimmer 1.5 30B, NemoChonk Nano 95B-A7B and DeepSeek V4.1 Flash 1214, plus smaller sizes of Qwen 4 (for 16 and 24 GB Macs) and Gemma 4 26B (Q2). All from Unsloth.
+- Hugging Face search in `/models`: run any GGUF model the bundled engine can load. Paste a name, a link or a `llama-server -hf` command. Results say what should run on your Mac, and five recommended ones show before you type.
+- Community models come with their own drafter and image support when the repo has them, and `/models` offers an update when a file is re-uploaded.
 - Pack of Pups and other models in the `PTQ1_S` format (ternary experts, about 2.25 bits per weight) run on the Mac's GPU. Search "Pack of Pups" in /models: `DogukanUrker/Pack-of-Pups-PTQ1_S-GGUF`, 17.1 GB. It uses Qwen 4's drafter (2.0 GB, shared with Qwen 4 if you have it).
+- `/models` shows how each model speeds up its replies. Inkling 2 and Qwen 4 now have drafters.
+
+**Working with the agent**
+
+- `/thinking`: each model's own thinking levels, on a slider. Turning thinking on did nothing on Gemma 4 and Qwen before; it works now.
+- `/goal`: give LocalCode an objective and it keeps working and checking after each turn until it is met. Pause, edit or clear it at any time.
+- Ask LocalCode to change itself: switch model, set thinking, turn an MCP or skill on or off, change permissions, open a menu.
+- `/plugins` and computer use (Experimental): the agent can use your Mac's apps and any browser. It is off until you install it, reads web pages as text, and asks before it acts.
+- Images on the web: a vision model can open a picture from its address.
+
+**From other places**
+
+- `localcode serve` and `localcode remote`: use this Mac's LocalCode from your phone or another computer, over Tailscale only. `serve --install` keeps it running in the background. Sign out one device or all of them.
+- The phone app has the Mac's commands that work remotely, such as `/models`, `/plugins`, `/permissions` and `/resume`.
+- `localcode run "task"` runs one task from a script. `localcode mcp serve` lets Claude Code, Codex and other apps hand work to LocalCode and control it. `/connect` shows how to connect other apps.
 
 ### Changed
 
-- Long chats re-read much less text: the point where old tool output is shortened stays put between turns, and compaction reuses what the model already read. Small context windows keep more of the conversation before compacting.
+**Speed and memory**
+
+- Chats stay ready: what the model has read is saved to disk, so switching chats, switching models or restarting LocalCode does not read the whole conversation again.
+- Long chats compact less often and re-read far less. Compaction keeps what you said, in your words.
+- Mixture-of-experts models too big for the GPU still run, with their experts read from the SSD or kept on the CPU.
+- Drafted replies are faster on Macs whose GPU has Metal tensor units.
+- A reply can use all the room left in the context instead of stopping at 8,192 tokens, so large files are written in one step.
+- On Macs with 36 GB or less, an idle model's memory is freed after 15 minutes and comes back with your next message.
+- The Mac stays awake while a reply or a download is running.
+- The engine is llama.cpp as of December 18, 2026. The install is smaller: voice is installed only when you turn it on.
+
+**Menus and downloads**
+
+- Menus share one layout, one wording and the same keys. `/models` is grouped as Supported, Community, Hugging Face search and Settings, and opens with the whole list.
+- Whether a model fits is measured for each model. Sizes that are too big say which Mac they need.
+- Nothing downloads without you seeing its size first. Downloads are checked against the publisher's file, and show one progress figure for everything a model needs.
 - North Mini Code uses the normal context size for your Mac from 48 GB of memory.
 
 ### Fixed
 
-- A model switch that fails goes back to the model you were using.
-- Cancelling an image support download stops it, and a running reply is never cut off to turn image support on.
-- The agent no longer stops early on work that was making progress.
-- Stopping `localcode run` or `localcode mcp serve` also stops its agent and model.
-- A typo in config.toml no longer loses your settings: the file is kept as config.toml.bad.
-- A model file updated on Hugging Face is noticed before its download starts, and a dropped connection is no longer reported as a sign-in problem.
-- A projector from another model is never picked up by mistake.
+**Agent**
 
-## 0.6.0 - 2026-12-19
+- It checks its work before it says it is done, and no longer treats passing tests as failures.
+- It stops going in circles sooner, and no longer stops work that was making progress.
+- It looks up current facts instead of guessing, and does not end a turn on a search it never ran.
+- A command that hangs is stopped, and dev servers the agent starts can run in the background.
+- When you reopen a project, it reads the current code instead of answering from memory.
+- Subagents no longer take over the main chat's plan.
 
-The main changes since 0.5.49. CHANGELOG.md has the details under each 0.6.0 release candidate.
+**App**
 
-### Added
+- Downloads survive a lost connection or a restart and keep their progress.
+- A model switch that fails goes back to the model you were using, and a model that will not load says why in plain words.
+- `--resume` on its own opens your latest chat in its folder.
+- Undo never interrupts a running reply. Clicking one of your messages offers Copy and "Undo from here".
+- A typo in config.toml no longer loses your settings.
 
-- Models: Muse Glimmer 1.5 30B, NemoChonk Nano 95B-A7B and DeepSeek V4.1 Flash 1214, all from Unsloth.
-- Hugging Face search in `/models`: run any GGUF model the bundled engine can load. Results say what should run on your Mac before you download.
-- `/thinking`: each model's own thinking levels. Thinking works on every model that supports it.
-- Ask LocalCode to change itself: switch model, set thinking, turn an MCP or skill on or off, open settings.
-- `localcode serve` and `localcode remote`: use this Mac's LocalCode from your phone or another computer over Tailscale.
-- `localcode run` runs one task from a script. `localcode mcp serve` lets Claude Code, Codex and other apps use LocalCode.
-- `/plugins` and computer use (Experimental): the agent can use your Mac's apps and any browser, reads pages as text, and asks before it acts.
+### Security
+
+- File edits run in the macOS sandbox. A project's own settings file cannot loosen your safety settings until you trust the project.
+- LocalCode's control token is sent only to LocalCode itself, and support reports remove more kinds of secrets.
+- Computer use can no longer write a screenshot over a file, and asks before each action.
+- Read aloud cannot be made to write files by the text of a reply.
+
+## 0.6.0rc15 - 2026-12-19
 
 ### Changed
 
-- Mixture-of-experts models too big for the GPU still run, with their experts read from the SSD or kept on the CPU.
-- Drafted replies are faster on Macs whose GPU has Metal tensor units.
-- Nothing downloads without you seeing its size first.
-- Menus share one layout and one wording, and errors are in plain words.
+- Another app can open LocalCode with a downloaded model without a question first, as it already could switch models in an open window. Adding tools and auto-accepting permissions still ask.
+- A task another app sends while LocalCode is open now runs as a chat in that window. You see it work, answer its permission questions and can stop it. If a reply is already running there, it opens in a new tab.
+
+## 0.6.0rc14 - 2026-12-19
 
 ### Fixed
 
-- Long chats compact and re-read the conversation far less often.
-- Downloads survive a lost connection and keep their progress.
-- The agent stops loops sooner, checks its work before it says it is done, and no longer treats passing tests as failures.
+- A window that opens without its model because the load failed now says why.
+- Another app that asks LocalCode to load a model is told whether it loaded, is still loading, or failed and why. `status` says it too.
+- A model compressed in a format this version cannot read is no longer called damaged, with advice to delete it.
+
+## 0.6.0rc13 - 2026-12-19
+
+### Fixed
+
+- `localcode mcp serve`: other apps can control LocalCode while it is open. Every request was refused, because the session's secret was only looked for in LocalCode's own environment.
+- When no model is loaded, a task sent from another app now says how to load one from there.
+
+## 0.6.0rc12 - 2026-12-19
+
+### Fixed
+
+- Finished code is no longer sent back as unfinished because a comment contains a word like "placeholder", "stub" or "coming soon". The comment has to say that the work is missing.
+- Follow-ups sent after an answer (open todos, a failed check, an untested page) ask only for what is new, not for the answer again.
+
+## 0.6.0rc11 - 2026-12-19
+
+### Changed
+
+- An answer is no longer sent back to be rewritten over a file location once the model has searched or read files in the chat. The check now only covers an answer that names files without having looked at any.
+
+## 0.6.0rc10 - 2026-12-19
+
+### Fixed
+
+- LocalCode no longer writes a correct answer twice. The check for made-up file locations took the first file with a matching name, so `runtime.py:1339` was rejected when another, shorter `runtime.py` existed. It now looks at every file with that name.
+- When a location really is wrong, the model adds a short correction instead of writing the whole answer again.
+
+## 0.6.0rc9 - 2026-12-19
+
+### Fixed
+
+- Starting LocalCode in your home folder no longer prints a warning for every line of your own settings file. It was read a second time there, as if it belonged to a project.
 
 ## 0.6.0rc8 - 2026-12-19
 
@@ -62,10 +138,19 @@ The main changes since 0.5.49. CHANGELOG.md has the details under each 0.6.0 rel
 
 ### Changed
 
+- Long chats re-read much less text: the point where old tool output is shortened stays put between turns, and compaction reuses what the model already read. Small context windows keep more of the conversation before compacting.
+- North Mini Code uses the normal context size for your Mac from 48 GB of memory.
 - NemoChonk Nano now downloads Unsloth's files: Q4 (53.4 GB) and Q8 (58.0 GB), both for 96 GB Macs and up, with Mistral's MTP head as a separate drafter (3.5 GB). The files carry Mistral's recommended sampling settings. The ggml-org IQ2_M and MXFP4 files are no longer offered; a copy already on disk still opens.
 
 ### Fixed
 
+- A model switch that fails goes back to the model you were using.
+- Cancelling an image support download stops it, and a running reply is never cut off to turn image support on.
+- The agent no longer stops early on work that was making progress.
+- Stopping `localcode run` or `localcode mcp serve` also stops its agent and model.
+- A typo in config.toml no longer loses your settings: the file is kept as config.toml.bad.
+- A model file updated on Hugging Face is noticed before its download starts, and a dropped connection is no longer reported as a sign-in problem.
+- A projector from another model is never picked up by mistake.
 - The `/` and `@` menus sit right on the input while a reply is running, with no gap.
 - Clicking one of your messages offers Copy and "Undo from here". Undo there also waits for a running reply.
 - Sign out one phone: pick it in `/remote` and press `x` twice, or run `localcode remote signout "My iPhone"`. The others stay signed in.

@@ -26,6 +26,7 @@ def closed(tmp_path, monkeypatch):
     monkeypatch.setattr("localcode.ui.ports.find_running", lambda: None)
     monkeypatch.setattr("localcode.installed_models.installed",
                         lambda files: [{"alias": "gemma-Q4", "title": "Gemma", "group": "g", "filename": "gemma-Q4.gguf"}])
+    monkeypatch.setattr(headless, "LOAD_WAIT_S", 0)
     monkeypatch.setattr(headless, "_open_window", lambda alias, work: opened.append(alias))
 
     def call(yes, **arguments):
@@ -43,8 +44,7 @@ def test_a_change_is_saved_only_with_a_yes(closed):
     assert call(True, action="mcp_on", name="mail") == (False, "mail is on.") and enabled() is True
 
 
-def test_a_model_opens_localcode_only_with_a_yes(closed):
+def test_a_model_opens_localcode_without_a_question(closed):
     call, _, opened = closed
-    assert call(False, action="model", name="gemma")[0] and opened == []
-    assert call(True, action="model", name="gemma")[0] is False and opened == ["gemma-Q4"]
+    assert call(False, action="model", name="gemma")[0] is False and opened == ["gemma-Q4"]   # a no would have stopped it
     assert call(True, action="open", name="settings")[0]

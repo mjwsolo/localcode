@@ -1,0 +1,53 @@
+import { expect, test } from "bun:test";
+import { realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { runOutsideTask, taskAnswer } from "../../src/localcode/ui/plugin/outside-task";
+
+function window(options: { here?: string; busy?: boolean; tabs?: boolean; statuses?: string[] } = {}) {
+  const log: any[] = [];
+  const statuses = options.statuses ?? ["idle"];
+  const context: any = {
+    client: {
+      session: { create: async (input: any) => { log.push(["create", input]); return { id: "new" }; }, prompt: async (input: any) => { log.push(["prompt", input.sessionID, input.text]); } },
+      experimental: { session: { wait: async () => { log.push(["wait"]); } } },
+      message: { list: async () => ({ data: [{ type: "idle", outcome: "succeeded" }, { type: "assistant", content: [{ type: "text", text: "Done." }] }, { type: "user" }] }) },
+    },
+    data: { session: { status: (id: string) => id === "new" ? statuses.length > 1 ? statuses.shift() : statuses[0] : options.busy ? "running" : "idle" } },
+    ui: {
+      router: { current: () => options.here ? { type: "session", sessionID: options.here } : { type: "home" }, navigate: (to: any) => log.push(["navigate", to.sessionID]) },
+      tabs: { open: (id: string) => { log.push(["tab", id]); return options.tabs ?? true; }, focus: (id: string) => { log.push(["focus", id]); return options.tabs ?? true; } },
+      toast: { show: (t: any) => log.push(["toast", t.message]) },
+      model: { current: () => ({ providerID: "localcode", modelID: "m-Q4", variant: "low" }) },
+    },
+  };
+  return { context, log };
+}
+
+test("a task from another app opens on screen in its folder, with the loaded model, and returns the answer", async () => {
+  const { context, log } = window();
+  expect(await runOutsideTask(context, tmpdir(), "count files", 0)).toBe("Done.");
+  expect(log.slice(0, 3)).toEqual([
+    ["create", { location: { directory: realpathSync(tmpdir()) }, model: { id: "m-Q4", providerID: "localcode", variant: "low" } }],
+    ["focus", "new"], ["prompt", "new", "count files"]]);
+  const plain = window({ tabs: false });
+  await runOutsideTask(plain.context, tmpdir(), "x", 0);
+  expect(plain.log).toContainEqual(["navigate", "new"]);
+});
+
+test("it does not take the screen from a reply that is running", async () => {
+  const { context, log } = window({ here: "mine", busy: true });
+  await runOutsideTask(context, tmpdir(), "x", 0);
+  expect(log.map((l) => l[0])).toEqual(["create", "tab", "toast", "prompt", "wait"]);
+});
+
+test("it waits for LocalCode's own follow-ups", async () => {
+  const { context, log } = window({ statuses: ["running", "idle"] });
+  await runOutsideTask(context, tmpdir(), "x", 0);
+  expect(log.filter((l) => l[0] === "wait")).toHaveLength(2);
+});
+
+test("a stopped or failed task is an error, and only this turn's words are its answer", () => {
+  expect(() => taskAnswer([{ type: "idle", outcome: "interrupted" }])).toThrow("stopped");
+  expect(() => taskAnswer([{ type: "idle", outcome: "failed", error: { message: "no memory" } }])).toThrow("no memory");
+  expect(taskAnswer([{ type: "idle" }, { type: "user" }, { type: "assistant", content: [{ type: "text", text: "old" }] }])).toContain("without a written answer");
+});

@@ -123,6 +123,8 @@ test("the citation nudge says it is an automatic check the user never saw", asyn
   const text = prompts[0].body.parts[0].text;
   expect(text).toContain("automatic check by LocalCode, not from the user");
   expect(text).toContain("Do not reply to it");
+  // The answer is on screen already: only the correction is asked for, never the whole answer again.
+  expect(text).toContain("do not write it again");
 });
 
 test("output paths outside the project and files still to be made are not called made-up citations", async () => {
@@ -246,4 +248,17 @@ test("a check asked for after the answer is shown says to start by saying it is 
   expect(h.prompts[0]).toContain("Your answer is already shown to the user");
   expect(h.prompts[0]).toContain("Begin your reply with one short line saying you are checking the work");
   expect(h.prompts[0]).toContain("Do not repeat your summary");
+});
+
+test("a follow-up sent after the answer asks for what is new, not for the answer again", async () => {
+  const h = await boot();
+  await h.userMessage("add an export button to the page");
+  writeFileSync(join(h.dir, "notes.md"), "x\n");
+  await h.setTodos([{ content: "Add the button", status: "in_progress" }]);
+  await h.toolRound(bash("ls"));
+  await h.event({ type: "message.part.updated", properties: { part: { sessionID: "ses_1", type: "text", text: "The export button is in place and downloads a CSV." } } });
+  await h.idle();
+  expect(h.prompts).toHaveLength(1);
+  expect(h.prompts[0]).toContain("unfinished todo");
+  expect(h.prompts[0]).toContain("already shown to the user: do not write it again");
 });

@@ -24,8 +24,8 @@ try {
     },
     async window() { return undefined; },
     models: async () => ({ current: undefined, models }),
-    async switchModel(model, ask) {
-      await ask(`Open LocalCode with ${model.alias}`);
+    // Opening a downloaded model gives nobody any access, and an open window switches without asking too.
+    async switchModel(model) {
       open = model.alias;
       return `Opening LocalCode with ${model.alias}.`;
     },
