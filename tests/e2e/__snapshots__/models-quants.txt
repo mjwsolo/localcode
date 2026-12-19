@@ -32,4 +32,4 @@
   Q6_K                    9.8 GB    ~16.7 GB
   Q8_0 max                12.7 GB   ~6.8 GB tight
 
-  enter select · esc back · / search
+  enter select · esc back · / filter

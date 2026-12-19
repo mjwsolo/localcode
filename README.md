@@ -48,7 +48,7 @@ localcode remote pair       # shows a code: scan it with the phone, then type th
 
 Bookmark the address the phone opens (in Safari: Share, then Add to Home Screen). `localcode serve --status`
 shows the address, the model and the paired devices. `localcode remote devices` lists the devices and
-`localcode remote signout` signs them all out. Pairing also works over `ssh -t`. See [Serve a Mac](https://mjwsolo.github.io/localcode/guides/serve/). To control a LocalCode window you already have open, use `/remote` ([iPhone guide](https://mjwsolo.github.io/localcode/guides/iphone/), Experimental).
+`localcode remote signout "My iPhone"` signs one device out, and `localcode remote signout` signs them all out. Pairing also works over `ssh -t`. See [Serve a Mac](https://mjwsolo.github.io/localcode/guides/serve/). To control a LocalCode window you already have open, use `/remote` ([iPhone guide](https://mjwsolo.github.io/localcode/guides/iphone/), Experimental).
 
 The Mac serves the model you used last, or the best one already downloaded; with none, pick and download
 one from the phone. Opening and closing LocalCode in a terminal on the same Mac shares that model and

@@ -217,6 +217,7 @@ def test_normaliser_hides_machine_and_run_specific_values():
     text = n("cd /var/folders/ab/T/lcsnap-1/ws && cat /private/var/folders/ab/T/lcsnap-1/home/x; "
              "Today's date: Thu Dec 17 2026; 127.0.0.1:51234; ses_0123456789abcdef; took 1.25s")
     assert text == "cd <WORKSPACE> && cat <HOME>/x; Today's date: <DATE>; 127.0.0.1:<PORT>; <SESSION_ID>; took <DURATION>"
+    assert n("/Users/someone/.zshenv:.:4: no such file") == "<USER_HOME>/.zshenv:.:4: no such file"
 
 
 def test_prefix_problems_catch_a_changed_system_prompt():

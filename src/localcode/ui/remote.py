@@ -9,6 +9,7 @@ may use this Mac's LocalCode, through the host's control socket.
   {"op":"approve","digits":"123456"}  -> {result: approved | wrong | denied}
   {"op":"deny","id":...}              -> {ok}
   {"op":"revoke"}                     -> {ok}
+  {"op":"revoke-device","id":...}     -> {ok}
 
 Pairing has the same security as /remote in a LocalCode window: the phone shows
 six digits and a person types them here. Works over `ssh -t`.
@@ -242,7 +243,8 @@ def devices(*, out=print) -> int:
     return 0
 
 
-def signout(*, ask=input, out=print) -> int:
+def signout(name: str = "", *, ask=input, out=print) -> int:
+    """Sign out the named device, or every one. A name two devices share asks which."""
     try:
         found = _state().get("devices") or []
     except HostError as error:
@@ -250,9 +252,23 @@ def signout(*, ask=input, out=print) -> int:
     if not found:
         out("No paired devices to sign out.")
         return 0
-    names = ", ".join(str(d.get("name") or "unnamed") for d in found)
+    everyone = not name
+    if name:
+        found = [d for d in found if str(d.get("name") or "unnamed").casefold() == name.casefold()]
+        if not found:
+            return _fail(f"no paired device is called {name!r}. `localcode remote devices` lists them.")
     try:
-        answer = ask(f"Sign out every paired device ({names})? They will need to pair again. [y/N] ")
+        if name and len(found) > 1:
+            for number, device in enumerate(found, 1):
+                out(f"{number}. {device.get('name') or 'unnamed'}, last used {when(device.get('lastSeen'))}")
+            pick = ask(f"Which one? [1-{len(found)}] ").strip()
+            if not pick.isdecimal() or not 1 <= int(pick) <= len(found):
+                out("Nothing changed.")
+                return 1
+            found = [found[int(pick) - 1]]
+        names = ", ".join(str(d.get("name") or "unnamed") for d in found)
+        answer = ask(f"Sign out every paired device ({names})? They will need to pair again. [y/N] " if everyone
+                     else f"Sign out {names}? It will need to pair again. [y/N] ")
     except (KeyboardInterrupt, EOFError):
         out("")
         answer = ""
@@ -260,12 +276,14 @@ def signout(*, ask=input, out=print) -> int:
         out("Nothing changed.")
         return 1
     try:
-        ok = request({"op": "revoke"}).get("ok")
+        ok = request({"op": "revoke"} if everyone else {"op": "revoke-device", "id": found[0].get("id")}).get("ok")
     except HostError as error:
+        if str(error).startswith("unknown op"):
+            return _fail("the LocalCode serving this Mac is an older version. Restart it, then try again.")
         return _fail(str(error))
     if not ok:
-        return _fail("could not sign the devices out. Try again, or check `localcode serve --status`.")
-    out("Signed out every paired device.")
+        return _fail("could not save the sign-out. Try again, or check `localcode serve --status`.")
+    out("Signed out every paired device." if everyone else f"Signed out {names}.")
     return 0
 
 
@@ -276,7 +294,7 @@ Use this Mac's LocalCode from your phone or another computer (needs
 
   pair      show a code for your phone, then type the six digits it shows
   devices   list the paired devices and when they were last used
-  signout   sign out every paired device
+  signout   sign out every paired device, or one: signout "My iPhone"
 """
 
 
@@ -285,10 +303,12 @@ def main(argv: list[str]) -> int:
     if command in {"", "-h", "--help", "help"}:
         print(HELP, end="")
         return 0 if command else 2
+    if command == "signout":
+        return signout(" ".join(argv[1:]).strip())
     if len(argv) > 1:
         print(HELP, end="", file=sys.stderr)
         return 2
-    handler = {"pair": pair, "devices": devices, "signout": signout}.get(command)
+    handler = {"pair": pair, "devices": devices}.get(command)
     if handler is None:
         print(f"localcode: unknown remote command {command!r}\n", file=sys.stderr)
         print(HELP, end="", file=sys.stderr)

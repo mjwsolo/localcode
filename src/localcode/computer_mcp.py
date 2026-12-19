@@ -317,7 +317,7 @@ LOST = "The screen tool restarted while this call was running. Try the call agai
 UNAVAILABLE = (
     "Computer use is not available right now: its helper app (Cua Driver) is not running on this Mac and "
     "LocalCode could not start it. The app may be missing, or its Accessibility and Screen Recording "
-    "permissions may be off (Settings > Plugins in LocalCode). Tell the user that. The user may be away from "
+    "permissions may be off (/plugins in LocalCode). Tell the user that. The user may be away from "
     "this Mac, so do not ask them to press keys, use keyboard shortcuts or click anything on it."
 )
 

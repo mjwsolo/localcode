@@ -19,7 +19,7 @@
 
 
 
-  Select a model                                                                                                    ✕
+  Models                                                                                                            ✕
 
   Supported
   Alpha 4 12B           Images · Recommended · Installed
@@ -32,4 +32,4 @@
   Settings
   Models folder         ~/models
 
-  enter select · esc back · / search
+  enter select · esc close · / filter

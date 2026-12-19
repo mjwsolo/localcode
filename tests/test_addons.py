@@ -1,4 +1,4 @@
-"""Optional plugins (Settings > Plugins): computer use installs only on request, exactly the
+"""Optional plugins (/plugins): computer use installs only on request, exactly the
 pinned, signed release, never replaces a Cua Driver the user installed, and joins the agent
 with its tools narrowed and every action asking first."""
 import hashlib

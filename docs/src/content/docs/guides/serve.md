@@ -18,6 +18,7 @@ localcode remote pair        # shows a code: scan it, then type the six digits t
 | --- | --- |
 | `localcode serve --status` | Shows whether it runs, the model, the address and the paired devices |
 | `localcode remote devices` | Lists paired devices and when each was last used |
+| `localcode remote signout "My iPhone"` | Signs that device out |
 | `localcode remote signout` | Signs every device out |
 | `localcode serve --uninstall` | Stops serving and removes the background service |
 

@@ -9,6 +9,33 @@ All notable changes to LocalCode will be documented here. The format follows
 
 - Pack of Pups and other models in the `PTQ1_S` format (ternary experts, about 2.25 bits per weight) run on the Mac's GPU. Search "Pack of Pups" in /models: `DogukanUrker/Pack-of-Pups-PTQ1_S-GGUF`, 17.1 GB. It uses Qwen 4's drafter (2.0 GB, shared with Qwen 4 if you have it).
 
+## 0.6.0 - 2026-12-19
+
+The main changes since 0.5.49. CHANGELOG.md has the details under each 0.6.0 release candidate.
+
+### Added
+
+- Models: Muse Glimmer 1.5 30B, NemoChonk Nano 95B-A7B and DeepSeek V4.1 Flash 1214, all from Unsloth.
+- Hugging Face search in `/models`: run any GGUF model the bundled engine can load. Results say what should run on your Mac before you download.
+- `/thinking`: each model's own thinking levels. Thinking works on every model that supports it.
+- Ask LocalCode to change itself: switch model, set thinking, turn an MCP or skill on or off, open settings.
+- `localcode serve` and `localcode remote`: use this Mac's LocalCode from your phone or another computer over Tailscale.
+- `localcode run` runs one task from a script. `localcode mcp serve` lets Claude Code, Codex and other apps use LocalCode.
+- `/plugins` and computer use (Experimental): the agent can use your Mac's apps and any browser, reads pages as text, and asks before it acts.
+
+### Changed
+
+- Mixture-of-experts models too big for the GPU still run, with their experts read from the SSD or kept on the CPU.
+- Drafted replies are faster on Macs whose GPU has Metal tensor units.
+- Nothing downloads without you seeing its size first.
+- Menus share one layout and one wording, and errors are in plain words.
+
+### Fixed
+
+- Long chats compact and re-read the conversation far less often.
+- Downloads survive a lost connection and keep their progress.
+- The agent stops loops sooner, checks its work before it says it is done, and no longer treats passing tests as failures.
+
 ## 0.6.0rc8 - 2026-12-19
 
 ### Added
@@ -24,6 +51,10 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Fixed
 
+- Sign out one phone: pick it in `/remote` and press `x` twice, or run `localcode remote signout "My iPhone"`. The others stay signed in.
+- Undo no longer interrupts a reply that is running. It asks you to stop the reply first.
+- Permissions and plugins each open one way, with `/permissions` and `/plugins`. Import is a row in `/mcps` and `/skills`.
+- The phone's About page is LocalCode's own. The open source licenses, including OpenCode's, are one tap away.
 - Changing the thinking level in a longer Muse Glimmer 1.5 chat no longer reads the instructions and tools again. The conversation itself is still read again on models that write the level before it (Muse Glimmer 1.5, NemoChonk).
 - Thinking options match each model, read from the model itself. Models that always think (NemoChonk, Muse Glimmer) no longer offer "off"; models that can only think or not (Gemma 4, Qwen 3.6, North Mini Code) offer off and on instead of four levels LocalCode made up; Kolibri gets its missing "high", and DeepSeek V4.1's "high" is no longer called "xhigh". The same on the phone, in chat and through MCP.
 - A model that tries to write to a folder that cannot exist on a Mac (`/workspace/...`) is told the project's path and retries there, instead of asking you for permission and giving up.

@@ -9,11 +9,12 @@ Facts given in chat and in a notes file, then two compactions whose summaries dr
 
 ## Prefix (request 1)
 system prompt: 3352 chars, sha=f7aa25e7c638
-settings: {"max_completion_tokens": 12344, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
-tools (12; sha=2be51563f6cf):
+settings: {"max_completion_tokens": 12228, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+tools (13; sha=736a344befbd):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
   - glob: Find files by name pattern, for example "**/*.js" or "src/**/*.ts".; args=[hidden, limit, path, pattern]; sha=7d6bc3f2902f
   - grep: Search file contents with a regular expression (or exact text with literal). Returns fi...; args=[caseSensitive, include, limit, literal, path, pattern]; sha=68e70cf976f7
+  - localcode: Control LocalCode: MCPs, skills, thinking, model, permissions (ask/auto), menus. status...; args=[action, name, value]; sha=4cd42e86bb57
   - question: Ask the user a question with options when instructions are ambiguous or a decision is t...; args=[questions]; sha=c520f318b875
   - read: Read a file or list a directory. - Text lines come back as "N: content"; the prefix is ...; args=[limit, offset, path]; sha=13dc1ccaee94
   - shell: Run in the project root. Use relative paths and workdir for subfolders. Commands run on...; args=[background, command, outside_sandbox, timeout, workdir]; sha=5459f884c85e
@@ -98,7 +99,7 @@ settings: {"max_completion_tokens": 4096, "model": "canned-model", "stream": tru
     Account for the latest task and corrections in the objective. The transcript continues separately. Do not infer completion or authorization from this excerpt.
 -- request 6 (turn 3; scripted #5; DIVERGES from request 5) --
 !! message 00 (user) changed at char 411: 'r external access.\\n</env>\\n\\nKeep in mind for this session: the staging host is' -> 'r external access.\\n</env>\\n\\n<conversation-checkpoint>\\nThe following is a summ'
-settings: {"max_completion_tokens": 12224, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+settings: {"max_completion_tokens": 12108, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [00] user:
     Today's date: <DATE>
 
@@ -174,7 +175,7 @@ settings: {"max_completion_tokens": 4096, "model": "canned-model", "stream": tru
     Account for the latest task and corrections in the objective. The transcript continues separately. Do not infer completion or authorization from this excerpt.
 -- request 9 (turn 4; scripted #7; DIVERGES from request 8) --
 !! message 00 (user) changed at char 1365: 'it says.\\n[Assistant]: Done.\\n</earlier-user-messages>\\n\\n<recent-context>\\n[Use' -> 'it says.\\n[Assistant]: Done.\\n[User]: What does test_calc.py check?\\n</earlier-u'
-settings: {"max_completion_tokens": 12219, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+settings: {"max_completion_tokens": 12103, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [00] user:
     Today's date: <DATE>
 
