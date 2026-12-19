@@ -400,7 +400,7 @@ def test_a_model_named_at_launch_says_why_it_did_not_load(sup, monkeypatch, caps
 
 def test_a_port_held_only_by_closed_connections_can_be_used_again():
     server = socket.socket()
-    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)   # as LocalCode's own listener; Linux asks it of both
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)   # Linux reuses a port only if both binders set it; macOS needs only the second
     server.bind(("127.0.0.1", 0))
     server.listen()
     port = server.getsockname()[1]
