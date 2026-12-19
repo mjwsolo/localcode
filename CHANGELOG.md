@@ -5,6 +5,33 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+## 0.6.0 - 2026-12-19
+
+The main changes since 0.5.49. CHANGELOG.md has the details under each 0.6.0 release candidate.
+
+### Added
+
+- Models: Muse Glimmer 1.5 30B, NemoChonk Nano 95B-A7B and DeepSeek V4.1 Flash 1214, all from Unsloth.
+- Hugging Face search in `/models`: run any GGUF model the bundled engine can load. Results say what should run on your Mac before you download.
+- `/thinking`: each model's own thinking levels. Thinking works on every model that supports it.
+- Ask LocalCode to change itself: switch model, set thinking, turn an MCP or skill on or off, open settings.
+- `localcode serve` and `localcode remote`: use this Mac's LocalCode from your phone or another computer over Tailscale.
+- `localcode run` runs one task from a script. `localcode mcp serve` lets Claude Code, Codex and other apps use LocalCode.
+- `/plugins` and computer use (Experimental): the agent can use your Mac's apps and any browser, reads pages as text, and asks before it acts.
+
+### Changed
+
+- Mixture-of-experts models too big for the GPU still run, with their experts read from the SSD or kept on the CPU.
+- Drafted replies are faster on Macs whose GPU has Metal tensor units.
+- Nothing downloads without you seeing its size first.
+- Menus share one layout and one wording, and errors are in plain words.
+
+### Fixed
+
+- Long chats compact and re-read the conversation far less often.
+- Downloads survive a lost connection and keep their progress.
+- The agent stops loops sooner, checks its work before it says it is done, and no longer treats passing tests as failures.
+
 ## 0.6.0rc8 - 2026-12-19
 
 ### Added
