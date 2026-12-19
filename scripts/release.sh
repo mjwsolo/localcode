@@ -77,6 +77,17 @@ grep -Eq "^## ($VERSION( |rc[0-9]|\$)|Unreleased)" "$ROOT/CHANGELOG.md" || refus
 if [ -n "$(g tag -l "v$VERSION")" ] || g ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null 2>&1; then
   refuse "v$VERSION already exists"
 fi
+# PyPI keeps at most 10 GB per project, and this run uploads two wheels (the candidate and the
+# final). A full project refuses the upload only after the candidate is merged and tagged.
+free_mb="$(curl -fsS -m 30 https://pypi.org/pypi/localcode/json 2>/dev/null | "$PY" -c '
+import json, sys
+try: releases = json.load(sys.stdin)["releases"]
+except Exception: sys.exit(0)
+print((10 * 1024**3 - sum(f["size"] for files in releases.values() for f in files)) // 10**6)' || true)"
+if [ -n "$free_mb" ]; then
+  say "PyPI storage left: $free_mb MB"
+  [ "$free_mb" -ge 250 ] || refuse "PyPI storage is nearly full ($free_mb MB left, two uploads need about 200); delete old release candidates first"
+fi
 say "checks done ($problems problem(s))"
 
 if [ -z "$WORK" ]; then

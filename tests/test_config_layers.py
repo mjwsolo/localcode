@@ -110,3 +110,34 @@ def test_mode_variable_is_not_the_runtime_mode(home, monkeypatch):
     assert cfg.runtime.mode != "chat"
     save_config(cfg)
     assert tomllib.loads(get_config_path().read_text())["runtime"]["mode"] != "chat"
+
+
+@pytest.mark.parametrize("trusted", [False, True])
+@pytest.mark.parametrize("override", [False, True])
+def test_the_home_folder_settings_are_never_a_projects(tmp_path, monkeypatch, capsys, trusted, override):
+    """Started in the home folder, ~/.localcode/config.toml was read again as an untrusted project's:
+    a warning for every line of the user's own settings, and the file beat the launch variables."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("LOCALCODE_HOME", raising=False)
+    if override:
+        monkeypatch.setenv("LOCALCODE_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("LOCALCODE_DISABLE_PROJECT_CONFIG", "0" if trusted else "1")
+    monkeypatch.setenv("LOCALCODE_TEMPERATURE", "0.3")
+    monkeypatch.chdir(tmp_path)
+    cfgmod._WARNED_VALUES.clear()
+    load_config()   # writes the default file
+    own = tmp_path / ".localcode" / "config.toml"
+    own.parent.mkdir(exist_ok=True)
+    own.write_text(cfgmod.DEFAULT_CONFIG + "")
+    capsys.readouterr()
+    cfg = load_config()
+    assert capsys.readouterr().err == ""
+    assert cfg.runtime.temperature == 0.3
+
+
+def test_a_project_inside_home_keeps_its_own_settings_file(tmp_path, monkeypatch):
+    from localcode.paths import own_state_dir
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("LOCALCODE_HOME", raising=False)
+    assert own_state_dir(tmp_path) is None
+    assert own_state_dir(tmp_path / "repo") == tmp_path / "repo" / ".localcode"

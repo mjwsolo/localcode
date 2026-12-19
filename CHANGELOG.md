@@ -7,7 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## 0.6.0 - 2026-12-19
 
-Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc8 below have the details.
+Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc9 below have the details.
 
 ### Added
 
@@ -77,6 +77,12 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc8 below have th
 - LocalCode's control token is sent only to LocalCode itself, and support reports remove more kinds of secrets.
 - Computer use can no longer write a screenshot over a file, and asks before each action.
 - Read aloud cannot be made to write files by the text of a reply.
+
+## 0.6.0rc9 - 2026-12-19
+
+### Fixed
+
+- Starting LocalCode in your home folder no longer prints a warning for every line of your own settings file. It was read a second time there, as if it belonged to a project.
 
 ## 0.6.0rc8 - 2026-12-19
 
