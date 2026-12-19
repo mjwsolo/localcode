@@ -86,7 +86,8 @@ function looksAtResult(ev: ToolEvent): boolean {
 /** Words of an answer that reports a problem. Wide on purpose: a missed nudge costs less than a false one. */
 const ADMITS_FAILURE = /\b(?:fail\w*|errors?|broken|unresolved|not (?:pass\w*|work\w*|fixed|resolved|able)|(?:could|does|do|did|is|are|was|were|can)(?: not|n['’]t)|cannot|unable|still|issues?|problems?|incomplete|unverified|untested)\b/i;
 // The user never sees a nudge, so a reply that answers it ("You're right, ...") answers words they never wrote.
-const HIDDEN_CHECK = "This message is an automatic check by LocalCode, not from the user, who does not see it. Do not reply to it, thank it or mention it: write your answer to the user's question again, corrected, as if it were your first.";
+// It has also already read the answer, so only the correction is wanted, not the whole answer a second time.
+const HIDDEN_CHECK = "This message is an automatic check by LocalCode, not from the user, who does not see it. Do not reply to it, thank it or mention it. The user has already read your answer: do not write it again. Write only what changes, in a few lines starting with \"Correction:\"; if the answer as a whole was wrong, give the right one briefly.";
 // Tool calls in a row without a todowrite, while the plan has open items, before
 // the model is reminded once to bring its plan up to date (the sidebar shows it).
 const PLAN_REMINDER_AFTER = 8;
@@ -307,8 +308,31 @@ export function removedPaths(ev: ToolEvent, directory: string): string[] {
   }
   return out;
 }
+/** Folders outside the project that a call looked in: the folder of a file it read, or an absolute path in a command. */
+export function lookedOutside(ev: ToolEvent, directory: string, home = process.env.HOME ?? ""): string[] {
+  const a = ev.args ?? {};
+  const named = [a.filePath, a.path, a.workdir].filter((p): p is string => typeof p === "string");
+  if (ev.tool === "bash") for (const m of String(a.command ?? "").matchAll(/(?:^|[\s"'=(])(~?\/[^\s"';|&<>()]+)/g)) named.push(m[1]);
+  const out = new Set<string>();
+  for (const name of named) {
+    const full = resolve(directory, name.startsWith("~/") ? join(home, name.slice(2)) : name);
+    const rel = relative(resolve(directory), full);
+    if (!rel.startsWith("..") && !isAbsolute(rel)) continue;
+    let folder = full;
+    try { if (!statSync(full).isDirectory()) folder = dirname(full); } catch { continue; }
+    // The root, a system folder or the home folder itself says nothing about which project was meant.
+    if (folder.split("/").length > 3 && folder !== resolve(home) && !/^\/(?:usr|bin|sbin|dev|etc|System|Library|opt)\b/.test(folder)) out.add(folder);
+  }
+  return [...out];
+}
+/** Each folder and the ones above it, so `src/app.py` is found when only `<project>/src/ui` was looked in. */
+function parentsOf(folders: string[]): string[] {
+  const out = new Set<string>();
+  for (const folder of folders) for (let f = folder; f.split("/").length > 3; f = dirname(f)) out.add(f);
+  return [...out];
+}
 const REMOVED_WORDS = /\b(?:removed|deleted|deleting|removing|renamed|renaming|moved|moving|no longer exists?|was dropped)\b/i;
-export async function missingCitations(root: string, text: string, home = process.env.HOME ?? "", options: { gone?: Iterable<string>; bare?: boolean } = {}): Promise<string[]> {
+export async function missingCitations(root: string, text: string, home = process.env.HOME ?? "", options: { gone?: Iterable<string>; bare?: boolean; elsewhere?: Iterable<string> } = {}): Promise<string[]> {
   const body = text.replace(/[a-z][\w+.-]*:\/\/\S+/gi, " ");
   const found = new Map<string, number>();
   const withLine = /(?<![\w/.~-])((?:~\/|\.{1,2}\/|\/)?[\w.~-]+(?:\/[\w.~-]+)*):(\d+)(?:-\d+)?/g;
@@ -333,28 +357,51 @@ export async function missingCitations(root: string, text: string, home = proces
   const gone = [...(options.gone ?? [])].map((p) => resolve(root, p));
   const textLines = text.split("\n");
   const out: string[] = [];
+  // Folders outside the project that the agent looked in: an answer about them cites their files.
+  const outside = [...(options.elsewhere ?? [])];
   let listing: { files: string[]; complete: boolean } | undefined;
+  const list = async () => {
+    if (listing) return listing;
+    const all = { files: [] as string[], complete: true };
+    for (const folder of [root, ...outside]) {
+      const walk = { complete: false };
+      all.files.push(...await walkFiles(folder, 20000, undefined, walk));
+      all.complete &&= walk.complete;
+    }
+    return listing = all;
+  };
+  const lineCount = (file: string) => { try { return readFileSync(file, "utf8").split("\n").length; } catch { return Infinity; } };
   for (const [path, line] of found) {
     let full = path.startsWith("~/") ? join(home, path.slice(2)) : resolve(root, path);
     let st; try { st = statSync(full); } catch {}
+    const tail = "/" + path.replace(/^(\.{1,2}\/|\/)+/, "");
     if (!st && !path.startsWith("~/")) {
-      const tail = "/" + path.replace(/^(\.{1,2}\/|\/)+/, "");
       // Removed or renamed this turn: the answer is reporting it, not inventing it.
       if (gone.some((g) => g === full || g.endsWith(tail))) continue;
       if (textLines.some((l) => l.includes(path) && REMOVED_WORDS.test(l))) continue;
       // Shortened paths are not made up: `runtime.py:12`, `ui/launch.py` or `/src/x.py` for a file in the project.
-      if (!listing) { const walk = { complete: false }; listing = { files: await walkFiles(root, 20000, undefined, walk), complete: walk.complete }; }
-      const hit = listing.files.find((f) => (f + "/").endsWith(tail + "/") || f.endsWith(tail));
+      const { files, complete } = await list();
+      const hit = files.find((f) => f.endsWith(tail)) ?? parentsOf(outside).map((folder) => join(folder, tail)).find((f) => existsSync(f));
       if (hit) { full = hit; try { st = statSync(full); } catch {} }
       // Not every file was looked at: say nothing rather than call a real file made up.
-      else if (!listing.complete) continue;
+      else if (!complete) continue;
     }
     if (!st) { out.push(path); continue; }
     // A folder with line numbers is not a location: `src/localcode:1-1` was given as an answer.
     if (st.isDirectory() && line > 0) { out.push(`${path}:${line} (a folder, not a file)`); continue; }
     if (!st.isFile() || line <= 1) continue;
-    let lines = 0; try { lines = readFileSync(full, "utf8").split("\n").length; } catch { continue; }
-    if (line > lines) out.push(`${path}:${line} (the file has ${lines} lines)`);
+    const lines = lineCount(full);
+    if (line <= lines) continue;
+    // A short name fits several files (`runtime.py`): it is wrong only when the line is past the end of
+    // every one of them, and only when every file was looked at. Seen 2026-12-19: started in the home
+    // folder, a correct runtime.py:1339 was held against another runtime.py and the answer written twice.
+    if (!isAbsolute(path) && !path.startsWith("~/") && !/^\.{1,2}\//.test(path)) {
+      const { files, complete } = await list();
+      if (!complete) continue;
+      const same = [...files.filter((f) => f.endsWith(tail)), ...parentsOf(outside).map((folder) => join(folder, tail)).filter((f) => existsSync(f))];
+      if (same.some((f) => line <= lineCount(f))) continue;
+    }
+    out.push(`${path}:${line} (the file has ${lines} lines)`);
   }
   return out.slice(0, 8);
 }
@@ -1755,6 +1802,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   let bashThisTurn = false;
   // Paths this turn deleted or moved away; an answer that cites them is reporting the change.
   let removedThisTurn = new Set<string>();
+  const otherFolders = new Set<string>(); // folders outside the project this session looked in; a later answer may still cite them
   // When each session's current typed turn started: an interrupt from before it is stale.
   const turnStartedAt = new Map<string, number>();
   let todos: Todo[] = [];
@@ -2311,6 +2359,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       }
       if (input.tool === "bash") bashThisTurn = true;
       for (const p of removedPaths(ev, directory)) removedThisTurn.add(p);
+      for (const p of lookedOutside(ev, directory)) if (otherFolders.size < 20) otherFolders.add(p);
       if (process.env.LOCALCODE_PLUGIN_DEBUG) emit(`[localcode debug] progress: ${g.plateau.mem.changedPaths.size} delivered files, ${g.plateau.mem.completedTodos} completed todos`);
     },
 
@@ -2550,13 +2599,13 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       }
       if ((!computerUsed || workspaceActive) && lastAnswer && !citationsNudged && !planMode() && !g.stopped) {
         // A file whose write was refused this turn does not exist, and saying so is the honest answer: no nudge.
-        const missing = (await missingCitations(directory, lastAnswer, undefined, { gone: removedThisTurn, bare: workspaceActive || ABOUT_PROJECT.test(userText) }))
+        const missing = (await missingCitations(directory, lastAnswer, undefined, { gone: removedThisTurn, elsewhere: otherFolders, bare: workspaceActive || ABOUT_PROJECT.test(userText) }))
           .filter((cited) => !citesRefused(cited, refusals, directory));
         if (g !== idleGuard || interrupted.has(sessionID)) return;
         if (missing.length) {
           citationsNudged = true;
           log(`answer cites ${missing.length} location(s) that are not there — sending back`);
-          await nudge(sessionID, `${NUDGE_PREFIX} Your answer cites locations that do not exist in this project:\n${missing.join("\n")}\nSearch the project and read the code, then answer again with only locations you have read. If you meant a file that does not exist yet, say so plainly. ${HIDDEN_CHECK}`);
+          await nudge(sessionID, `${NUDGE_PREFIX} Your answer cites locations that do not exist in this project:\n${missing.join("\n")}\nSearch the project and read the code, then give the right locations, only ones you have read. If you meant a file that does not exist yet, say so plainly. ${HIDDEN_CHECK}`);
           return;
         }
       }

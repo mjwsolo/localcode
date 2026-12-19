@@ -123,6 +123,8 @@ test("the citation nudge says it is an automatic check the user never saw", asyn
   const text = prompts[0].body.parts[0].text;
   expect(text).toContain("automatic check by LocalCode, not from the user");
   expect(text).toContain("Do not reply to it");
+  // The answer is on screen already: only the correction is asked for, never the whole answer again.
+  expect(text).toContain("do not write it again");
 });
 
 test("output paths outside the project and files still to be made are not called made-up citations", async () => {

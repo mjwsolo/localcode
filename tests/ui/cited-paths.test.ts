@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import Plugin, { missingCitations } from "../../src/localcode/ui/plugin/localcode";
+import Plugin, { lookedOutside, missingCitations } from "../../src/localcode/ui/plugin/localcode";
 
 function project() {
   const dir = mkdtempSync(join(tmpdir(), "cites-"));
@@ -60,3 +60,38 @@ test("a big checkout: a file the bounded walk never reached is not reported as m
     rmSync(dir, { recursive: true, force: true });
   }
 }, 60000);
+
+test("a short file name that fits several files is wrong only when no file fits the line", async () => {
+  // Seen 2026-12-19: runtime.py:1339 was right, but another runtime.py with 136 lines was found first.
+  const dir = project();
+  try {
+    for (const [folder, lines] of [["aa", 3], ["zz", 50], ["mm", 5]] as const) {
+      mkdirSync(join(dir, folder));
+      writeFileSync(join(dir, folder, "runtime.py"), "x\n".repeat(lines));
+    }
+    expect(await missingCitations(dir, "see runtime.py:40")).toEqual([]);
+    writeFileSync(join(dir, "runtime.py"), "x\n"); // one at the top of the project does not hide the others
+    expect(await missingCitations(dir, "see runtime.py:40")).toEqual([]);
+    expect(await missingCitations(dir, "see runtime.py:400")).toHaveLength(1);
+    expect(await missingCitations(dir, "see aa/runtime.py:40")).toEqual(["aa/runtime.py:40 (the file has 4 lines)"]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("an answer about a folder outside the project may cite the files there", async () => {
+  const dir = project(), other = project();
+  mkdirSync(join(other, "src", "ui"));
+  writeFileSync(join(other, "src", "engine.py"), "x\n".repeat(90));
+  try {
+    const looked = [
+      ...lookedOutside({ tool: "bash", args: { command: `grep -rn kv ${other}/src | head` } } as any, dir),
+      ...lookedOutside({ tool: "read", args: { filePath: join(other, "src", "ports.py") } } as any, dir),
+    ];
+    expect(looked).toEqual([join(other, "src"), join(other, "src")]);
+    expect(await missingCitations(dir, "engine.py:80 and src/engine.py:80")).toEqual(["engine.py", "src/engine.py"]);
+    expect(await missingCitations(dir, "engine.py:80 and src/engine.py:80", "", { elsewhere: looked })).toEqual([]);
+    expect(await missingCitations(dir, "src/engine.py:80", "", { elsewhere: [join(other, "src", "ui")] })).toEqual([]);
+    expect(await missingCitations(dir, "src/nope.py:8", "", { elsewhere: looked })).toEqual(["src/nope.py"]);
+    expect(lookedOutside({ tool: "read", args: { filePath: "src/ports.py" } } as any, dir)).toEqual([]);
+    expect(lookedOutside({ tool: "bash", args: { command: "ls /usr/bin / ~/" } } as any, dir)).toEqual([]);
+  } finally { for (const d of [dir, other]) rmSync(d, { recursive: true, force: true }); }
+});
