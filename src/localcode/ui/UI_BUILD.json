@@ -1,6 +1,6 @@
 {
   "binaries": {
-    "localcode-ui": "97b3613bd31c156c028be65a2537928d7a1f3ac1ece42b3a34a5ab5b0d943e96",
+    "localcode-ui": "d6247956daed4a3d3d93bc1a8aef2a730dcccbe4bf5ec6fda4700704ae6eedda",
     "localcode-web.bin": "52eee73e92b8a150700ed954bfc281b49079d209e905ca4d4479574eb7b78f4a"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
@@ -61,6 +61,7 @@
     "0056-thinking-slider.patch": "d3d28bd69e2b15cfef261c86b5dd671425c1de56a5f1db3edc9b1c4fbfcc6605",
     "0057-thinking-options-from-the-model.patch": "0594271713fe5afdc2abe2615068ec8faa3c0d015031e8a910cb9de3178b3d5b",
     "0058-models-list-and-thinking-choices.patch": "c036dfb034be37275bf1ac28eb5f6b93cfa5bce9a9c5d5310945a73987c7f503",
-    "0059-search-the-typed-name.patch": "dcef78ded6288f5b9e6db52749de1bd0bd5bb8952d507ab19a9e7325820fa93e"
+    "0059-search-the-typed-name.patch": "dcef78ded6288f5b9e6db52749de1bd0bd5bb8952d507ab19a9e7325820fa93e",
+    "0060-filter-label.patch": "1acb587f000770e0cacf7d985f0cf97cffcf5dd62f3d8e35112ed95fca02209c"
   }
 }

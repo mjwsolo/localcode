@@ -1,0 +1,34 @@
+diff --git a/packages/tui/src/ui/dialog-select.tsx b/packages/tui/src/ui/dialog-select.tsx
+--- a/packages/tui/src/ui/dialog-select.tsx
++++ b/packages/tui/src/ui/dialog-select.tsx
+@@ -544,7 +544,7 @@
+           run: submit,
+         },
+         ...(onDemand() && !searching() && !props.locked ? [{
+-          bind: "/", title: "Search", group: "Dialog", run: () => setSearching(true),
++          bind: "/", title: "Filter", group: "Dialog", run: () => setSearching(true),
+         }] : []),
+         ...visible.map((item) => ({
+           id: item.command,
+@@ -699,7 +699,11 @@
+           r.focus()
+         }, 1)
+       }}
+-      placeholder={(searchInTitle() || onDemand() ? props.titlePlaceholder : undefined) ?? props.placeholder ?? "Search"}
++      placeholder={
++        onDemand() // typing narrows the rows already shown
++          ? (props.titlePlaceholder ?? props.placeholder ?? "Filter").replace(/^Search\b/, "Filter")
++          : ((searchInTitle() ? props.titlePlaceholder : undefined) ?? props.placeholder ?? "Search")
++      }
+       placeholderColor={theme.text.muted}
+     />
+   )
+@@ -764,7 +768,7 @@
+           </Show>
+         }>
+           <box flexDirection="row" gap={2} flexWrap="wrap">
+-            <text fg={theme.text.muted}><span style={{fg: theme.text.base, bold: true}}>enter</span> select · <span style={{fg: theme.text.base, bold: true}}>esc</span> {searching() ? "clear" : "back"}{onDemand() && !searching() ? " · / search" : ""}</text>
++            <text fg={theme.text.muted}><span style={{fg: theme.text.base, bold: true}}>enter</span> select · <span style={{fg: theme.text.base, bold: true}}>esc</span> {searching() ? "clear" : "back"}{onDemand() && !searching() ? " · / filter" : ""}</text>
+             {props.footer}
+           </box>
+         </Show>
