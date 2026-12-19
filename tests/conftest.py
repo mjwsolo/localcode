@@ -194,3 +194,12 @@ def process_inspection():
     if os.environ.get("LOCALCODE_REQUIRE_INTEGRATION") == "1":
         pytest.fail("process inspection is unavailable; integration coverage is required")
     pytest.skip("runner denies process inspection; requires unrestricted integration run")
+
+
+@pytest.fixture(autouse=True)
+def _read_the_chip_again():
+    """The chip is read once per process; a test that fakes another Mac must not meet or leave a kept one."""
+    from localcode.chip import _this_chip
+    _this_chip.cache_clear()
+    yield
+    _this_chip.cache_clear()
