@@ -1,0 +1,1412 @@
+diff --git a/packages/app/src/composer/commands.tsx b/packages/app/src/composer/commands.tsx
+--- a/packages/app/src/composer/commands.tsx
++++ b/packages/app/src/composer/commands.tsx
+@@ -14,6 +14,7 @@ import { createEffect, createResource, untrack } from "solid-js"
+ import { canTurnOff, isThinking, levelToApply, readCanTurnOff, setThinkingSetting, thinkingLevel, thinkingSetting } from "@/localcode/thinking"
+ import { useSettingsDialog } from "@/settings/command"
+ import { PHONE_MENU } from "@/localcode/menu"
++import { availabilityVersion, localcodeAvailable } from "@/localcode/available"
+ 
+ const withCategory = (category: string) => {
+   return (option: Omit<CommandOption, "category">): CommandOption => ({
+@@ -78,7 +79,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+   }
+ 
+   // LocalCode's own model, image support and benchmark screens, on the phone (behind /remote) only.
+-  const [localcode] = createResource(() => import("@/localcode/sheet").then((m) => m.localcodeAvailable()))
++  const [localcode] = createResource(availabilityVersion, () => localcodeAvailable())
+   const openLocalCode = (start: "models" | "vision" | "bench" | "server") =>
+     void import("@/localcode/sheet").then(({ DialogLocalCode }) =>
+       dialog.show(() => <DialogLocalCode model={model} start={start} />),
+@@ -137,8 +138,8 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+     // Inside a chat /mcps comes from the session's commands; before one, the same screen opens from here, as on the Mac.
+     modelCommand({
+       id: "localcode.mcps",
+-      title: language.t("command.mcp.toggle"),
+-      description: "Turn MCP servers on or off, import",
++      title: "MCPs",
++      description: "Turn MCPs on or off, import",
+       slash: "mcps",
+       disabled: !!params.id,
+       onSelect: () =>
+@@ -150,8 +151,8 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+     // it for every model; the composer's level menu picks an exact level.
+     modelCommand({
+       id: "localcode.thinking",
+-      title: isThinking(model.variant.current()) ? "Turn thinking off" : "Turn thinking on",
+-      description: "Thinking is slower and shows its reasoning",
++      title: "Thinking",
++      description: isThinking(model.variant.current()) ? "Turn thinking off" : "Turn thinking on: slower, shows reasoning",
+       slash: "thinking",
+       disabled: !canTurnOff() || !model.variant.list().some(isThinking),
+       onSelect: () => {
+@@ -163,7 +164,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+     }),
+     modelCommand({
+       id: "localcode.cd",
+-      title: "Change folder",
++      title: "Folder",
+       description: "Move this chat to another folder on the Mac",
+       slash: "cd",
+       // As on the Mac, `/cd <folder>` moves the chat at once; `/cd` alone opens the screen to type one.
+@@ -174,7 +175,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+           return void sdk.api.session
+             .move({ sessionID: params.id, directory })
+             .catch((cause: unknown) =>
+-              showToast({ variant: "error", title: "Failed to change directory", description: formatServerError(cause, language.t) }),
++              showToast({ variant: "error", title: "Could not change folder.", description: formatServerError(cause, language.t) }),
+             )
+         void import("@/localcode/cd").then(({ DialogCd }) =>
+           dialog.show(() => (
+@@ -192,7 +193,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+     }),
+     modelCommand({
+       id: "localcode.server",
+-      title: "Model server",
++      title: "Server",
+       description: "Status, speed, start or stop, API port",
+       slash: "server",
+       disabled: !localcode(),
+@@ -226,14 +227,14 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+     // project context, experimental features); /permissions is its Ask or Auto accept choice on its own.
+     serverCommand({
+       id: "localcode.settings",
+-      title: "Open settings",
++      title: "Settings",
+       description: "Thinking, permissions, sandbox, project context",
+       slash: "settings",
+       onSelect: () => openSettings(),
+     }),
+     serverCommand({
+       id: "localcode.permissions",
+-      title: "Permission preferences",
++      title: "Permissions",
+       description: "Ask, or auto accept routine project requests",
+       slash: "permissions",
+       disabled: !localcode(),
+@@ -243,7 +244,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+     // /resume (the Mac's /sessions): the chats on the Mac, most recent first.
+     serverCommand({
+       id: "localcode.resume",
+-      title: "Switch session",
++      title: "Sessions",
+       description: "Open another chat",
+       slash: "resume",
+       onSelect: () =>
+@@ -254,7 +255,7 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+     // On the Mac, Settings > Project context: LOCALCODE.md, the instructions the agent reads in this project.
+     serverCommand({
+       id: "localcode.project-context",
+-      title: "Edit project context",
++      title: "Project context",
+       description: "LOCALCODE.md: instructions the agent reads in this project",
+       slash: "project-context",
+       disabled: !localcode(),
+diff --git a/packages/app/src/composer/composer.tsx b/packages/app/src/composer/composer.tsx
+--- a/packages/app/src/composer/composer.tsx
++++ b/packages/app/src/composer/composer.tsx
+@@ -11,6 +11,7 @@ import { ComposerEditor } from "./editor/editor"
+ import { DialogSelectModel, ModelSelectorDrawer } from "@/providers/models/select-dialog"
+ import { formatKeybind, useCommand } from "@/shell/commands/command"
+ import { useLanguage } from "@/runtime/i18n/language"
++import { availabilityVersion, localcodeAvailable } from "@/localcode/available"
+ import type { ComposerModel } from "./model"
+ import type { ComposerModelLabel } from "./model-label"
+ import {
+@@ -100,7 +101,7 @@ function ComposerModelControl(props: {
+   const shouldAnimate = createMemo<boolean>((previous) => previous ?? (props.loading && !props.preview))
+   const mobile = createMediaQuery("(max-width: 767px)")
+   const dialog = useDialog()
+-  const [localcode] = createResource(() => import("@/localcode/sheet").then((m) => m.localcodeAvailable()))
++  const [localcode] = createResource(availabilityVersion, () => localcodeAvailable())
+   // No model on the Mac: open the model list once, so the first thing the owner sees is what to load.
+   void import("@/localcode/sheet").then(async ({ shouldOpenPicker, DialogLocalCode }) => {
+     if (await shouldOpenPicker()) dialog.show(() => <DialogLocalCode model={props.model} />, props.onClose)
+diff --git a/packages/app/src/home/route.tsx b/packages/app/src/home/route.tsx
+--- a/packages/app/src/home/route.tsx
++++ b/packages/app/src/home/route.tsx
+@@ -5,6 +5,7 @@ import { useNavigate } from "@solidjs/router"
+ import { ServerConnection } from "@/runtime/server/registry"
+ import { sessionHref } from "@/shell/routes/session"
+ import { useLayout } from "@/shell/state/layout"
++import { showToast } from "@/shell/notifications/toast"
+ import { createHomeController } from "./model"
+ import { createHomeProjectsController } from "./projects/controller"
+ import { HomeUtilityNav } from "./projects/view"
+@@ -39,9 +40,11 @@ export function Home() {
+       .then((res) => (res.ok ? (res.json() as Promise<{ sessionID?: string | null }>) : undefined))
+       .then((body) => {
+         if (body?.sessionID && /^[A-Za-z0-9_-]{1,128}$/.test(body.sessionID))
+-          navigate(sessionHref(key, body.sessionID), { replace: true })
++          return navigate(sessionHref(key, body.sessionID), { replace: true })
++        // Staying on Home with no word looks like a failure: say why.
++        showToast({ title: body ? "No chat is open on your Mac." : "Could not open the chat on your Mac." })
+       })
+-      .catch(() => {})
++      .catch(() => showToast({ title: "Could not open the chat on your Mac." }))
+   })
+ 
+   return <HomeView projects={projects} sessions={sessions} search={search} />
+diff --git a/packages/app/src/localcode/available.test.ts b/packages/app/src/localcode/available.test.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/app/src/localcode/available.test.ts
+@@ -0,0 +1,41 @@
++import { afterEach, beforeEach, describe, expect, test } from "bun:test"
++import { availability, localcodeAvailable, probeFromStatus, RETRY_MS } from "./available"
++
++describe("probing for LocalCode on the Mac", () => {
++  test("only 2xx is a yes, 404 is not LocalCode, everything else is asked again", () => {
++    expect(probeFromStatus(200)).toBe("yes")
++    expect(probeFromStatus(404)).toBe("no")
++    for (const status of [401, 403, 500, 502, 503]) expect(probeFromStatus(status)).toBe("later")
++    expect(RETRY_MS).toBeGreaterThan(0)
++  })
++})
++
++describe("a failed answer is not remembered", () => {
++  const real = globalThis.fetch
++  let calls = 0
++  let mode: "down" | "up" | "signedout" = "down"
++  beforeEach(() => {
++    calls = 0
++    globalThis.fetch = (async () => {
++      calls++
++      if (mode === "down") throw new TypeError("Failed to fetch")
++      return new Response("{}", { status: mode === "signedout" ? 401 : 200 })
++    }) as unknown as typeof fetch
++  })
++  afterEach(() => {
++    globalThis.fetch = real
++  })
++
++  test("asks again after a failure, then remembers a success", async () => {
++    mode = "down"
++    expect(await localcodeAvailable()).toBe(false)
++    expect(availability()).toBe("later")
++    await Promise.resolve()
++    mode = "up"
++    expect(await localcodeAvailable()).toBe(true)
++    expect(availability()).toBe("yes")
++    const before = calls
++    expect(await localcodeAvailable()).toBe(true)
++    expect(calls).toBe(before)
++  })
++})
+diff --git a/packages/app/src/localcode/available.ts b/packages/app/src/localcode/available.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/app/src/localcode/available.ts
+@@ -0,0 +1,71 @@
++// Whether this page runs behind /remote with LocalCode's model manager on the Mac. Only a good answer is remembered:
++// a Mac that was asleep or restarting when the page opened must not leave the menus dead until the page is reloaded.
++// A failed answer is asked again after a short wait and whenever the page becomes visible again.
++import { createSignal } from "solid-js"
++
++const [version, setVersion] = createSignal(1)
++/** Changes when the answer is worth asking again; read it as the source of a resource (never 0: a resource skips a falsy source). */
++export const availabilityVersion = version
++
++export const RETRY_MS = 10_000
++
++/** "yes": reachable. "no": not behind LocalCode (404). "later": could not tell, or signed out: ask again. */
++export type Probe = "yes" | "no" | "later"
++
++export const probeFromStatus = (status: number): Probe => (status >= 200 && status < 300 ? "yes" : status === 404 ? "no" : "later")
++
++/** What the last probe found: "later" is a Mac that could not be reached (asked again by itself). */
++const [state, setState] = createSignal<"unknown" | Probe>("unknown")
++export const availability = state
++
++/** Asks again now, for a Try again button. */
++export function recheckAvailability() {
++  known = undefined
++  setVersion((n) => n + 1)
++}
++
++let known: Promise<boolean> | undefined
++let good = false
++let retry: ReturnType<typeof setTimeout> | undefined
++
++const ask = (): Promise<boolean> =>
++  fetch("/localcode/status", { credentials: "same-origin", cache: "no-store" }).then(
++    (res) => {
++      const probe = probeFromStatus(res.status)
++      setState(probe === "later" && (res.status === 401 || res.status === 403) ? "yes" : probe)
++      // Signed out (401 or 403) is still LocalCode: the screens open and say to pair again.
++      if (probe === "later" && (res.status === 401 || res.status === 403)) return true
++      if (probe === "later") again()
++      return probe === "yes"
++    },
++    () => {
++      setState("later")
++      again()
++      return false
++    },
++  )
++
++function again() {
++  clearTimeout(retry)
++  retry = setTimeout(() => {
++    known = undefined
++    setVersion((n) => n + 1)
++  }, RETRY_MS)
++}
++
++export function localcodeAvailable(): Promise<boolean> {
++  if (known) return known
++  const attempt = ask()
++  known = attempt
++  void attempt.then((ok) => {
++    good = ok
++    if (!ok && known === attempt) known = undefined
++  })
++  return attempt
++}
++
++if (typeof document !== "undefined")
++  document.addEventListener("visibilitychange", () => {
++    if (document.visibilityState !== "visible" || good) return
++    recheckAvailability()
++  })
+diff --git a/packages/app/src/localcode/cd.tsx b/packages/app/src/localcode/cd.tsx
+--- a/packages/app/src/localcode/cd.tsx
++++ b/packages/app/src/localcode/cd.tsx
+@@ -28,7 +28,7 @@ export function DialogCd(props: { directory: string; move?: (directory: string)
+   return (
+     <Dialog size="large" fit>
+       <DialogHeader>
+-        <DialogTitleGroup title="Change folder" description={`Now: ${props.directory}`} />
++        <DialogTitleGroup title="Folder" description={`Now: ${props.directory}`} />
+       </DialogHeader>
+       <DialogBody>
+         <div data-component="localcode-cd" class="flex flex-col gap-3 px-4 pb-4 text-[14px] leading-5">
+diff --git a/packages/app/src/localcode/edits.test.ts b/packages/app/src/localcode/edits.test.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/app/src/localcode/edits.test.ts
+@@ -0,0 +1,15 @@
++import { describe, expect, test } from "bun:test"
++import { hasEdits } from "./edits"
++
++describe("edits that closing would lose", () => {
++  test("untouched text is not an edit", () => {
++    expect(hasEdits("a", "a")).toBe(false)
++    expect(hasEdits(undefined, "")).toBe(false)
++    expect(hasEdits(undefined, undefined)).toBe(false)
++  })
++  test("changed or new text is", () => {
++    expect(hasEdits("a", "ab")).toBe(true)
++    expect(hasEdits(undefined, "x")).toBe(true)
++    expect(hasEdits("a", "")).toBe(true)
++  })
++})
+diff --git a/packages/app/src/localcode/edits.ts b/packages/app/src/localcode/edits.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/app/src/localcode/edits.ts
+@@ -0,0 +1,2 @@
++/** True when the text in the box differs from what was opened (a missing file opens as empty). */
++export const hasEdits = (saved: string | undefined, text: string | undefined) => (text ?? "") !== (saved ?? "")
+diff --git a/packages/app/src/localcode/errors.test.ts b/packages/app/src/localcode/errors.test.ts
+--- a/packages/app/src/localcode/errors.test.ts
++++ b/packages/app/src/localcode/errors.test.ts
+@@ -1,5 +1,16 @@
+ import { describe, expect, test } from "bun:test"
+-import { friendlyError, httpError, modelNotice, NOT_ANSWERING, TOO_OLD, UNREACHABLE } from "./errors"
++import {
++  friendlyError,
++  httpError,
++  modelNotice,
++  NOT_ANSWERING,
++  PAIR_AGAIN,
++  SWITCH_GRACE_MS,
++  SWITCH_UNREACHABLE_MS,
++  switchOutcome,
++  TOO_OLD,
++  UNREACHABLE,
++} from "./errors"
+ 
+ describe("errors on the phone say what happened and what to do", () => {
+   test("the Mac's short phrases become plain sentences", () => {
+@@ -66,3 +77,33 @@ describe("errors on the phone say what happened and what to do", () => {
+     expect(modelNotice({ state: "ready", bench_running: true })?.text).toContain("benchmark")
+   })
+ })
++
++describe("a phone that was signed out says to pair again", () => {
++  test("signed out wins over everything else", () => {
++    expect(modelNotice({ state: "ready" }, { signedOut: true })?.text).toBe(PAIR_AGAIN)
++    expect(modelNotice(undefined, { signedOut: true, unreachable: true })?.text).toBe(PAIR_AGAIN)
++    expect(httpError(401)).toBe(PAIR_AGAIN)
++    expect(httpError(403)).toBe(PAIR_AGAIN)
++  })
++})
++
++describe("a switch ends instead of saying Switching forever", () => {
++  const base = { alias: "a", since: 0, silentSince: 0 }
++  test("done when the model is ready or the load failed", () => {
++    expect(switchOutcome({ ...base, now: 1000, st: { state: "ready", current: "a" } }).type).toBe("done")
++    expect(switchOutcome({ ...base, now: 1000, st: { state: "error" } }).type).toBe("done")
++  })
++  test("waits while loading or still inside the grace time", () => {
++    expect(switchOutcome({ ...base, now: SWITCH_GRACE_MS * 3, silentSince: SWITCH_GRACE_MS * 3, st: { state: "loading" } }).type).toBe("waiting")
++    expect(switchOutcome({ ...base, now: 1000, st: { state: "ready", current: "b" } }).type).toBe("waiting")
++  })
++  test("fails when the Mac settles on another model", () => {
++    const out = switchOutcome({ ...base, now: SWITCH_GRACE_MS, silentSince: SWITCH_GRACE_MS, st: { state: "ready", current: "b" } })
++    expect(out).toEqual({ type: "failed", text: "Could not switch to a. b is loaded instead." })
++    const none = switchOutcome({ ...base, now: SWITCH_GRACE_MS, silentSince: SWITCH_GRACE_MS, st: { state: "idle" } })
++    expect(none).toEqual({ type: "failed", text: "Could not switch to a. No model is loaded." })
++  })
++  test("fails when the Mac stays unreachable", () => {
++    expect(switchOutcome({ ...base, now: SWITCH_UNREACHABLE_MS, st: undefined })).toEqual({ type: "failed", text: UNREACHABLE })
++  })
++})
+diff --git a/packages/app/src/localcode/errors.ts b/packages/app/src/localcode/errors.ts
+--- a/packages/app/src/localcode/errors.ts
++++ b/packages/app/src/localcode/errors.ts
+@@ -4,6 +4,7 @@
+ 
+ export const UNREACHABLE =
+   "Can't reach your Mac. Check that it is awake and connected (Tailscale on, same account), then try again."
++export const PAIR_AGAIN = "This phone is no longer paired with your Mac. Pair it again from LocalCode on the Mac."
+ export const NOT_ANSWERING = "LocalCode on your Mac is not answering. It may be restarting: try again in a moment."
+ export const TOO_OLD = "LocalCode on your Mac does not offer this yet. Update LocalCode on the Mac."
+ 
+@@ -43,7 +44,7 @@ export function friendlyError(message: string | undefined): string {
+ /** The error for an HTTP status from the /remote proxy, when the body did not say. */
+ export function httpError(status: number): string {
+   if (status === 404) return TOO_OLD
+-  if (status === 401 || status === 403) return "This phone is no longer paired with your Mac. Pair it again from LocalCode on the Mac."
++  if (status === 401 || status === 403) return PAIR_AGAIN
+   if (status === 502 || status === 503 || status === 504) return NOT_ANSWERING
+   return `LocalCode on your Mac could not do that (error ${status}). Try again.`
+ }
+@@ -66,8 +67,12 @@ const seconds = (since: number | undefined, now: number) =>
+  * What the chat on the phone should say about the Mac's model, or nothing when it is ready. `unreachable` is set when
+  * the status itself could not be read; `since` is when the current load started (for the elapsed time).
+  */
+-export function modelNotice(st: ModelState | undefined, opts: { unreachable?: boolean; since?: number; now?: number } = {}): Notice {
++export function modelNotice(
++  st: ModelState | undefined,
++  opts: { unreachable?: boolean; signedOut?: boolean; since?: number; now?: number } = {},
++): Notice {
+   const now = opts.now ?? Date.now()
++  if (opts.signedOut) return { tone: "danger", text: PAIR_AGAIN }
+   if (opts.unreachable) return { tone: "danger", text: UNREACHABLE }
+   if (!st) return undefined
+   if (st.bench_running) return { tone: "info", text: "A benchmark is running on your Mac. Chat continues when it finishes." }
+@@ -82,3 +87,32 @@ export function modelNotice(st: ModelState | undefined, opts: { unreachable?: bo
+     return { tone: "danger", text: "The model server on your Mac is stopped. Start it to chat.", action: "server" }
+   return { tone: "danger", text: "No model is loaded on your Mac. Pick one to start chatting.", action: "models" }
+ }
++
++/** How long a switch may sit on another model, or on a Mac that does not answer, before it is given up. */
++export const SWITCH_GRACE_MS = 20_000
++export const SWITCH_UNREACHABLE_MS = 30_000
++
++export type SwitchOutcome = { type: "waiting" } | { type: "done" } | { type: "failed"; text: string }
++
++/**
++ * Where a model switch stands. `st` is the last status read (undefined: none yet), `since` when the switch was asked
++ * for, `silentSince` when the Mac last answered. A switch that the Mac settles on another model, or that never
++ * starts, ends with a message instead of "Switching…" forever.
++ */
++export function switchOutcome(input: {
++  st: ModelState | undefined
++  alias: string
++  since: number
++  now: number
++  silentSince: number
++}): SwitchOutcome {
++  const { st, alias, since, now, silentSince } = input
++  if (now - silentSince >= SWITCH_UNREACHABLE_MS) return { type: "failed", text: UNREACHABLE }
++  if (!st) return { type: "waiting" }
++  if (st.state === "error") return { type: "done" }
++  if (st.state === "ready" && st.current === alias) return { type: "done" }
++  const busy = st.state === "loading" || st.state === "downloading"
++  if (busy || now - since < SWITCH_GRACE_MS) return { type: "waiting" }
++  const other = st.state === "ready" && st.current ? `${st.current} is loaded instead` : "No model is loaded"
++  return { type: "failed", text: `Could not switch to ${alias}. ${other}.` }
++}
+diff --git a/packages/app/src/localcode/notice.tsx b/packages/app/src/localcode/notice.tsx
+--- a/packages/app/src/localcode/notice.tsx
++++ b/packages/app/src/localcode/notice.tsx
+@@ -6,12 +6,14 @@ import { useDialog } from "@opencode/ui/context/dialog"
+ import { createEffect, createSignal, onCleanup, Show } from "solid-js"
+ import type { ModelSelection } from "@/providers/models/selection"
+ import { modelNotice, type ModelState } from "./errors"
++import { availabilityVersion, localcodeAvailable } from "./available"
+ 
+ export function LocalCodeModelNotice(props: { model?: ModelSelection }) {
+   const dialog = useDialog()
+   const [on, setOn] = createSignal(false)
+   const [st, setSt] = createSignal<ModelState>()
+   const [unreachable, setUnreachable] = createSignal(false)
++  const [signedOut, setSignedOut] = createSignal(false)
+   const [since, setSince] = createSignal<number>()
+   const [now, setNow] = createSignal(Date.now())
+   let failures = 0
+@@ -23,23 +25,35 @@ export function LocalCodeModelNotice(props: { model?: ModelSelection }) {
+         (next) => {
+           failures = 0
+           setUnreachable(false)
++          setSignedOut(false)
+           setSt(next)
+         },
+-        // One missed poll is a hiccup; two in a row is a Mac that cannot be reached.
+-        () => setUnreachable(++failures >= 2),
++        (cause) => {
++          // A phone the Mac signed out is not an unreachable Mac: it needs pairing again.
++          const code = Number(cause instanceof Error ? cause.message : 0)
++          if (code === 401 || code === 403) {
++            failures = 0
++            setUnreachable(false)
++            return setSignedOut(true)
++          }
++          // One missed poll is a hiccup; two in a row is a Mac that cannot be reached.
++          setUnreachable(++failures >= 2)
++        },
+       )
+ 
+-  void import("./sheet").then(({ localcodeAvailable }) =>
+-    localcodeAvailable().then((ok) => {
++  // Asked again when the page becomes visible or a failed answer is retried (available.ts).
++  createEffect(() => {
++    availabilityVersion()
++    void localcodeAvailable().then((ok) => {
+       setOn(ok)
+       if (ok) void read()
+-    }),
+-  )
++    })
++  })
+   const timer = setInterval(() => {
+     setNow(Date.now())
+     if (!on()) return
+     // Faster while something is changing, slower while all is well.
+-    const busy = st()?.state !== "ready" || unreachable()
++    const busy = st()?.state !== "ready" || unreachable() || signedOut()
+     if (busy || Math.round(Date.now() / 1000) % 6 === 0) void read()
+   }, 1000)
+   onCleanup(() => clearInterval(timer))
+@@ -49,7 +63,7 @@ export function LocalCodeModelNotice(props: { model?: ModelSelection }) {
+     if (!loading && since() !== undefined) setSince(undefined)
+   })
+ 
+-  const notice = () => (on() ? modelNotice(st(), { unreachable: unreachable(), since: since(), now: now() }) : undefined)
++  const notice = () => (on() ? modelNotice(st(), { unreachable: unreachable(), signedOut: signedOut(), since: since(), now: now() }) : undefined)
+   const open = (start: "models" | "server") =>
+     void import("./sheet").then(({ DialogLocalCode }) =>
+       dialog.show(() => <DialogLocalCode model={props.model} start={start} />),
+diff --git a/packages/app/src/localcode/project-context.tsx b/packages/app/src/localcode/project-context.tsx
+--- a/packages/app/src/localcode/project-context.tsx
++++ b/packages/app/src/localcode/project-context.tsx
+@@ -5,6 +5,7 @@ import { useDialog } from "@opencode/ui/context/dialog"
+ import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
+ import { createSignal, Show } from "solid-js"
+ import { load } from "./load"
++import { hasEdits } from "./edits"
+ 
+ type Api = {
+   readonly read: (directory: string) => Promise<string | undefined>
+@@ -16,12 +17,17 @@ export function DialogProjectContext(props: { directory: string; api: Api }) {
+   const [text, setText] = createSignal<string>()
+   const [error, setError] = createSignal("")
+   const [busy, setBusy] = createSignal(false)
++  const [discarding, setDiscarding] = createSignal(false)
+   const [original] = load(() =>
+     props.api.read(props.directory).then((content) => {
+       setText(content ?? "")
+       return { content }
+     }),
+   )
++  const dirty = () => original.loading === false && !!original() && hasEdits(original()!.content, text())
++  // Every way out asks first while there are edits: Cancel, Escape, a tap outside and the header's close are all
++  // covered (the last two are switched off while there is something to lose).
++  const leave = () => (dirty() ? setDiscarding(true) : dialog.close())
+   const save = async () => {
+     const opened = original()
+     if (!opened) return
+@@ -30,7 +36,7 @@ export function DialogProjectContext(props: { directory: string; api: Api }) {
+     try {
+       const current = await props.api.read(props.directory)
+       if (current !== opened.content)
+-        throw new Error("LOCALCODE.md changed on the Mac since you opened it. Close and reopen /project-context to see it.")
++        throw new Error("LOCALCODE.md changed on the Mac since you opened it. Copy your text, close, and open it again.")
+       await props.api.write(props.directory, text() ?? "")
+       dialog.close()
+     } catch (e) {
+@@ -40,14 +46,23 @@ export function DialogProjectContext(props: { directory: string; api: Api }) {
+     }
+   }
+   return (
+-    <Dialog size="large" fit>
+-      <DialogHeader>
++    <Dialog size="large" fit preventBackdropDismiss={dirty()}>
++      <DialogHeader hideClose={dirty()}>
+         <DialogTitleGroup title="Project context" description="LOCALCODE.md: instructions the agent reads in this project" />
+       </DialogHeader>
+       <DialogBody>
+-        <div data-component="localcode-project-context" class="flex flex-col gap-3 px-4 pb-4 text-[14px] leading-5">
++        <div
++          data-component="localcode-project-context"
++          data-owns-escape={dirty() ? "" : undefined}
++          class="flex flex-col gap-3 px-4 pb-4 text-[14px] leading-5"
++          onKeyDown={(event) => {
++            if (event.key !== "Escape" || !dirty()) return
++            event.preventDefault()
++            setDiscarding(true)
++          }}
++        >
+           <Show when={!original.loading} fallback={<span class="text-v2-text-text-muted">Loading…</span>}>
+-            <Show when={!original.error} fallback={<span class="text-v2-text-feedback-danger-base">{original.error}</span>}>
++            <Show when={!original.error} fallback={<span class="text-v2-text-feedback-danger-base">Could not load LOCALCODE.md.</span>}>
+               <textarea
+                 data-slot="localcode-project-context-text"
+                 class="min-h-[45dvh] w-full rounded-[6px] border border-v2-border-border-muted bg-v2-background-bg-base p-2 font-mono text-[16px] text-v2-text-text-base"
+@@ -58,14 +73,31 @@ export function DialogProjectContext(props: { directory: string; api: Api }) {
+               <Show when={error()}>
+                 <span class="text-v2-text-feedback-danger-base">{error()}</span>
+               </Show>
+-              <div class="flex justify-end gap-2">
+-                <Button variant="ghost" size="large" onClick={() => dialog.close()}>
+-                  Cancel
+-                </Button>
+-                <Button variant="contrast" size="large" disabled={busy()} onClick={() => void save()}>
+-                  Save
+-                </Button>
+-              </div>
++              <Show
++                when={!discarding()}
++                fallback={
++                  <div data-slot="localcode-discard" class="flex flex-col gap-3">
++                    <span class="text-v2-text-text-base">Discard your changes?</span>
++                    <div class="flex justify-end gap-2">
++                      <Button variant="ghost" size="large" onClick={() => setDiscarding(false)}>
++                        Keep editing
++                      </Button>
++                      <Button variant="contrast" size="large" onClick={() => dialog.close()}>
++                        Discard
++                      </Button>
++                    </div>
++                  </div>
++                }
++              >
++                <div class="flex justify-end gap-2">
++                  <Button variant="ghost" size="large" onClick={leave}>
++                    Cancel
++                  </Button>
++                  <Button variant="contrast" size="large" disabled={busy()} onClick={() => void save()}>
++                    Save
++                  </Button>
++                </div>
++              </Show>
+             </Show>
+           </Show>
+         </div>
+diff --git a/packages/app/src/localcode/settings-rows.tsx b/packages/app/src/localcode/settings-rows.tsx
+--- a/packages/app/src/localcode/settings-rows.tsx
++++ b/packages/app/src/localcode/settings-rows.tsx
+@@ -3,9 +3,10 @@
+ // LocalCode's model manager (not behind /remote) the page keeps its own row.
+ import { Select } from "@opencode/ui/select"
+ import { Switch } from "@opencode/ui/switch"
+-import { createResource, createSignal, onCleanup, Show, type JSX } from "solid-js"
++import { createEffect, createResource, createSignal, onCleanup, Show, type JSX } from "solid-js"
+ import { SettingsRow } from "@/settings/row"
+-import { getSettings, localcodeAvailable, setSettings, type PhoneSettings } from "./sheet"
++import { getSettings, setSettings, type PhoneSettings } from "./sheet"
++import { availability, availabilityVersion, localcodeAvailable, recheckAvailability } from "./available"
+ import { canTurnOff, levelLabel, modelLevels, modelLoaded, readCanTurnOff, setThinkingSetting, settingChoices, shownSetting } from "./thinking"
+ import { friendlyError, UNREACHABLE } from "./errors"
+ import { pluginView, type Plugin } from "./plugins-state"
+@@ -107,11 +108,21 @@ export function ComputerUse(props: { onError: (text: string) => void }) {
+ 
+ export function LocalCodePermissions(props: { fallback: JSX.Element }) {
+   void readCanTurnOff()
+-  const [available] = createResource(localcodeAvailable)
++  const [available] = createResource(availabilityVersion, () => localcodeAvailable())
+   const [settings, setLocal] = createSignal<PhoneSettings>()
+   const [error, setError] = createSignal("")
+-  void localcodeAvailable().then((ok) => {
+-    if (ok) void getSettings().then(setLocal, () => undefined)
++  // Rows never just vanish: when the Mac cannot be reached or answers with an error, the row says so and can retry.
++  const [loadError, setLoadError] = createSignal("")
++  const loadSettings = () =>
++    getSettings().then(
++      (saved) => {
++        setLoadError("")
++        setLocal(saved)
++      },
++      (e) => setLoadError(friendlyError(e instanceof Error ? e.message : String(e))),
++    )
++  createEffect(() => {
++    if (available()) void loadSettings()
+   })
+   // The report is written on the Mac (its Desktop) and also saved on the phone, ready to share.
+   const supportReport = async () => {
+@@ -143,8 +154,35 @@ export function LocalCodePermissions(props: { fallback: JSX.Element }) {
+       },
+       (e) => setError(e instanceof Error ? e.message : String(e)),
+     )
++  const unreachableRow = () => (
++    <SettingsRow title="Settings" description={UNREACHABLE}>
++      <button
++        type="button"
++        data-action="localcode-settings-retry"
++        class="rounded-[6px] border border-v2-border-border-muted px-3 py-1.5 text-[13px] text-v2-text-text-base"
++        onClick={() => recheckAvailability()}
++      >
++        Try again
++      </button>
++    </SettingsRow>
++  )
+   return (
+-    <Show when={available()} fallback={props.fallback}>
++    <Show when={available()} fallback={<Show when={availability() === "later"} fallback={props.fallback}>{unreachableRow()}</Show>}>
++      <Show when={loadError() && !settings()}>
++        <SettingsRow title="Settings" description={loadError()}>
++          <button
++            type="button"
++            data-action="localcode-settings-retry"
++            class="rounded-[6px] border border-v2-border-border-muted px-3 py-1.5 text-[13px] text-v2-text-text-base"
++            onClick={() => {
++              setLoadError("")
++              void loadSettings()
++            }}
++          >
++            Try again
++          </button>
++        </SettingsRow>
++      </Show>
+       <Show when={settings()}>
+         {(s) => (
+           <>
+@@ -172,14 +210,6 @@ export function LocalCodePermissions(props: { fallback: JSX.Element }) {
+                 </SettingsRow>
+               )}
+             </Show>
+-            <SettingsRow
+-              title="Accept permission requests automatically"
+-              description="Off: LocalCode asks before edits and commands. Leaving the sandbox and files outside the project always ask."
+-            >
+-              <div data-action="localcode-autoaccept">
+-                <Switch checked={s().permissions === "autoaccept"} onChange={(on) => change({ permissions: on ? "autoaccept" : "prompt" })} />
+-              </div>
+-            </SettingsRow>
+             <SettingsRow title="Sandbox shell commands" description="Commands run in the macOS sandbox: the project and caches only, no secrets.">
+               <div data-action="localcode-sandbox">
+                 <Switch checked={s().sandbox} onChange={(on) => change({ sandbox: on })} />
+diff --git a/packages/app/src/localcode/sheet.tsx b/packages/app/src/localcode/sheet.tsx
+--- a/packages/app/src/localcode/sheet.tsx
++++ b/packages/app/src/localcode/sheet.tsx
+@@ -7,7 +7,10 @@ import { useDialog } from "@opencode/ui/context/dialog"
+ import { load } from "./load"
+ import { hfDescription, hfRowName, hfTag, type HfResult } from "./hf"
+ import { groupState, pickerSections } from "./picker"
+-import { friendlyError, httpError, UNREACHABLE } from "./errors"
++import { friendlyError, httpError, switchOutcome, UNREACHABLE } from "./errors"
++import { localcodeAvailable } from "./available"
++
++export { localcodeAvailable }
+ import { Dialog, DialogBody, DialogHeader, DialogTitleGroup } from "@opencode/ui/dialog"
+ import { createEffect, createSignal, For, Match, onCleanup, Show, Switch } from "solid-js"
+ import type { ModelSelection } from "@/providers/models/selection"
+@@ -114,16 +117,6 @@ const get = <T,>(path: string) => call<T>(path)
+ const post = <T,>(path: string, body: unknown = {}) =>
+   call<T>(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+ 
+-let available: Promise<boolean> | undefined
+-/** True when this page runs behind /remote with LocalCode's model manager reachable. Asked once per page load. */
+-export function localcodeAvailable() {
+-  available ??= get<Status>("/status").then(
+-    () => true,
+-    () => false,
+-  )
+-  return available
+-}
+-
+ let pickerShown = false
+ /**
+  * True once per page load when the Mac has no model to talk to (nothing loaded, or the last one stopped), so the page
+@@ -220,15 +213,33 @@ export function DialogLocalCode(props: {
+         if (finished) void refreshCatalog()
+         followSwitch(next)
+       })
+-      .catch(() => {})
++      .catch(() => followSwitch(undefined))
+   }, 1500)
+   onCleanup(() => clearInterval(timer))
+ 
+   // After a switch, select the new model in the composer once the server lists it.
+   let listedSince = 0
+-  function followSwitch(st: Status) {
++  let switchSince = 0
++  let answeredAt = 0
++  const startSwitch = (alias: string) => {
++    switchSince = answeredAt = Date.now()
++    listedSince = 0
++    setWaiting(alias)
++  }
++  // Ends "Switching…" with a message when the Mac settles on something else or stays unreachable for a while.
++  function followSwitch(st: Status | undefined) {
+     const alias = waiting()
+     if (!alias) return
++    const now = Date.now()
++    if (st) answeredAt = now
++    const out = switchOutcome({ st, alias, since: switchSince, now, silentSince: answeredAt })
++    if (out.type === "waiting") return
++    if (out.type === "failed") {
++      setWaiting(undefined)
++      setError(out.text)
++      return
++    }
++    if (!st) return
+     if (st.state === "error") {
+       setWaiting(undefined)
+       // The status card below says why; nothing more to add here.
+@@ -263,10 +274,11 @@ export function DialogLocalCode(props: {
+       setConfirm({ text: `Stop downloading ${q.label}?`, action: "Stop download", run: () => post("/cancel") })
+       return
+     }
+-    if (q.current && status()?.current === q.alias) return
++    // Tapping the model that is already loaded closes the list.
++    if (q.current && status()?.current === q.alias) return dialog.close()
+     if (!q.downloaded) {
+       setConfirm({
+-        text: `Download ${group.display_name} ${q.label} (${gb(q.size_gb)}${group.vision && group.vision !== "none" ? ", including image support" : ""}) from Hugging Face to your Mac? It downloads in the background; switch to it when it is done.`,
++        text: `Download ${group.display_name} ${q.label} (${gb(q.size_gb)}${group.vision && group.vision !== "none" ? ", including what it needs to read images" : ""}) from Hugging Face to your Mac? It downloads in the background; switch to it when it is done.`,
+         action: `Download ${gb(q.size_gb)}`,
+         run: () => post("/select", { group: group.key, filename: q.filename, vision: true }),
+       })
+@@ -275,7 +287,7 @@ export function DialogLocalCode(props: {
+     // A model already on this Mac whose image file is missing gets it with the switch, as on the Mac.
+     const images = group.vision === "download" && (group.vision_size_gb ?? 0) > 0
+     setConfirm({
+-      text: `Switch to ${group.display_name} ${q.label}?${images ? ` Also downloads image support (${gb(group.vision_size_gb)}).` : ""} The model reloads on your Mac; a reply in progress stops.`,
++      text: `Switch to ${group.display_name} ${q.label}?${images ? ` Also downloads what it needs to read images (${gb(group.vision_size_gb)}).` : ""} The model reloads on your Mac; a reply in progress stops.`,
+       action: images ? `Switch and download ${gb(group.vision_size_gb)}` : "Switch",
+       run: async () => {
+         const res = await post<{ already_loaded?: boolean }>("/select", {
+@@ -285,7 +297,7 @@ export function DialogLocalCode(props: {
+           vision: images,
+         })
+         if (res.already_loaded) props.model?.set({ providerID: "localcode", modelID: q.alias }, { recent: true })
+-        else setWaiting(q.alias)
++        else startSwitch(q.alias)
+       },
+     })
+   }
+@@ -297,9 +309,9 @@ export function DialogLocalCode(props: {
+           title={
+             {
+               bench: "Benchmark",
+-              server: "Model server",
+-              import: props.importKind === "skill" ? "Import skills" : "Import MCP servers",
+-              models: "Select a model",
++              server: "Server",
++              import: props.importKind === "skill" ? "Import skills" : "Import MCPs",
++              models: "Models",
+               search: "Search Hugging Face",
+               versions: view().type === "versions" ? (view() as { group: Group }).group.display_name : "",
+             }[view().type]
+@@ -424,19 +436,19 @@ export function DialogLocalCode(props: {
+                   class="flex items-center gap-3 rounded-[8px] bg-v2-background-bg-layer-02 px-3 py-3 text-start"
+                   onClick={() =>
+                     setConfirm({
+-                      text: `Download image support for ${status()?.current} (${gb(status()?.vision_size_gb)}) so it can read screenshots and photos?`,
++                      text: `Let ${status()?.current} read screenshots and photos? This downloads ${gb(status()?.vision_size_gb)}.`,
+                       action: `Download ${gb(status()?.vision_size_gb)}`,
+                       run: () => post("/vision/install"),
+                     })
+                   }
+                 >
+-                  <span class="flex-1 text-v2-text-text-base">Let this model read images</span>
++                  <span class="flex-1 text-v2-text-text-base">Images</span>
+                   <span class="text-v2-text-text-muted">{gb(status()?.vision_size_gb)}</span>
+                 </button>
+               </Show>
+               {/* The Mac picker's sections, in its order and words: On this Mac, Available (LocalCode's supported
+                   models), Community, then Manage with Search Hugging Face. */}
+-              <Show when={catalog()?.groups.length} fallback={<span class="text-v2-text-text-muted">{catalog.error ? String(catalog.error) : "Loading…"}</span>}>
++              <Show when={catalog()?.groups.length} fallback={<span class="text-v2-text-text-muted">{catalog.error ? "Could not load models." : "Loading…"}</span>}>
+                 <For each={pickerSections(catalog()?.groups ?? [])}>
+                   {(section) => (
+                     <div data-slot="localcode-section" class="flex flex-col">
+@@ -523,6 +535,7 @@ export function DialogLocalCode(props: {
+ 
+             <Match when={view().type === "bench"}>
+               <Bench
++                onConfirm={setConfirm}
+                 running={!!status()?.bench_running}
+                 model={status()?.current ?? undefined}
+                 onChanged={() => void refreshStatus()}
+@@ -608,7 +621,7 @@ function Versions(props: { group: Group; onPick: (q: Quant) => void; onBack: ()
+           </Show>
+           <Show when={!quants()?.quants.length}>
+             <span class="px-1 text-v2-text-text-muted">
+-              {quants()?.listing ? "Reading model files…" : "No compatible GGUF files."}
++              {quants()?.listing ? "Reading model files…" : "No versions."}
+             </span>
+           </Show>
+           <Show when={quants()?.drafting}>
+@@ -666,7 +679,7 @@ function HfSearch(props: {
+         autocapitalize="off"
+         autocorrect="off"
+         spellcheck={false}
+-        placeholder="Model name"
++        placeholder="Search models…"
+         class="rounded-[6px] border border-v2-border-border-muted bg-v2-background-bg-base px-2 py-2 text-[16px] text-v2-text-text-base"
+         value={typed()}
+         onInput={(event) => type(event.currentTarget.value)}
+@@ -679,7 +692,7 @@ function HfSearch(props: {
+       <Switch>
+         <Match when={!asked()}>
+           <span class="px-1 pt-1 text-[13px] text-v2-text-text-muted">
+-            Model name, for example: granite, qwen coder, mistral
++            For example: granite, qwen coder, mistral
+           </span>
+         </Match>
+         <Match when={found.loading}>
+@@ -687,11 +700,11 @@ function HfSearch(props: {
+         </Match>
+         <Match when={error()}>
+           <span data-slot="localcode-hf-error" class="px-1 pt-1 text-v2-text-feedback-danger-base">
+-            {String(error())}
++            {friendlyError(String(error()))}
+           </span>
+         </Match>
+         <Match when={!results().length}>
+-          <span class="px-1 pt-1 text-v2-text-text-muted">No GGUF models found. Change the name to search again.</span>
++          <span class="px-1 pt-1 text-v2-text-text-muted">No models.</span>
+         </Match>
+         <Match when={true}>
+           <span class="px-1 pt-2 text-[13px] font-semibold text-v2-text-text-base">Hugging Face · “{asked()}”</span>
+@@ -729,7 +742,7 @@ function HfSearch(props: {
+   )
+ }
+ 
+-function Bench(props: { running: boolean; model?: string; onChanged: () => void; onBack: () => void }) {
++function Bench(props: { onConfirm: (ask: Ask | undefined) => void; running: boolean; model?: string; onChanged: () => void; onBack: () => void }) {
+   const [bench, { refetch, mutate }] = load(() => get<BenchStatus>("/bench"))
+   const [history, { refetch: refetchHistory }] = load(() =>
+     get<{ runs: HistoryRun[] }>("/bench/history").then((res) => [...res.runs].sort((a, b) => b.date.localeCompare(a.date))),
+@@ -752,8 +765,12 @@ function Bench(props: { running: boolean; model?: string; onChanged: () => void;
+     post("/bench", { runs: 2, sizes: [1024, 8192] })
+       .then(() => refetch())
+       .then(props.onChanged)
+-      .catch((e) => setError(e instanceof Error ? e.message : String(e)))
+-  const cancel = () => post("/bench/cancel").then(() => refetch()).then(props.onChanged)
++      .catch((e) => setError(friendlyError(e instanceof Error ? e.message : String(e))))
++  const cancel = () =>
++    post("/bench/cancel")
++      .then(() => refetch())
++      .then(props.onChanged)
++      .catch((e) => setError(friendlyError(e instanceof Error ? e.message : String(e))))
+ 
+   return (
+     <div class="flex flex-col gap-3">
+@@ -763,7 +780,7 @@ function Bench(props: { running: boolean; model?: string; onChanged: () => void;
+             {bench()?.progress ?? "Starting…"}
+           </span>
+           <Button variant="ghost" size="large" onClick={() => void cancel()}>
+-            Stop benchmark
++            Stop
+           </Button>
+         </Match>
+         <Match when={true}>
+@@ -799,6 +816,11 @@ function Bench(props: { running: boolean; model?: string; onChanged: () => void;
+           <Button variant="contrast" size="large" disabled={!props.model} onClick={() => void start()}>
+             Run benchmark
+           </Button>
++          <Show when={!props.model}>
++            <span data-slot="localcode-bench-why" class="text-[13px] text-v2-text-text-muted">
++              No model loaded. Load one in Models first.
++            </span>
++          </Show>
+         </Match>
+       </Switch>
+       <Show when={error()}>
+@@ -844,9 +866,12 @@ function Bench(props: { running: boolean; model?: string; onChanged: () => void;
+                       class="rounded-[6px] border border-v2-border-border-muted px-3 py-1.5 text-v2-text-text-base"
+                       onClick={(event) => {
+                         event.stopPropagation()
+-                        void post("/bench/history/delete", { id: run.id })
+-                          .then(() => refetchHistory())
+-                          .catch((e) => setError(e instanceof Error ? e.message : String(e)))
++                        props.onConfirm({
++                          text: "Delete this benchmark?",
++                          action: "Delete",
++                          run: () =>
++                            post("/bench/history/delete", { id: run.id }).then(() => refetchHistory()),
++                        })
+                       }}
+                     >
+                       Delete
+@@ -901,14 +926,14 @@ function Import(props: {
+     if (!items.length) return
+     props.onConfirm({
+       text: servers
+-        ? `Import ${items.length} MCP server${items.length === 1 ? "" : "s"}? ${items.length === 1 ? "It connects" : "They connect"} straight away; switch one off in MCP settings. Your LocalCode settings are backed up first.`
++        ? `Import ${items.length} MCP${items.length === 1 ? "" : "s"}? ${items.length === 1 ? "It connects" : "They connect"} straight away; switch one off in MCPs. Your LocalCode settings are backed up first.`
+         : `Import ${items.length} skill${items.length === 1 ? "" : "s"}? Your LocalCode settings are backed up first.`,
+       action: "Import",
+       run: async () => {
+         const res = await post<{ servers: string[]; skills: string[] }>("/import/apply", { items: items.map((item) => item.id) })
+         setPicked([])
+         setDone(
+-          [res.servers.length ? `${res.servers.length} MCP server${res.servers.length === 1 ? "" : "s"}` : "", res.skills.length ? `${res.skills.length} skill${res.skills.length === 1 ? "" : "s"}` : ""]
++          [res.servers.length ? `${res.servers.length} MCP${res.servers.length === 1 ? "" : "s"}` : "", res.skills.length ? `${res.skills.length} skill${res.skills.length === 1 ? "" : "s"}` : ""]
+             .filter(Boolean)
+             .join(" and ") + " imported.",
+         )
+@@ -927,7 +952,7 @@ function Import(props: {
+           when={available().length}
+           fallback={
+             <span class="text-v2-text-text-muted">
+-              {data.error ? String(data.error) : `No new ${servers ? "MCP servers" : "skills"} in Claude Code, Codex or Cursor.`}
++              {data.error ? "Could not load." : `No ${servers ? "MCPs" : "skills"} to import.`}
+             </span>
+           }
+         >
+@@ -1043,7 +1068,7 @@ function Server(props: { onConfirm: (ask: Ask | undefined) => void; onError: (te
+ 
+   return (
+     <div data-slot="localcode-server" class="flex flex-col gap-1">
+-      <Show when={info()} fallback={<span class="text-v2-text-text-muted">{info.error ? String(info.error) : "Loading…"}</span>}>
++      <Show when={info()} fallback={<span class="text-v2-text-text-muted">{info.error ? "Could not load server." : "Loading…"}</span>}>
+         {(s) => (
+           <>
+             {row("Status", s().detail || s().state)}
+diff --git a/packages/app/src/localcode/skills.tsx b/packages/app/src/localcode/skills.tsx
+--- a/packages/app/src/localcode/skills.tsx
++++ b/packages/app/src/localcode/skills.tsx
+@@ -62,7 +62,7 @@ export function DialogSkills() {
+             <span class="pb-2 text-v2-text-feedback-danger-base">{error()}</span>
+           </Show>
+           <Show when={!skills.loading} fallback={<span class="text-v2-text-text-muted">Loading…</span>}>
+-            <For each={skills() ?? []} fallback={<span class="text-v2-text-text-muted">No skills in this project.</span>}>
++            <For each={skills() ?? []} fallback={<span class="text-v2-text-text-muted">No skills.</span>}>
+               {(skill) => (
+                 <button
+                   type="button"
+diff --git a/packages/app/src/localcode/vision.tsx b/packages/app/src/localcode/vision.tsx
+--- a/packages/app/src/localcode/vision.tsx
++++ b/packages/app/src/localcode/vision.tsx
+@@ -30,7 +30,7 @@ export async function offerVision(dialog: ReturnType<typeof useDialog>) {
+   if (!st.vision_available) {
+     showToast({
+       title: `${st.current} cannot read images`,
+-      description: "The image is sent as a file it cannot see. To ask about images, pick a model marked Text & Images in Models.",
++      description: "The image is sent as a file it cannot see. To ask about images, pick a model with Images in Models.",
+     })
+     return
+   }
+@@ -57,7 +57,7 @@ function DialogVision(props: { status: VisionStatus }) {
+       if (!res.ok || body.error) throw new Error(friendlyError(body.error ?? `error ${res.status}`))
+       dialog.close()
+       showToast({
+-        title: "Downloading image support",
++        title: "Downloading",
+         description: "The model reloads when it is done; follow it in Models. Send the image again then.",
+       })
+     } catch (e) {
+@@ -70,12 +70,12 @@ function DialogVision(props: { status: VisionStatus }) {
+   return (
+     <Dialog size="normal" fit>
+       <DialogHeader>
+-        <DialogTitleGroup title="Let this model read images?" />
++        <DialogTitleGroup title="Images" />
+       </DialogHeader>
+       <DialogBody>
+         <div data-component="localcode-vision-offer" class="flex flex-col gap-3 px-4 pb-4 text-[14px] leading-5">
+           <span class="text-v2-text-text-base">
+-            {props.status.current} needs its image support ({size()}) to see pictures. Download it from Hugging Face to your
++            {props.status.current} needs one more file ({size()}) to read images. Download it from Hugging Face to your
+             Mac? The model reloads, and a reply in progress stops. Until then the image is sent as a file it cannot see.
+           </span>
+           <Show when={error()}>
+diff --git a/packages/app/src/providers/models/select-dialog.tsx b/packages/app/src/providers/models/select-dialog.tsx
+--- a/packages/app/src/providers/models/select-dialog.tsx
++++ b/packages/app/src/providers/models/select-dialog.tsx
+@@ -313,7 +313,6 @@ export function ModelSelectorDrawer(props: {
+   onClose?: () => void
+ }) {
+   const dialog = useDialog()
+-  const location = useWorkspaceLocation()
+ 
+   const controller = createModelSelectorController({
+     model: props.model,
+@@ -328,10 +327,7 @@ export function ModelSelectorDrawer(props: {
+     void dialog.show(() => <DialogManageModels />)
+   }
+ 
+-  const connect = async () => {
+-    const { DialogConnectProvider } = await import("@/providers/connect/dialog")
+-    void dialog.show(() => <DialogConnectProvider directory={location().directory} selection={props.model} />)
+-  }
++  // LocalCode: no way to connect a cloud provider (OpenCode Console, Go, API keys) from the model list.
+ 
+   return (
+     <ModelDrawer
+@@ -339,7 +335,6 @@ export function ModelSelectorDrawer(props: {
+       onManage={manage}
+       model={props.model}
+       provider={props.provider}
+-      onConnect={connect}
+       chatgptPlan={chatgptPlan()}
+       onClose={() => props.onClose?.()}
+     />
+diff --git a/packages/app/src/settings/general/general.tsx b/packages/app/src/settings/general/general.tsx
+--- a/packages/app/src/settings/general/general.tsx
++++ b/packages/app/src/settings/general/general.tsx
+@@ -10,7 +10,6 @@ import {
+   type BackgroundActivity,
+   type FollowUpBehavior,
+   type TimelineWidth,
+-  type WorkspaceDefaultDestination,
+   useSettings,
+ } from "@/settings/model"
+ import { formatKeybind } from "@/shell/commands/command"
+@@ -41,35 +40,6 @@ const AutoApprovePermissionsSetting: Component = () => {
+   )
+ }
+ 
+-const WorkspaceDestinationSetting: Component = () => {
+-  const language = useLanguage()
+-  const settings = useSettings()
+-
+-  const options = createMemo((): { value: WorkspaceDefaultDestination; label: string }[] => [
+-    { value: "last-used", label: language.t("settings.workspaces.default.lastUsed") },
+-    { value: "local", label: language.t("settings.workspaces.default.local") },
+-    { value: "new", label: language.t("settings.workspaces.default.new") },
+-  ])
+-
+-  return (
+-    <SettingsRow
+-      title={language.t("settings.workspaces.default.title")}
+-      description={language.t("settings.workspaces.default.description")}
+-    >
+-      <Select
+-        data-action="settings-workspace-destination"
+-        options={options()}
+-        current={options().find((option) => option.value === settings.workspaces.defaultDestination())}
+-        value={(option) => option.value}
+-        label={(option) => option.label}
+-        placement="bottom-end"
+-        gutter={6}
+-        onSelect={(option) => option && settings.workspaces.setDefaultDestination(option.value)}
+-      />
+-    </SettingsRow>
+-  )
+-}
+-
+ export const ShellSetting: Component<{ controller: ShellSettingsController }> = (props) => {
+   const language = useLanguage()
+ 
+@@ -255,7 +225,7 @@ export const SettingsGeneral: Component = () => {
+         <InterfaceModeSetting />
+         <LanguageSetting />
+ 
+-        <WorkspaceDestinationSetting />
++        {/* LocalCode: no Worktrees on the phone, so no default destination for them either. */}
+         <LocalCodePermissions fallback={<AutoApprovePermissionsSetting />} />
+ 
+         <SettingsRow
+diff --git a/packages/app/src/settings/hidden.ts b/packages/app/src/settings/hidden.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/app/src/settings/hidden.ts
+@@ -0,0 +1,7 @@
++// Settings pages LocalCode does not offer on the phone: they cannot work through it, or the Mac has no such thing.
++// Providers (cloud accounts, OpenCode Console and Go), Worktrees, Extensions (skills and MCPs are /skills and /mcps),
++// Servers (the phone talks to one Mac; the shell picker lives there) and the upstream Experimental page (the one
++// "Experimental features" switch is in Preferences, as on the Mac). Links and saved routes to them open Preferences.
++export const hiddenRootTabs: ReadonlySet<string> = new Set(["providers", "workspaces", "extensions", "servers", "experimental"])
++
++export const hiddenProjectTabs: ReadonlySet<string> = new Set(["workspaces", "extensions"])
+diff --git a/packages/app/src/settings/route.test.ts b/packages/app/src/settings/route.test.ts
+--- a/packages/app/src/settings/route.test.ts
++++ b/packages/app/src/settings/route.test.ts
+@@ -19,8 +19,7 @@ describe("settings route", () => {
+       type: "project",
+       server: "local",
+       project: "C:\\work folder",
+-      tab: "extensions",
+-      subtab: "skills",
++      tab: "general",
+     }
+ 
+     expect(parse(root)).toEqual({ ...root, server: undefined, subtab: undefined })
+@@ -30,22 +29,28 @@ describe("settings route", () => {
+     expect(parse(project)).toEqual(project)
+   })
+ 
+-  test("opens links to a server's old settings page on the flat pages with that server selected", () => {
+-    expect(parseSettingsView("?server=wsl%3ADebian")).toEqual({ type: "root", tab: "servers", server: "wsl:Debian" })
+-    expect(parseSettingsView("?server=wsl%3ADebian&tab=providers")).toEqual({
+-      type: "root",
+-      tab: "providers",
+-      server: "wsl:Debian",
+-      subtab: undefined,
+-    })
++  test("opens Preferences for pages LocalCode does not offer on the phone", () => {
++    // Servers, Providers (cloud accounts, OpenCode Console and Go), Worktrees, Extensions and upstream Experimental.
++    for (const query of [
++      "?server=wsl%3ADebian",
++      "?server=wsl%3ADebian&tab=providers",
++      "?tab=servers",
++      "?tab=workspaces",
++      "?tab=extensions&subtab=skills",
++      "?tab=plugins",
++      "?tab=experimental",
++    ])
++      expect(parseSettingsView(query)).toEqual({ type: "root", tab: "general" })
+   })
+ 
+-  test("opens links to the desktop's old Plugins page on the Plugins tab of Extensions", () => {
+-    expect(parseSettingsView("?tab=plugins")).toEqual({
+-      type: "root",
+-      tab: "extensions",
+-      server: undefined,
+-      subtab: "plugins",
++  test("a project's Worktrees and Extensions pages open its General page", () => {
++    expect(parseSettingsView("?server=local&project=%2Fwork&tab=workspaces")).toMatchObject({
++      type: "project",
++      tab: "general",
++    })
++    expect(parseSettingsView("?server=local&project=%2Fwork&tab=extensions&subtab=plugins")).toMatchObject({
++      type: "project",
++      tab: "general",
+     })
+   })
+ 
+@@ -59,7 +64,7 @@ describe("settings route", () => {
+       type: "project",
+       server: "local",
+       project: "/work",
+-      tab: "extensions",
++      tab: "general",
+       subtab: "plugins",
+       target: "settings-plugin",
+       searchActivation: 2,
+@@ -101,17 +106,7 @@ describe("settings route", () => {
+     expect(parseSettingsView("?tab=unknown")).toEqual({ type: "root", tab: "general" })
+     expect(parseSettingsView("?project=%2Fwork&tab=extensions")).toEqual({ type: "root", tab: "general" })
+     expect(parseSettingsView("?tab=toString")).toEqual({ type: "root", tab: "general" })
+-    expect(parseSettingsView("?tab=extensions&subtab=toString")).toEqual({
+-      type: "root",
+-      tab: "extensions",
+-      server: undefined,
+-      subtab: undefined,
+-    })
+-    expect(parseSettingsView("?tab=extensions&subtab=lsps")).toEqual({
+-      type: "root",
+-      tab: "extensions",
+-      server: undefined,
+-      subtab: undefined,
+-    })
++    expect(parseSettingsView("?tab=extensions&subtab=toString")).toEqual({ type: "root", tab: "general" })
++    expect(parseSettingsView("?tab=extensions&subtab=lsps")).toEqual({ type: "root", tab: "general" })
+   })
+ })
+diff --git a/packages/app/src/settings/route.ts b/packages/app/src/settings/route.ts
+--- a/packages/app/src/settings/route.ts
++++ b/packages/app/src/settings/route.ts
+@@ -1,3 +1,4 @@
++import { hiddenProjectTabs, hiddenRootTabs } from "./hidden"
+ import { canHoldProjectRoute, type SettingsServerAvailability } from "./servers/machine"
+ 
+ export type SettingsRootTab =
+@@ -86,14 +87,13 @@ export function parseSettingsView(
+   const nested = subtab && isSubtab(subtab) && tab === "extensions" ? subtab : undefined
+ 
+   if (project && server && isProjectTab(tab))
+-    return { type: "project", server, project, tab, subtab: nested, ...transient }
++    return { type: "project", server, project, tab: hiddenProjectTabs.has(tab) ? "general" : tab, subtab: nested, ...transient }
+ 
+-  // Links to a server's own page, which the Servers page replaced, name a server without a tab.
+-  if (!project && server && !params.has("tab")) return { type: "root", tab: "servers", server, ...transient }
++  // LocalCode: pages that cannot work on the phone open Preferences (hidden.ts), whatever link or saved route asks.
++  if (hiddenRootTabs.has(tab) || tab === "plugins") return { type: "root", tab: "general", ...transient }
+ 
+-  // The desktop's Plugins page is now the Plugins tab of Extensions, so links to it and `layout.settings("plugins")`
+-  // land there.
+-  if (!project && tab === "plugins") return { type: "root", tab: "extensions", server, subtab: "plugins", ...transient }
++  // Links to a server's own page, which the Servers page replaced, name a server without a tab.
++  if (!project && server && !params.has("tab")) return { type: "root", tab: "general", ...transient }
+ 
+   if (!project && isRootTab(tab))
+     return { type: "root", tab, server, subtab: nested === "lsps" ? undefined : nested, ...transient }
+diff --git a/packages/app/src/settings/search-catalog.ts b/packages/app/src/settings/search-catalog.ts
+--- a/packages/app/src/settings/search-catalog.ts
++++ b/packages/app/src/settings/search-catalog.ts
+@@ -29,20 +29,6 @@ export const clientSettings: Entry<SettingsRootTab>[] = [
+     target: "settings-tab-layout",
+     keywords: "top side tabs inbox sidebar mode layout vertical horizontal focus pro",
+   },
+-  {
+-    tab: "general",
+-    label: "settings.workspaces.default.title",
+-    target: "settings-workspace-destination",
+-    description: "settings.workspaces.default.description",
+-    keywords: "worktree workspace default destination",
+-  },
+-  {
+-    tab: "general",
+-    label: "command.permissions.autoaccept.enable",
+-    target: "settings-auto-accept-permissions",
+-    description: "settings.permissions.autoAccept.default.description",
+-    keywords: "permissions approve allow auto accept default",
+-  },
+   {
+     tab: "general",
+     label: "settings.general.row.followUpBehavior.title",
+diff --git a/packages/app/src/settings/search-index.ts b/packages/app/src/settings/search-index.ts
+--- a/packages/app/src/settings/search-index.ts
++++ b/packages/app/src/settings/search-index.ts
+@@ -1,4 +1,5 @@
+ import type { SettingsPage } from "@opencode/plugin/gui"
++import { hiddenProjectTabs, hiddenRootTabs } from "./hidden"
+ import type { useLanguage } from "@/runtime/i18n/language"
+ import type { LocalProject } from "@/shell/state/layout"
+ import { displayName } from "@opencode/ui/project-avatar"
+@@ -38,6 +39,8 @@ export function settingsSearchIndex(input: {
+     project?: string,
+     projectName?: string,
+   ) => {
++    // Pages LocalCode does not offer on the phone (hidden.ts) are not searchable either.
++    if (view.type === "root" ? hiddenRootTabs.has(view.tab) : hiddenProjectTabs.has(view.tab)) return
+     const page =
+       !server && view.tab === "general" && view.target
+         ? `${input.translate(pageLabels.general)} / ${input.translate(entry.section ?? "settings.general.section.general")}`
+@@ -132,7 +135,7 @@ export function settingsSearchIndex(input: {
+     const view = (tab: SettingsServerTab | "servers", target?: string, subtab?: SettingsView["subtab"]) =>
+       ({ type: "root", tab, server: multiple ? server.key : undefined, target, subtab }) satisfies SettingsHostView
+ 
+-    items.push({
++    if (!hiddenRootTabs.has("servers")) items.push({
+       id: `server:${server.key}`,
+       entity: true,
+       title: server.name,
+@@ -148,7 +151,7 @@ export function settingsSearchIndex(input: {
+     serverSettings.forEach((entry) => add(entry, view(entry.tab, entry.target, entry.subtab), server.name, server.key))
+     // Sections on the servers page render with each server's connection.
+     plugins.forEach((item) => {
+-      if (item.value.page !== "servers") return
++      if (item.value.page !== "servers" || hiddenRootTabs.has("servers")) return
+       item.value.entries?.forEach((entry) =>
+         addPlugin(item, entry, view("servers", entry.id), item.value.title, server.name, server.key),
+       )
+diff --git a/packages/app/src/settings/search-results.test.ts b/packages/app/src/settings/search-results.test.ts
+--- a/packages/app/src/settings/search-results.test.ts
++++ b/packages/app/src/settings/search-results.test.ts
+@@ -38,13 +38,8 @@ describe("settings search index", () => {
+ 
+   test("keeps unavailable servers discoverable without advertising unloaded settings", () => {
+     const items = index({ servers: [{ ...servers[0], connected: false }] })
+-    expect(items.filter((item) => item.server).map((item) => item.id)).toEqual(["server:local"])
+-    expect(rankSettings("Local server", items)[0].view).toEqual({
+-      type: "root",
+-      tab: "servers",
+-      target: undefined,
+-      subtab: undefined,
+-    })
++    // LocalCode: the Servers page is not offered on the phone (hidden.ts), so its entry is not searchable.
++    expect(items.filter((item) => item.server).map((item) => item.id)).toEqual([])
+     expect(rankSettings("font", items)).toHaveLength(3)
+   })
+ 
+@@ -75,10 +70,8 @@ describe("settings search index", () => {
+         .map((item) => item.page),
+     ).toEqual(["Desktop notifications", "Sound effects"])
+     expect(rankSettings("follow-up behavior", items)[0].page).toBe("Preferences / General")
+-    expect(rankSettings("new question UI", items)[0].view).toMatchObject({
+-      tab: "experimental",
+-      target: "settings-new-question-ui",
+-    })
++    // The upstream Experimental page is not offered on the phone (hidden.ts).
++    expect(rankSettings("new question UI", items)).toEqual([])
+     expect(rankSettings("capsule", items)[0].view).toMatchObject({
+       tab: "general",
+       target: "settings-background-activity",
+@@ -96,13 +89,9 @@ describe("settings search index", () => {
+ 
+ describe("settings search ranking", () => {
+   test("prioritizes top-level pages and omits generic project-setting copies", () => {
+-    expect(rankSettings("work", index({ servers: [servers[0]] })).map((item) => item.title)).toEqual([
+-      "Worktrees",
+-      "Default environment",
+-    ])
+-    expect(rankSettings("mcps", index()).map((item) => item.view)).toEqual([
+-      { type: "root", server: "local", tab: "extensions", target: undefined, subtab: "mcps" },
+-    ])
++    // Worktrees and Extensions are not offered on the phone (hidden.ts).
++    expect(rankSettings("work", index({ servers: [servers[0]] })).map((item) => item.title)).toEqual([])
++    expect(rankSettings("mcps", index())).toEqual([])
+     expect(rankSettings("project name", index())).toEqual([])
+     expect(rankSettings("startup", index())).toEqual([])
+   })
+@@ -112,7 +101,7 @@ describe("settings search ranking", () => {
+     expect(rankSettings("opencode name", index({ selected: "remote" })).map((item) => item.server)).toEqual([
+       "remote",
+     ])
+-    expect(rankSettings("opencode skills", index()).map((item) => item.view.subtab)).toEqual(["skills"])
++    expect(rankSettings("opencode skills", index())).toEqual([])
+   })
+ 
+   test("project names alone find projects, including names that are setting labels", () => {
+diff --git a/packages/app/src/settings/shell.tsx b/packages/app/src/settings/shell.tsx
+--- a/packages/app/src/settings/shell.tsx
++++ b/packages/app/src/settings/shell.tsx
+@@ -32,7 +32,8 @@ import { SettingsProjectGeneral } from "./workspaces/project"
+ import { ProjectSettingsExtensions } from "./workspaces/project-extensions"
+ import { useSettingsSurface } from "./surface"
+ import { settingsViewRedirect } from "./route"
+-import { pageIcons, pageLabels } from "./pages"
++import { pageIcons } from "./pages"
++import { hiddenProjectTabs, hiddenRootTabs } from "./hidden"
+ import { PluginSettingsPages } from "@/runtime/plugin/settings-page-view"
+ import "@/settings/settings.css"
+ 
+@@ -206,8 +207,8 @@ function RootSettings() {
+ 
+   const groups = createMemo<SettingsNavGroup[]>(() => [
+     {
+-      // LocalCode: no Providers page. Models run on the Mac; there are no cloud accounts to connect.
+-      items: serverTabs.filter((item) => item.value !== "providers").map((item) => ({
++      // LocalCode: no Providers, Worktrees or Extensions pages (hidden.ts).
++      items: serverTabs.filter((item) => !hiddenRootTabs.has(item.value)).map((item) => ({
+         ...item,
+         label: language.t(item.label),
+         onPrefetch: item.value === "workspaces" ? prefetchWorkspaces : undefined,
+@@ -217,17 +218,12 @@ function RootSettings() {
+       items: [
+         ...rootClientTabs.map((item) => ({ ...item, label: language.t(item.label) })),
+         ...pluginTabs(),
+-        {
+-          value: "servers",
+-          icon: pageIcons.servers,
+-          label: language.t(multiple() ? "settings.tab.servers" : pageLabels.servers),
+-        },
+       ],
+     },
+     {
+       items: [
+         ...pluginTabs("about"),
+-        ...(experimentalSettingsAvailable
++        ...(experimentalSettingsAvailable && !hiddenRootTabs.has("experimental")
+           ? experimentalTab.map((item) => ({ ...item, label: language.t(item.label) }))
+           : []),
+         ...aboutTab.map((item) => ({ ...item, label: language.t(item.label) })),
+@@ -373,7 +369,7 @@ function ProjectSettings(props: { server: ServerConnection.Any; project: LocalPr
+ 
+   const groups: SettingsNavGroup[] = [
+     {
+-      items: nestedProjectTabs.map((item) => ({
++      items: nestedProjectTabs.filter((item) => !hiddenProjectTabs.has(item.value)).map((item) => ({
+         ...item,
+         label: language.t(item.label),
+         onPrefetch: item.value === "workspaces" ? prefetchWorkspaces : undefined,

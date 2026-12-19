@@ -32,6 +32,7 @@ All notable changes to LocalCode will be documented here. The format follows
 - When LocalCode stops a task that is going in circles, the last reply is words. Some models wrote one more tool call instead, and its raw code was shown as the answer.
 - The agent can use the browser you are signed in to, whichever it is, and reads its pages as text. Screenshots of every step filled the context.
 - Nothing downloads in the background after a model loads. A missing drafter is offered with its size instead.
+- On the phone: a Mac that was asleep is found again without a reload, a switch that fails says so, a signed-out phone says to pair again, and unsaved project context asks before it is discarded. Settings pages that could not work there are gone.
 - Asked which model is loaded, LocalCode answers with its name and where it came from. The tool call failed, and the model searched the web for itself instead.
 - Lists say "/ filter" instead of "/ search": the key narrows the rows already shown.
 - A Hugging Face model in a weight format LocalCode cannot read says so in its sizes list. `PTQ1_S` was read as `Q1_S` and offered, then refused on download.
