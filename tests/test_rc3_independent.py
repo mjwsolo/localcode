@@ -165,7 +165,7 @@ def test_capture_uses_unique_files(tmp_path, monkeypatch):
     assert len(set(names)) == 2
 
 
-def test_benchmark_excluded_and_prefix_preserved(tmp_path, monkeypatch):
+def test_benchmark_timings_are_excluded(tmp_path, monkeypatch):
     monkeypatch.setattr(supervisor, "HERE", tmp_path)
     sup = supervisor.Supervisor("x", 1, tmp_path, 8192)
     table = sup._timing = context_budget.TimingTable()
@@ -182,7 +182,6 @@ def test_benchmark_excluded_and_prefix_preserved(tmp_path, monkeypatch):
     assert len(table.samples) == 1
     table.feed(request(256)*1500)
     assert len(table.samples) <= 512
-    assert context_budget.prefix_tokens(table.samples) == 512
 
 
 def test_turbo_metadata_checked_before_download(tmp_path, monkeypatch):

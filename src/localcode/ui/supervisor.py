@@ -268,15 +268,12 @@ class Supervisor:
         # really loaded, and how much of it this machine can use at speed.
         self.ctx_total = ctx
         self.slots = 1
-        self.pp_prior: float | None = None     # prefill tokens/s from the warm-up replay
         self._bench: dict = {}
         self._bench_lock = threading.Lock()
         self._bench_token = None
         self._bench_intervals = set()
         self._timing = None                    # context_budget.TimingTable for the loaded model
         self._log_offset = 0                   # server.log bytes already fed to it
-        self._budget: int | None = None
-        self._budget_info: dict = {}
         self._budget_lock = threading.Lock()
         self._warm_stop = threading.Event()
         self._warm_status = "idle"
@@ -776,9 +773,6 @@ class Supervisor:
                 self._timing = TimingTable()
                 self._log_offset = self.log.tell()
                 self._sleep = "awake"
-                self.pp_prior = None
-                self._budget = None
-                self._budget_info = {}
             from localcode.ui.process_guard import spawn_owned
             self.load_s = None
             t_launch = time.monotonic()
@@ -931,12 +925,6 @@ class Supervisor:
                         self._context_ready = True
                     log(f"warmup: replayed {len(toks)} tokens for {alias} in {time.time() - t0:.1f}s "
                         f"(server prompt_ms={tm.get('prompt_ms')}, cache_n={tm.get('cache_n')})")
-                    try:
-                        ms = float(tm.get("prompt_ms") or 0)
-                        if ms > 0 and len(toks) >= 512:
-                            self.pp_prior = len(toks) / (ms / 1000.0)
-                    except (TypeError, ValueError):
-                        pass
                     # Keep the prefix-only state for the next load of this model.
                     if signature and not stop.is_set() and not rp.cancelled:
                         try:
@@ -1131,35 +1119,10 @@ class Supervisor:
             # No context yet (no model loaded): there is no budget to speak of (it would read as "1 tokens").
             return {"ctx": self.ctx, "ctx_total": self.ctx_total, "slots": self.slots}
         with self._budget_lock:
-            table = self._timing
             self._read_timings()
-            samples = table.samples if table is not None else []
             reserve = cb.step_reserve(self.ctx, cb.reply_reserve(self.ctx), cb.TOOL_RESULT_MAX_BYTES)
-            # LOCALCODE_CONTEXT_BUDGET=off publishes no budget (the runtime then
-            # compacts at ctx - output as before); LOCALCODE_REREAD_MAX_S tunes
-            # the one latency constant. Both are escape hatches, not settings.
-            if os.environ.get("LOCALCODE_CONTEXT_BUDGET", "").strip().lower() in {"0", "off", "false", "no"}:
-                return {"ctx": self.ctx, "ctx_total": self.ctx_total, "slots": self.slots}
-            try:
-                reread_s = float(os.environ.get("LOCALCODE_REREAD_MAX_S") or cb.REREAD_MAX_S)
-            except ValueError:
-                reread_s = cb.REREAD_MAX_S
-            # budget() walks every sample; recompute only when its inputs changed.
-            key = (id(table), getattr(table, "generation", 0), len(samples), self.ctx, reserve, self.pp_prior, reread_s)
-            cached = self.__dict__.get("_budget_cache")
-            if cached is not None and cached[0] == key:
-                new, info = cached[1], cached[2]
-            else:
-                new, info = cb.budget(self.ctx, reserve, samples, self.pp_prior, reread_max_s=reread_s)
-                self._budget_cache = (key, new, info)
-            step = max(1, self.ctx // cb.GRID)
-            if self._budget is None or abs(new - self._budget) >= step:
-                if self._budget is not None:
-                    log(f"supervisor: context budget {self._budget} -> {new} ({info.get('basis')}, {info.get('limit', 'no limit hit')})")
-                self._budget = new
-            self._budget_info = info
             return {"ctx": self.ctx, "ctx_total": self.ctx_total, "slots": self.slots,
-                    "budget": self._budget, "budget_info": info}
+                    "budget": cb.budget(self.ctx, reserve)}
 
     def healthy(self) -> bool:
         try:

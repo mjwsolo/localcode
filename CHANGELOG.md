@@ -7,7 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## 0.6.0 - 2026-12-19
 
-Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc20 below have the details.
+Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc21 below have the details.
 
 ### Added
 
@@ -79,6 +79,16 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc20 below have t
 - LocalCode's control token is sent only to LocalCode itself, and support reports remove more kinds of secrets.
 - Computer use can no longer write a screenshot over a file, and asks before each action.
 - Read aloud cannot be made to write files by the text of a reply.
+
+## 0.6.0rc21 - 2026-12-19
+
+### Changed
+
+- Chats are summarized only when the model's context is nearly full. LocalCode used to halve the limit when it guessed that re-reading the chat would be slow, so a 131K model was summarized at 65K.
+
+### Fixed
+
+- The precompiled GPU libraries are back, built with the verified compiler, so the first start is quick again.
 
 ## 0.6.0rc20 - 2026-12-19
 
