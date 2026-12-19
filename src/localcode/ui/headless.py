@@ -19,7 +19,9 @@ import contextlib
 import json
 import logging
 import os
+import queue
 import re
+import secrets
 import signal
 import subprocess
 import sys
@@ -294,7 +296,7 @@ def _ask(prompt: str) -> dict:
 _ask_client = None
 
 
-def _confirm_in_client(stdin, stdout, waiting: list):
+def _confirm_in_client(inbox: "_Inbox", stdout, waiting: list):
     """Elicitation (MCP 2025-06-18): the client shows the question to its user, whose answer comes back here."""
     count = 0
 
@@ -307,15 +309,14 @@ def _confirm_in_client(stdin, stdout, waiting: list):
             # No fields: the client shows the question with Accept and Decline, nothing to fill in.
             "requestedSchema": {"type": "object", "properties": {}}}}) + "\n")
         stdout.flush()
-        for line in iter(stdin.readline, ""):
-            try:
-                message = json.loads(line)
-            except ValueError:
-                continue
+        while (message := inbox.get()) is not None:
             if isinstance(message, dict) and message.get("id") == key and "method" not in message:
                 # Declined, dismissed and errors are all a no.
                 return (message.get("result") or {}).get("action") == "accept"
+            if inbox.cancelled:
+                return False
             waiting.append(message)
+        waiting.append(None)
         return False
     return ask
 
@@ -418,11 +419,18 @@ def _task_in_window(task: str, project: Path) -> dict | None:
     if running is None or not running[1].get("current"):
         return None
     auth = read_auth_file(run_dir())
-    req = urllib.request.Request(f"http://127.0.0.1:{running[0]}/control",
-                                 data=json.dumps({"action": "task", "name": str(project), "value": task}).encode(),
-                                 headers={**control_headers(auth[0] if auth else ""), "Content-Type": "application/json"})
+    token = secrets.token_hex(16)
+
+    def request(**body):
+        return urllib.request.Request(f"http://127.0.0.1:{running[0]}/control", data=json.dumps(body).encode(),
+                                      headers={**control_headers(auth[0] if auth else ""), "Content-Type": "application/json"})
+
+    def stop() -> None:
+        with contextlib.suppress(Exception), local_urlopen(request(action="task_cancel", token=token), timeout=5):
+            pass
     try:
-        with local_urlopen(req, timeout=TASK_TIMEOUT_S + 30) as r:
+        with _stoppable(stop), local_urlopen(request(action="task", name=str(project), value=task, token=token),
+                                             timeout=TASK_TIMEOUT_S + 30) as r:
             reply = json.loads(r.read().decode())
     except urllib.error.HTTPError:
         return None   # refused before any window saw it
@@ -447,9 +455,10 @@ def _task(task: str, folder: str) -> dict:
     run = subprocess.Popen([sys.executable, "-m", "localcode", "run", "--dir", str(project), task],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
     try:
-        stdout, stderr = run.communicate(timeout=RUN_TIMEOUT_S + 60)
+        with _stoppable(lambda: _end(run, 45)):   # it stops its agent and its model first
+            stdout, stderr = run.communicate(timeout=RUN_TIMEOUT_S + 60)
     except subprocess.TimeoutExpired:
-        _end(run, 45)   # it stops its agent and its model first
+        _end(run, 45)
         return _text("The task ran out of time.", True)
     except BaseException:
         _end(run, 45)
@@ -498,25 +507,78 @@ def mcp_serve(stdin=None, stdout=None) -> int:
         return _mcp_loop(stdin or sys.stdin, stdout or sys.stdout)
 
 
-def _mcp_loop(stdin, stdout) -> int:
-    global _ask_client
-    _ask_client = None
-    waiting: list = []   # messages that arrived while the person was being asked
+class _Inbox:
+    """The client's messages. Read on a thread, so a cancellation is heard while a call is still running."""
 
-    def messages():
-        while True:
-            while waiting:
-                yield waiting.pop(0)
-            line = stdin.readline()
-            if not line:
+    def __init__(self, stdin):
+        self._queue: queue.Queue = queue.Queue()
+        self._lock = threading.Lock()
+        self._call = None            # id of the running call
+        self._stop = None            # how to stop what it started
+        self.cancelled = False
+        threading.Thread(target=self._read, args=(stdin,), daemon=True).start()
+
+    def _read(self, stdin) -> None:
+        for line in iter(stdin.readline, ""):
+            if not line.strip():
+                continue
+            try:
+                message = json.loads(line)
+            except ValueError:
+                message = ValueError
+            if isinstance(message, dict) and message.get("method") == "notifications/cancelled":
+                self._cancel((message.get("params") or {}).get("requestId"))
+            self._queue.put(message)
+        self._queue.put(None)
+
+    def get(self):
+        """The next message, ValueError for one that is not JSON, None at the end."""
+        return self._queue.get()
+
+    def begin(self, call) -> None:
+        with self._lock:
+            self._call, self._stop, self.cancelled = call, None, False
+
+    def _cancel(self, call) -> None:
+        with self._lock:
+            if call is None or call != self._call:
                 return
-            if line.strip():
-                try:
-                    yield json.loads(line)
-                except ValueError:
-                    yield ValueError
+            self.cancelled, stop = True, self._stop
+        if stop is not None:
+            stop()
 
-    for message in messages():
+    @contextlib.contextmanager
+    def stoppable(self, stop):
+        """`stop` ends what the running call started, when the client cancels it or this process is told to stop."""
+        with self._lock:
+            self._stop, late = stop, self.cancelled
+        if late:
+            stop()
+        try:
+            yield
+        except BaseException:
+            stop()
+            raise
+        finally:
+            with self._lock:
+                self._stop = None
+
+
+_inbox: _Inbox | None = None
+
+
+def _stoppable(stop):
+    return _inbox.stoppable(stop) if _inbox is not None else contextlib.nullcontext()
+
+
+def _mcp_loop(stdin, stdout) -> int:
+    global _ask_client, _inbox
+    _ask_client, _inbox = None, _Inbox(stdin)
+    waiting: list = []   # messages that arrived while the person was being asked
+    while True:
+        message = waiting.pop(0) if waiting else _inbox.get()
+        if message is None:
+            return 0
         if message is ValueError:
             reply = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}
         else:
@@ -524,9 +586,11 @@ def _mcp_loop(stdin, stdout) -> int:
                 able = ((message.get("params") or {}).get("capabilities") or {}).get("elicitation")
                 # An empty object means forms; a client that only opens links cannot ask this.
                 forms = isinstance(able, dict) and (not able or "form" in able)
-                _ask_client = _confirm_in_client(stdin, stdout, waiting) if forms else None
+                _ask_client = _confirm_in_client(_inbox, stdout, waiting) if forms else None
+            _inbox.begin(message.get("id") if isinstance(message, dict) else None)
             reply = handle(message) if isinstance(message, dict) else None
+            if _inbox.cancelled:
+                reply = None   # the client no longer waits for it
         if reply is not None:
             stdout.write(json.dumps(reply) + "\n")
             stdout.flush()
-    return 0

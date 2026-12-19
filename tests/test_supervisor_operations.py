@@ -1,4 +1,5 @@
 """Model operations that fail, wait or repeat, and the processes LocalCode starts. No model, no GPU."""
+import json
 import os
 import signal
 import socket
@@ -249,6 +250,42 @@ def test_sigterm_stops_the_agent_too(tmp_path, entry):
         proc.kill()
     assert _gone(pid), "the agent kept working after its command was stopped"
     assert not list((tmp_path / "state").glob("run-*.json"))
+
+
+def test_cancelling_the_call_stops_the_agent_and_the_server_goes_on(tmp_path):
+    """Seen 2026-12-19: a cancelled task kept its model and agent running until someone ended them by hand."""
+    agent = tmp_path / "agent.py"
+    agent.write_text(f"import os, time, pathlib\npathlib.Path({str(tmp_path / 'pid')!r}).write_text(str(os.getpid()))\ntime.sleep(60)\n")
+    server = tmp_path / "server.py"
+    server.write_text(textwrap.dedent(f"""\
+        import subprocess, sys; sys.path.insert(0, {str(SRC)!r})
+        import localcode.ui.ports as ports
+        from localcode.ui import headless
+        ports.find_running = lambda: None
+        real = subprocess.Popen
+        headless.subprocess.Popen = lambda argv, **k: real([sys.executable, {str(agent)!r}], **k)
+        headless.mcp_serve()
+        """))
+    proc = subprocess.Popen([sys.executable, str(server)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def send(**message):
+        proc.stdin.write(json.dumps(message) + "\n")
+        proc.stdin.flush()
+    try:
+        send(id=7, method="tools/call", params={"name": "localcode_task", "arguments": {"task": "x", "folder": "/tmp"}})
+        end = time.monotonic() + 30
+        while not ((tmp_path / "pid").exists() and (tmp_path / "pid").read_text()) and time.monotonic() < end:
+            time.sleep(0.05)
+        pid = int((tmp_path / "pid").read_text())
+        send(method="notifications/cancelled", params={"requestId": 6})   # another call: not this one
+        time.sleep(0.3)
+        os.kill(pid, 0)
+        send(method="notifications/cancelled", params={"requestId": 7})
+        assert _gone(pid), "the agent kept working after the call was cancelled"
+        send(id=8, method="ping")
+        assert json.loads(proc.stdout.readline())["id"] == 8   # and no answer to the cancelled call
+    finally:
+        proc.kill()
 
 
 # 5. sidecars beside a quant in a folder of the repo -------------------------------------

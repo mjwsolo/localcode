@@ -58,3 +58,13 @@ def test_a_question_for_the_person_travels_back_to_the_caller():
     thread.start()
     assert queue.submit({"action": "mcp_add"})["confirm"] == "Add MCP mail"
     thread.join()
+
+
+def test_a_cancelled_task_is_no_longer_pending():
+    queue, got = ControlQueue(), []
+    caller = threading.Thread(target=lambda: got.append(queue.submit({"action": "task"}, answer=30, token="t")))
+    caller.start()
+    key = queue.next(3)["id"]
+    assert queue.pending(key) and queue.cancel("other") is False and queue.cancel("t") is True
+    caller.join(3)
+    assert got == [{"ok": False, "message": "Cancelled."}] and queue.pending(key) is False and queue.cancel("t") is False

@@ -10,6 +10,7 @@ export type TaskContext = {
   readonly client: {
     readonly session: {
       create(input: { location: { directory: string }; model?: { id: string; providerID: string; variant?: string } }): Promise<{ id: string }>;
+      interrupt(input: { sessionID: string }): Promise<unknown>;
       prompt(input: { sessionID: string; text: string; delivery: "steer" }): Promise<unknown>;
     };
     readonly experimental: { readonly session: { wait(input: { sessionID: string }): Promise<unknown> } };
@@ -48,8 +49,9 @@ export function taskAnswer(messages: readonly Message[]): string {
   return "(the agent finished without a written answer)";
 }
 
-/** Run `task` in `folder` in this window and wait for its answer. `settle`: LocalCode's own follow-ups start a moment after a reply ends. */
-export async function runOutsideTask(context: TaskContext, folder: string, task: string, settle = 3_000): Promise<string> {
+/** Run `task` in `folder` in this window and wait for its answer. `settle`: LocalCode's own
+ *  follow-ups start a moment after a reply ends. `wanted`: whether the app that asked still waits; when not, the chat stops. */
+export async function runOutsideTask(context: TaskContext, folder: string, task: string, settle = 3_000, wanted: () => Promise<boolean> = async () => true, every = 2_000): Promise<string> {
   const model = context.ui.model.current();
   const session = await context.client.session.create({
     location: { directory: realpathSync(folder) },
@@ -58,9 +60,18 @@ export async function runOutsideTask(context: TaskContext, folder: string, task:
   const sessionID = session.id;
   show(context, sessionID);
   await context.client.session.prompt({ sessionID, text: task, delivery: "steer" });
-  do {
-    await context.client.experimental.session.wait({ sessionID });
-    await new Promise((resolve) => setTimeout(resolve, settle));
-  } while (context.data.session.status(sessionID) === "running");
+  let checking = false;
+  const watch = setInterval(async () => {
+    if (checking) return;
+    checking = true;
+    if (!(await wanted().catch(() => true))) { clearInterval(watch); await context.client.session.interrupt({ sessionID }).catch(() => {}); }
+    checking = false;
+  }, every);
+  try {
+    do {
+      await context.client.experimental.session.wait({ sessionID });
+      await new Promise((resolve) => setTimeout(resolve, settle));
+    } while (context.data.session.status(sessionID) === "running");
+  } finally { clearInterval(watch); }
   return taskAnswer((await context.client.message.list({ sessionID, limit: 50, order: "desc" })).data);
 }

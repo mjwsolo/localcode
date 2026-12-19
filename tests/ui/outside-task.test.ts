@@ -51,3 +51,12 @@ test("a stopped or failed task is an error, and only this turn's words are its a
   expect(() => taskAnswer([{ type: "idle", outcome: "failed", error: { message: "no memory" } }])).toThrow("no memory");
   expect(taskAnswer([{ type: "idle" }, { type: "user" }, { type: "assistant", content: [{ type: "text", text: "old" }] }])).toContain("without a written answer");
 });
+
+test("the chat stops when the app that asked no longer waits", async () => {
+  const { context, log } = window();
+  let end = () => {};
+  context.client.session.interrupt = async (input: any) => { log.push(["interrupt", input.sessionID]); end(); };
+  context.client.experimental.session.wait = () => new Promise<void>((resolve) => { end = resolve; });
+  await runOutsideTask(context, tmpdir(), "x", 0, async () => false, 5);
+  expect(log.at(-1)).toEqual(["interrupt", "new"]);
+});

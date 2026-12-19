@@ -109,6 +109,7 @@ def test_a_task_runs_in_the_open_window_and_only_by_itself_without_one(open_loca
     monkeypatch.setattr(ports, "find_running", lambda *a: (port, {"current": "m-Q4", "state": "ready"}))
     monkeypatch.setattr(headless.subprocess, "Popen", lambda *a, **k: pytest.fail("ran twice"))
     assert headless._task("count files", str(tmp_path))["content"][0]["text"] == "Model: none"   # the window's answer
+    assert seen[-1][1].pop("token")   # names the task, so it can be cancelled
     assert seen[-1][1] == {"action": "task", "name": str(tmp_path.resolve()), "value": "count files"}
     for message in (NO_WINDOW, "Unknown action. Use one of: status."):
         monkeypatch.setattr(json, "loads", lambda text, _m=message: {"ok": False, "message": _m})

@@ -3188,7 +3188,10 @@ def make_handler(sup: Supervisor):
                     return self._json({"error": "action required"}, 400)
                 request = {k: body[k] for k in ("action", "name", "value", "confirm", "confirmed") if isinstance(body.get(k), str)}
                 # A task is answered when it is done; everything else when the person has decided.
-                wait = {"answer": float(TASK_TIMEOUT_S)} if request["action"] == "task" else {}
+                token = str(body.get("token") or "")
+                if request["action"] == "task_cancel":
+                    return self._json({"ok": sup.control_queue.cancel(token)})
+                wait = {"answer": float(TASK_TIMEOUT_S), "token": token} if request["action"] == "task" else {}
                 return self._json(sup.control_queue.submit(request, **wait))
             if u.path in ("/control/pending", "/control/result"):
                 key = str(body.get("id", "")) if isinstance(body, dict) else ""

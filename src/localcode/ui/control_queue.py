@@ -17,26 +17,41 @@ class ControlQueue:
     def __init__(self):
         self._changed = threading.Condition()
         self._waiting: list[dict] = []
+        self._tokens: dict[str, str] = {}
         self._asked: dict[str, dict | None] = {}    # id -> the answer, None until it arrives
 
-    def submit(self, request: dict, *, pickup: float = 6.0, answer: float = 300.0) -> dict:
+    def submit(self, request: dict, *, pickup: float = 6.0, answer: float = 300.0, token: str = "") -> dict:
         """Hand `request` to a window and wait for its answer. `pickup` bounds how long a window may
-        take to collect it, `answer` how long the person may take to decide."""
+        take to collect it, `answer` how long the person may take to decide. `token` names it for cancel()."""
         key = uuid.uuid4().hex
         item = {"id": key, "request": request}
         with self._changed:
             self._asked[key] = None
+            if token:
+                self._tokens[token] = key
             self._waiting.append(item)
             self._changed.notify_all()
             try:
                 if not self._changed.wait_for(lambda: item not in self._waiting, pickup):
                     return {"ok": False, "message": NO_WINDOW}
                 self._changed.wait_for(lambda: self._asked[key] is not None, answer)
+                # Cancelled or timed out: the key goes away, which tells the window that nobody waits any more.
                 return self._asked[key] or {"ok": False, "message": "No answer in the LocalCode window."}
             finally:
                 if item in self._waiting:
                     self._waiting.remove(item)
                 del self._asked[key]
+                self._tokens.pop(token, None)
+
+    def cancel(self, token: str) -> bool:
+        """The app that sent this request gave up on it."""
+        with self._changed:
+            key = self._tokens.get(token)
+            if key is None:
+                return False
+            self._asked[key] = {"ok": False, "message": "Cancelled."}
+            self._changed.notify_all()
+            return True
 
     def next(self, wait: float) -> dict | None:
         """The next request for a window, or None after `wait` seconds."""

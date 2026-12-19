@@ -1,8 +1,10 @@
 """localcode_control while no LocalCode window is open."""
 import io
 import json
+import os
 import shutil
 import sys
+import threading
 
 import pytest
 
@@ -52,25 +54,29 @@ def test_a_model_opens_localcode_without_a_question(closed):
 
 
 def _session(answer, *, capabilities, call):
-    """One MCP session: a tool call, and the person's answer when the client is asked to put a question."""
-    class In(io.StringIO):
-        def readline(self):   # the answer exists only once the question was sent
-            line = super().readline()
-            if line or not answer:
-                return line
-            sent = [json.loads(x) for x in out.getvalue().splitlines()]
-            ask = next((m for m in sent if m.get("method") == "elicitation/create"), None)
-            done = any(m.get("id") == 2 and "result" in m for m in sent)
-            return "" if ask is None or done else json.dumps({"jsonrpc": "2.0", "id": ask["id"], **answer}) + "\n"
+    """One MCP session over pipes, as a client runs it: a tool call, then the person's answer to the question."""
+    read_end, write_end = os.pipe()
+    sent, asked = [], threading.Event()
 
-    out = io.StringIO()
-    lines = [{"id": 1, "method": "initialize", "params": {"capabilities": capabilities}},
-             {"id": 2, "method": "tools/call", "params": {"name": "localcode_control", "arguments": call}},
-             {"id": 3, "method": "ping"}]
-    headless.mcp_serve(In("".join(json.dumps(x) + "\n" for x in lines)), out)
-    sent = [json.loads(x) for x in out.getvalue().splitlines()]
+    class Out(io.StringIO):
+        def write(self, text):
+            message = json.loads(text)
+            sent.append(message)
+            if message.get("method") == "elicitation/create":
+                client.write(json.dumps({"id": 3, "method": "ping"}) + "\n" + json.dumps({"id": message["id"], **answer}) + "\n")
+                client.flush()
+            if message.get("id") == 3:
+                asked.set()
+                client.close()
+
+    with os.fdopen(read_end) as stdin, os.fdopen(write_end, "w") as client:
+        for message in ({"id": 1, "method": "initialize", "params": {"capabilities": capabilities}},
+                        {"id": 2, "method": "tools/call", "params": {"name": "localcode_control", "arguments": call}}):
+            client.write(json.dumps(message) + "\n")
+        client.flush()
+        headless.mcp_serve(stdin, Out())
+    assert asked.is_set()   # what arrived while the person was asked is answered too
     result = next(m for m in sent if m.get("id") == 2)["result"]
-    assert any(m.get("id") == 3 for m in sent)   # what arrived while the person was asked is answered too
     return [m["params"]["message"] for m in sent if m.get("method")], result["isError"], result["content"][0]["text"]
 
 
