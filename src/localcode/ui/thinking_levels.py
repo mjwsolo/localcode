@@ -1,6 +1,6 @@
 """Thinking levels the loaded model offers, from what its server reports.
 
-Thinking stays off unless the user asks (Settings > Thinking, or /effort for one
+Thinking stays off unless the user asks (/thinking, or the localcode tool; for one
 model). Models control it three ways, and the levels follow the model, never a
 fixed list:
 

@@ -84,6 +84,7 @@ export function connectRows(s: ConnectInfo): Option[] {
     { title: "Other apps", value: "apps", description: "Set an OpenAI compatible provider to the base URL, model ID and API key", category: "Call the model directly (OpenAI compatible)" },
     { title: "Run a task (command)", value: "run", description: 'localcode run "task" --dir <folder>', category: "Call LocalCode (the agent)" },
     { title: "Add to Claude Code (MCP)", value: "mcp-claude", description: "claude mcp add localcode -- localcode mcp serve", category: "Call LocalCode (the agent)" },
+    { title: "Add to Codex (MCP)", value: "mcp-codex", description: "codex mcp add localcode -- localcode mcp serve", category: "Call LocalCode (the agent)" },
     { title: "MCP config (other clients)", value: "mcp-json", description: "command localcode, args mcp serve (stdio, this Mac only)", category: "Call LocalCode (the agent)" },
   ];
 }
@@ -102,6 +103,7 @@ export function connectText(value: string, s: ConnectInfo, key?: string): string
     case "apps": return `Base URL: ${s.base_url}\nModel: ${model}\nAPI key: ${key ?? ""}`;
     case "run": return 'localcode run "describe this project" --dir .';
     case "mcp-claude": return "claude mcp add localcode -- localcode mcp serve";
+    case "mcp-codex": return "codex mcp add localcode -- localcode mcp serve";
     case "mcp-json": return MCP_CONFIG;
   }
   return undefined;

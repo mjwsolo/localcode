@@ -9,9 +9,10 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Added
 
-- Muse Glimmer 1.5 30B, Meta's December 2026 update, from Unsloth: Q4 (15.7 GB) and Q8 (29.6 GB), with image input and its own DFlash 2 drafter for faster replies. It always reasons; /effort sets low, medium, high or xhigh. Muse Glimmer 1.0 stays in the list. Image input needed an upstream llama.cpp change (PR 35153), added to the bundled server.
-- Ask LocalCode to change itself: "turn off my Outlook MCP", "add this MCP", "set thinking to high", "open the models menu". MCP changes apply without a restart. Adding, removing or turning something on asks you first.
-- `localcode mcp serve` offers the same controls to Claude Code, Codex and other MCP clients (`localcode_control`). Changes are confirmed in your open LocalCode window.
+- Muse Glimmer 1.5 30B, Meta's December 2026 update, from Unsloth: Q4 (15.7 GB) and Q8 (29.6 GB), with image input and its own DFlash 2 drafter for faster replies. It always reasons; /thinking sets low, medium, high or xhigh. Muse Glimmer 1.0 stays in the list. Image input needed an upstream llama.cpp change (PR 35153), added to the bundled server.
+- Ask LocalCode to change itself: "turn off my Outlook MCP", "add this MCP", "set thinking to high", "switch to Qwen", "open settings". MCP, skill and permission changes apply without a restart; a model switch waits for the reply to end. Adding, removing or turning something on, and auto-accepting permissions, asks you first.
+- `/thinking`: a slider from off to the loaded model's highest thinking level. Left and right move it, Enter saves it for every chat. It replaces the Thinking row in /settings.
+- `localcode mcp serve` offers the same controls to Claude Code, Codex and other MCP clients (`localcode_control`). You confirm in your open LocalCode window, or in a macOS dialog while LocalCode is closed.
 
 ### Changed
 

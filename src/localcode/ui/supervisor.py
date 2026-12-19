@@ -970,7 +970,7 @@ class Supervisor:
         log(f"supervisor: context per slot {self.ctx} (total {self.ctx_total}, slots {self.slots})")
 
     def _thinking_from_props(self, props: dict, alias: str | None) -> dict:
-        """The loaded model's thinking levels (ui/thinking_levels.py), for the UI's Settings > Thinking and /effort."""
+        """The loaded model's thinking levels (ui/thinking_levels.py), for the UI's /thinking."""
         from localcode.ui.server_cmd import catalog_choice
         from localcode.ui.thinking_levels import thinking_levels
         control = ""
@@ -2889,6 +2889,9 @@ def make_handler(sup: Supervisor):
             if u.path == "/control/next":
                 # A window waits here; short enough that a closed window's thread ends soon.
                 return self._json(sup.control_queue.next(5.0) or {})
+            if u.path == "/control/models":
+                from localcode.installed_models import installed
+                return self._json({"current": sup.current, "models": installed(list(sup._installed_models().values()))})
             if u.path == "/catalog":
                 return self._json(sup.catalog())
             if u.path == "/quants":

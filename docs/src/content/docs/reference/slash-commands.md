@@ -18,8 +18,9 @@ Type `/` in the prompt to open the command palette. Text that starts with `/` is
 | `/rename` | Rename the chat (`/rename My title`, or empty to name it from the chat) |
 | `/resume` | Switch to another chat |
 | `/server` | The model server: status, speed, start or stop, API address and port |
-| `/settings` | Settings, including Permissions, Thinking, the shell sandbox, Project context (LOCALCODE.md), a support report and Experimental features |
+| `/settings` | Settings, including Permissions, the shell sandbox, Project context (LOCALCODE.md), a support report and Experimental features |
 | `/skills` | Skills: switch them on or off, import from other agents. Use one by typing `@` and its name |
+| `/thinking` | How long the model thinks before answering: a slider from off to its highest level |
 | `/remote` | Control LocalCode from your iPhone. [Experimental](/localcode/reference/experimental/): shown once Settings, Experimental features is on |
 
 ## Shell commands
@@ -37,5 +38,5 @@ Dictation runs on this Mac and shares the GPU with the coding model, so it gives
 ## Notes
 
 - Image support downloads with a vision model. For a model you downloaded without it, pasting or attaching an image offers to add it, with its size, before anything downloads.
-- Thinking is a row in `/settings`: it turns a model's thinking mode on or off. Hidden reasoning is off by default for every model.
+- `/thinking` offers the loaded model's own levels. Left and right move the slider, Enter saves the level for every chat. Hidden reasoning is off by default for every model.
 - `/models` opens the picker described in [Models](/localcode/start-here/choose-a-model).

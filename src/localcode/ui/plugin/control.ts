@@ -5,19 +5,19 @@
  * every other menu belong to the window, which is asked over RPC.
  *
  * Text the model reads (a web page, an email) can ask for things too. Whatever adds abilities or
- * removes something asks the person first; permission and sandbox settings are never changed
- * here, only their menu is opened.
+ * removes something, and auto-accepting permissions, asks the person first. The shell sandbox
+ * is never changed here, only its menu is opened.
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "fs";
 import { homedir } from "os";
 import { basename, dirname, join } from "path";
 
-const ACTIONS = ["status", "mcp_on", "mcp_off", "mcp_add", "mcp_remove", "skill_on", "skill_off", "thinking", "open"] as const;
+const ACTIONS = ["status", "mcp_on", "mcp_off", "mcp_add", "mcp_remove", "skill_on", "skill_off", "thinking", "model", "permissions", "open"] as const;
 type Action = (typeof ACTIONS)[number];
 export type ControlInput = { action: Action; name?: string; value?: string };
 
 export const CONTROL_DESCRIPTION =
-  "Control LocalCode: MCPs, skills, thinking, menus. status lists names.";
+  "Control LocalCode: MCPs, skills, thinking, model, permissions (ask/auto), menus. status lists names.";
 
 export const ControlSchema = {
   type: "object",
@@ -80,18 +80,24 @@ export function mcpSpec(value: string): Json {
   return { type: "local", command, enabled: true };
 }
 
+export type InstalledModel = { alias: string; title: string; group: string; filename: string };
+
 export type ControlHost = {
   servers(): Promise<{ name: string; status: string; error?: string }[]>;
   skills(): string[];
   /** Rejects when the person says no. */
   ask(what: string): Promise<void>;
   /** Ask the window that shows this session; undefined when no window answers (a headless run). */
-  window(request: { open?: string; thinking?: string; info?: boolean }): Promise<{ ok: boolean; message: string } | undefined>;
+  window(request: { open?: string; thinking?: string; info?: boolean; model?: InstalledModel }): Promise<{ ok: boolean; message: string } | undefined>;
+  models(): Promise<{ current?: string; models: InstalledModel[] }>;
+  /** Start loading a downloaded model; resolves with what to tell the model that asked. */
+  switchModel(model: InstalledModel, ask: (what: string) => Promise<void>): Promise<string>;
   computerUse(on: boolean): Promise<void>;
   dir?: string;
 };
 
-const NO_WINDOW = "No LocalCode window shows this chat.";
+const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const NO_WINDOW = "LocalCode is not open here. Use model to open it.";
 
 export async function control(input: ControlInput, host: ControlHost): Promise<string> {
   const dir = host.dir ?? configDir();
@@ -106,19 +112,49 @@ export async function control(input: ControlInput, host: ControlHost): Promise<s
     const off = new Set<string>(readJson(cli).session?.disabled_skills ?? []);
     const servers = await host.servers();
     const skills = host.skills();
-    const info = await host.window({ info: true });
+    const [info, { current, models }] = [await host.window({ info: true }), await host.models()];
     return [
       `MCPs: ${servers.map((s) => `${s.name} (${s.status}${s.error ? ": " + s.error.slice(0, 120) : ""})`).join(", ") || "none"}`,
       `Skills: ${skills.map((s) => `${s} (${off.has(s) ? "off" : "on"})`).join(", ") || "none"}`,
+      `Models: ${models.map((m) => m.alias + (m.alias === current ? " (loaded)" : "")).join(", ") || "none"}`,
+      ...(info ? [] : [`Thinking: ${readJson(cli).session?.reasoning ?? "off"}`]),
+      `Permissions: ${readJson(cli).session?.permissions === "autoaccept" ? "auto" : "ask"}`,
       info?.message ?? NO_WINDOW,
     ].join("\n");
   }
 
-  if (action === "thinking" || action === "open") {
-    const result = await host.window(action === "open" ? { open: name.replace(/^\//, "") } : { thinking: name });
+  if (action === "thinking") {
+    const result = await host.window({ thinking: name });
+    if (result && !result.ok) throw new Error(result.message);
+    // Saved as /thinking saves it, so new chats and the next start use it; with no window that is all there is.
+    const wanted = /^default$/i.test(name) ? "off" : name.toLowerCase();
+    if (!LEVELS.includes(wanted)) throw new Error(`Levels: ${LEVELS.join(", ")}.`);
+    const data = readJson(cli);
+    writeJson(cli, { ...data, session: { ...(isObject(data.session) ? data.session : {}), reasoning: wanted } });
+    return result?.message ?? `Thinking: ${wanted}.`;
+  }
+
+  if (action === "open") {
+    const result = await host.window({ open: name.replace(/^\//, "") });
     if (!result) throw new Error(NO_WINDOW);
     if (!result.ok) throw new Error(result.message);
     return result.message;
+  }
+
+  if (action === "model") {
+    const { current, models } = await host.models();
+    const model = findModel(name, models);
+    if (model.alias === current) return `${model.alias} is already loaded.`;
+    return host.switchModel(model, host.ask);
+  }
+
+  if (action === "permissions") {
+    const auto = /^auto/i.test(name);
+    if (!auto && !/^(ask|prompt)$/i.test(name)) throw new Error("permissions is ask or auto.");
+    if (auto) await host.ask("Auto-accept permission requests (no more questions before most actions)");
+    const data = readJson(cli);
+    writeJson(cli, { ...data, session: { ...(isObject(data.session) ? data.session : {}), permissions: auto ? "autoaccept" : "prompt" } });
+    return `Permissions: ${auto ? "auto" : "ask"}.`;
   }
 
   if (action === "skill_on" || action === "skill_off") {
@@ -144,7 +180,7 @@ export async function control(input: ControlInput, host: ControlHost): Promise<s
     const mcp = isObject(config.mcp) ? config.mcp : {};
     // Beside the servers already there, in whichever of the two layouts the file uses.
     writeJson(file, { ...config, mcp: isObject(mcp.servers) ? { ...mcp, servers: { ...mcp.servers, [name]: spec } } : { ...mcp, [name]: spec } });
-    return `Added ${name}. Connecting.`;
+    return `Added ${name}.`;
   }
 
   const servers = await host.servers();
@@ -171,7 +207,30 @@ export async function control(input: ControlInput, host: ControlHost): Promise<s
     at[server] = { ...rest, enabled: on };
   }
   writeJson(file, config);
-  return action === "mcp_remove" ? `Removed ${server}.` : `${server} is ${on ? "connecting" : "off"}.`;
+  return action === "mcp_remove" ? `Removed ${server}.` : `${server} is ${on ? "on" : "off"}.`;
+}
+
+/** The one downloaded model `name` means: its exact name, else the only one containing every word of it. */
+export function findModel(name: string, models: InstalledModel[]): InstalledModel {
+  const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const exact = models.find((m) => plain(m.alias) === plain(name));
+  if (exact) return exact;
+  const words = plain(name).split(" ").filter(Boolean);
+  const hits = words.length ? models.filter((m) => { const text = plain(`${m.alias} ${m.title}`); return words.every((w) => text.includes(w)); }) : [];
+  if (hits.length === 1) return hits[0];
+  throw new Error(hits.length
+    ? `Which one? ${hits.map((m) => m.alias).join(", ")}.`
+    : `No downloaded model named ${name}. Downloaded: ${models.map((m) => m.alias).join(", ") || "none"}. Others: open models.`);
+}
+
+/** The servers in the settings file, for when no runtime is there to list them. */
+export function savedServers(dir = configDir()): { name: string; status: string }[] {
+  const mcp = readJson(configFile(dir)).mcp;
+  if (!isObject(mcp)) return [];
+  const flat = Object.fromEntries(Object.entries(mcp).filter(([name, s]) => name !== "servers" && name !== "timeout" && isObject(s)));
+  const nested = isObject(mcp.servers) ? mcp.servers : {};
+  return Object.entries({ ...nested, ...flat }).filter(([, s]) => isObject(s))
+    .map(([name, s]) => ({ name, status: s.enabled === false || s.disabled === true ? "off" : "on" }));
 }
 
 /** Skill folders the person installed, by id. */
@@ -185,15 +244,17 @@ export function installedSkills(dir = configDir()): string[] {
 
 /** Turn computer use on or off through the LocalCode service, as Settings > Plugins does. */
 export async function setComputerUse(on: boolean) {
-  const base = process.env.LOCALCODE_CONTROL_URL;
-  if (!base) throw new Error("The LocalCode service is not running.");
-  const r = await fetch(`${base}/plugins/enable`, {
-    method: "POST", signal: AbortSignal.timeout(10_000), body: JSON.stringify({ key: "computer-use", on }),
-    headers: { "content-type": "application/json", "x-localcode-token": process.env.LOCALCODE_CONTROL_TOKEN ?? "" },
-  });
-  const result: any = await r.json().catch(() => ({}));
-  if (!r.ok || result.error) throw new Error(result.error ?? `HTTP ${r.status}`);
+  const r = await service("/plugins/enable", { key: "computer-use", on });
+  if (r.error || r.status >= 400) throw new Error(r.error ?? `HTTP ${r.status}`);
 }
+
+/** Ask the window showing a session to switch; `window` is the host's own way to reach it. */
+export const switchIn = (window: ControlHost["window"]) => async (model: InstalledModel) => {
+  const r = await window({ model });
+  if (!r) throw new Error(NO_WINDOW);
+  if (!r.ok) throw new Error(r.message);
+  return r.message;
+};
 
 /** The runtime's MCP list, from either the server plugin's or the window's client. */
 export const serverList = (list: any): { name: string; status: string; error?: string }[] =>
@@ -204,23 +265,78 @@ export const serverList = (list: any): { name: string; status: string; error?: s
 type Command = { id?: string; title?: string; slash?: { name: string; aliases?: string[] } };
 export type WindowContext = {
   readonly keymap: { commands(): readonly Command[]; dispatch(id: string, input?: string): void };
-  readonly ui: { readonly model: { current(): { modelID: string; variant?: string } | undefined; variant: { list(): readonly string[]; set(v: string | undefined): boolean } } };
+  readonly ui: { readonly model: { current(): { modelID: string; variant?: string } | undefined; variant: { list(): readonly string[]; set(v: string | undefined): boolean }; set?(model: { providerID: string; modelID: string }): boolean } };
 };
+
+const service = async (path: string, body?: unknown): Promise<any> => {
+  const base = process.env.LOCALCODE_CONTROL_URL;
+  if (!base) throw new Error("The LocalCode service is not running.");
+  const r = await fetch(base + path, {
+    method: body === undefined ? "GET" : "POST", signal: AbortSignal.timeout(10_000), ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    headers: { "content-type": "application/json", "x-localcode-token": process.env.LOCALCODE_CONTROL_TOKEN ?? "" },
+  });
+  return { status: r.status, ...(await r.json().catch(() => ({}))) };
+};
+
+export async function installedModels(): Promise<{ current?: string; models: InstalledModel[] }> {
+  const r = await service("/control/models");
+  return { current: r.current ?? undefined, models: r.models ?? [] };
+}
+
+type Notify = (variant: "info" | "success" | "error", message: string) => void;
+
+/**
+ * Load `model` once no reply is running (the one that asked for it included), then select it in this window, as
+ * /models does. `busy` says whether a reply runs here; the service itself refuses while any request is active.
+ */
+export async function switchModel(model: InstalledModel, select: () => boolean, busy: () => boolean, notify: Notify, every = 700, limit = 1200) {
+  const pause = () => new Promise((resolve) => setTimeout(resolve, every));
+  try {
+    for (let idle = 0, n = 0; ; n++) {
+      if (n > limit) throw new Error("a reply is still running");
+      // Between two steps of a reply nothing runs for a moment, so idle has to hold.
+      idle = busy() ? 0 : idle + 1;
+      if (idle >= 3) {
+        const r = await service("/select", { group: model.group, filename: model.filename });
+        if (!r.error) break;
+        if (!r.force_required) throw new Error(r.error);
+        idle = 0;
+      }
+      await pause();
+    }
+    notify("info", `Loading ${model.alias}`);
+    for (let n = 0; ; n++) {
+      const st = await service("/status");
+      if (st.state === "error") throw new Error(st.detail || "it could not be loaded");
+      if (st.state === "ready" && st.current === model.alias && select()) break;
+      if (n > limit) throw new Error("it took too long to load");
+      await pause();
+    }
+    notify("success", `${model.alias} is loaded.`);
+  } catch (error) {
+    notify("error", `Could not switch to ${model.alias}: ${error instanceof Error ? error.message : error}`);
+  }
+}
 
 /** Menus that end or replace the chat the model is answering in. The person types these. */
 const PERSON_ONLY = new Set(["exit", "new", "clear", "undo", "redo", "restart", "reload", "cd"]);
 
-export function windowControl(context: WindowContext, request: { open?: string; thinking?: string; info?: boolean }): { ok: boolean; message: string } {
+export function windowControl(context: WindowContext, request: { open?: string; thinking?: string; info?: boolean; model?: InstalledModel }, switching?: (model: InstalledModel) => void): { ok: boolean; message: string } {
+  if (request.model) {
+    if (!switching || !context.ui.model.set) return { ok: false, message: "This window cannot switch models. Use open models." };
+    switching(request.model);
+    return { ok: true, message: `Switching to ${request.model.alias} when the current reply ends.` };
+  }
   const commands = context.keymap.commands().filter((c) => c.id && c.slash && !PERSON_ONLY.has(c.slash.name));
-  const levels = ["default", ...context.ui.model.variant.list().filter((v) => v !== "default")];
+  const levels = ["off", ...context.ui.model.variant.list().filter((v) => v !== "default")];
   if (request.info) {
     const model = context.ui.model.current();
-    return { ok: true, message: `Model: ${model?.modelID ?? "none"}\nThinking: ${model?.variant ?? "default"} (${levels.join(", ")})\nMenus: ${[...new Set(commands.map((c) => c.slash!.name))].sort().join(", ")}` };
+    return { ok: true, message: `Thinking: ${model?.variant ?? "off"} (${levels.join(", ")})\nMenus: ${[...new Set(commands.map((c) => c.slash!.name))].sort().join(", ")}` };
   }
   if (request.thinking) {
-    const level = levels.find((v) => v.toLowerCase() === request.thinking!.toLowerCase());
+    const level = levels.find((v) => v.toLowerCase() === request.thinking!.toLowerCase().replace(/^default$/, "off"));
     if (!level) return { ok: false, message: `Levels: ${levels.join(", ")}.` };
-    return context.ui.model.variant.set(level === "default" ? undefined : level)
+    return context.ui.model.variant.set(level === "off" ? undefined : level)
       ? { ok: true, message: `Thinking: ${level}.` }
       : { ok: false, message: "The thinking level could not be changed." };
   }

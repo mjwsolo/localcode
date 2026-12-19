@@ -1,0 +1,306 @@
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index 8923429..e3d2bf8 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -1143,7 +1143,7 @@ function App() {
+         title: "Thinking level",
+         category: "Agent",
+         palette: local.model.variant.list().length === 0 ? undefined : (true as const),
+-        slash: { name: "variants", aliases: ["effort"] },
++        slash: { name: "thinking", aliases: ["effort", "variants"] },
+         run: () => {
+           if (local.model.variant.list().length === 0) {
+             return toast.show({
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index 024437b..a91f8e1 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -99,16 +99,6 @@ export const settings: Setting[] = [
+     labels: ["jump to latest", "keep position"],
+     keywords: ["submit", "scroll position", "jump to latest", "follow"],
+   },
+-  {
+-    title: "Thinking",
+-    category: "Session",
+-    path: ["session", "reasoning"],
+-    description: "How long models that can reason think before answering: more is slower, sometimes better. Each model uses its nearest level; /effort sets one model's exact level",
+-    default: "off",
+-    values: ["off", "low", "medium", "high", "max"],
+-    labels: ["off", "low", "medium", "high", "highest"],
+-    keywords: ["reasoning", "thinking", "chain of thought", "think", "effort", "level", "budget"],
+-  },
+   {
+     title: "Reasoning shown",
+     category: "Session",
+diff --git a/packages/tui/src/component/dialog-variant.tsx b/packages/tui/src/component/dialog-variant.tsx
+index 74c2e36..24d1dd0 100644
+--- a/packages/tui/src/component/dialog-variant.tsx
++++ b/packages/tui/src/component/dialog-variant.tsx
+@@ -1,44 +1,89 @@
+-import { createMemo } from "solid-js"
++import { createMemo, For, onMount } from "solid-js"
++import { createStore } from "solid-js/store"
++import { TextAttributes } from "@opentui/core"
++import { useTerminalDimensions } from "@opentui/solid"
++import { useConfig } from "../config"
++import { Keymap } from "../context/keymap"
+ import { useLocal } from "../context/local"
+-import { DialogSelect } from "../ui/dialog-select"
+-import { useDialog } from "../ui/dialog"
+-import { useNewDesigns } from "../config"
++import { useTheme } from "../context/theme"
++import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
++import { useToast } from "../ui/toast"
++import { lastStatus } from "../util/localcode"
++import { centered, describe, stopWidth, track } from "../util/thinking-slider"
+ 
++/** LocalCode: /thinking, one slider from no thinking to the model's highest level. Enter saves it for every chat. */
+ export function DialogVariant() {
+   const local = useLocal()
+   const dialog = useDialog()
+-  const newDesigns = useNewDesigns()
++  const config = useConfig()
++  const toast = useToast()
++  const theme = useTheme().surface("dialog")
++  const size = useTerminalDimensions()
+ 
+-  const options = createMemo(() => [
+-    {
+-      // LocalCode: no level is the model's default, thinking off.
+-      value: "default",
+-      title: "Off",
+-      onSelect: () => {
+-        dialog.clear()
+-        local.model.variant.set(undefined)
+-      },
+-    },
+-    ...local.model.variant
+-      .list()
+-      .filter((variant) => variant !== "default")
+-      .map((variant) => ({
+-        value: variant,
+-        title: variant,
+-        onSelect: () => {
+-          dialog.clear()
+-          local.model.variant.set(variant)
+-        },
+-      })),
+-  ])
++  // The first stop is no level: thinking off, or the model's own default when it always thinks.
++  const canTurnOff = () =>
++    (lastStatus() as { thinking?: { off?: boolean } } | undefined)?.thinking?.off !== false
++  const levels = createMemo(() => local.model.variant.list().filter((level) => level !== "default"))
++  const labels = createMemo(() => [canTurnOff() ? "off" : "default", ...levels()])
++  const [store, setStore] = createStore({
++    active: Math.max(0, levels().indexOf(local.model.variant.current() ?? "") + 1),
++  })
++  const width = createMemo(() => stopWidth(labels(), Math.min(size().width - 8, 76)))
++  const line = createMemo(() => track(labels().length, store.active, width()))
++  const margin = () => " ".repeat(Math.floor(width() / 2))
++  const move = (step: number) =>
++    setStore("active", Math.min(labels().length - 1, Math.max(0, store.active + step)))
+ 
++  function save(index = store.active) {
++    const level = index === 0 ? undefined : levels()[index - 1]
++    dialog.clear()
++    local.model.variant.set(level)
++    void config
++      .update((draft) => {
++        draft.session = { ...draft.session, reasoning: level ?? "off" }
++      })
++      .catch(toast.error)
++  }
++
++  onMount(() => dialog.setSize("large"))
++  Keymap.createLayer(() => ({
++    mode: "modal",
++    commands: [
++      { bind: "left", title: "Faster", group: "Dialog", run: () => move(-1) },
++      { bind: "right", title: "Smarter", group: "Dialog", run: () => move(1) },
++      { bind: "return", title: "Save", group: "Dialog", run: () => save() },
++      { bind: "escape", title: "Cancel", group: "Dialog", run: () => dialog.clear() },
++    ],
++  }))
++
++  const ends = () => Math.max(1, (labels().length - 1) * width() + 1 - "Faster".length - "Smarter".length)
+   return (
+-    <DialogSelect<string>
+-      options={options()}
+-      title={"Thinking"}
+-      renderFilter={!newDesigns()}
+-      current={local.model.variant.current() ?? "default"}
+-      flat={true}
+-    />
++    <DialogLayout
++      header={<DialogHeader title="Thinking" />}
++      buttons={<text fg={theme.text.muted}>←/→ to adjust · enter to save · esc to cancel</text>}
++    >
++      <text fg={theme.text.base}>{margin() + "Faster" + " ".repeat(ends()) + "Smarter"}</text>
++      <text fg={theme.text.muted}>
++        {margin() + line().left}
++        <span style={{ fg: theme.text.base }}>{line().mark}</span>
++        {line().right}
++      </text>
++      <box flexDirection="row">
++        <For each={labels()}>
++          {(label, index) => (
++            <text
++              attributes={store.active === index() ? TextAttributes.BOLD : undefined}
++              fg={store.active === index() ? theme.text.feedback.success.base : theme.text.muted}
++              onMouseUp={() => save(index())}
++            >
++              {centered(label, width())}
++            </text>
++          )}
++        </For>
++      </box>
++      <text fg={theme.text.muted} marginTop={1}>
++        {margin() + describe(store.active, labels().length, canTurnOff())}
++      </text>
++    </DialogLayout>
+   )
+ }
+diff --git a/packages/tui/src/config/index.tsx b/packages/tui/src/config/index.tsx
+index 48744b5..009adc3 100644
+--- a/packages/tui/src/config/index.tsx
++++ b/packages/tui/src/config/index.tsx
+@@ -163,7 +163,7 @@ export const Info = Schema.Struct({
+       }),
+       // LocalCode: whether models that can reason do so before answering (off by default: faster).
+       // "on" is the old on/off setting, read as "medium".
+-      reasoning: Schema.optional(Schema.Literals(["off", "low", "medium", "high", "max", "on"])).annotate({
++      reasoning: Schema.optional(Schema.Literals(["off", "minimal", "low", "medium", "high", "xhigh", "max", "on"])).annotate({
+         description: "How much models that can reason think before answering",
+       }),
+       grouping: Schema.optional(Schema.Literals(["auto", "none"])).annotate({
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+index 9b490c0..11b987a 100644
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -1027,7 +1027,7 @@ export function Session(props: {
+       id: "session.toggle.thinking",
+       group: "Session",
+       palette: true as const,
+-      slash: { name: "thinking", aliases: ["toggle-thinking"] },
++      slash: { name: "toggle-thinking" },
+       run: () => {
+         const setDisplay = (mode: ReturnType<typeof nextThinkingMode>) =>
+           void configState
+diff --git a/packages/tui/src/util/localcode-menu.ts b/packages/tui/src/util/localcode-menu.ts
+index d110ebc..c18f344 100644
+--- a/packages/tui/src/util/localcode-menu.ts
++++ b/packages/tui/src/util/localcode-menu.ts
+@@ -6,7 +6,7 @@
+  * and tests/e2e checks the menu against this list.
+  */
+ // Minimal on purpose: a command that only opens a setting is left to /settings, and one that repeats another command
+-// is left to that one. Not offered: /themes, /project-context (all in /settings), /thinking (Settings, Thinking), /vision (image support downloads with a vision model, and pasting an image offers it when missing), /speak (ask LocalCode to read something aloud), /help (the footer and Settings say what each key does), /undo (ctrl+x u and the message menu still undo), /status (the footer shows the model and context, /mcps the servers), /show-sidebar (the sidebar shows itself
++// is left to that one. Not offered: /themes, /project-context (all in /settings), /vision (image support downloads with a vision model, and pasting an image offers it when missing), /speak (ask LocalCode to read something aloud), /help (the footer and Settings say what each key does), /undo (ctrl+x u and the message menu still undo), /status (the footer shows the model and context, /mcps the servers), /show-sidebar (the sidebar shows itself
+ // when the window is wide enough; ctrl+x b still toggles it), /import (the import row
+ // in /mcps and /skills), /clear (/new); hidden for now: decisions mode (/decide, /mode) and /diff.
+ export const LOCALCODE_MENU: ReadonlySet<string> = new Set([
+@@ -26,6 +26,7 @@ export const LOCALCODE_MENU: ReadonlySet<string> = new Set([
+   "permissions",
+   "settings",
+   "skills",
++  "thinking",
+ ])
+ 
+ type MenuCommand = {
+diff --git a/packages/tui/src/util/thinking-slider.ts b/packages/tui/src/util/thinking-slider.ts
+new file mode 100644
+index 0000000..462619a
+--- /dev/null
++++ b/packages/tui/src/util/thinking-slider.ts
+@@ -0,0 +1,30 @@
++/** LocalCode: the /thinking slider's text, kept apart from the dialog so its geometry can be tested. */
++
++export type SliderRow = { left: string; mark: string; right: string }
++
++/** Cells per stop: every label centered under its tick, with room between neighbours. */
++export function stopWidth(labels: readonly string[], available: number) {
++  const longest = Math.max(...labels.map((label) => label.length))
++  return Math.max(longest + 2, Math.min(longest + 5, Math.floor(available / labels.length)))
++}
++
++/** The line from the first to the last tick, with the marker at `active`. */
++export function track(count: number, active: number, width: number): SliderRow {
++  return {
++    left: "─".repeat(Math.max(0, active) * width),
++    mark: "▲",
++    right: "─".repeat(Math.max(0, count - 1 - active) * width),
++  }
++}
++
++/** `label` centered in `width` cells, its middle on the tick. */
++export function centered(label: string, width: number) {
++  const before = Math.floor(width / 2) - Math.floor(label.length / 2)
++  return " ".repeat(Math.max(0, before)) + label + " ".repeat(Math.max(0, width - Math.max(0, before) - label.length))
++}
++
++export function describe(active: number, count: number, canTurnOff: boolean) {
++  if (active === 0) return canTurnOff ? "No thinking: answers right away" : "This model always thinks: its own default"
++  if (active === count - 1) return "Thinks the longest: slowest, best for hard problems"
++  return active === 1 ? "Thinks briefly before answering" : "Thinks longer before answering"
++}
+diff --git a/packages/tui/test/component/dialog-variant.test.tsx b/packages/tui/test/component/dialog-variant.test.tsx
+index 196aa1d..9ad1f32 100644
+--- a/packages/tui/test/component/dialog-variant.test.tsx
++++ b/packages/tui/test/component/dialog-variant.test.tsx
+@@ -1,24 +1,45 @@
+ import { expect, test } from "bun:test"
+-import { CliRenderEvents, InputRenderable } from "@opentui/core"
+-import { once } from "node:events"
+ import { DialogVariant } from "../../src/component/dialog-variant"
++import { centered, describe, stopWidth, track } from "../../src/util/thinking-slider"
+ import { agent, model, renderLocal } from "../fixture/local"
+ 
+-test("variant picker can explicitly reset an agent variant", async () => {
+-  await using setup = await renderLocal({
++const open = () =>
++  renderLocal({
+     models: [model("first", ["low", "high"])],
+     agents: [agent("build", { providerID: "provider", id: "first", variant: "high" })],
+   })
++
++test("the thinking slider moves from the current level to off and saves it", async () => {
++  await using setup = await open()
+   expect(setup.local.model.variant.current()).toBe("high")
+   setup.dialog.replace(() => <DialogVariant />)
+-  await setup.waitForFrame((frame) => frame.includes("Thinking") && frame.includes("Off"))
+-  // The dialog paints before its deferred filter focus is ready for typing.
+-  if (!(setup.renderer.currentFocusedRenderable instanceof InputRenderable))
+-    await once(setup.renderer, CliRenderEvents.FOCUSED_RENDERABLE)
+-  expect(setup.renderer.currentFocusedRenderable).toBeInstanceOf(InputRenderable)
+-  await setup.mockInput.typeText("Off")
+-  await setup.renderOnce()
++  await setup.waitForFrame((frame) => frame.includes("Faster") && frame.includes("Smarter") && frame.includes("off"))
++  for (let i = 0; i < 4; i++) setup.mockInput.pressArrow("left")
++  await setup.waitForFrame((frame) => frame.includes("No thinking"))
+   setup.mockInput.pressEnter()
+   await setup.waitFor(() => setup.dialog.stack.length === 0)
+   expect(setup.local.model.variant.current()).toBeUndefined()
+ })
++
++test("escape keeps the level", async () => {
++  await using setup = await open()
++  setup.dialog.replace(() => <DialogVariant />)
++  await setup.waitForFrame((frame) => frame.includes("Faster"))
++  setup.mockInput.pressArrow("left")
++  await setup.waitForFrame((frame) => frame.includes("Thinks briefly"))
++  setup.mockInput.pressEscape()
++  await setup.waitFor(() => setup.dialog.stack.length === 0)
++  expect(setup.local.model.variant.current()).toBe("high")
++})
++
++test("the marker sits over the middle of its label", () => {
++  const labels = ["off", "minimal", "low", "medium", "high", "max"]
++  const width = stopWidth(labels, 76)
++  const row = labels.map((label) => centered(label, width)).join("")
++  expect(width * labels.length).toBeLessThanOrEqual(76)
++  labels.forEach((label, index) => {
++    const mark = Math.floor(width / 2) + track(labels.length, index, width).left.length
++    expect(mark).toBe(row.indexOf(label) + Math.floor(label.length / 2))
++  })
++  expect(describe(0, 4, false)).toContain("always thinks")
++})

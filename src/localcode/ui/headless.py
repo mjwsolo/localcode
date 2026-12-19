@@ -6,8 +6,8 @@ the answer. It joins the model a LocalCode window already serves, or loads one f
 
 ``localcode mcp serve`` is a stdio MCP server for agents such as Claude Code: tool
 ``localcode_task`` runs ``localcode run`` in a folder, tool ``ask_local_model`` asks the loaded
-model directly, and ``localcode_control`` changes LocalCode itself through its open window, which
-asks the person first. Nothing listens on the network: the client starts it as a child process.
+model directly, and ``localcode_control`` changes LocalCode itself: through its open window, or its
+settings while it is closed. The person is asked first, in that window or a macOS dialog. Nothing listens on the network: the client starts it as a child process.
 
 Tool permissions are the interactive defaults; with no one to answer, a step that would ask
 (a command outside the sandbox, a write to a protected path, a package install) is refused.
@@ -166,10 +166,10 @@ TOOLS = [
          "prompt": {"type": "string"}}}},
     # The same actions as the chat's `localcode` tool (plugin/control.ts runs both).
     {"name": "localcode_control",
-     "description": "Control LocalCode: MCPs, skills, thinking, menus. status lists names. Needs LocalCode open.",
+     "description": "Control LocalCode: MCPs, skills, thinking, model, permissions (ask/auto), menus. status lists names.",
      "inputSchema": {"type": "object", "required": ["action"], "properties": {
          "action": {"type": "string", "enum": ["status", "mcp_on", "mcp_off", "mcp_add", "mcp_remove",
-                                               "skill_on", "skill_off", "thinking", "open"]},
+                                               "skill_on", "skill_off", "thinking", "model", "permissions", "open"]},
          "name": {"type": "string"},
          "value": {"type": "string", "description": "mcp_add: command or URL"}}}},
 ]
@@ -203,6 +203,42 @@ def _ask(prompt: str) -> dict:
         return _text(f"The local model did not answer: {type(exc).__name__}", True)
 
 
+def _control_closed(arguments: dict) -> dict:
+    """The same actions on the saved settings, run by the bundled runtime (plugin/control-closed.ts)."""
+    from localcode.installed_models import installed
+    from localcode.model_files import model_files
+    from localcode.ui import plugin_path, run_dir, ui_binary_path
+    from localcode.ui.launch import _models_dir
+    runtime = ui_binary_path()
+    if runtime is None:
+        return _text("This install is incomplete. Reinstall with `pip install -U localcode`.", True)
+    work = run_dir()
+    work.mkdir(parents=True, exist_ok=True)
+    payload = {"request": arguments, "python": sys.executable,
+               "models": installed(list(model_files(_models_dir()).values()))}
+    try:
+        r = subprocess.run([str(runtime), str(plugin_path() / "control-closed.ts")], input=json.dumps(payload),
+                           capture_output=True, text=True, timeout=330, cwd=str(work),
+                           env={**os.environ, "BUN_BE_BUN": "1"})
+        reply = json.loads(r.stdout.strip().splitlines()[-1])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError) as exc:
+        return _text(f"LocalCode's settings could not be changed: {type(exc).__name__}", True)
+    if reply.get("open"):
+        _open_window(str(reply["open"]), work)
+    return _text(str(reply.get("message") or ""), reply.get("ok") is not True)
+
+
+def _open_window(alias: str, work: Path) -> None:
+    """LocalCode in a new terminal window, in the folder the MCP client runs in."""
+    import shlex
+    folder = Path.cwd() if Path.cwd() != Path("/") else Path.home()
+    script = work / "open-localcode.command"
+    script.write_text(f"#!/bin/sh\ncd {shlex.quote(str(folder))}\n"
+                      f"exec {shlex.quote(sys.executable)} -m localcode --model {shlex.quote(alias)}\n")
+    script.chmod(0o700)
+    subprocess.run(["/usr/bin/open", str(script)], check=False, capture_output=True)
+
+
 def _control(arguments: dict) -> dict:
     from localcode.ui.auth import control_headers
     from localcode.ui.http import local_urlopen
@@ -211,7 +247,7 @@ def _control(arguments: dict) -> dict:
     import urllib.request
     running = find_running()
     if running is None:
-        return _text("LocalCode is not open. Open it, then try again.", True)
+        return _control_closed(arguments)
     req = urllib.request.Request(f"http://127.0.0.1:{running[0]}/control", data=json.dumps(arguments).encode(),
                                  headers={**control_headers(), "Content-Type": "application/json"})
     try:

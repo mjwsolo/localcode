@@ -2,8 +2,9 @@ import { beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { control, ControlSchema, CONTROL_DESCRIPTION, mcpSpec, splitCommand, windowControl, type ControlHost } from "../../src/localcode/ui/plugin/control";
+import { control, ControlSchema, CONTROL_DESCRIPTION, savedServers, switchModel, mcpSpec, splitCommand, windowControl, type ControlHost } from "../../src/localcode/ui/plugin/control";
 
+const MODELS = ["Qwen-3.8-Q4", "Qwen-3.8-Q8", "gemma-4-12b-Q4"].map((alias) => ({ alias, title: alias, group: "g", filename: alias + ".gguf" }));
 let dir: string, asked: string[], allow: boolean, computer: boolean[], host: ControlHost;
 const config = () => JSON.parse(readFileSync(join(dir, "localcode.json"), "utf8"));
 beforeEach(() => {
@@ -13,7 +14,7 @@ beforeEach(() => {
   writeFileSync(join(dir, "cli.json"), JSON.stringify({ theme: { name: "x" }, session: { tps: true } }));
   host = {
     dir, servers: async () => [{ name: "mail", status: "connected" }, { name: "computer", status: "connected" }, { name: "project", status: "connected" }],
-    skills: () => ["tidy"], window: async () => undefined, computerUse: async (on) => { computer.push(on); },
+    skills: () => ["tidy"], window: async () => undefined, models: async () => ({ current: "Qwen-3.8-Q4", models: MODELS }), switchModel: async (m) => "to " + m.alias, computerUse: async (on) => { computer.push(on); },
     ask: async (what) => { asked.push(what); if (!allow) throw new Error("denied"); },
   };
 });
@@ -92,9 +93,69 @@ test("the window opens menus, sets levels, and leaves chat-ending commands to th
   expect(windowControl(context, { thinking: "HIGH" }).ok).toBe(true);
   expect(level).toBe("high");
   expect(windowControl(context, { thinking: "max" }).message).toContain("low, high");
-  await expect(control({ action: "open", name: "models" }, host)).rejects.toThrow("No LocalCode window");
+  await expect(control({ action: "open", name: "models" }, host)).rejects.toThrow("not open");
 });
 
 test("the tool stays small: it is part of every request", () => {
-  expect(JSON.stringify(ControlSchema).length + CONTROL_DESCRIPTION.length).toBeLessThan(420);
+  expect(JSON.stringify(ControlSchema).length + CONTROL_DESCRIPTION.length).toBeLessThan(470);
+});
+
+test("a model is found by name; an unclear or missing one changes nothing", async () => {
+  expect(await control({ action: "model", name: "gemma 12b" }, host)).toBe("to gemma-4-12b-Q4");
+  expect(await control({ action: "model", name: "qwen-3.8-q4" }, host)).toContain("already loaded");
+  await expect(control({ action: "model", name: "qwen" }, host)).rejects.toThrow("Which one? Qwen-3.8-Q4, Qwen-3.8-Q8");
+  await expect(control({ action: "model", name: "llama" }, host)).rejects.toThrow("No downloaded model");
+});
+
+test("auto-accepting permissions asks; going back to asking does not", async () => {
+  allow = false;
+  await expect(control({ action: "permissions", name: "auto" }, host)).rejects.toThrow("denied");
+  const saved = () => JSON.parse(readFileSync(join(dir, "cli.json"), "utf8")).session;
+  expect(saved()).toEqual({ tps: true });
+  allow = true;
+  await control({ action: "permissions", name: "auto" }, host);
+  expect(saved()).toEqual({ tps: true, permissions: "autoaccept" });
+  asked.length = 0;
+  await control({ action: "permissions", name: "ask" }, host);
+  expect(saved().permissions).toBe("prompt");
+  expect(asked).toEqual([]);
+  await expect(control({ action: "permissions", name: "off" }, host)).rejects.toThrow("ask or auto");
+});
+
+test("a switch waits for the reply to end, loads, then selects", async () => {
+  const calls: string[] = [], notes: string[] = []; let replies = 4, refused = 1, loading = 2;
+  const server = Bun.serve({ port: 0, fetch(req) {
+    const path = new URL(req.url).pathname; calls.push(path);
+    if (path === "/select") return refused-- > 0 ? Response.json({ error: "busy", force_required: true }, { status: 409 }) : Response.json({ ok: true });
+    return Response.json(loading-- > 0 ? { state: "loading" } : { state: "ready", current: MODELS[1].alias });
+  } });
+  const before = process.env.LOCALCODE_CONTROL_URL;
+  process.env.LOCALCODE_CONTROL_URL = `http://127.0.0.1:${server.port}`;
+  try {
+    let listed = 0;
+    await switchModel(MODELS[1], () => ++listed > 1, () => { if (replies > 0) { expect(calls).toEqual([]); replies--; return true; } return false; }, (v, m) => notes.push(v + " " + m), 1);
+  } finally {
+    if (before === undefined) delete process.env.LOCALCODE_CONTROL_URL; else process.env.LOCALCODE_CONTROL_URL = before;
+    server.stop(true);
+  }
+  expect(calls.filter((c) => c === "/select")).toHaveLength(2);
+  expect(notes).toEqual(["info Loading Qwen-3.8-Q8", "success Qwen-3.8-Q8 is loaded."]);
+});
+
+test("with LocalCode closed, servers come from the settings file", () => {
+  writeFileSync(join(dir, "localcode.json"), JSON.stringify({ mcp: { timeout: 5, a: { command: ["a"], enabled: false }, servers: { b: { command: ["b"] } } } }));
+  expect(savedServers(dir).sort((x, y) => x.name.localeCompare(y.name))).toEqual([{ name: "a", status: "off" }, { name: "b", status: "on" }]);
+});
+
+test("the thinking level is saved for new chats, with or without a window", async () => {
+  const saved = () => JSON.parse(readFileSync(join(dir, "cli.json"), "utf8")).session;
+  expect(await control({ action: "thinking", name: "High" }, host)).toBe("Thinking: high.");
+  expect(saved()).toEqual({ tps: true, reasoning: "high" });
+  host.window = async (r) => ({ ok: r.thinking === "low", message: "from the window" });
+  expect(await control({ action: "thinking", name: "low" }, host)).toBe("from the window");
+  expect(saved().reasoning).toBe("low");
+  await expect(control({ action: "thinking", name: "high" }, host)).rejects.toThrow("from the window");
+  expect(saved().reasoning).toBe("low");
+  host.window = async () => undefined;
+  await expect(control({ action: "thinking", name: "huge" }, host)).rejects.toThrow("Levels");
 });

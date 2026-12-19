@@ -119,11 +119,14 @@ package install) are refused, since no one is there to answer.
 For an agent that speaks MCP, `localcode mcp serve` is a stdio MCP server with three tools:
 `localcode_task` (run a task in a folder, as above), `ask_local_model` (ask the loaded model a
 question) and `localcode_control` (change LocalCode itself: MCP servers, skills, thinking level,
-or open a menu). `localcode_control` needs a LocalCode window open. Adding, removing or turning
-something on asks you in that window first. For Claude Code:
+model, permissions, or open a menu). Adding, removing or turning something on, and auto-accepting
+permissions, asks you first: in the open LocalCode window, or in a macOS dialog while it is closed.
+While it is closed, asking for a model opens LocalCode with it; menus need a window.
+It switches between downloaded models only and never starts a download. For Claude Code or Codex:
 
 ```bash
 claude mcp add localcode -- localcode mcp serve
+codex mcp add localcode -- localcode mcp serve
 ```
 
 Other MCP clients take the same command in their config:

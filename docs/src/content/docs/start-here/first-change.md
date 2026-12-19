@@ -80,7 +80,8 @@ Press Esc to interrupt the current turn. Use `/goal clear` to remove the goal.
 | --- | --- |
 | `/models` | Opens the model picker to download or switch models |
 | `/server` | Shows the model server's status, speed and local API address, and lets you stop or start it |
-| `/settings` | Settings, including Permissions (auto-approve), Thinking and Project context |
+| `/thinking` | How long the model thinks before answering |
+| `/settings` | Settings, including Permissions (auto-approve) and Project context |
 | `/new` | Starts a new chat |
 | `/resume` | Switches to an earlier chat |
 | `/bench` | Measures the loaded model's speed on your Mac |

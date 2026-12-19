@@ -42,11 +42,8 @@ def test_a_late_answer_is_dropped():
     assert queue.finish(items[0]["id"], True, "x") is False
 
 
-def test_the_mcp_server_offers_the_same_actions_as_the_chat_tool(monkeypatch):
+def test_the_mcp_server_offers_the_same_actions_as_the_chat_tool():
     source = (Path(headless.__file__).parent / "plugin" / "control.ts").read_text()
     actions = json.loads("[" + re.search(r"const ACTIONS = \[(.*?)\]", source).group(1) + "]")
     tool = next(t for t in headless.TOOLS if t["name"] == "localcode_control")
     assert tool["inputSchema"]["properties"]["action"]["enum"] == actions
-    monkeypatch.setattr("localcode.ui.ports.find_running", lambda: None)
-    reply = headless.handle({"id": 1, "method": "tools/call", "params": {"name": "localcode_control", "arguments": {"action": "status"}}})
-    assert reply["result"]["isError"] and "not open" in reply["result"]["content"][0]["text"]

@@ -5,12 +5,12 @@
  */
 import { LocalcodeRpc, type Toast } from "./rpc";
 import { setupModes, type ModesContext } from "./modes";
-import { control, installedSkills, serverList, setComputerUse, windowControl, type ControlInput, type WindowContext } from "./control";
+import { control, installedModels, installedSkills, serverList, setComputerUse, switchIn, switchModel, windowControl, type ControlHost, type ControlInput, type InstalledModel, type WindowContext } from "./control";
 import { existsSync, readdirSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 
-type Control = { id: string; sessionID: string; open?: string; thinking?: string; info?: boolean };
+type Control = { id: string; sessionID: string; open?: string; thinking?: string; info?: boolean; model?: InstalledModel };
 type TuiContext = ModesContext & WindowContext & {
   readonly client: { readonly mcp: { list(): Promise<unknown> }; rpc(definition: typeof LocalcodeRpc.Definition): {
     controlResult(input: { id: string; ok: boolean; message: string }): Promise<unknown>;
@@ -19,8 +19,17 @@ type TuiContext = ModesContext & WindowContext & {
       on(name: "control", handler: (event: { data: Control }) => void): () => void;
     };
   } };
+  readonly data: { readonly session: { status(sessionID: string): "idle" | "running" } };
   readonly ui: { readonly router: { current(): { type?: string; name?: string; sessionID?: string } } };
 };
+
+/** Switch this window to a model, saying how it goes in toasts. */
+const switching = (context: TuiContext) => (model: InstalledModel) => void switchModel(
+  model,
+  () => context.ui.model.set?.({ providerID: "localcode", modelID: model.alias }) ?? false,
+  () => { const id = context.ui.router.current()?.sessionID; return !!id && context.data.session.status(id) === "running"; },
+  (variant, message) => context.ui.toast.show({ variant, message, title: "Model" }),
+);
 
 /** Act on what the `localcode` tool asked, only in the window that shows its session. */
 export function setupControl(context: TuiContext): () => void {
@@ -30,7 +39,7 @@ export function setupControl(context: TuiContext): () => void {
       const request = event.data;
       if (!request?.id || context.ui.router.current()?.sessionID !== request.sessionID) return;
       let result: { ok: boolean; message: string };
-      try { result = windowControl(context, request); } catch (error) { result = { ok: false, message: String(error) }; }
+      try { result = windowControl(context, request, switching(context)); } catch (error) { result = { ok: false, message: String(error) }; }
       void Promise.resolve(rpc.controlResult({ id: request.id, ...result })).catch(() => {});
     });
   } catch {
@@ -50,6 +59,7 @@ export function setupOutsideControl(context: TuiContext): () => void {
   const post = async (path: string, body: unknown): Promise<any> =>
     (await fetch(base + path, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(5_000) })).json();
   const act = async (id: string, request: ControlInput) => {
+    const window: ControlHost["window"] = async (wanted) => windowControl(context, wanted, switching(context));
     try {
       const message = await control(request, {
         servers: async () => serverList(await context.client.mcp.list()),
@@ -59,7 +69,9 @@ export function setupOutsideControl(context: TuiContext): () => void {
           if (!yes) throw new Error("The user said no. Nothing was changed.");
           if (!(await post("/control/pending", { id })).pending) throw new Error("The request had already ended.");
         },
-        window: async (wanted) => windowControl(context, wanted),
+        window,
+        models: installedModels,
+        switchModel: switchIn(window),
         computerUse: setComputerUse,
       });
       await post("/control/result", { id, ok: true, message });

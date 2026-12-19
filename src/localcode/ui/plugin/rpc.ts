@@ -27,6 +27,7 @@ export const Definition = {
           open: { type: "string" },
           thinking: { type: "string" },
           info: { type: "boolean" },
+          model: { type: "object" },
         },
         required: ["id", "sessionID"],
       },

@@ -20,7 +20,7 @@
  *   client.tui.showToast                ->  an RPC event the terminal UI entry (`tui.ts`) shows
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name
  */
-import { CONTROL_DESCRIPTION, ControlSchema, control, installedSkills, serverList, setComputerUse, type ControlInput } from "./control";
+import { CONTROL_DESCRIPTION, ControlSchema, control, installedModels, installedSkills, serverList, setComputerUse, switchIn, type ControlHost, type ControlInput } from "./control";
 import { resolve } from "node:path";
 import LocalcodePlugin, { emptySuiteHint, pythonImportHint, pythonTestHint } from "./localcode";
 import { applyPruned, leanMessages, pruneCandidates, pruneLimits, readableToolErrors, turnRefusals, turnStartIndices, turnStarts } from "./context";
@@ -456,6 +456,20 @@ export default {
         input: ControlSchema,
         options: { codemode: false },
         async execute(input: ControlInput, context: { sessionID: string; agent?: string; messageID: string; id: string }) {
+          const window: ControlHost["window"] = async (request) => {
+            if (!windows) return;
+            const id = crypto.randomUUID();
+            const answer = new Promise<{ ok: boolean; message: string } | undefined>((resolve) => {
+              asked.set(id, resolve);
+              setTimeout(() => resolve(undefined), 3_000).unref?.();
+            });
+            try {
+              await windows.events.emit("control", { id, sessionID: context.sessionID, ...request });
+              return await answer;
+            } finally {
+              asked.delete(id);
+            }
+          };
           const content = await control(input, {
             async servers() {
               return serverList(await ctx.mcp.list());
@@ -466,20 +480,9 @@ export default {
               sessionID: context.sessionID, ...(context.agent ? { agent: context.agent } : {}), action: "edit.protected", resources: [what],
               source: { type: "tool", messageID: context.messageID, id: context.id },
             }),
-            async window(request) {
-              if (!windows) return;
-              const id = crypto.randomUUID();
-              const answer = new Promise<{ ok: boolean; message: string } | undefined>((resolve) => {
-                asked.set(id, resolve);
-                setTimeout(() => resolve(undefined), 3_000).unref?.();
-              });
-              try {
-                await windows.events.emit("control", { id, sessionID: context.sessionID, ...request });
-                return await answer;
-              } finally {
-                asked.delete(id);
-              }
-            },
+            window,
+            models: installedModels,
+            switchModel: switchIn(window),
             computerUse: setComputerUse,
           });
           return { content };

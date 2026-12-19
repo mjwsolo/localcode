@@ -1,0 +1,27 @@
+diff --git a/packages/plugin/src/tui/context.ts b/packages/plugin/src/tui/context.ts
+--- a/packages/plugin/src/tui/context.ts
++++ b/packages/plugin/src/tui/context.ts
+@@ -533,6 +533,8 @@
+   readonly model: {
+     /** The prompt's selected model; variant is undefined for the model default. Reactive when read in a Solid computation. */
+     current(): { readonly providerID: string; readonly modelID: string; readonly variant?: string } | undefined
++    /** Selects a model for the prompt, as the picker does. Returns false while the runtime does not list it. */
++    set(model: { readonly providerID: string; readonly modelID: string }): boolean
+     readonly variant: {
+       /** Variant IDs of the selected model. Reactive when read in a Solid computation. */
+       list(): readonly string[]
+diff --git a/packages/tui/src/plugin/api.tsx b/packages/tui/src/plugin/api.tsx
+--- a/packages/tui/src/plugin/api.tsx
++++ b/packages/tui/src/plugin/api.tsx
+@@ -303,6 +303,11 @@
+           if (!selection) return
+           return { providerID: selection.providerID, modelID: selection.modelID, variant: selection.variant }
+         },
++        set(model) {
++          if (!host.local.model.available(model)) return false
++          host.local.model.set({ providerID: model.providerID, modelID: model.modelID }, { recent: true })
++          return true
++        },
+         variant: {
+           list: () => host.local.model.variant.list(),
+           set(variant) {
