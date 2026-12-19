@@ -214,6 +214,8 @@ class Supervisor:
         self.turbo = Turbo(self)
         from localcode.addons import Manager
         self.plugins = Manager()
+        from localcode.ui.control_queue import ControlQueue
+        self.control_queue = ControlQueue()     # changes asked for by other apps (localcode mcp serve)
         self.current: str | None = None           # alias of the loaded model
         self.lock = threading.Lock()
         self._process_lock = threading.RLock()
@@ -2884,6 +2886,9 @@ def make_handler(sup: Supervisor):
             if why:
                 return self._refuse(why)
             u = urlparse(self.path)
+            if u.path == "/control/next":
+                # A window waits here; short enough that a closed window's thread ends soon.
+                return self._json(sup.control_queue.next(5.0) or {})
             if u.path == "/catalog":
                 return self._json(sup.catalog())
             if u.path == "/quants":
@@ -3009,6 +3014,17 @@ def make_handler(sup: Supervisor):
                     return self._json(sup.decision(body))
                 except DecisionError as exc:
                     return self._json({"error": str(exc)}, exc.status)
+            if u.path == "/control":
+                if not isinstance(body, dict) or not isinstance(body.get("action"), str):
+                    return self._json({"error": "action required"}, 400)
+                request = {k: body[k] for k in ("action", "name", "value") if isinstance(body.get(k), str)}
+                return self._json(sup.control_queue.submit(request))
+            if u.path in ("/control/pending", "/control/result"):
+                key = str(body.get("id", "")) if isinstance(body, dict) else ""
+                if u.path == "/control/pending":
+                    return self._json({"pending": sup.control_queue.pending(key)})
+                return self._json({"ok": sup.control_queue.finish(key, body.get("ok") is True, str(body.get("message", "")))
+                                   if key else False})
             if u.path == "/windows/attach":
                 pid = _request_pid(body)
                 if not pid:

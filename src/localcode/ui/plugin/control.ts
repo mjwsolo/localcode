@@ -183,6 +183,22 @@ export function installedSkills(dir = configDir()): string[] {
   }
 }
 
+/** Turn computer use on or off through the LocalCode service, as Settings > Plugins does. */
+export async function setComputerUse(on: boolean) {
+  const base = process.env.LOCALCODE_CONTROL_URL;
+  if (!base) throw new Error("The LocalCode service is not running.");
+  const r = await fetch(`${base}/plugins/enable`, {
+    method: "POST", signal: AbortSignal.timeout(10_000), body: JSON.stringify({ key: "computer-use", on }),
+    headers: { "content-type": "application/json", "x-localcode-token": process.env.LOCALCODE_CONTROL_TOKEN ?? "" },
+  });
+  const result: any = await r.json().catch(() => ({}));
+  if (!r.ok || result.error) throw new Error(result.error ?? `HTTP ${r.status}`);
+}
+
+/** The runtime's MCP list, from either the server plugin's or the window's client. */
+export const serverList = (list: any): { name: string; status: string; error?: string }[] =>
+  (list?.data ?? list ?? []).map((s: any) => ({ name: s.name, status: s.status?.status ?? "unknown", error: s.status?.error }));
+
 // ---- the window's side ------------------------------------------------------
 
 type Command = { id?: string; title?: string; slash?: { name: string; aliases?: string[] } };

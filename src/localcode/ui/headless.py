@@ -6,7 +6,8 @@ the answer. It joins the model a LocalCode window already serves, or loads one f
 
 ``localcode mcp serve`` is a stdio MCP server for agents such as Claude Code: tool
 ``localcode_task`` runs ``localcode run`` in a folder, tool ``ask_local_model`` asks the loaded
-model directly. Nothing listens on the network: the client starts it as a child process.
+model directly, and ``localcode_control`` changes LocalCode itself through its open window, which
+asks the person first. Nothing listens on the network: the client starts it as a child process.
 
 Tool permissions are the interactive defaults; with no one to answer, a step that would ask
 (a command outside the sandbox, a write to a protected path, a package install) is refused.
@@ -163,6 +164,14 @@ TOOLS = [
      "description": "Ask the model LocalCode has loaded on this Mac a question (no tools, no files). Needs LocalCode open.",
      "inputSchema": {"type": "object", "required": ["prompt"], "properties": {
          "prompt": {"type": "string"}}}},
+    # The same actions as the chat's `localcode` tool (plugin/control.ts runs both).
+    {"name": "localcode_control",
+     "description": "Control LocalCode: MCPs, skills, thinking, menus. status lists names. Needs LocalCode open.",
+     "inputSchema": {"type": "object", "required": ["action"], "properties": {
+         "action": {"type": "string", "enum": ["status", "mcp_on", "mcp_off", "mcp_add", "mcp_remove",
+                                               "skill_on", "skill_off", "thinking", "open"]},
+         "name": {"type": "string"},
+         "value": {"type": "string", "description": "mcp_add: command or URL"}}}},
 ]
 
 
@@ -192,6 +201,28 @@ def _ask(prompt: str) -> dict:
         return _text(reply["choices"][0]["message"].get("content") or "")
     except Exception as exc:  # noqa: BLE001
         return _text(f"The local model did not answer: {type(exc).__name__}", True)
+
+
+def _control(arguments: dict) -> dict:
+    from localcode.ui.auth import control_headers
+    from localcode.ui.http import local_urlopen
+    from localcode.ui.ports import find_running
+    import urllib.error
+    import urllib.request
+    running = find_running()
+    if running is None:
+        return _text("LocalCode is not open. Open it, then try again.", True)
+    req = urllib.request.Request(f"http://127.0.0.1:{running[0]}/control", data=json.dumps(arguments).encode(),
+                                 headers={**control_headers(), "Content-Type": "application/json"})
+    try:
+        with local_urlopen(req, timeout=330) as r:
+            reply = json.loads(r.read().decode())
+    except urllib.error.HTTPError as exc:
+        return _text("The open LocalCode is an older version. Restart it." if exc.code == 404
+                     else f"LocalCode refused the request ({exc.code}).", True)
+    except Exception as exc:  # noqa: BLE001
+        return _text(f"LocalCode did not answer: {type(exc).__name__}", True)
+    return _text(str(reply.get("message") or ""), reply.get("ok") is not True)
 
 
 def _task(task: str, folder: str) -> dict:
@@ -229,6 +260,8 @@ def handle(message: dict) -> dict | None:
             result = _task(str(arguments.get("task") or ""), str(arguments.get("folder") or ""))
         elif name == "ask_local_model":
             result = _ask(str(arguments.get("prompt") or ""))
+        elif name == "localcode_control":
+            result = _control(arguments if isinstance(arguments, dict) else {})
         else:
             return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"Unknown tool {name}"}}
     else:

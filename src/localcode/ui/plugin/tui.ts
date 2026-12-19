@@ -5,14 +5,14 @@
  */
 import { LocalcodeRpc, type Toast } from "./rpc";
 import { setupModes, type ModesContext } from "./modes";
-import { windowControl, type WindowContext } from "./control";
+import { control, installedSkills, serverList, setComputerUse, windowControl, type ControlInput, type WindowContext } from "./control";
 import { existsSync, readdirSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 
 type Control = { id: string; sessionID: string; open?: string; thinking?: string; info?: boolean };
 type TuiContext = ModesContext & WindowContext & {
-  readonly client: { rpc(definition: typeof LocalcodeRpc.Definition): {
+  readonly client: { readonly mcp: { list(): Promise<unknown> }; rpc(definition: typeof LocalcodeRpc.Definition): {
     controlResult(input: { id: string; ok: boolean; message: string }): Promise<unknown>;
     events: {
       on(name: "toast", handler: (event: { data: Toast }) => void): () => void;
@@ -36,6 +36,50 @@ export function setupControl(context: TuiContext): () => void {
   } catch {
     return () => {};
   }
+}
+
+/**
+ * Requests from other apps (`localcode mcp serve`): the same actions as the chat's tool, run in this window, which
+ * asks the person here. Waits on the LocalCode service; one request at a time.
+ */
+export function setupOutsideControl(context: TuiContext): () => void {
+  const base = (process.env.LOCALCODE_CONTROL_URL ?? "").replace(/\/$/, "");
+  if (!base) return () => {};
+  const stop = new AbortController();
+  const headers = { "content-type": "application/json", "x-localcode-token": process.env.LOCALCODE_CONTROL_TOKEN ?? "" };
+  const post = async (path: string, body: unknown): Promise<any> =>
+    (await fetch(base + path, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(5_000) })).json();
+  const act = async (id: string, request: ControlInput) => {
+    try {
+      const message = await control(request, {
+        servers: async () => serverList(await context.client.mcp.list()),
+        skills: () => installedSkills(),
+        async ask(what) {
+          const yes = await context.ui.dialog.confirm({ title: "Another app asks LocalCode to", message: what, label: { confirm: "Allow once", cancel: "Reject" } });
+          if (!yes) throw new Error("The user said no. Nothing was changed.");
+          if (!(await post("/control/pending", { id })).pending) throw new Error("The request had already ended.");
+        },
+        window: async (wanted) => windowControl(context, wanted),
+        computerUse: setComputerUse,
+      });
+      await post("/control/result", { id, ok: true, message });
+    } catch (error) {
+      await post("/control/result", { id, ok: false, message: error instanceof Error ? error.message : String(error) }).catch(() => {});
+    }
+  };
+  void (async () => {
+    while (!stop.signal.aborted) {
+      try {
+        const r = await fetch(base + "/control/next", { headers, signal: AbortSignal.any([stop.signal, AbortSignal.timeout(15_000)]) });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const next: any = await r.json();
+        if (next.id) await act(next.id, next.request);
+      } catch {
+        if (!stop.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 3_000));
+      }
+    }
+  })();
+  return () => stop.abort();
 }
 
 export function setupToasts(context: TuiContext): () => void {
@@ -94,11 +138,13 @@ export default {
   setup(context: TuiContext) {
     const stopToasts = setupToasts(context);
     const stopControl = setupControl(context);
+    const stopOutside = setupOutsideControl(context);
     const stopModes = setupModes(context);
     const stopNotice = setupUpdateNotice(context, path.dirname(fileURLToPath(import.meta.url)));
     return () => {
       stopToasts();
       stopControl();
+      stopOutside();
       stopModes();
       stopNotice();
     };

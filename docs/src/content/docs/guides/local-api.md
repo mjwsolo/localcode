@@ -116,9 +116,11 @@ LocalCode open, the task uses the model it has loaded; otherwise it loads the mo
 `--model`, or the one LocalCode would load by itself, and frees it when the task ends. Steps that would ask for permission (a command outside the sandbox, a protected file, a
 package install) are refused, since no one is there to answer.
 
-For an agent that speaks MCP, `localcode mcp serve` is a stdio MCP server with two tools:
-`localcode_task` (run a task in a folder, as above) and `ask_local_model` (ask the loaded model a
-question). For Claude Code:
+For an agent that speaks MCP, `localcode mcp serve` is a stdio MCP server with three tools:
+`localcode_task` (run a task in a folder, as above), `ask_local_model` (ask the loaded model a
+question) and `localcode_control` (change LocalCode itself: MCP servers, skills, thinking level,
+or open a menu). `localcode_control` needs a LocalCode window open. Adding, removing or turning
+something on asks you in that window first. For Claude Code:
 
 ```bash
 claude mcp add localcode -- localcode mcp serve

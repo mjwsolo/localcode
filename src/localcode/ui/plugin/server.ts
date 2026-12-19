@@ -20,7 +20,7 @@
  *   client.tui.showToast                ->  an RPC event the terminal UI entry (`tui.ts`) shows
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name
  */
-import { CONTROL_DESCRIPTION, ControlSchema, control, installedSkills, type ControlInput } from "./control";
+import { CONTROL_DESCRIPTION, ControlSchema, control, installedSkills, serverList, setComputerUse, type ControlInput } from "./control";
 import { resolve } from "node:path";
 import LocalcodePlugin, { emptySuiteHint, pythonImportHint, pythonTestHint } from "./localcode";
 import { applyPruned, leanMessages, pruneCandidates, pruneLimits, readableToolErrors, turnRefusals, turnStartIndices, turnStarts } from "./context";
@@ -458,8 +458,7 @@ export default {
         async execute(input: ControlInput, context: { sessionID: string; agent?: string; messageID: string; id: string }) {
           const content = await control(input, {
             async servers() {
-              const list = await ctx.mcp.list();
-              return (list?.data ?? list ?? []).map((s: any) => ({ name: s.name, status: s.status?.status ?? "unknown", error: s.status?.error }));
+              return serverList(await ctx.mcp.list());
             },
             skills: () => installedSkills(),
             // `edit.protected`: these are LocalCode's own settings, and auto-approve never answers it.
@@ -481,16 +480,7 @@ export default {
                 asked.delete(id);
               }
             },
-            async computerUse(on) {
-              const base = process.env.LOCALCODE_CONTROL_URL;
-              if (!base) throw new Error("The LocalCode service is not running.");
-              const r = await fetch(`${base}/plugins/enable`, {
-                method: "POST", signal: AbortSignal.timeout(10_000), body: JSON.stringify({ key: "computer-use", on }),
-                headers: { "content-type": "application/json", "x-localcode-token": process.env.LOCALCODE_CONTROL_TOKEN ?? "" },
-              });
-              const result: any = await r.json().catch(() => ({}));
-              if (!r.ok || result.error) throw new Error(result.error ?? `HTTP ${r.status}`);
-            },
+            computerUse: setComputerUse,
           });
           return { content };
         },

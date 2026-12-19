@@ -228,7 +228,7 @@ def test_mcp_server_lists_its_tools_and_answers_errors():
     replies = [json.loads(line) for line in out.getvalue().splitlines()]
     assert [r["id"] for r in replies] == [1, 2, 3, 4, None]
     assert replies[0]["result"]["serverInfo"]["name"] == "localcode"
-    assert {t["name"] for t in replies[1]["result"]["tools"]} == {"localcode_task", "ask_local_model"}
+    assert {t["name"] for t in replies[1]["result"]["tools"]} == {"localcode_task", "ask_local_model", "localcode_control"}
     assert replies[2]["result"]["isError"] is True
     assert replies[3]["error"]["code"] == -32601
     assert replies[4]["error"]["code"] == -32700
