@@ -29,6 +29,7 @@ All notable changes to LocalCode will be documented here. The format follows
 - A model that tries to write to a folder that cannot exist on a Mac (`/workspace/...`) is told the project's path and retries there, instead of asking you for permission and giving up.
 - `/models` opens with the whole list. The Hugging Face search row was drawn alone first, then pushed down when the models arrived; reopening it now shows the list at once, and the list no longer looks up the Mac's chip once per model.
 - A name typed in `/models` or in a list of Hugging Face results can be searched on Hugging Face from there. Typing only narrowed the rows already shown, so a model that exists read "No results found".
+- Lists say "/ filter" instead of "/ search": the key narrows the rows already shown.
 - A Hugging Face model in a weight format LocalCode cannot read says so in its sizes list. `PTQ1_S` was read as `Q1_S` and offered, then refused on download.
 - The phone's Settings > Thinking lists the loaded model's own levels, as `/thinking` does on the Mac, and asks for a model first when none is loaded. `/thinking` on the Mac does too: it offered generic levels then. A saved level the loaded model does not have is said once, with the level used instead.
 - A model that says "Let me search for this" and then stops, or types a search command as text instead of running it, is asked once to do it. Qwen 3.6 did this in about 1 in 6 lookups.
