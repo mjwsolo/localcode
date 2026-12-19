@@ -68,16 +68,13 @@ _BUILT_IN_MTP_GROUPS = frozenset({"qwen-3.8-27b"})
 def _drafting_label(group) -> str:
     """How a family speeds up decoding, shown in /models: a drafter that comes with it, the
     model's own MTP head, diffusion block decoding, or nothing."""
+    # The sizes list counts the drafter in each size, so this says the same for every model.
     if getattr(group, "drafter", None) is not None:
-        # A community model's drafter comes from another repo: say what it adds to the download.
-        extra = f" (+{group.drafter.size_gb:.1f} GB)" if getattr(group, "community", False) else ""
-        return "Auto draft" + extra
+        return "Auto draft"
     if getattr(group, "community", False) and getattr(group, "sidecars", ()):
         from localcode.hf_community import draft_head_gb
-        head = draft_head_gb(group)
-        if head:
-            # Published in the model's own repo. Each row's size counts the head that goes with it.
-            return f"Auto draft (+{head:.1f} GB, from this repo)"
+        if draft_head_gb(group):
+            return "Auto draft"
     if getattr(group, "architecture", "") == "diffusion_gemma":
         return "Block decoding"
     if getattr(group, "key", "") in _BUILT_IN_MTP_GROUPS:
