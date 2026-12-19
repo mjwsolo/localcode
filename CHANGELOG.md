@@ -7,7 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## 0.6.0 - 2026-12-19
 
-Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc15 below have the details.
+Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc16 below have the details.
 
 ### Added
 
@@ -48,6 +48,7 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc15 below have t
 
 **Menus and downloads**
 
+- One chat per window: chat tabs are gone, and LocalCode opens on a new chat. Your other chats are in `/resume`.
 - Menus share one layout, one wording and the same keys. `/models` is grouped as Supported, Community, Hugging Face search and Settings, and opens with the whole list.
 - Whether a model fits is measured for each model. Sizes that are too big say which Mac they need.
 - Nothing downloads without you seeing its size first. Downloads are checked against the publisher's file, and show one progress figure for everything a model needs.
@@ -79,14 +80,30 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc15 below have t
 - Computer use can no longer write a screenshot over a file, and asks before each action.
 - Read aloud cannot be made to write files by the text of a reply.
 
-## 0.6.0rc15 - 2026-12-19
+## 0.6.0rc16 - 2026-12-19
 
 ### Changed
 
 - Cancelling a task in the app that sent it stops the work in LocalCode too, and frees the model.
 - When another app asks LocalCode to add a tool, turn something on or auto-accept permissions, the question now appears in that app (Claude Code, Codex), not in a separate popup. Only you can answer it.
 - Another app can open LocalCode with a downloaded model without a question first, as it already could switch models in an open window. Adding tools and auto-accepting permissions still ask.
-- A task another app sends while LocalCode is open now runs as a chat in that window. You see it work, answer its permission questions and can stop it. If a reply is already running there, it opens in a new tab.
+- One chat per window: chat tabs and their settings are gone, whatever was saved before. LocalCode opens on a new chat, and `/resume` lists the others.
+- Errors in the terminal all start with "Could not". The Import and Plugins menus say that space works too.
+- Reinstall advice in error messages matches the install command in the docs.
+
+### Fixed
+
+- A new model whose drafter or image support could not be downloaded says so when it loads, instead of looking complete.
+- Waiting for a model ends with a message when the model service stops answering.
+- The home screen names the model that is downloading.
+- When a long chat is summarized, what was found on the web or by a command (figures, names, links) is written into the summary. Before, it could keep only that something was found, and the model searched again.
+- A stashed prompt leaves the stash only after it is back in the prompt.
+
+## 0.6.0rc15 - 2026-12-19
+
+### Changed
+
+- A task another app sends while LocalCode is open now runs as a chat in that window. You see it work, answer its permission questions and can stop it. If a reply is already running there, it starts in a new chat that you open with `/resume`.
 
 ## 0.6.0rc14 - 2026-12-19
 
@@ -285,7 +302,7 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc15 below have t
 - `localcode remote pair | devices | signout` pairs a phone from the terminal (also over `ssh -t`), lists paired devices and signs them out.
 - DeepSeek V4.1 Flash 1214 (DeepSeek's Dec 14 release), Unsloth's 1-bit quant: a 233 GB download, of which 111 GB is the Engram table that stays on disk and is read as needed. It loads on 96 GB Macs and up with part of its experts on the CPU. It is never picked automatically.
 - On 128 GB Macs DeepSeek V4.1 Flash streams its experts from the SSD into a 75 GB expert cache instead of keeping some of them on the CPU: prompts are read about 6x faster (about 190 vs 30 tokens/s) and replies are about 1.7x faster (11 vs 6.6). This uses llama.cpp's open expert-streaming change (PR #25294), carried as a patch.
-- Models too big for a Mac's GPU can still run when they are mixture-of-experts models (Qwen 4, Qwen 3.6, Gemma 4 26B, North, Inkling 2, Laguna, Mellum). LocalCode keeps the experts of as many layers as fit on the GPU and runs the rest on the CPU, read from the model file so macOS can drop and re-read them instead of swapping. /models marks those sizes "runs slower" and says so when you pick one; they are never the recommended size. Measured on Qwen 4: everything on the GPU 96 tok/s; 8 layers' experts on the CPU 68; 16 layers 51. Splitting by layer beat keeping every expert on the CPU (18 tok/s) and a GPU expert cache (28 tok/s), and the drafting head is left out in this mode because it made it slower (51 to 26-33 tok/s). Each family was loaded this way and checked to answer correctly; Diffusion Gemma is not split (71 to 17 tok/s).
+- Models too big for a Mac's GPU can still run when they are mixture-of-experts models (Qwen 4, Qwen 3.6, Gemma 4 26B, North Mini Code, Inkling 2, Laguna, Mellum). LocalCode keeps the experts of as many layers as fit on the GPU and runs the rest on the CPU, read from the model file so macOS can drop and re-read them instead of swapping. /models marks those sizes "runs slower" and says so when you pick one; they are never the recommended size. Measured on Qwen 4: everything on the GPU 96 tok/s; 8 layers' experts on the CPU 68; 16 layers 51. Splitting by layer beat keeping every expert on the CPU (18 tok/s) and a GPU expert cache (28 tok/s), and the drafting head is left out in this mode because it made it slower (51 to 26-33 tok/s). Each family was loaded this way and checked to answer correctly; Diffusion Gemma is not split (71 to 17 tok/s).
 - /plugins: optional features you choose to install, listed with their download size; nothing downloads until you confirm. Also in Settings > Plugins.
 - Computer use, the first plugin: the model can see and use your Mac's apps (read a window's accessibility tree and screenshot, click, type, press keys, open apps). It uses Cua Driver (trycua/cua, MIT), a 72 MB signed and notarized app that LocalCode downloads from GitHub only when you install the plugin, checks against its sha256 and Cua's Apple signature, and adds to Applications. Its telemetry and update check are switched off. /plugins walks you through the Accessibility and Screen Recording permissions. The model sees 17 of the driver's tools: reading runs freely, and every click, keystroke, scroll, drag, menu or app launch asks you first. A Cua Driver you installed yourself is used, never replaced or deleted. Computer use is marked Experimental and is off until you turn it on.
 - Run any GGUF model from Hugging Face: /models has a Hugging Face search. Results say which models are already in LocalCode's list, which should run here (community, not verified) and which will not, with the reason (an architecture the model server does not support, no tool calling in the chat template, an embedding model, or a gated repo). Before downloading, LocalCode reads the chosen file's header and refuses one whose weights would run on the CPU. Sizes, memory fit and downloads work as for catalog models, and the download is pinned to the version of the repo you opened.
@@ -447,7 +464,7 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc15 below have t
 
 ### Fixed
 
-- North-Mini-Code calls tools again (llama.cpp patch 0017), and after being stopped it answers in text instead of ending with nothing.
+- North Mini Code calls tools again (llama.cpp patch 0017), and after being stopped it answers in text instead of ending with nothing.
 - A turn that ran tools and then ended with an empty message is asked once to answer.
 - Apple's Terminal: no stray characters after exit and the cursor no longer jumps (OpenTUI 0.9.9).
 - /server status rows no longer reopen the dialog; the "Prompt cache: disabled" row was the warm start and is now labelled so.

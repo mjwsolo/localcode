@@ -253,42 +253,6 @@ def _verify_download_integrity(choice, path: Path, on_progress=None) -> tuple[bo
     return True, ""
 
 
-def resolve_model_arg(candidate: str | None) -> Path | None:
-    """Resolve a `--model` value (or a configured model) to a downloaded GGUF.
-
-    Accepts any of: a catalog key/tag (``"qwen38"``), a model display name
-    (``"Qwen 3.8 27B (Q4)"``), a bare GGUF filename, or a full path. Returns the
-    on-disk path, or None if it is not a known/downloaded model.
-
-    This exists because both headless entry points used to accept ONLY a value
-    ending in ``.gguf`` and silently ignored a tag like ``qwen38`` - falling
-    through to the configured default model instead of the one the user asked
-    for.
-    """
-    if not candidate:
-        return None
-    from .models_catalog import CHOICES, by_key
-
-    name = Path(candidate).name
-    if name.endswith(".gguf"):
-        explicit = Path(candidate).expanduser()
-        if explicit.is_file():
-            from .models_catalog import by_filename
-            if _is_complete_download(explicit, by_filename(name)):
-                return explicit.resolve()
-        return get_model_path(name)
-    choice = by_key(candidate)
-    if choice is None:
-        choice = next((c for c in CHOICES if candidate in (c.key, c.name)), None)
-    if choice is not None:
-        # Prefer the catalog->disk lookup (honors alternate model dirs); fall
-        # back to the choice's own path when it is present.
-        return get_model_path(choice.filename) or (
-            choice.local_path if choice.local_path.exists() else None
-        )
-    return None
-
-
 def get_model_path(preferred_filename: str | None = None) -> Path | None:
     """Return path to a usable GGUF model, checking multiple locations.
 
@@ -444,7 +408,7 @@ def download_model(
         model_file, on_progress, cancel_event)
     if ok:
         if exact and model_file.stat().st_size != exact:
-            return False, "Downloaded model size differs from the catalog."
+            return False, _FILE_CHANGED
         ok, reason = _verify_download_integrity(choice, model_file, on_progress)
         if not ok:
             return False, reason
@@ -655,7 +619,7 @@ def _format_download_error(category: str, e: Exception) -> str:
 def _parse_progress(line: str) -> tuple[int | None, int | None, int | None]:
     """Parse a download_model progress line into (downloaded_mb, total_mb, pct).
 
-    Recognises the `_make_progress_tqdm` / `_download_parallel` format:
+    Recognises the `_download_parallel` format:
         "Downloading: <done>/<total> MB (<pct>%)"
     Any field that fails to parse is returned as None (callers leave the
     corresponding registry field unchanged). Non-MB lines
@@ -806,95 +770,3 @@ def _is_mmproj_complete(p: Path, choice) -> bool:
     return size >= int(expected * 0.9)
 
 
-def _make_progress_tqdm(on_progress: Callable[[str], None], cancel_event=None):
-    """Build a tqdm subclass that forwards download progress to the UI.
-
-    huggingface_hub drives BOTH of its backends — hf_xet (Rust, parallel
-    chunked) and plain HTTP — through `tqdm_class(...).update(nbytes)`,
-    so overriding `update` is the one hook that sees every downloaded
-    byte regardless of backend. Drawing to stderr stays disabled (a real
-    tqdm bar would corrupt the Textual screen); we keep our own byte
-    counter (tqdm's own `n` stops counting when `disable=True`) and
-    throttle the UI callback to ~2 Hz.
-    """
-    from huggingface_hub.utils import tqdm as _hf_tqdm
-
-    class _ProgressTqdm(_hf_tqdm):
-        def __init__(self, *args, **kwargs):
-            kwargs["disable"] = True  # never draw to stderr
-            super().__init__(*args, **kwargs)
-            # `initial` is the resume offset on the HTTP path.
-            self._lc_done = int(kwargs.get("initial") or 0)
-            self._lc_last_emit = 0.0
-
-        def update(self, n=1):
-            # Cancelling raises out of the hub's write loop — update() is the
-            # one hook driven on every downloaded byte for both backends, so it
-            # is the promptest place to abort the hub path.
-            if cancel_event is not None and cancel_event.is_set():
-                raise DownloadCancelled()
-            self._lc_done += int(n or 0)
-            now = time.monotonic()
-            if now - self._lc_last_emit >= 0.5:
-                self._lc_last_emit = now
-                total = int(self.total or 0)
-                # Sub-MB files (e.g. config.json) used to render as
-                # "0/0 MB (100%)" — integer MB truncation. Show percent
-                # alone for those; MB counts only once there are whole MBs
-                # to show.
-                if total >= 1024 * 1024:
-                    pct = min(100, self._lc_done * 100 // total) if total else 0
-                    on_progress(
-                        f"Downloading: {self._lc_done // (1024 * 1024)}"
-                        f"/{total // (1024 * 1024)} MB ({pct}%)"
-                    )
-                elif total:
-                    pct = min(100, self._lc_done * 100 // total)
-                    on_progress(f"Downloading: {pct}%")
-                else:
-                    on_progress("Downloading…")
-            return super().update(n)
-
-    return _ProgressTqdm
-
-
-def _try_hub_download(choice, dest: Path, on_progress: Callable[[str], None] | None,
-                      cancel_event=None) -> bool:
-    """Legacy Hub transport, retained for compatibility with existing callers.
-
-    Not the default model-download path. Partial-file reuse is version-dependent;
-    current Hub releases can restart interrupted files from scratch.
-    """
-    try:
-        from huggingface_hub import hf_hub_download
-    except ImportError:
-        return False
-    if cancel_event is not None and cancel_event.is_set():
-        raise DownloadCancelled()
-    if on_progress:
-        on_progress(f"Downloading {choice.filename} (HuggingFace, accelerated)...")
-    # Always route through our tqdm so the cancel poll fires even when there is
-    # no on_progress sink (the update() hook is what aborts the hub stream).
-    downloaded_path = hf_hub_download(
-        repo_id=choice.hf_repo,
-        filename=choice.filename,
-        # Pin to the entry's revision (commit SHA/tag) when set; defaults to
-        # "main" (unchanged behavior). Pinning makes an upstream weight swap
-        # under the same filename visible instead of silent.
-        revision=getattr(choice, "revision", None) or "main",
-        local_dir=str(dest.parent),
-        tqdm_class=_make_progress_tqdm(on_progress or (lambda _l: None), cancel_event),
-    )
-    # huggingface_hub may write to a slightly different filename inside
-    # local_dir; symlink/rename to our expected dest.
-    dp = Path(downloaded_path)
-    if dp.resolve() != dest.resolve():
-        try:
-            if dest.exists():
-                dest.unlink()
-            dp.rename(dest)
-        except Exception:
-            # Last resort: copy
-            import shutil as _sh
-            _sh.copyfile(dp, dest)
-    return dest.is_file()

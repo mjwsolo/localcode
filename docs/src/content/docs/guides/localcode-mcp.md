@@ -50,7 +50,7 @@ It switches between downloaded models only and never starts a download.
 ## You stay in control
 
 A task sent while LocalCode is open runs as a chat in its window: you see it work, answer its permission
-questions there, and can stop it with Esc. If a reply is already running, it opens in a new tab. With no
+questions there, and can stop it with Esc. If a reply is already running, it starts in a new chat that you open with `/resume`. With no
 window open, the task runs by itself, and steps that need a permission are refused.
 
 Adding, removing or turning something on, and auto-accepting permissions, asks you first, in the app you

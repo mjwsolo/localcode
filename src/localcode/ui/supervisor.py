@@ -1291,7 +1291,7 @@ class Supervisor:
                 if not self.current:
                     return {"error": "No previous model. Pick a model in /models first."}
                 if not _safe_filename(self.current + ".gguf") or not self._model_path(self.current).is_file():
-                    return {"error": "The previous model file is missing. Select an installed model using /model."}
+                    return {"error": "The previous model file is missing. Pick another in /models."}
                 self.state = {"state": "loading", "model": self.current, "detail": "Reloading model…", "pct": None}
             threading.Thread(target=self._server_action_worker, args=(action, force), daemon=True).start()
             queued = True
@@ -2437,6 +2437,7 @@ class Supervisor:
         previous_process = getattr(self, "proc", None)
         previous_alias = self.current if previous_process is not None and previous_process.poll() is None else None
         load_started = False
+        missing: list[str] = []   # what could not be downloaded; the model runs without it, and says so
         combined = _CombinedProgress({"": 1.0})
         try:
             quant = self._quant_for(g, filename) if is_shard(filename) else None
@@ -2492,6 +2493,7 @@ class Supervisor:
                         # Loaded already, and nothing new to load it with.
                         self._operation_failed(alias, f"The drafter could not be downloaded: {_plain_reason(res)}.", previous_process)
                         return
+                    missing.append(f"The drafter could not be downloaded: {_plain_reason(res)}.")
                 else:
                     self._drop_retired_sidecars()
             if download_requested or (vision and self._vision_missing(g, alias)):
@@ -2506,6 +2508,8 @@ class Supervisor:
                     # The user asked for image support on a model already here: say it failed, do not load as if it worked.
                     self._operation_failed(alias, f"Could not add image support: {problem}.", previous_process)
                     return
+                if problem:
+                    missing.append(f"Image support could not be downloaded: {problem}.")
             # Downloads may take minutes; another client can start a request
             # before the switch gets here. Never terminate that active reply.
             process = getattr(self, "proc", None)
@@ -2516,7 +2520,7 @@ class Supervisor:
             self.state = {"state": "loading", "model": alias, "detail": "loading model…", "pct": None}
             load_started = True
             if self.start(alias):
-                self.state = {"state": "ready", "model": alias, "detail": "", "pct": None}
+                self.state = {"state": "ready", "model": alias, "detail": " ".join(missing), "pct": None}
             else:
                 detail = getattr(self, "load_failure", "") or "The model could not load. Try again, or pick another model or a smaller version."
                 if getattr(self, "proc", None) is not previous_process:

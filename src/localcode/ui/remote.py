@@ -82,7 +82,7 @@ def request(message: dict, *, timeout: float = 10.0, path: Path | None = None) -
         answer = json.loads(data.split(b"\n", 1)[0])
     except ValueError:
         raise HostError("LocalCode's phone access sent an answer this version cannot read. "
-                        "Update LocalCode with `pip install -U localcode`.") from None
+                        "Update LocalCode with `uv tool install --reinstall localcode`.") from None
     if not isinstance(answer, dict):
         raise HostError("LocalCode's phone access sent an unexpected answer.")
     if answer.get("error") and message.get("op") != "state":

@@ -120,7 +120,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(1)
     if ui_binary_path() is None:
         print("localcode: the UI binary is missing from this install. "
-              "Reinstall with `pip install -U localcode`.", file=sys.stderr)
+              "Reinstall with `uv tool install --reinstall localcode`.", file=sys.stderr)
         sys.exit(1)
     from .ui.launch import main as ui_main
     sys.exit(ui_main(args.model, project=project, resume=args.resume, trust_project=args.trust_project))

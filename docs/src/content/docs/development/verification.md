@@ -71,7 +71,7 @@ Failures return nonzero and retain a local receipt.
 
 Maintain real receipts for representative 8 GB, 16/24 GB, 32/48 GB and 64+ GB
 machines, including an older chip and a current chip. An 8 GB run must use a
-suitably small quant; it may correctly reject all locally downloaded catalog
+suitably small version; it may correctly reject all locally downloaded catalog
 choices. Do not label an untested hardware tier as verified. Simulating less
 RAM on a large Mac is not equivalent to owning that smaller Mac.
 
