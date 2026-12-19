@@ -358,6 +358,22 @@ export function promisesBuild(request: string, answer: string): boolean {
     && !/\b(?:if|when|once|after|unless|upon|approval|permission|wait|confirm|but|not)\b/i.test(line);
 }
 
+/**
+ * The turn ended on a lookup that never ran: the last sentence announces one ("Let me search for this."), or
+ * the whole reply is a search command typed out as text. Seen on Qwen 3.6 in about 1 in 6 lookups (0.6.0 gate).
+ * A command is an answer when the user asked for one, so that form needs a request that is not about commands.
+ */
+export function stoppedBeforeLooking(request: string, answer: string, toolsUsed: boolean): boolean {
+  const text = answer.trim();
+  if (!text || text.endsWith("?")) return false;
+  const last = text.split(/(?<=[.!?])\s+|\n+/).filter(Boolean).at(-1) ?? "";
+  if (/^(?:(?:now|first|next|so|ok|okay),?\s+)?(?:let me|let['’]s|i(?:['’]ll| will| need to|['’]m going to| am going to))\s+(?:(?:now|first|quickly|also|start by|begin by)\s+)*(?:search(?:ing)?|look(?:ing)? (?:at|for|in|into|through|up)|find|check(?:ing)?|read(?:ing)?|explor(?:e|ing)|inspect(?:ing)?|examin(?:e|ing)|scan(?:ning)?|locate|investigat(?:e|ing)|grep)\b[^?]{0,260}$/i.test(last)
+      && !/\b(?:if|when|once|after|unless|until|upon|approval|permission|wait|confirm|but|not|you|your)\b/i.test(last)) return true;
+  return !toolsUsed && !text.includes("\n") && text.length < 300
+    && /^(?:grep|rg|find|ls|cat|head|tail|tree|fd)(?:\s+(?:-|["'./*\w]).*)?$/.test(text)
+    && !/\b(?:commands?|shell|terminal|bash|zsh|one.?liner|syntax|type|run|word|how (?:do|can|to|would))\b/i.test(request);
+}
+
 // A single-item directive can intentionally leave other todos pending.
 // Keep ambiguous instructions on the ordinary model-reviewed path.
 function requestedStep(text: string): number | undefined {
@@ -1657,6 +1673,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   // stopped with an empty message). Asked once per user turn to answer from what the tools returned.
   let answerSinceTool = true;
   let emptyAnswerNudged = false;
+  let lookupNudged = false;
   // The turn's latest answer text, and whether its citations were already checked this turn.
   let lastAnswer = "";
   let computerUsed = false, printedCallNudged = false;
@@ -1903,7 +1920,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     verifyEvidence = "none"; browserVerifyNudged = false; plateauNudged = false; observedAt = -1;
     refusals = [];
     outputLimited = false; lengthContinuations = 0;
-    answerSinceTool = true; emptyAnswerNudged = false; lastAnswer = ""; citationsNudged = false; userText = text;
+    answerSinceTool = true; emptyAnswerNudged = false; lookupNudged = false; lastAnswer = ""; citationsNudged = false; userText = text;
     firstToolAt = 0; preexisting = undefined;
     agentStubs = new Map();
     g = newGuard(); loopGuards.set(sessionID, g); seenSteps.clear();
@@ -2299,6 +2316,12 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
         outputLimited = false;
         lengthContinuations += 1;
         await nudge(sessionID, `${NUDGE_PREFIX} The runtime reported an output-token limit. Continue the unfinished answer exactly where it stopped, without repeating it. Finish the requested deliverable. Do not claim to have counted tokens.`);
+        return;
+      }
+      if (answerSinceTool && !lookupNudged && !planMode() && !g.stopped && stoppedBeforeLooking(userText, lastAnswer, toolsUsed)) {
+        lookupNudged = true;
+        log("the turn ended on a lookup that never ran: asking for it once");
+        await nudge(sessionID, `${NUDGE_PREFIX} You ended your turn without doing the lookup you described: no tool ran. Call the tool now, then answer the user.`);
         return;
       }
       if (!answerSinceTool && !emptyAnswerNudged && !planMode() && !g.stopped) {

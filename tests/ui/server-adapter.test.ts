@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import plugin, { engineEvents, engineTool, parseTodos, renderChecklist, transformSystem, withToolChoiceNone, withTurnContext } from "../../src/localcode/ui/plugin/server";
-import LocalcodePluginDefault, { promisesBuild } from "../../src/localcode/ui/plugin/localcode";
+import LocalcodePluginDefault, { promisesBuild, stoppedBeforeLooking } from "../../src/localcode/ui/plugin/localcode";
 
 const { editedPaths } = LocalcodePluginDefault as any;
 const directories: string[] = [];
@@ -547,6 +547,38 @@ test("a fresh active checklist followed by a promise cannot silently end a build
     expect(runtime.synthetic).toHaveLength(1);
     expect(runtime.synthetic[0].text).toContain("Implement report");
   } finally { await dispose?.(); }
+});
+
+test("a turn that ends on an announced lookup is asked once to do it", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  const sessionID = "lookup";
+  try {
+    await runtime.sessionHooks.get("prompt")!({sessionID, prompt:{text:"Which file defines the port?"}, metadata:{}});
+    for (let i = 0; i < 2; i++) {
+      runtime.publish({type:"session.text.ended", data:{sessionID, text:"I need to find that file. Let me search for this."}});
+      runtime.publish({type:"session.execution.succeeded", data:{sessionID}});
+      await settle(() => runtime.synthetic.length > 0);
+    }
+    expect(runtime.synthetic).toHaveLength(1);
+    expect(runtime.synthetic[0].text).toContain("no tool ran");
+  } finally { await dispose?.(); }
+});
+
+test("what counts as a lookup that never ran", () => {
+  const ask = "Which file defines the port?";
+  for (const text of ["I need to find it. Let me search for this.", "Let me explore the workspace to understand the project structure and locate this function.",
+    "I'll check the config files:", "grep", 'grep -rn "def.*port" --include="*.py" | head -20']) {
+    expect(stoppedBeforeLooking(ask, text, false)).toBe(true);
+  }
+  for (const text of ["src/inventory/ports.py", "Let me know if you want more.", "I'll check it once you confirm.", "I will look into it if you want.",
+    "Let me read it first?", "I searched the project. The port is 8417.", "Let me search for this.\n\nFound it: src/ports.py", "find the port in src/ports.py\nline 2", "I'll keep it as it is."]) {
+    expect(stoppedBeforeLooking(ask, text, false)).toBe(false);
+  }
+  // A command is the answer when that is the question, and after tools ran.
+  expect(stoppedBeforeLooking("What command lists hidden files?", "ls -la", false)).toBe(false);
+  expect(stoppedBeforeLooking("How do I list hidden files?", "ls -la", false)).toBe(false);
+  expect(stoppedBeforeLooking(ask, "ls -la", true)).toBe(false);
 });
 
 test("a checklist reminder needs a direct request and an unconditional promise", () => {
