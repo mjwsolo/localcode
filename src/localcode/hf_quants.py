@@ -371,6 +371,14 @@ def _header_quant(repo: str, revision: str, entry: dict) -> Quant | None:
     return Quant(path, round(size / 1e9, 3), label, False, unsupported=reason, sha256=entry_sha256(entry))
 
 
+_failed: set[str] = set()   # repos whose last listing attempt could not reach Hugging Face
+
+
+def listing_failed(hf_repo: str) -> bool:
+    """The last attempt to list this repo failed (so an empty or old list is not the repo's real content)."""
+    return hf_repo in _failed
+
+
 def fetch_quants(hf_repo: str, revision: str | None = None) -> list[Quant]:
     """List the GGUF quants of ``hf_repo`` (sorted by size ascending) at ``revision``
     (default: the commit its downloads are pinned to, see pinned_revision).
@@ -397,7 +405,9 @@ def fetch_quants(hf_repo: str, revision: str | None = None) -> list[Quant]:
         entries = resp.json()
     except (httpx.HTTPError, ValueError):
         # Any network/HTTP/JSON failure: serve stale cache if we have one, else [].
+        _failed.add(hf_repo)
         return cached[0] if cached else []
+    _failed.discard(hf_repo)
 
     folder = MAINLINE_FOLDERS.get(hf_repo)
     if folder:

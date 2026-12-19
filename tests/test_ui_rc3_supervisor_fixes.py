@@ -122,7 +122,7 @@ def test_watchdog_survives_an_exception_in_start(tmp_path):
     t.start()
     try:
         assert _wait(lambda: s.state["state"] == "error")
-        assert "restart failed" in s.state["detail"] and "/server" in s.state["detail"]
+        assert "Could not restart" in s.state["detail"] and "/server" in s.state["detail"]
         assert s.stops == 1
         assert not s.lock.locked()
         time.sleep(0.05)

@@ -214,5 +214,6 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except Exception as e:  # noqa: BLE001 - the supervisor shows this to the user
-        emit({"type": "error", "message": f"{type(e).__name__}: {e}"})
+        sys.stderr.write(f"voice_live: {type(e).__name__}: {e}\n")
+        emit({"type": "error", "message": "Dictation stopped. Try again."})
         raise SystemExit(1)

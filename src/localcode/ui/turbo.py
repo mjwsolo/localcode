@@ -243,10 +243,10 @@ class Turbo:
             detail = "Cancelled. Your model is unchanged."
         except Exception as exc:
             logging.exception("Turbo setup failed")
-            detail = str(exc) if isinstance(exc, ValueError) else "Turbo setup failed. Retry or check the server log."
+            detail = str(exc) if isinstance(exc, ValueError) else "Could not set up Turbo. Try again."
             if s.state["state"] == "loading" and not s._closing.is_set():
                 s.stop()
-                detail = "Model reload failed. Restart from /server."
+                detail = "Could not reload the model. Restart it from /server."
                 s.state = dict(state="error", model=alias, detail=detail, pct=None)
         finally:
             self.operation = ("", detail)

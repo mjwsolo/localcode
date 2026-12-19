@@ -66,8 +66,9 @@ _BUILT_IN_MTP_GROUPS = frozenset({"qwen-3.8-27b"})
 
 
 def _drafting_label(group) -> str:
-    """How a family speeds up decoding, shown in /models: a drafter that comes with it, the
-    model's own MTP head, diffusion block decoding, or nothing."""
+    """How a family speeds up decoding, shown in /models: "Auto draft" for every kind of drafting (a drafter
+    that comes with it, or the model's own MTP head), "No drafter" for none, and nothing for a diffusion model
+    (it decodes whole blocks, which is not drafting)."""
     # The sizes list counts the drafter in each size, so this says the same for every model.
     if getattr(group, "drafter", None) is not None:
         return "Auto draft"
@@ -76,9 +77,9 @@ def _drafting_label(group) -> str:
         if draft_head_gb(group):
             return "Auto draft"
     if getattr(group, "architecture", "") == "diffusion_gemma":
-        return "Block decoding"
+        return ""
     if getattr(group, "key", "") in _BUILT_IN_MTP_GROUPS:
-        return "Built-in MTP"
+        return "Auto draft"
     return "No drafter"
 
 class _CombinedProgress:
@@ -162,10 +163,19 @@ NETWORK_RETRIES = 3   # tries while online but the download keeps losing its con
 
 
 def _online(timeout: float = 5.0) -> bool:
-    """Whether Hugging Face can be reached (a plain TCP connect, no request is sent)."""
+    """Whether Hugging Face can be reached (a plain TCP connect, no request is sent). Behind a proxy the
+    proxy is what is connected to: a direct connection is not possible there, and would read as offline."""
     import socket
+    from urllib.parse import urlparse
+    from urllib.request import getproxies
+    target = ("huggingface.co", 443)
+    proxy = getproxies().get("https") or getproxies().get("http")
+    if proxy:
+        parsed = urlparse(proxy if "//" in proxy else f"//{proxy}")
+        if parsed.hostname:
+            target = (parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
     try:
-        with socket.create_connection(("huggingface.co", 443), timeout=timeout):
+        with socket.create_connection(target, timeout=timeout):
             return True
     except OSError:
         return False
@@ -173,8 +183,20 @@ def _online(timeout: float = 5.0) -> bool:
 
 def _network_failure(message: str) -> bool:
     m = (message or "").lower()
+    if "secure connection" in m:   # a certificate problem: trying again or waiting to be online does not help
+        return False
     return any(w in m for w in ("network error", "timed out", "timeout", "connection", "name resolution",
                                 "nodename", "urlopen error", "unreachable", "temporarily", "offline"))
+
+
+def _plain_reason(message: str) -> str:
+    """A short plain reason for a failed extra download, to put after "could not be downloaded: "."""
+    m = (message or "").lower()
+    if _network_failure(m):
+        return "no connection"
+    if "space" in m or "disk" in m:
+        return "not enough free disk space"
+    return "something went wrong"
 
 
 # GET /status is polled by every open window. Its two costly parts, the server.log read behind the
@@ -231,7 +253,6 @@ class Supervisor:
         self.download: dict | None = None
         self.download_cancel = threading.Event()
         self._draft_upgrade: threading.Thread | None = None
-        self._draft_attempts: set[Path] = set()
         self.ram_gb = _system_ram_gb()
         self.bandwidth = _bandwidth()
         from localcode.ui.log_rotation import rotate
@@ -289,7 +310,7 @@ class Supervisor:
         verb = "crashed" if code < 0 else "exited unexpectedly"
         return {"exit_code": code, "exit_signal": name,
                 "process_id": getattr(process, "pid", None),
-                "detail": f"Model server {verb} ({reason}). Open /server to restart or choose another model. See server.log for diagnostics."}
+                "detail": f"Model server {verb} ({reason}). Open /server to restart it or choose another model in /models."}
 
     def progress(self) -> dict:
         """What the server is doing right now: reading the prompt (with a fraction) or
@@ -356,14 +377,18 @@ class Supervisor:
         def work() -> None:
             try:
                 self.active = {"group": None, "filename": None}
-                self.ensure_mmproj(alias)
-                self.state = {"state": "loading", "model": alias, "detail": "restarting with vision…", "pct": None}
+                problem = self.ensure_mmproj(alias)
+                if problem:
+                    self.state = {"state": "error", "model": alias, "pct": None,
+                                  "detail": f"Could not add image support: {problem}."}
+                    return
+                self.state = {"state": "loading", "model": alias, "detail": "restarting with image support…", "pct": None}
                 if self.start(alias):
                     self.state = {"state": "ready", "model": alias, "detail": "", "pct": None}
                 else:
                     self.stop()   # no half-loaded server left running behind an error
                     self.state = {"state": "error", "model": alias, "pct": None,
-                                  "detail": "The model could not restart with image support. Open /server to start it again or choose another model with /models."}
+                                  "detail": "Could not restart the model with image support. Pick it again in /models."}
             except Exception as exc:  # noqa: BLE001
                 log(f"supervisor: vision install failed: {type(exc).__name__}: {exc}")
                 try:
@@ -371,7 +396,7 @@ class Supervisor:
                 except Exception:  # noqa: BLE001
                     log("supervisor: could not clean up the model process after the vision install failed")
                 self.state = {"state": "error", "model": alias, "pct": None,
-                              "detail": "Adding image support failed. Open /server to start the model again; see supervisor.log."}
+                              "detail": "Could not add image support. Pick the model again in /models."}
             finally:
                 self.active = {}
                 self.lock.release()
@@ -424,7 +449,8 @@ class Supervisor:
                     final["compare"] = bench.compare_with_history(cur, bench.load_history())
                     final["current"] = cur
             except Exception as exc:  # noqa: BLE001
-                final = {"state": "error", "model": alias, "error": f"{type(exc).__name__}: {exc}"}
+                log(f"supervisor: benchmark failed: {type(exc).__name__}: {exc}")
+                final = {"state": "error", "model": alias, "error": "The benchmark could not finish. Try again."}
             finally:
                 self._mark_benchmark(token, False)
             with self._bench_lock:
@@ -546,49 +572,54 @@ class Supervisor:
         names = found[0] if len(found) == 1 else f"{found[0]} (and {' and '.join(found[1:])})"
         return f"Found settings from {names}. Bring over their MCP servers and skills with Import in /mcps or /skills."
 
-    def _fetch_vision(self, g, filename: str, on_progress) -> None:
+    def _fetch_vision(self, g, filename: str, on_progress) -> str:
         """Image support downloads with a vision model, like its drafter: its size was part of the figure the user
-        agreed to. Missing it is not fatal: the model runs text-only and /vision can add it later."""
+        agreed to. Missing it is not fatal: the model runs text-only and /vision can add it later.
+        Returns "" or a short plain reason it could not be fetched."""
         if not getattr(g, "mmproj_filename", None):
-            return
+            return ""
         choice = choice_for_quant(g, filename, 0.0)
         dest = getattr(choice, "mmproj_path", None)
         if dest is None:
-            return
+            return ""
         if not dest.is_file():
             ok, msg = bootstrap.download_mmproj(choice, on_progress=on_progress)
             if not ok:
                 log(f"supervisor: vision projector download failed for {filename}: {msg}")
-                return
+                return _plain_reason(msg)
         if dest.is_file() and dest.parent != self.models_dir:
             _link_into(dest, self.models_dir / dest.name)
+        return ""
 
-    def ensure_mmproj(self, alias: str) -> None:
+    def ensure_mmproj(self, alias: str) -> str:
         """Fetch the model's vision projector (mmproj sidecar). Only called on an
-        explicit user request (vision_install); failure only means text-only."""
+        explicit user request (vision_install). Returns "" when it is on disk, else a short plain reason."""
         try:
             from localcode.ui.server_cmd import catalog_choice
             choice = catalog_choice(str(self._model_path(alias)))
             if choice is None or not getattr(choice, "supports_vision", False):
-                return
+                return "this model has none"
             dest = choice.mmproj_path
             if dest is None:
-                return
+                return "this model has none"
             if not dest.is_file():
                 def prog(msg: str) -> None:
                     pct = None
                     if "(" in msg and "%)" in msg:
                         try: pct = int(msg.rsplit("(", 1)[1].split("%")[0])
                         except ValueError: pct = None
-                    self.state = {"state": "downloading", "model": alias, "detail": f"vision projector: {msg}", "pct": pct}
-                self.state = {"state": "downloading", "model": alias, "detail": "downloading vision projector…", "pct": None}
+                    self.state = {"state": "downloading", "model": alias, "detail": f"image support: {msg}", "pct": pct}
+                self.state = {"state": "downloading", "model": alias, "detail": "downloading image support…", "pct": None}
                 ok, msg = bootstrap.download_mmproj(choice, on_progress=prog)
                 if not ok:
                     log(f"supervisor: no vision projector for {alias}: {msg}")
+                    return _plain_reason(msg)
             if dest.is_file() and dest.parent != self.models_dir:
                 _link_into(dest, self.models_dir / dest.name)
+            return ""
         except Exception as e:  # noqa: BLE001
             log(f"supervisor: vision projector step failed: {e}")
+            return _plain_reason(str(e))
 
     def decision(self, body) -> dict:
         from localcode.decision import DecisionError, post, supported, validate_request, validate_response
@@ -596,7 +627,7 @@ class Supervisor:
         if self.state.get("state") != "ready" or not self.current or self.proc is None:
             raise DecisionError("Load a decision model before evaluating", 409)
         if not supported(self.current):
-            raise DecisionError("This model does not support decisions. Select OpenJev with /models", 409)
+            raise DecisionError("This model cannot answer decisions. Load a decision model first.", 409)
         model, process = self.current, self.proc
         result = post(f"http://127.0.0.1:{self.port}/v1/systemone", data, server_headers())
         if self.current != model or self.proc is not process or self.state.get("state") != "ready":
@@ -630,7 +661,12 @@ class Supervisor:
         return split_complete(target, sizes)
 
     def _upgrade_drafter(self, gguf: Path, cmd: list[str]) -> None:
-        """Backfill a missing curated drafter for the next launch. Never restart a live model."""
+        """Prepare, from files already on this Mac, the built-in head of the small Qwen 3.8 size for the next
+        launch. Nothing is downloaded here: a missing drafter is fetched only when the user agrees to it
+        (``with_drafter`` on /select). Never restarts a live model."""
+        from localcode import qwen38_head
+        if gguf.name != qwen38_head.TARGET:
+            return
         if any(flag in cmd for flag in ("--spec-type", "--model-draft", "--lookup-cache-dynamic", "--n-cpu-moe")):
             return
         if self.downloading() or self._closing.is_set():
@@ -641,22 +677,9 @@ class Supervisor:
 
         def run():
             try:
-                from localcode.ui.draft_upgrade import eligible, install
-                from localcode import qwen38_head
-                directory = self.models_dir
-                if gguf.name == qwen38_head.TARGET:
-                    qwen38_head.prepare_local(gguf, directory, self.ram_gb, cmd, self._closing)
-                    return
-                choice = eligible(gguf, directory, self.ram_gb)
-                if not choice or self._closing.is_set() or self.downloading() or self._current_path != gguf.absolute():
-                    return
-                dest = directory / choice.drafter.filename
-                if self.models_dir != directory or dest in self._draft_attempts:
-                    return
-                self._draft_attempts.add(dest)
-                install(choice.drafter, dest, self._closing)
+                qwen38_head.prepare_local(gguf, self.models_dir, self.ram_gb, cmd, self._closing)
             except Exception as exc:
-                log(f"supervisor: skipped optional drafter ({type(exc).__name__})")
+                log(f"supervisor: skipped optional head preparation ({type(exc).__name__})")
 
         try:
             self._draft_upgrade = threading.Thread(target=run, daemon=True, name="drafter-upgrade")
@@ -1043,6 +1066,9 @@ class Supervisor:
 
     def _context_info(self) -> dict:
         from localcode.ui import context_budget as cb
+        if not self.ctx:
+            # No context yet (no model loaded): there is no budget to speak of (it would read as "1 tokens").
+            return {"ctx": self.ctx, "ctx_total": self.ctx_total, "slots": self.slots}
         with self._budget_lock:
             table = self._timing
             self._read_timings()
@@ -1153,7 +1179,7 @@ class Supervisor:
                 except Exception:  # noqa: BLE001
                     log("supervisor: could not clean up the model process after a failed restart")
                 self.state = {"state": "error", "model": alias, "pct": None,
-                              "detail": "Model server crashed and the restart failed. Open /server to retry or choose another model; see supervisor.log."}
+                              "detail": "Could not restart the model after it crashed. Open /server to try again, or pick another model in /models."}
             finally:
                 self.lock.release()
 
@@ -1200,7 +1226,7 @@ class Supervisor:
                 if running:
                     return {"error": "Model server is already running. Stop it first to restart."}
                 if not self.current:
-                    return {"error": "No previous model. Select a model using /model first."}
+                    return {"error": "No previous model. Pick a model in /models first."}
                 if not _safe_filename(self.current + ".gguf") or not self._model_path(self.current).is_file():
                     return {"error": "The previous model file is missing. Select an installed model using /model."}
                 self.state = {"state": "loading", "model": self.current, "detail": "Reloading model…", "pct": None}
@@ -1228,14 +1254,14 @@ class Supervisor:
                 self.state = {"state": "ready", "model": self.current, "detail": "", "pct": None}
             else:
                 self.stop()
-                self.state = {"state": "error", "model": self.current, "detail": getattr(self, "load_failure", "") or "Model failed to load. Retry Start or select another model with /model.", "pct": None}
+                self.state = {"state": "error", "model": self.current, "detail": getattr(self, "load_failure", "") or "Could not load the model. Try again from /server, or pick another model in /models.", "pct": None}
         except Exception as exc:
             log(f"Server {action} failed: {exc}")
             try:
                 self.stop()
             except Exception:
                 log("Could not clean up model process after lifecycle failure")
-            self.state = {"state": "error", "model": self.current, "detail": "Model operation failed. Refresh /server and retry; see supervisor.log.", "pct": None}
+            self.state = {"state": "error", "model": self.current, "detail": "Could not finish that model step. Open /server and try again.", "pct": None}
         finally:
             self.lock.release()
 
@@ -1529,6 +1555,7 @@ class Supervisor:
             return {"error": f"unknown group {key}"}
         from localcode import local_models
         from localcode.hf_quants import _read_cache
+        from localcode import hf_quants as _hf_quants
         local = local_models.known(g.key) if local_models.is_key(g.key) else None
         cold = local is None and not _read_cache(g.hf_repo) and g.hf_repo not in self.__dict__.get("_quant_memory", {})
         rows = self._quant_rows(g, refresh=local is None)
@@ -1591,6 +1618,8 @@ class Supervisor:
                 # Image support a downloaded size still lacks: fetched when /select is sent with vision: true.
                 # (A size not downloaded yet already counts it in size_gb and always comes with it.)
                 "vision_download_gb": vision_gb if downloaded and (vision_gb := round(self._row_vision_gb(q, g), 2)) and self._vision_missing(g, _alias(q.filename), installed.get(q.filename)) else 0.0,
+                # The drafter this installed size could use but lacks: fetched when /select is sent with with_drafter: true.
+                **({"missing_drafter_gb": gb} if downloaded and (gb := self._missing_drafter_gb(q, g)) else {}),
                 "current": _alias(q.filename) == self.current,
                 "loaded": loaded and _alias(q.filename) == self.current,
                 "downloading": self.downloading(q.filename),
@@ -1605,6 +1634,8 @@ class Supervisor:
                 "community": bool(getattr(g, "community", False)),
                 "largest_fit_idx": max_idx,
                 "listing": listing,
+                # The list could not be fetched (offline or Hugging Face down): not the same as a repo with no sizes.
+                **({"listing_failed": True} if not listing and local is None and _hf_quants.listing_failed(g.hf_repo) else {}),
                 "drafter_size_gb": round(draft_gb, 2),
                 "vision_size_gb": round(float(getattr(g, "mmproj_size_gb", 0.0) or 0.0), 2) if getattr(g, "mmproj_filename", None) else 0.0,
                 **({"local": True, "architecture": local.architecture, "context_length": local.context_length,
@@ -1696,7 +1727,9 @@ class Supervisor:
                 self.__dict__.get("_updates", {}).pop((g.key, filename), None)
             except Exception as exc:  # noqa: BLE001 - the installed copy stays as it was
                 cancelled = self.download_cancel.is_set()
-                state, detail = ("cancelled", "update cancelled") if cancelled else ("error", f"Update failed: {exc}")
+                if not cancelled:
+                    log(f"supervisor: update of {alias} failed: {type(exc).__name__}: {exc}")
+                state, detail = ("cancelled", "update cancelled") if cancelled else ("error", "Could not update the model. Try again.")
             self.download = {**self.download, "state": state, "detail": detail, "pct": None}
             self._model_file_cache = None
             log(f"supervisor: update of {alias} -> {state}")
@@ -1718,6 +1751,18 @@ class Supervisor:
         except Exception:  # noqa: BLE001 - only the progress weighting depends on it
             draft, vision = 0.0, 0.0
         return _CombinedProgress({"": weights, "drafter: ": draft, "image support: ": vision})
+
+    def _missing_drafter_gb(self, q, group) -> float:
+        """Size, to one decimal, of the drafter an installed version would use but does not have (0 when none)."""
+        try:
+            from localcode.models_catalog import drafter_for
+            shards = getattr(q, "shards", ()) or ()
+            drafter = drafter_for(group, q.filename, shards[0][0] if shards else None)
+            if drafter is None or installed_drafter_path(drafter) is not None or not self._drafter_fits(group, q.filename, drafter):
+                return 0.0
+            return max(0.1, round(float(getattr(drafter, "size_gb", 0.0) or 0.0), 1))
+        except Exception:  # noqa: BLE001 - only an offer in the picker depends on it
+            return 0.0
 
     def _row_total_gb(self, q, group) -> float:
         """The figure the user agrees to: weights, the drafter and the image projector of this quant."""
@@ -1804,7 +1849,8 @@ class Supervisor:
         return max(responsive or pool, key=lambda i: rows[i].size_gb)
 
     # ---- select (download + switch), runs on its own thread ------------------
-    def select(self, key: str, filename: str, *, force: bool = False, vision: bool = False) -> dict:
+    def select(self, key: str, filename: str, *, force: bool = False, vision: bool = False,
+               with_drafter: bool = False) -> dict:
         """Switch to ``filename`` of group ``key``, downloading it first when it is not on disk.
 
         ``force``: the user agreed that a reply in progress stops; the model server is stopped
@@ -1812,7 +1858,10 @@ class Supervisor:
         refuses the switch with ``force_required``.
         ``vision``: the user agreed to the image-support download the picker showed
         (``vision_download_gb``): a model already on disk whose projector is missing gets it
-        before it loads. A model being downloaded always comes with its projector."""
+        before it loads. A model being downloaded always comes with its projector.
+        ``with_drafter``: the user agreed to the drafter download the picker showed
+        (``missing_drafter_gb``): it is fetched, with visible progress, before the model loads.
+        Without it a model already on disk loads as it is and nothing extra is downloaded."""
         g = self._group(key)
         if g is None:
             return {"error": f"unknown group {key}"}
@@ -1884,7 +1933,7 @@ class Supervisor:
             self.active = {"group": key, "filename": filename}
             self.state = {"state": "loading" if have else "downloading",
                           "model": alias, "detail": "", "pct": None}
-            options = {name: True for name, on in (("force", force), ("vision", vision)) if on}
+            options = {name: True for name, on in (("force", force), ("vision", vision), ("with_drafter", with_drafter)) if on}
             threading.Thread(target=self._select_worker, args=(g, filename, alias), kwargs=options, daemon=True).start()
             queued = True
             return {"ok": True, "model": alias, "state": self.state["state"]}
@@ -1913,6 +1962,8 @@ class Supervisor:
         # Listing sizes of single files are rounded, so only a shard's exact size bounds the header.
         repo_path, size = (shards[0][0], int(shards[0][1])) if shards else (filename, None)
         verdict = hf_community.check_file(g.hf_repo, g.revision, repo_path, size)
+        if verdict.get("network"):
+            return verdict["reason"]   # not a verdict on the model
         if not verdict["ok"]:
             return f"{g.display_name} cannot run here: {verdict['reason']}."
         if verdict["cpu_types"]:
@@ -2260,6 +2311,7 @@ class Supervisor:
                     _link_into(got, self.models_dir / filename)
             # The weights are complete: nothing is left to resume after a restart.
             self._drop_intent(filename)
+            failed: list[str] = []
             # The drafter that ships with this model (its size was part of the figure the
             # user picked). Missing it is not fatal: the model runs without speculation.
             from localcode.models_catalog import drafter_for
@@ -2272,12 +2324,15 @@ class Supervisor:
                     return finish("cancelled", "download cancelled")
                 if not ok:
                     log(f"supervisor: drafter download failed for {alias}: {res}")
+                    failed.append(f"The drafter could not be downloaded: {_plain_reason(res)}.")
                 else:
                     self._drop_retired_sidecars()
-            self._fetch_vision(g, filename, progress("image support: "))
+            problem = self._fetch_vision(g, filename, progress("image support: "))
+            if problem:
+                failed.append(f"Image support could not be downloaded: {problem}.")
             if self.download_cancel.is_set():
                 return finish("cancelled", "download cancelled")
-            finish("done", "downloaded")
+            finish("done", " ".join(["Downloaded.", *failed]) if failed else "downloaded")
             # Loaded when done only if that was the request: nothing was loaded when it started (first run),
             # and nothing has been loaded since.
             want = intent.get("load_when_done", True)
@@ -2293,7 +2348,8 @@ class Supervisor:
             self._update_intent(filename, paused=True, error=str(e))
             finish("error", str(e))
 
-    def _select_worker(self, g, filename: str, alias: str, *, force: bool = False, vision: bool = False) -> None:
+    def _select_worker(self, g, filename: str, alias: str, *, force: bool = False, vision: bool = False,
+                       with_drafter: bool = False) -> None:
         previous_process = getattr(self, "proc", None)
         load_started = False
         combined = _CombinedProgress({"": 1.0})
@@ -2335,7 +2391,7 @@ class Supervisor:
             from localcode.models_catalog import drafter_for
             drafter = drafter_for(g, filename)
             if (drafter is not None and self._drafter_fits(g, filename, drafter)
-                    and (download_requested or os.environ.get("LOCALCODE_DOWNLOAD_DRAFTER") == "1")
+                    and (download_requested or with_drafter)
                     and installed_drafter_path(drafter) is None):
                 def on_draft_progress(msg: str) -> None:
                     self.state = {"state": "downloading", "model": alias, "detail": f"drafter: {msg}",
@@ -2352,9 +2408,14 @@ class Supervisor:
                 def on_vision_progress(msg: str) -> None:
                     self.state = {"state": "downloading", "model": alias, "detail": f"image support: {msg}",
                                   "pct": combined.pct("image support: ", _msg_pct(msg))}
-                self._fetch_vision(g, filename, on_vision_progress)
+                problem = self._fetch_vision(g, filename, on_vision_progress)
                 if self.cancel.is_set():
                     self.state = {"state": "idle", "model": self.current, "detail": "download cancelled", "pct": None}
+                    return
+                if problem and vision and not download_requested:
+                    # The user asked for image support on a model already here: say it failed, do not load as if it worked.
+                    self.state = {"state": "error", "model": alias, "pct": None,
+                                  "detail": f"Could not add image support: {problem}."}
                     return
             # Downloads may take minutes; another client can start a request
             # before the switch gets here. Never terminate that active reply.
@@ -2669,8 +2730,9 @@ class Supervisor:
 
     def models_dir_info(self) -> dict:
         try:
-            st = os.statvfs(self.models_dir if self.models_dir.exists() else self.models_dir.parent)
-            free = round(st.f_bavail * st.f_frsize / 1e9, 1)
+            # The same figure the download's own space check uses, so the two never disagree.
+            from localcode import disk_space
+            free = round(disk_space.free_bytes(self.models_dir) / 1e9, 1)
         except OSError:
             free = None
         return {"path": str(self.models_dir), "free_gb": free}
@@ -3043,9 +3105,11 @@ def make_handler(sup: Supervisor):
                 if not isinstance(body, dict):
                     return self._json({"error": "Expected a JSON object"}, 400)
                 force, vision = body.get("force", False), body.get("vision", False)
-                if type(force) is not bool or type(vision) is not bool:
-                    return self._json({"error": "force and vision must be booleans"}, 400)
-                res = sup.select(str(body.get("group", "")), str(body.get("filename", "")), force=force, vision=vision)
+                with_drafter = body.get("with_drafter", False)
+                if type(force) is not bool or type(vision) is not bool or type(with_drafter) is not bool:
+                    return self._json({"error": "force, vision and with_drafter must be booleans"}, 400)
+                res = sup.select(str(body.get("group", "")), str(body.get("filename", "")), force=force, vision=vision,
+                                 **({"with_drafter": True} if with_drafter else {}))
                 return self._json(res, 200 if "error" not in res else 409)
             if u.path == "/update":
                 if not isinstance(body, dict):

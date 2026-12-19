@@ -98,6 +98,8 @@ export type ControlHost = {
 
 const LEVELS = ["off", "on", "minimal", "low", "medium", "high", "xhigh", "max"];
 const NO_WINDOW = "LocalCode is not open here. Use model to open it.";
+/** What the window's side says when it is open but did not answer in time (not the same as not being open). */
+export const SLOW_WINDOW = "LocalCode's window did not answer in time. Try again.";
 
 const permissionsNow = (cli: string) => `Permissions: ${readJson(cli).session?.permissions === "autoaccept" ? "auto" : "ask"}`;
 
@@ -142,7 +144,7 @@ export async function control(input: ControlInput, host: ControlHost): Promise<s
     if (!LEVELS.includes(wanted)) throw new Error(`Levels: ${LEVELS.join(", ")}.`);
     const data = readJson(cli);
     writeJson(cli, { ...data, session: { ...(isObject(data.session) ? data.session : {}), reasoning: wanted } });
-    return result?.message ?? `Thinking: ${wanted}.`;
+    return result?.message ?? `Saved Thinking: ${wanted} for new chats. LocalCode is not open here, so this chat is unchanged.`;
   }
 
   if (action === "open") {

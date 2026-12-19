@@ -2596,7 +2596,7 @@ class LocalCodeRuntimeGateway:
                             "message": (
                                 "The model server keeps crashing on this request — "
                                 "it's likely too large for the current settings. "
-                                "Try /clear to shrink the context, or /model to "
+                                "Try /clear to shrink the context, or /models to "
                                 "switch to a lighter model."
                             ),
                         }

@@ -77,7 +77,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(info))
     else:
         print(f"Base URL: {info['base_url']}")
-        print(f"Model: {info['model'] or '(none loaded)'}")
+        print(f"Model: {info['model'] or 'none loaded'}")
         print(f"State: {info['state'] or 'unknown'}")
         if args.show_key:
             print(f"API key: {info['api_key']}")

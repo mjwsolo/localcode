@@ -171,7 +171,7 @@ def _wait_ready(sup, ready_url: str, status_url: str, rd: Path, *, stall_s: floa
     last = clock()
     while not _ok(ready_url):
         if sup.poll() is not None:
-            print(f"localcode: the model server failed to start (see {rd / 'supervisor.log'})", file=sys.stderr)
+            print("localcode: could not start the model server. Run localcode again. If it keeps happening, localcode doctor --report saves a report.", file=sys.stderr)
             return False
         status = _get_json(status_url)
         now = clock()
@@ -179,7 +179,7 @@ def _wait_ready(sup, ready_url: str, status_url: str, rd: Path, *, stall_s: floa
             last = now
             if status.get("state") == "error":
                 detail = status.get("detail") or "the model failed to load"
-                print(f"localcode: {detail} (see {rd / 'server.log'})", file=sys.stderr)
+                print(f"localcode: {detail}", file=sys.stderr)
                 return False
         elif now - last > stall_s:
             print("localcode: timed out waiting for the model server", file=sys.stderr)
@@ -427,7 +427,7 @@ Manage the MCP servers the agent can use. The commands are the runtime's own:
   auth      sign in to a remote server that uses OAuth: localcode mcp auth <name>
   logout    forget a remote server's OAuth tokens
   import    copy MCP servers and skills from Claude Code, Codex or Cursor; asks
-            first, servers start disabled: localcode mcp import --help
+            first; imported servers start switched on: localcode mcp import --help
   serve     run LocalCode itself as a stdio MCP server for another agent
             (tools: localcode_task, ask_local_model). Claude Code:
             claude mcp add localcode -- localcode mcp serve
@@ -733,7 +733,7 @@ def main(model: str | None = None, project: str | None = None,
         # The UI's --continue only searches cwd. Resolve the exact chat first.
         saved = _saved_session("last")
         if not saved:
-            print("localcode: no resumable chat found in this profile. Open /resume to browse chats.", file=sys.stderr)
+            print("localcode: no chats to resume yet. Run localcode to start one.", file=sys.stderr)
             return 1
         resume, project_dir = saved
     else:
@@ -801,8 +801,7 @@ def main(model: str | None = None, project: str | None = None,
                     frontend.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     frontend.kill()
-                print(f"localcode: the model service stopped unexpectedly (see {rd / 'supervisor.log'}). "
-                      "Run `localcode` again.", file=sys.stderr)
+                print("localcode: the model service stopped unexpectedly. Run `localcode` again. If it keeps happening, localcode doctor --report saves a report.", file=sys.stderr)
                 return 1
             time.sleep(0.5)
     finally:
