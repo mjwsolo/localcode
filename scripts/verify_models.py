@@ -331,7 +331,9 @@ def verify(server, *, runtime=False):
     if "--mmproj" in server.command:
         # The shipping launch includes the vision projector: an image request
         # must be answered from the image, not refused or ignored.
-        vision_body = {**body, "max_tokens": 64, "messages": [body["messages"][0], {"role": "user", "content": [
+        # Room for models that always reason first: Muse Glimmer names the colour after 67 tokens
+        # (1.0) and 181 (1.5), so 64 cut the answer off.
+        vision_body = {**body, "max_tokens": 1024, "messages": [body["messages"][0], {"role": "user", "content": [
             {"type": "text", "text": "What colour is this image? Answer with one word."},
             {"type": "image_url", "image_url": {"url": _red_png_data_uri()}}]}]}
         answer = (server.request("/v1/chat/completions", vision_body)["choices"][0]["message"].get("content") or "").lower()
