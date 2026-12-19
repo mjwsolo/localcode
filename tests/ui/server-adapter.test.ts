@@ -616,14 +616,17 @@ test("with tools off, the loaded model's own tool-call token is forbidden too", 
   } finally { server.stop(true); }
 });
 
-test("a step the person aborted ends the turn as stopped, whatever the execution reports", () => {
+test("rejecting a permission question stops the chat; the app closing does not count as that", () => {
+  // The events the runtime sent on 2026-12-19 for Esc on a question about a file outside the project.
   const read = readStops();
-  const ev = (type: string, data: any = {}) => ({ type: `session.${type}`, data: { sessionID: "s", ...data } });
-  read(ev("step.failed", { error: { type: "aborted" } }));
-  expect(engineEvents(read(ev("execution.succeeded")), "build")[0].properties.error.name).toBe("MessageAbortedError");
-  expect(read(ev("execution.succeeded")).type).toBe("session.execution.succeeded"); // once
-  read(ev("step.failed", { error: { type: "aborted" } })); read(ev("step.started"));
-  expect(read(ev("execution.succeeded")).type).toBe("session.execution.succeeded"); // the chat went on
-  read(ev("step.failed", { error: { type: "provider" } }));
-  expect(read(ev("execution.succeeded")).type).toBe("session.execution.succeeded");
+  const ev = (type: string, data: any = {}) => ({ type, data: { sessionID: "s", ...data } });
+  const shutdown = () => engineEvents(read(ev("session.execution.interrupted", { reason: "shutdown" })), "build");
+  expect(shutdown()).toEqual([]);
+  read(ev("permission.replied", { reply: "reject" })); read(ev("session.step.failed", { error: { type: "aborted" } }));
+  expect(shutdown()[0].properties).toMatchObject({ error: { name: "MessageAbortedError" }, reason: "user" });
+  expect(shutdown()).toEqual([]);   // once
+  read(ev("permission.replied", { reply: "reject" })); read(ev("session.step.started"));
+  expect(shutdown()).toEqual([]);   // the model went on after the refusal
+  read(ev("permission.replied", { reply: "once" }));
+  expect(shutdown()).toEqual([]);
 });

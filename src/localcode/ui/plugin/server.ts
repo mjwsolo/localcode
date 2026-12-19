@@ -390,18 +390,17 @@ export function engineEvents(event: any, agent: string | undefined, startedAt?: 
 }
 
 /**
- * Esc on a permission question aborts the step, and the runtime then reports the execution as succeeded. The person
- * stopped it all the same: read that as the interrupt it is, so nothing starts the chat again by itself.
+ * Rejecting a permission question with Esc ends the execution, and the runtime gives "shutdown" as the reason, as when
+ * the app closes. The person stopped it: read that as the interrupt it is, so nothing starts the chat again by itself.
  */
 export function readStops(): (event: any) => any {
-  const aborted = new Set<string>();
+  const rejected = new Set<string>();
   return (event) => {
     const sessionID = event?.data?.sessionID;
     if (!sessionID) return event;
-    if (event.type === "session.step.failed" && event.data.error?.type === "aborted") aborted.add(sessionID);
-    else if (event.type === "session.step.started") aborted.delete(sessionID);
-    else if (String(event.type).startsWith("session.execution.") && event.type !== "session.execution.started" && aborted.delete(sessionID) && event.type === "session.execution.succeeded")
-      return { ...event, type: "session.execution.interrupted", data: { ...event.data, reason: "user" } };
+    if (event.type === "permission.replied" && event.data.reply === "reject") rejected.add(sessionID);
+    else if (event.type === "session.step.started") rejected.delete(sessionID);   // the model went on with the refusal
+    else if (event.type === "session.execution.interrupted" && rejected.delete(sessionID)) return { ...event, data: { ...event.data, reason: "user" } };
     return event;
   };
 }
