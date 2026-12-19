@@ -276,7 +276,8 @@ extern "C" {
         GGML_TYPE_TQ3_1S   = 67, // TurboQuant 3-bit weight: WHT-rotated 8-level Lloyd-Max, block_size=32
         GGML_TYPE_TQ4_1S   = 68, // TurboQuant 4-bit weight: WHT-rotated 16-level Lloyd-Max, block_size=32
         GGML_TYPE_PTQ1_0   = 143, // ternary, group 128 (upstream)
-        GGML_TYPE_COUNT    = 144,
+        GGML_TYPE_PTQ1_S   = 146, // Pack of Pups ternary: PTQ1_0 plus a 2-bit step per 4 weights
+        GGML_TYPE_COUNT    = 147,
     };
 
     // [TAG_GGML_PREC]

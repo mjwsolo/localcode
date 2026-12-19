@@ -114,6 +114,9 @@
 
 #define N_R0_TQ2_0 4
 #define N_SG_TQ2_0 2
+
+#define N_R0_PTQ1_S 4
+#define N_SG_PTQ1_S 2
 #define N_R0_TQ3_1S 8
 #define N_SG_TQ3_1S 2
 

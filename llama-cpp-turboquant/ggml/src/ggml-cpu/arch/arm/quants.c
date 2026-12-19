@@ -1804,6 +1804,77 @@ void ggml_vec_dot_tq1_0_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const vo
 #endif
 }
 
+#if defined(__ARM_NEON)
+static inline int8x16_t ptq1_s_trits(uint8x16_t packed, uint8x16_t pow3) {
+    // digit = ((packed * 3^n) mod 256) * 3 >> 8
+    const uint8x16_t v  = vmulq_u8(packed, pow3);
+    const uint8x8_t  lo = vshrn_n_u16(vmull_u8(vget_low_u8 (v), vdup_n_u8(3)), 8);
+    const uint8x8_t  hi = vshrn_n_u16(vmull_u8(vget_high_u8(v), vdup_n_u8(3)), 8);
+    return vsubq_s8(vreinterpretq_s8_u8(vcombine_u8(lo, hi)), vdupq_n_s8(1));
+}
+#endif
+
+// PTQ1_S x Q8_0: one int32 dot per group of 4 weights, then the group's step (see ggml-common.h)
+void ggml_vec_dot_ptq1_s_q8_0(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
+#if defined(__ARM_NEON)
+    assert(n % QK_PTQ1_S == 0);
+    assert(nrc == 1);
+    UNUSED(nrc);
+    UNUSED(bx);
+    UNUSED(by);
+    UNUSED(bs);
+
+    const block_ptq1_s * GGML_RESTRICT x = vx;
+    const block_q8_0   * GGML_RESTRICT y = vy;
+    const int nb = n / QK_PTQ1_S;
+
+    static const float   step_table[20] = { GGML_PTQ1_S_STEP_TABLE };
+    static const uint8_t pow3[5] = {1, 3, 9, 27, 81};
+    static const uint8_t pow_01[16] = {1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3};
+    static const uint8_t pow_23[16] = {9, 9, 9, 9, 9, 9, 9, 9, 27, 27, 27, 27, 27, 27, 27, 27};
+    static const uint8_t pow_4t[16] = {81, 81, 81, 81, 81, 81, 81, 81, 1, 1, 3, 3, 9, 9, 27, 27};
+
+    float sumf = 0.0f;
+
+    for (int i = 0; i < nb; ++i) {
+        const uint8x16_t a  = vld1q_u8(x[i].qs);
+        const uint8x8_t  b  = vld1_u8(x[i].qs + 16);
+        const uint8x16_t bb = vcombine_u8(b, b);
+        uint16_t tail;
+        memcpy(&tail, x[i].qh, sizeof(tail));
+
+        int8x16_t t[8];
+        for (int k = 0; k < 5; ++k) {
+            t[k] = ptq1_s_trits(a, vdupq_n_u8(pow3[k]));
+        }
+        t[5] = ptq1_s_trits(bb, vld1q_u8(pow_01));
+        t[6] = ptq1_s_trits(bb, vld1q_u8(pow_23));
+        t[7] = ptq1_s_trits(vcombine_u8(b, vreinterpret_u8_u16(vdup_n_u16(tail))), vld1q_u8(pow_4t));
+
+        float sumi = 0.0f;
+        for (int k = 0; k < 8; ++k) {
+            const block_q8_0 * GGML_RESTRICT yb = &y[4*i + k/2];
+            const int32x4_t dot = ggml_vdotq_s32(vdupq_n_s32(0), t[k], vld1q_s8(yb->qs + 16*(k & 1)));
+            int32_t used[4];
+            vst1q_s32(used, ggml_vdotq_s32(vdupq_n_s32(0), t[k], t[k])); // trits squared: how many are not zero
+            const uint8_t st = x[i].st[k];
+            const float step[4] = {
+                step_table[5*((st     ) & 3) + used[0]],
+                step_table[5*((st >> 2) & 3) + used[1]],
+                step_table[5*((st >> 4) & 3) + used[2]],
+                step_table[5*((st >> 6) & 3) + used[3]],
+            };
+            sumi += GGML_CPU_FP16_TO_FP32(yb->d) * vaddvq_f32(vmulq_f32(vcvtq_f32_s32(dot), vld1q_f32(step)));
+        }
+        sumf += GGML_CPU_FP16_TO_FP32(x[i].d) * sumi;
+    }
+
+    *s = sumf;
+#else
+    ggml_vec_dot_ptq1_s_q8_0_generic(n, s, bs, vx, bx, vy, by, nrc);
+#endif
+}
+
 void ggml_vec_dot_tq2_0_q8_K(int n, float * GGML_RESTRICT s, size_t bs, const void * GGML_RESTRICT vx, size_t bx, const void * GGML_RESTRICT vy, size_t by, int nrc) {
     assert(nrc == 1);
     UNUSED(nrc);

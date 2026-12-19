@@ -1100,6 +1100,17 @@ Two fixes to the effort levels: the level a template falls back to is listed whe
 names its user and tool messages, so checkpoints are taken at them and 0051 works: without them a new
 thinking level re-read the whole chat.
 
+### `0053-ptq1s.patch` - PTQ1_S, the Pack of Pups expert format
+
+`GGML_TYPE_PTQ1_S = 146`: a PTQ1_0 block (128 ternary weights, one fp16 scale) plus a 2-bit step per 4
+weights, 36 bytes. Type, reference decode, generic CPU product and the test quantizer come from the patch
+published with `DogukanUrker/Pack-of-Pups-PTQ1_S-GGUF` (MIT). Ours: the NEON product and the Metal kernels
+(mat-vec, mat-mat and their expert forms, with and without the tensor API). The file's `explicit-post`
+rotation is 0022; its PTQ1_0 n-gram table is looked up on the CPU.
+
+`scripts/check_ptq1s_metal.cpp` compares CPU and Metal with the decoded weights: random, peaked and masked
+data, 1 to 128 rows, with and without `GGML_METAL_TENSOR_DISABLE=1`. Drop this if upstream adds the type.
+
 ## Retired at the 2026-12-18 bump
 
 **Do not resurrect these.** `0018` (upstream #33778), `0027` (upstream #33695,

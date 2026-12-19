@@ -39,8 +39,8 @@ _TIMEOUT_SEC = 15.0
 # (MXFP/NVFP/Q/IQ/BF/F + digits + optional _K / _XL / _S / _M / _0 / _1 / _MOE suffixes).
 # Microscaling 4-bit formats (MXFP4, MXFP4_MOE, NVFP4) are quant codes too.
 _QUANT_RE = re.compile(
-    # Not inside a longer name: PTQ1_S is its own weight type, not Q1_S.
-    r"(?<![A-Za-z])(UD-)?((?:MXFP|NVFP|IQ|Q|BF|F)\d+(?:_[A-Z0-9]+)*(?:-mix)?)\.gguf$", re.IGNORECASE
+    # Not inside a longer name: an unknown type ending in Q4_0 is not Q4_0.
+    r"(?<![A-Za-z])(UD-)?((?:MXFP|NVFP|PTQ|IQ|Q|BF|F)\d+(?:_[A-Z0-9]+)*(?:-mix)?)\.gguf$", re.IGNORECASE
 )
 
 

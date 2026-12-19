@@ -791,9 +791,11 @@ def judge_header(h) -> dict:
     if unknown:
         return {"ok": False, "reason": f"Its weight format is not supported yet (type {', '.join(map(str, unknown))})",
                 "cpu_types": [], "arch": arch}
-    # Only weight matrices need a matmul kernel; 1-D norms and biases stay F32 anyway.
+    # Only weight matrices need a matmul kernel; 1-D norms and biases stay F32 anyway, and
+    # per_layer_token_embd (n-gram tables) is only looked up row by row, never multiplied.
     cpu = sorted({s["types"][t.type_id] for t in h.tensors
-                  if len(t.dims) >= 2 and s["types"][t.type_id] not in s["metal"]})
+                  if len(t.dims) >= 2 and "per_layer_token_embd" not in t.name
+                  and s["types"][t.type_id] not in s["metal"]})
     reason = f"Some weights ({', '.join(cpu)}) run on the CPU, which is much slower" if cpu else ""
     return {"ok": True, "reason": reason, "cpu_types": cpu, "arch": arch}
 

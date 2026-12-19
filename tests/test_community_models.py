@@ -158,6 +158,13 @@ def test_invalid_repo_ids(repo):
     assert not hf_community.valid_repo(repo)
 
 
+def test_judge_header_accepts_ternary_experts_with_a_looked_up_table():
+    """Pack of Pups: PTQ1_S experts run on the GPU; its PTQ1_0 n-gram table is never multiplied."""
+    h = parse(gguf(arch="qwen4exp", tensors=[("blk.0.ffn_up_exps.weight", (128, 64), 146, 0),
+                                             ("per_layer_token_embd.weight", (128, 64), 143, 4608)]))
+    assert hf_community.judge_header(h) == {"ok": True, "reason": "", "cpu_types": [], "arch": "qwen4exp"}
+
+
 def test_judge_header_flags_cpu_only_and_unknown_tensor_types():
     ok = hf_community.judge_header(parse(gguf()))
     assert ok == {"ok": True, "reason": "", "cpu_types": [], "arch": "llama"}

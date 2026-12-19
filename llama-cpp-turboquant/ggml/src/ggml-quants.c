@@ -2586,6 +2586,77 @@ void dequantize_row_ptq1_0(const block_ptq1_0 * GGML_RESTRICT x, float * GGML_RE
     }
 }
 
+// PTQ1_S: PTQ1_0 trits in element order, then a step multiplier per group of 4 (see ggml-common.h)
+void dequantize_row_ptq1_s(const block_ptq1_s * GGML_RESTRICT x, float * GGML_RESTRICT y, int64_t k) {
+    assert(k % QK_PTQ1_S == 0);
+    const int64_t nb = k / QK_PTQ1_S;
+
+    static const float   step_table[20] = { GGML_PTQ1_S_STEP_TABLE };
+    static const uint8_t pow3[6] = {1, 3, 9, 27, 81, 243};
+
+    for (int64_t i = 0; i < nb; ++i) {
+        const float d = GGML_FP16_TO_FP32(x[i].d);
+
+        int8_t q[QK_PTQ1_S];
+        int o = 0;
+        size_t j = 0;
+        for (size_t s = 0; s < 3; ++s) {
+            const size_t c = ptq1_0_stages[s];
+            for (; j + c <= sizeof(x->qs); j += c) {
+                for (size_t n = 0; n < 5; ++n) {
+                    for (size_t m = 0; m < c; ++m) {
+                        const uint8_t v  = x[i].qs[j + m] * pow3[n];
+                        const int16_t xi = ((uint16_t) v * 3) >> 8;
+                        q[o++] = (int8_t) (xi - 1);
+                    }
+                }
+            }
+        }
+        for (size_t n = 0; n < 4; ++n) {
+            for (size_t h = 0; h < sizeof(x->qh); ++h) {
+                const uint8_t v  = x[i].qh[h] * pow3[n];
+                const int16_t xi = ((uint16_t) v * 3) >> 8;
+                q[o++] = (int8_t) (xi - 1);
+            }
+        }
+        assert(o == QK_PTQ1_S);
+
+        for (int g = 0; g < QK_PTQ1_S/4; ++g) {
+            const int code = (x[i].st[g >> 2] >> (2*(g & 3))) & 3;
+            const int used = (q[4*g] != 0) + (q[4*g + 1] != 0) + (q[4*g + 2] != 0) + (q[4*g + 3] != 0);
+            const float ds = d * step_table[5*code + used];
+            for (int e = 0; e < 4; ++e) {
+                *y++ = (float) q[4*g + e] * ds;
+            }
+        }
+    }
+}
+
+// Test-only encoder (backend tests need some valid PTQ1_S data): PTQ1_0 trits and scale, and step codes
+// hashed from the block content. Real PTQ1_S tensors are written by the Pack of Pups converter.
+size_t quantize_ptq1_s(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * quant_weights) {
+    (void)quant_weights;
+    assert(n_per_row % QK_PTQ1_S == 0);
+    const int64_t nb = nrow * n_per_row / QK_PTQ1_S;
+    block_ptq1_s * y = (block_ptq1_s *) dst;
+    for (int64_t i = 0; i < nb; ++i) {
+        block_ptq1_0 t;
+        quantize_row_ptq1_0_ref(src + i*QK_PTQ1_S, &t, QK_PTQ1_S);
+        memcpy(y[i].qs, t.qs, sizeof(t.qs));
+        memcpy(y[i].qh, t.qh, sizeof(t.qh));
+        y[i].d = t.d;
+        uint32_t h = 2166136261u ^ (uint32_t) i;
+        for (size_t j = 0; j < sizeof(t.qs); ++j) {
+            h = (h ^ t.qs[j]) * 16777619u;
+        }
+        for (size_t j = 0; j < sizeof(y[i].st); ++j) {
+            h = h * 1664525u + 1013904223u;
+            y[i].st[j] = (uint8_t) (h >> 24);
+        }
+    }
+    return nrow * ggml_row_size(GGML_TYPE_PTQ1_S, n_per_row);
+}
+
 size_t quantize_ptq1_0(const float * GGML_RESTRICT src, void * GGML_RESTRICT dst, int64_t nrow, int64_t n_per_row, const float * quant_weights) {
     (void)quant_weights; // not used
     const size_t row_size = ggml_row_size(GGML_TYPE_PTQ1_0, n_per_row);
@@ -5811,6 +5882,10 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
         case GGML_TYPE_PTQ1_0:
             {
                 VALIDATE_ROW_DATA_D_F16_IMPL(block_ptq1_0, data, nb);
+            } break;
+        case GGML_TYPE_PTQ1_S:
+            {
+                VALIDATE_ROW_DATA_D_F16_IMPL(block_ptq1_s, data, nb);
             } break;
         case GGML_TYPE_IQ1_S:
             {
