@@ -62,6 +62,10 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc23 below have t
 - A command that hangs is stopped, and dev servers the agent starts can run in the background.
 - When the code changed since your last message, it reads the current code instead of answering from memory. When nothing changed, nothing extra is sent.
 - Subagents no longer take over the main chat's plan.
+- The todo list is one list sent in full again, as in Codex and opencode. Updating items by number let a model reopen finished items and go round in circles until the time limit.
+- A call repeated with the same result is pointed out, then stopped, for every tool. Todo list calls were left out before.
+- Answers stick to what you asked, and point to code as `path:line` and to web pages by their address.
+- A search limited to some file types that finds nothing says which other file types match, instead of leaving the model to search outside the project.
 
 **App**
 
