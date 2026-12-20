@@ -81,7 +81,8 @@ def test_task_stderr_survives_model_deleting_eval_directory(tmp_path):
     tree = ast.parse((ROOT / "evals/localcode_evals/agent.py").read_text())
     write = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_write")
     trial = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "run_trial")
-    statement = next(n for n in ast.walk(trial) if isinstance(n, ast.Expr) and "stderr-turn" in ast.unparse(n))
-    env = {"Path": Path, "ev": tmp_path / ".eval", "i": 1, "r": SimpleNamespace(stderr="diagnostic")}
+    # Turn records are kept until the last turn and written then, so the agent never reads them as project files.
+    statement = next(n for n in ast.walk(trial) if isinstance(n, ast.For) and "_write(ev / name" in ast.unparse(n))
+    env = {"Path": Path, "ev": tmp_path / ".eval", "records": {"stderr-turn1.txt": "diagnostic"}}
     exec(compile(ast.Module(body=[write, statement], type_ignores=[]), "runner-write", "exec"), env)
     assert (tmp_path / ".eval/stderr-turn1.txt").read_text() == "diagnostic"
