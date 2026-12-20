@@ -86,6 +86,8 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc23 below have t
 
 ### Changed
 
+- Web search no longer uses Exa, whose free searches ran out for the whole day. Searches go to Parallel, and to DuckDuckGo when Parallel fails.
+- DuckDuckGo searches now bring the answer, not just a line about each page: LocalCode opens the first five results itself, at once, and gives the model the parts that match the search.
 - Tasks from other apps return more than the answer: files changed, commands run, pages opened and failed steps. A task that fails or is stopped returns what it wrote until then.
 - Other apps can go on with an earlier task in the same chat, and see its progress: the current step, a question waiting for you, and the context used.
 - LocalCode's status for other apps shows the memory each downloaded model takes and the measured speed of the loaded one.
@@ -94,6 +96,8 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc23 below have t
 
 ### Fixed
 
+- More web pages open. LocalCode half claimed to be a browser, which sites such as the Guardian, Amazon and npm refuse. It now says what it is.
+- A task from another app no longer waits for an answer nobody is there to give. The question goes back to that app, which can answer it and go on.
 - A summary that went wrong could stop the chat. One ran for 15 minutes, hit its limit and failed the whole session. A summary now gets the room of one reply, is used as far as it was written, and stops when it only repeats itself. When none can be made, the chat says so and goes on with what you wrote, the previous summary and the latest messages.
 
 ## 0.6.0rc22 - 2026-12-20
@@ -104,7 +108,7 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc23 below have t
 - The chat goes to the model whole. Old tool results and reasoning are no longer shortened behind its back; the chat is only summarized when the context is nearly full. In a simulated 20-turn chat at 131K context the model re-read a third less.
 - `localcode --context` and its "full" mode are removed, with the environment switches that tuned the messages above.
 - Models get the context they were trained for, up to 1M tokens, when the Mac has the memory and keeps enough free for other apps. Every Mac from 64 GB up used to stop at 128K. Macs up to 36 GB keep their measured sizes.
-- Web search finds answers in fewer steps. Searches go to Exa, and to Parallel and then DuckDuckGo when a service fails. No account or key is needed, only the search words are sent, and each search shows which service answered. Choose DuckDuckGo only, or turn web search off, with **Web search** in `/settings`.
+- Web search finds answers in fewer steps. Searches go to a search service, and to the next one when it fails. No account or key is needed, only the search words are sent, and each search shows which service answered. Choose DuckDuckGo only, or turn web search off, with **Web search** in `/settings`.
 - Web pages reach the model without their menus, sidebars, header and footer, as the page itself marks them. Everything else is kept, lists included, and the model can ask for the whole page.
 - Tasks from other apps and `localcode run` have no 60-minute limit. Cancel them, or close the window, to stop them.
 

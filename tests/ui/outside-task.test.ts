@@ -26,7 +26,7 @@ test("a task from another app opens on screen in its folder, with the loaded mod
   const { context, log } = window();
   expect(await runOutsideTask(context, { folder: tmpdir(), task: "count files" }, { settle: 0 })).toEqual({ ok: true, message: "Done.", task: "new", details: "" });
   expect(log.slice(0, 3)).toEqual([
-    ["create", { location: { directory: realpathSync(tmpdir()) }, model: { id: "m-Q4", providerID: "localcode", variant: "low" } }],
+    ["create", { location: { directory: realpathSync(tmpdir()) }, permissions: [{ action: "question", resource: "*", effect: "deny" }], model: { id: "m-Q4", providerID: "localcode", variant: "low" } }],
     ["navigate", "new"], ["prompt", "new", "count files"]]);
   const reading = window({ here: "mine" });   // a chat on screen with nothing running gives way
   await runOutsideTask(reading.context, { folder: tmpdir(), task: "x" }, { settle: 0 });

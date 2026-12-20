@@ -248,7 +248,7 @@ TOOLS = [
      "inputSchema": {"type": "object", "required": ["task"], "properties": {
          "task": {"type": "string", "description": "What to do, in plain words"},
          "folder": {"type": "string", "description": "Absolute path of the folder to work in"},
-         "continue": {"type": "string", "description": "Task id from an earlier result: go on in that chat, which remembers its work"}}}},
+         "continue": {"type": "string", "description": "Task id from an earlier result: go on in that chat, which remembers its work, or answer its question"}}}},
     {"name": "ask_local_model",
      "description": "Ask the model LocalCode has loaded on this Mac a question (no tools, no files). Needs LocalCode open.",
      "inputSchema": {"type": "object", "required": ["prompt"], "properties": {

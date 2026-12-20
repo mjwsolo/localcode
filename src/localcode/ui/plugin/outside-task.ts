@@ -103,6 +103,8 @@ export async function runOutsideTask(context: TaskContext, request: { folder: st
     const model = current && shown?.modelID !== current ? { modelID: current, providerID: "localcode", variant: undefined } : shown;
     sessionID = (await context.client.session.create({
       location: { directory: realpathSync(request.folder) },
+      // A question goes back as the answer: the app that sent the task is the one that can reply, with `continue`.
+      permissions: [{ action: "question", resource: "*", effect: "deny" }],
       ...(model ? { model: { id: model.modelID, providerID: model.providerID ?? "localcode", ...(model.variant ? { variant: model.variant } : {}) } } : {}),
     })).id;
   } else if (context.data.session.status(sessionID) === "running") return { ok: false, message: "That task is still running.", task: sessionID };
