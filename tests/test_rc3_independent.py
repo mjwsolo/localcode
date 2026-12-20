@@ -204,12 +204,9 @@ def test_launch_respects_explicit_context_equal_to_old_ceiling(tmp_path, monkeyp
     # A saved override of 16384 is numerically identical to the previous automatic ceiling.
     g = Mock()
     g._system_ram_gb.return_value = 128
-    g._ram_ctx_ceiling.return_value = 131072
-    g._kv_aware_ctx_ceiling.side_effect = lambda path, ram, offload=0: 65536 if offload else 16384
-    g._model_max_ctx.return_value = 131072
     g._is_cohere_gguf.return_value = False
     g._kv_bytes_per_token.return_value = 0
-    g._target_num_ctx_uncapped.return_value = 131072
+    g._target_num_ctx.return_value = 131072
     g.llama_server_command.return_value = ["server", "--ctx-size", "16384"]
     monkeypatch.setattr(server_cmd, "LocalCodeRuntimeGateway", lambda cfg: g)
     monkeypatch.setattr(server_cmd, "launch_plan", lambda *a: placement.Plan("split", n_cpu_moe=1, cpu_bytes=1024))

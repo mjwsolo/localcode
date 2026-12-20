@@ -80,9 +80,7 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     validate_kv_cache_settings(cmd)
     # Validate AFTER stored tuning and environment overrides have rewritten flags.
     ram_gb = g._system_ram_gb()
-    ceiling = min(g._ram_ctx_ceiling(ram_gb), g._kv_aware_ctx_ceiling(gguf, ram_gb, placement.cpu_bytes), g._model_max_ctx(gguf))
-    if g._is_cohere_gguf(gguf):
-        ceiling = min(ceiling, g._cohere_ctx_ceiling(ram_gb))
+    ceiling = g._target_num_ctx(model_path=gguf)
     try:
         requested_ctx = int(cmd[cmd.index("--ctx-size") + 1])
     except (ValueError, IndexError) as exc:

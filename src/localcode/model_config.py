@@ -31,11 +31,8 @@ from __future__ import annotations
 # real Mac sizes. Tiers are (min_ram_gb, ctx) checked high→low; the first
 # tier whose min_ram_gb is satisfied wins, else DEFAULT.
 #
-# Only 16 GB→64K and 64 GB→128K are hardware-measured; 24/32/36 hold at 64K
-# pending real-hardware OOM measurement. 96 GB+ stays at 128K: at 256K the
-# Qwen checkpoint path is disabled due a measured Metal SIGKILL, forcing a
-# full prompt prefill every round. 128K keeps four checkpoints and is faster
-# for long agentic tasks; launcher overrides stay within these ceilings.
+# This is the BASE window: what a Mac loads even when memory is tight. Above 36 GB a model with room to spare gets
+# more, up to its trained length (runtime._target_num_ctx). 24/32/36 GB wait for a measurement on real hardware.
 # Dedicated tier for every Apple Silicon RAM variant (MBA/MBP/Studio/Mini).
 # The VALIDATED anchors are 16→64K, 48→96K, 64→128K; every other tier is
 # INTERPOLATED strictly between its validated neighbours (or below the 16 GB
@@ -110,7 +107,7 @@ def cohere_generation_cap(target_num_ctx: int) -> int:
 
 # Sentinel returned by ctx helpers that mean "don't clamp" (unreadable GGUF,
 # unknown/compressed KV dtype). Large enough that min() never picks it.
-CTX_NO_CLAMP_SENTINEL = 1_000_000
+CTX_NO_CLAMP_SENTINEL = 1 << 40
 
 # Lift the balanced/default path to the RAM ceiling on every supported Mac. On
 # 16-24 GB the ceiling (64K / 72K) was checked against measured footprints: the

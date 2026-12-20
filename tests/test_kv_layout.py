@@ -106,7 +106,7 @@ def test_checkpoint_count_tracks_resized_context(monkeypatch):
     g._system_ram_gb = lambda: 128
     cmd = ["server", "--ctx-size", "262144", "--ctx-checkpoints", "4", "--checkpoint-min-step", "2048"]
     g._apply_checkpoints(cmd, "dense")
-    assert cmd[-2:] == ["--ctx-checkpoints", "0"] and "--checkpoint-min-step" not in cmd
+    assert cmd[cmd.index("--ctx-checkpoints")+1] == "4" and cmd.count("--checkpoint-min-step") == 1
     cmd[2] = "65536"
     g._apply_checkpoints(cmd, "dense")
     assert cmd.count("--ctx-checkpoints") == 1

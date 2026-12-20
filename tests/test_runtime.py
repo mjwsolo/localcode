@@ -136,16 +136,14 @@ class TestLlamaServerCommand:
         cmd = gw.llama_server_command("/path/model.gguf")
         assert "--cache-reuse" not in cmd and "--context-shift" not in cmd
 
-    def test_ctx_checkpoints_disabled_at_256k(self) -> None:
-        """-9 crash mitigation: at 262144 ctx, checkpoint creation serializes a
-        multi-GB Metal buffer that can breach the wired working-set cap, so we
-        disable checkpoints entirely (0) and omit the cadence flag."""
-        gw = self._make_gw()
-        gw._target_num_ctx = lambda **kw: 262144  # type: ignore[assignment]
-        cmd = gw.llama_server_command("/path/model.gguf")
-        idx = cmd.index("--ctx-checkpoints")
-        assert cmd[idx + 1] == "0"
-        assert "--checkpoint-min-step" not in cmd
+    def test_large_windows_keep_their_checkpoints(self) -> None:
+        """Without one a hybrid or sliding-window model reads the whole chat again after any change. They were off
+        from 256K because of one crash report; a checkpoint does not grow with the window (68 MiB at 1M, Qwen 4)."""
+        for ctx in (262144, 1048576):
+            gw = self._make_gw()
+            gw._target_num_ctx = lambda ctx=ctx, **kw: ctx  # type: ignore[assignment]
+            cmd = gw.llama_server_command("/path/model.gguf")
+            assert int(cmd[cmd.index("--ctx-checkpoints") + 1]) > 0 and "--checkpoint-min-step" in cmd
 
     def test_ctx_checkpoints_enabled_below_256k(self) -> None:
         """Below the 256K crash tier checkpoints stay on (128K → 4 snapshots)
@@ -338,7 +336,7 @@ class TestLlamaServerCommand:
 
 
 class TestTargetNumCtx:
-    """Verify _target_num_ctx scales with config and quant preset."""
+    """The context window comes from the model and this Mac's memory, not from presets."""
 
     def _make_gw(self, **overrides) -> LocalCodeRuntimeGateway:
         defaults = dict(
@@ -358,48 +356,49 @@ class TestTargetNumCtx:
         gw._system_ram_gb = lambda: 8  # type: ignore[assignment]
         return gw
 
-    def test_balanced_lift_on_big_ram(self) -> None:
-        # A capable machine should get a large context on the balanced/default
-        # preset, not the flat max_context_chars//4. (Regression: 128 GB Macs
-        # were stuck at ~50K, starving long agentic sessions into re-read loops.)
-        # High-RAM machines default to the checkpointed 128K fast path. 256K
-        # remains available only through an explicit experimental override.
-        gw = self._make_gw(max_context_chars=200000, quant_preset="balanced")
+    def _sized(self, ram: int, *, trained: int = 1 << 20, weights_gb: float = 20, kv_kb: float = 14, **overrides) -> int:
+        gw = self._make_gw(**overrides)
+        gw._system_ram_gb = lambda: ram  # type: ignore[assignment]
+        gw._model_max_ctx = lambda path=None: trained  # type: ignore[assignment]
+        gw._kv_bytes_per_token = lambda path=None: kv_kb * 1024  # type: ignore[assignment]
+        gw._model_file_bytes = lambda path=None: int(weights_gb * 1e9)  # type: ignore[assignment]
+        return gw._target_num_ctx()
+
+    def test_a_model_gets_its_trained_window_when_memory_allows(self) -> None:
+        assert self._sized(128) == 1 << 20
+        assert self._sized(128, trained=262144) == 262144
+        assert self._sized(512, trained=40960) == 40960
+
+    def test_a_larger_window_leaves_memory_for_other_apps(self) -> None:
+        # 64 GB, 42 GB of weights: more would still fit the GPU, and leave the Mac too little.
+        window = self._sized(64, weights_gb=42)
+        assert 131072 < window < 1 << 20
+        assert 42 + window * 14 * 1024 / 1e9 <= 64 * 1.0737 * 0.8
+        # With no room to spare the Mac still gets its base window, as long as that fits at all.
+        assert self._sized(64, weights_gb=49) == 131072
+
+    def test_more_memory_never_means_a_smaller_window(self) -> None:
+        sizes = [self._sized(ram) for ram in (48, 64, 96, 128, 192, 512)]
+        assert sizes == sorted(sizes)
+
+    def test_small_macs_keep_their_measured_windows(self) -> None:
+        for ram, want in ((16, 65536), (24, 73728), (36, 90112)):
+            assert self._sized(ram, weights_gb=5) == want
+
+    def test_old_presets_do_not_shrink_the_window(self) -> None:
+        for overrides in ({"quant_preset": "smallest"}, {"quant_preset": "fastest"}, {"max_context_chars": 4000}):
+            assert self._sized(128, **overrides) == 1 << 20
+
+    def test_unknown_cache_size_keeps_the_base_window(self) -> None:
+        gw = self._make_gw()
         gw._system_ram_gb = lambda: 128  # type: ignore[assignment]
         assert gw._target_num_ctx() == 131072
 
-    def test_balanced_lift_on_small_macs(self) -> None:
-        # 16 and 24 GB Macs get the RAM ceiling too (64K / 72K), not a flat
-        # max_context_chars//4; measured footprints fit at 64K (localcode.fit).
-        for ram, want in ((16, 65536), (24, 73728)):
-            gw = self._make_gw(max_context_chars=200000, quant_preset="balanced")
-            gw._system_ram_gb = lambda ram=ram: ram  # type: ignore[assignment]
-            assert gw._target_num_ctx() == want
-
-    def test_balanced_preset(self) -> None:
-        gw = self._make_gw(max_context_chars=40000, quant_preset="balanced")
-        ctx = gw._target_num_ctx()
-        assert ctx == 10000  # 40000 // 4
-
-    def test_smallest_preset_caps_at_2048(self) -> None:
-        gw = self._make_gw(max_context_chars=40000, quant_preset="smallest")
-        ctx = gw._target_num_ctx()
-        assert ctx == 2048
-
     def test_explicit_override(self) -> None:
         gw = self._make_gw()
-        ctx = gw._target_num_ctx(num_ctx_override=16384)
-        assert ctx == 16384
-
-    def test_override_minimum_is_1024(self) -> None:
-        gw = self._make_gw()
-        ctx = gw._target_num_ctx(num_ctx_override=100)
-        assert ctx == 1024
-
-    def test_small_context_chars(self) -> None:
-        gw = self._make_gw(max_context_chars=4000, quant_preset="balanced")
-        ctx = gw._target_num_ctx()
-        assert ctx == 2048  # max(2048, 4000//4=1000) -> 2048
+        assert gw._target_num_ctx(num_ctx_override=16384) == 16384
+        gw._model_max_ctx = lambda path=None: 8192  # type: ignore[assignment]
+        assert gw._target_num_ctx(num_ctx_override=16384) == 8192
 
 
 COHERE_GGUF = "North-Mini-Code-1.0-UD-Q4_K_M.gguf"  # catalog filename (cohere2_moe)
