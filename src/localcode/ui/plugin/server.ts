@@ -88,56 +88,23 @@ export const TodoInput = {
   },
 } as const;
 
-/** Validate the model's checklist; a malformed call fails with a message the model can act on. */
+/** Read the model's checklist. Like Codex's update_plan and opencode's todowrite, a progress call
+ *  records the state it names and never judges the transition: it fails only when an item number
+ *  does not exist. Transition rules (done only while active, no reopening, echoes must match)
+ *  rejected sensible calls; Gemma resent a rejected {"done":2,"start":2} 382 times. */
 export function parseTodos(input: unknown, current: readonly Todo[] = []): Todo[] {
   const { done, start } = (input ?? {}) as { done?: number; start?: number };
   if (done !== undefined || start !== undefined) {
-    // Some models fill unused array fields with []. It must never clear the plan here.
-    const supplied = (input as { todos?: unknown }).todos;
+    // Numbers name the change, so an echoed todos list (often [] or the old list) is ignored.
+    for (const n of [done, start]) {
+      if (n !== undefined && !(Number.isSafeInteger(n) && n >= 1 && n <= current.length)) {
+        throw new Error(`There is no item ${JSON.stringify(n)}. Use a number from this list:\n${renderChecklist(current)}`);
+      }
+    }
     const updated = current.map(item => ({ ...item }));
-    const active = updated.findIndex(t => t.status === "in_progress") + 1;
-    // A retry can repeat a committed half-step. Never complete a different task
-    // to reconcile an out-of-order update, or reopen completed/cancelled work.
-    if (done !== undefined) {
-      const status = updated[done - 1]?.status;
-      if (!Number.isSafeInteger(done) || !(status === "completed" || status === "in_progress" ||
-          (status === "pending" && !active))) {
-        throw new Error(active
-          ? `Item ${active} is active. Only mark it done after verification.\n${renderChecklist(current)}`
-          : `Choose an open item by number.\n${renderChecklist(current)}`);
-      }
-      updated[done - 1].status = "completed";
-    }
-    // {"done":2,"start":2} means "item 2 is done": the same number in both fields cannot ask to
-    // reopen it. Rejecting the whole call lost the done, and Gemma resent it until the time limit.
-    if (start !== undefined && start !== done) {
-      const status = updated[start - 1]?.status;
-      if (!Number.isSafeInteger(start) || !(status === "in_progress" ||
-          (status === "pending" && !updated.some(t => t.status === "in_progress")))) {
-        const busy = updated.findIndex(t => t.status === "in_progress") + 1;
-        throw new Error((status === "completed" || status === "cancelled"
-          ? `Item ${start} is already ${status}. Send start with a pending item's number.`
-          : busy
-            ? `Item ${busy} is active. Send done for it first, or both in one call: {"done":${busy},"start":${start}}.`
-            : "Send start with a pending item's number.") + `\n${renderChecklist(current)}`);
-      }
-      updated[start - 1].status = "in_progress";
-    }
-    // Accept a redundant list only if it describes exactly this transition.
-    if (supplied !== undefined && !(Array.isArray(supplied) && supplied.length === 0)) {
-      const echo = parseTodos({ todos: supplied });
-      const matches = (t: Todo, expected: Todo) =>
-        t.content === expected.content && t.status === expected.status &&
-        (t.id === undefined || t.id === expected.id) &&
-        (t.priority === undefined || t.priority === expected.priority);
-      const positions = [...new Set([done, start].filter((n): n is number => n !== undefined))];
-      const full = echo.length === updated.length && echo.every((t, i) => matches(t, updated[i]));
-      // A model can echo just the changed items. Never treat this as a replacement.
-      const changed = echo.length === positions.length && echo.every((t, i) => matches(t, updated[positions[i] - 1]));
-      if (!full && !changed) {
-        throw new Error("Conflicting checklist changes. Send either the full list or item numbers alone.");
-      }
-    }
+    if (done !== undefined) updated[done - 1].status = "completed";
+    // The same number in both fields means "this one is done", never "reopen it".
+    if (start !== undefined && start !== done) updated[start - 1].status = "in_progress";
     return updated;
   }
   const todos = (input as { todos?: unknown } | null)?.todos;
@@ -490,11 +457,12 @@ export default {
         input: { type: "object", properties: { done, start }, additionalProperties: false },
         options: { codemode: false },
         execute: (input: unknown, context: { sessionID: string }) => {
-          if (!input || typeof input !== "object" || !("done" in input || "start" in input) ||
-              Object.keys(input).some(key => key !== "done" && key !== "start")) {
-            throw new Error("Send done or start with item numbers only. Use todowrite to revise the list.");
+          const { done, start } = (input ?? {}) as { done?: number; start?: number };
+          if (done === undefined && start === undefined) {
+            throw new Error("Send done or start with an item number. Use todowrite to revise the list.");
           }
-          return execute(input, context);
+          // Only the numbers count; an extra field such as an echoed list is ignored, not refused.
+          return execute({ done, start }, context);
         },
       });
       tools.add({

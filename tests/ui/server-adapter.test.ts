@@ -275,7 +275,7 @@ test("tool_choice none is only added to a JSON request that carries tools", asyn
   expect(JSON.parse(await next!.text())).toEqual({ tools: [{ a: 1 }], max_tokens: 5, tool_choice: "none" });
 });
 
-test("numbered checklist changes preserve task text and cannot complete an unstarted item", () => {
+test("numbered progress records the named state and keeps task text", () => {
   const current = parseTodos({ todos: [
     { content: "compile", status: "in_progress", priority: "high", id: "build" },
     { content: "test", status: "pending" },
@@ -285,14 +285,16 @@ test("numbered checklist changes preserve task text and cannot complete an unsta
     { ...current[0], status: "completed" }, { ...current[1], status: "in_progress" }, current[2],
   ]);
   expect(parseTodos({ done: 1 }, current)[1].status).toBe("pending");
-  for (const invalid of [{done:1, start:3}, {done:0}, {start:2}, {done:2}, {done:1.5}, {done:"1"}, {done:1,todos:current}]) {
-    expect(() => parseTodos(invalid, current)).toThrow();
+  // Like Codex's update_plan, the model's call is recorded, not judged.
+  expect(parseTodos({ done: 2 }, current).map(t => t.status)).toEqual(["in_progress", "completed", "cancelled"]);
+  expect(parseTodos({ start: 3 }, current)[2].status).toBe("in_progress");
+  for (const invalid of [{done:0}, {done:4}, {start:9}, {done:1.5}, {done:"1"}]) {
+    expect(() => parseTodos(invalid, current)).toThrow("There is no item");
   }
-  expect(parseTodos({ done: 1, todos: [{content: "compile", status: "completed"}] }, current))
-    .toEqual([{ ...current[0], status: "completed" }, current[1], current[2]]);
-  const paused = parseTodos({ done: 1, todos: [] }, current);
-  expect(paused).toHaveLength(3);
-  expect(parseTodos({ done: 2 }, paused)[1].status).toBe("completed");
+  // An echoed list next to the numbers is ignored, never a replacement or a reason to refuse.
+  for (const todos of [[], current, [{content: "other", status: "pending"}]]) {
+    expect(parseTodos({ done: 1, todos }, current)).toEqual(parseTodos({ done: 1 }, current));
+  }
   expect(current.map(t => t.status)).toEqual(["in_progress", "pending", "cancelled"]);
 });
 
@@ -308,12 +310,9 @@ test("the same number in done and start completes that item instead of rejecting
     .toBe("completed");
 });
 
-test("a rejected start says why", () => {
-  const current = parseTodos({ todos: [
-    { content: "a", status: "completed" }, { content: "b", status: "in_progress" }, { content: "c", status: "pending" },
-  ] });
-  expect(() => parseTodos({ start: 1 }, current)).toThrow("Item 1 is already completed");
-  expect(() => parseTodos({ start: 3 }, current)).toThrow('{"done":2,"start":3}');
+test("an unknown item number is refused with the list to choose from", () => {
+  const current = parseTodos({ todos: [{ content: "a", status: "completed" }, { content: "b", status: "pending" }] });
+  expect(() => parseTodos({ start: 3 }, current)).toThrow(/There is no item 3[\s\S]*2\. \[ \] b/);
 });
 
 test("numbered checklist updates are isolated by session", async () => {
@@ -332,12 +331,11 @@ test("numbered checklist updates are isolated by session", async () => {
   } finally { await dispose?.(); }
 });
 
-test("redundant task descriptions must agree with numbered progress", () => {
+test("an echoed list cannot change task text through numbered progress", () => {
   const current = parseTodos({ todos: [{ content: "check", status: "in_progress", id: "a" }] });
-  const completed = { content: "check", status: "completed" };
-  expect(parseTodos({ done: 1, todos: [completed] }, current)).toEqual([{ ...completed, id: "a" }]);
   for (const edit of [{content:"different"}, {status:"pending"}, {id:"b"}]) {
-    expect(() => parseTodos({ done: 1, todos: [{ ...completed, ...edit }] }, current)).toThrow();
+    expect(parseTodos({ done: 1, todos: [{ content: "check", status: "completed", ...edit }] }, current))
+      .toEqual([{ content: "check", status: "completed", id: "a" }]);
   }
 });
 
@@ -377,9 +375,13 @@ test("progress updates cannot clear a checklist or overwrite task descriptions",
     expect(Object.keys(progress.input.properties)).toEqual(["done", "start"]);
     const todos = [{content: "create", status: "in_progress"}, {content: "test", status: "pending"}];
     await write.execute({todos}, ctx);
-    for (const bad of [{}, {todos: []}, {done: 1, todos}, {start: 3}]) {
+    for (const bad of [{}, {todos: []}, {start: 3}]) {
       await expect(Promise.resolve().then(() => progress.execute(bad, ctx))).rejects.toThrow();
     }
+    // An echoed list rides along and is ignored: the numbers alone decide.
+    const echoed = await progress.execute({done: 1, todos: []}, ctx);
+    expect(echoed.metadata.todos).toHaveLength(2);
+    await write.execute({todos}, ctx);
     const result = await progress.execute({done: 1, start: 2}, ctx);
     expect(result.content).toContain("2. [>] test");
     expect(result.content).not.toContain("create");
@@ -392,16 +394,14 @@ test("progress updates cannot clear a checklist or overwrite task descriptions",
   } finally { await dispose?.(); }
 });
 
-test("checklist retries preserve the active item and accept a previously completed half-step", () => {
+test("repeating a progress call changes nothing and never loops on a refusal", () => {
   const before = parseTodos({todos:[{content:"open",status:"in_progress"},{content:"search",status:"pending"}]});
-  expect(() => parseTodos({done:2}, before)).toThrow("Item 1 is active");
-  const paused = parseTodos({done:1}, before);
-  const next = parseTodos({done:1,start:2}, paused);
+  const next = parseTodos({done:1,start:2}, before);
   expect(next.map(t => t.status)).toEqual(["completed","in_progress"]);
   for (const retry of [{done:1,start:2},{done:1},{start:2}]) expect(parseTodos(retry,next)).toEqual(next);
-  expect(() => parseTodos({start:1}, next)).toThrow();
   // Same as {done:2}: the repeated number cannot reopen the item it completes.
   expect(parseTodos({done:2,start:2}, next)).toEqual(parseTodos({done:2}, next));
+  expect(parseTodos({start:1}, next).map(t => t.status)).toEqual(["in_progress","in_progress"]);
 });
 
 test("only a matching project read header loses the absolute prefix", async () => {
