@@ -108,11 +108,18 @@ export function parseTodos(input: unknown, current: readonly Todo[] = []): Todo[
       }
       updated[done - 1].status = "completed";
     }
-    if (start !== undefined) {
+    // {"done":2,"start":2} means "item 2 is done": the same number in both fields cannot ask to
+    // reopen it. Rejecting the whole call lost the done, and Gemma resent it until the time limit.
+    if (start !== undefined && start !== done) {
       const status = updated[start - 1]?.status;
       if (!Number.isSafeInteger(start) || !(status === "in_progress" ||
           (status === "pending" && !updated.some(t => t.status === "in_progress")))) {
-        throw new Error(`No change. Start a pending item when none is active.\n${renderChecklist(current)}`);
+        const busy = updated.findIndex(t => t.status === "in_progress") + 1;
+        throw new Error((status === "completed" || status === "cancelled"
+          ? `Item ${start} is already ${status}. Send start with a pending item's number.`
+          : busy
+            ? `Item ${busy} is active. Send done for it first, or both in one call: {"done":${busy},"start":${start}}.`
+            : "Send start with a pending item's number.") + `\n${renderChecklist(current)}`);
       }
       updated[start - 1].status = "in_progress";
     }
@@ -123,7 +130,7 @@ export function parseTodos(input: unknown, current: readonly Todo[] = []): Todo[
         t.content === expected.content && t.status === expected.status &&
         (t.id === undefined || t.id === expected.id) &&
         (t.priority === undefined || t.priority === expected.priority);
-      const positions = [done, start].filter((n): n is number => n !== undefined);
+      const positions = [...new Set([done, start].filter((n): n is number => n !== undefined))];
       const full = echo.length === updated.length && echo.every((t, i) => matches(t, updated[i]));
       // A model can echo just the changed items. Never treat this as a replacement.
       const changed = echo.length === positions.length && echo.every((t, i) => matches(t, updated[positions[i] - 1]));

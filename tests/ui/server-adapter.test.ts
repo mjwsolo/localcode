@@ -296,6 +296,26 @@ test("numbered checklist changes preserve task text and cannot complete an unsta
   expect(current.map(t => t.status)).toEqual(["in_progress", "pending", "cancelled"]);
 });
 
+test("the same number in done and start completes that item instead of rejecting the call", () => {
+  // Gemma sent {"done":2,"start":2} 382 times: each call was rejected whole, so the done never landed.
+  const current = parseTodos({ todos: [
+    { content: "add test", status: "completed" }, { content: "run pytest", status: "in_progress" },
+  ] });
+  expect(parseTodos({ done: 2, start: 2 }, current).map(t => t.status)).toEqual(["completed", "completed"]);
+  const fresh = parseTodos({ todos: [{ content: "a", status: "pending" }, { content: "b", status: "pending" }] });
+  expect(parseTodos({ done: 1, start: 1 }, fresh).map(t => t.status)).toEqual(["completed", "pending"]);
+  expect(parseTodos({ done: 2, start: 2, todos: [{ content: "run pytest", status: "completed" }] }, current)[1].status)
+    .toBe("completed");
+});
+
+test("a rejected start says why", () => {
+  const current = parseTodos({ todos: [
+    { content: "a", status: "completed" }, { content: "b", status: "in_progress" }, { content: "c", status: "pending" },
+  ] });
+  expect(() => parseTodos({ start: 1 }, current)).toThrow("Item 1 is already completed");
+  expect(() => parseTodos({ start: 3 }, current)).toThrow('{"done":2,"start":3}');
+});
+
 test("numbered checklist updates are isolated by session", async () => {
   const runtime = fakeRuntime();
   const dispose = await plugin.setup(runtime.ctx);
@@ -380,7 +400,8 @@ test("checklist retries preserve the active item and accept a previously complet
   expect(next.map(t => t.status)).toEqual(["completed","in_progress"]);
   for (const retry of [{done:1,start:2},{done:1},{start:2}]) expect(parseTodos(retry,next)).toEqual(next);
   expect(() => parseTodos({start:1}, next)).toThrow();
-  expect(() => parseTodos({done:2,start:2}, next)).toThrow();
+  // Same as {done:2}: the repeated number cannot reopen the item it completes.
+  expect(parseTodos({done:2,start:2}, next)).toEqual(parseTodos({done:2}, next));
 });
 
 test("only a matching project read header loses the absolute prefix", async () => {
