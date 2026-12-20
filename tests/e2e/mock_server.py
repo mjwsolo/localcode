@@ -233,6 +233,8 @@ def script(body):
             if done:
                 return {"tool": "todoprogress", "args": {"done": done, "start": done + 1}, "delay": 2}
             return {"tool": "todowrite", "args": {"todos": plan(0)}}
+        if done == len(PLAN_STEPS):
+            return {"tool": "todoprogress", "args": {"done": done}, "delay": 2}
         return {"text": "Plan finished.", "delay": 2}
     if "recover printed search" in json.dumps(users):
         if "printed a tool call" in json.dumps(last):

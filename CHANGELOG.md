@@ -5,6 +5,20 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+### Changed
+
+- LocalCode no longer second-guesses the model. Gone are the hidden messages sent after a reply because of its wording (placeholders, "let me search", cited files, "run a check", "open the page", a plan reminder every 8 tool calls), refused or rewritten shell commands (pipes after tests, servers in the foreground), passing commands called failed because of words in their output, and the stop for "no new progress".
+- The chat goes to the model whole. Old tool results and reasoning are no longer shortened behind its back; the chat is only summarized when the context is nearly full. In a simulated 20-turn chat at 131K context the model re-read a third less.
+- `localcode --context` and its "full" mode are removed, with the environment switches that tuned the messages above.
+
+### Fixed
+
+- A file path that does not exist is never changed to another place silently: the error names the likely project file.
+- A message you start with "SYSTEM:" is treated as your message.
+- The loaded model's name reaches the prompt when the first status lookup fails.
+- When the agent ends by asking you something, it waits for your answer even with open todos.
+- A single call that keeps returning the same result is still pointed out, then stopped. Nothing else is.
+
 ## 0.6.0 - 2026-12-19
 
 Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc21 below have the details.

@@ -7,29 +7,15 @@ remain unknown. The reuse figure is an estimate from server timing/release logs,
 not a guarantee that every prefix is cached. CPU power reports do not establish
 that the GPU is unthrottled.
 
-## Context and verification
+## Context
 
-LocalCode prunes old tool output from each request. For local models the
-protected tool window is 25% of the usable input budget (1,024–40,000 estimated
-tokens); pruning needs at least 12.5% reclaimable (512–20,000 tokens). The last
-two user turns, skills, unsuccessful and unfinished tools remain protected.
-Full old outputs remain in session storage. Pruning is decided when a new turn
-starts and changes the prefix once per prune; it is useful only when the saved
-future processing outweighs that reread.
+The history is sent whole and only grows at its end, so the prompt cache holds. It is
+summarized (compaction) only when the context window is nearly full. The summary is asked to
+preserve constraints, decisions, actual check results and unfinished work.
 
 Tool previews are limited to 400 lines and 4–16 KiB depending on the initial
 context size. The native tool implementation saves full truncated output and
-returns its path. Compaction is asked to preserve constraints, decisions,
-actual check results and unfinished work. `LOCALCODE_COMPACTION_CHECKLIST=0`
-disables that extra checklist.
-
-After edits with no observed check, the completion hook asks once for the
-smallest relevant existing check, a focused repair if needed, and an honest
-report if checking is unavailable. This runs through normal tools and their
-permissions; it does not execute repository scripts itself. Existing loop and
-repeated-failure guards still apply. Set `LOCALCODE_TARGETED_VERIFY=0` to disable
-this extra prompt. The older explicitly opted-in automatic-check mode is
-unchanged.
+returns its path.
 
 An actual provider `length` finish triggers at most one continuation per user
 turn. Interruption, Plan mode and a stopped task prevent it. A second limit is surfaced as a warning. This does not

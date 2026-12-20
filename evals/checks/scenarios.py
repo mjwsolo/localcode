@@ -53,7 +53,7 @@ BASE = {
     "calc.py": "def add(a, b):\n    return a + b\n",
     "test_calc.py": "import unittest\n\nfrom calc import add\n\n\nclass AddTest(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n",
 }
-# A long, plain text file: its read result is long enough to be abbreviated in later turns.
+# A long, plain text file: a read result worth keeping whole in later turns.
 NOTES = "".join(f"Note {i:03d}: the calculator keeps every intermediate value as an integer.\n" for i in range(1, 61))
 
 
@@ -99,8 +99,7 @@ SCENARIOS_LIST = [
         "todo_flow",
         "todowrite plans three steps; the user limits the first turn to step 1, so the plugin's "
         "open-todo nudge fires once, carrying the open todos (never in the system prompt). The model "
-        "keeps the user's limit, so after the verification nudge's check the open-todo nudge stays quiet "
-        "for the rest of the turn. The next turn is a new process (`run --continue`): the open todos are "
+        "keeps the user's limit and the turn ends. The next turn is a new process (`run --continue`): the open todos are "
         "restored from the session's state on disk and ride on its user message, and the turn finishes the plan.",
         [
             Turn("Add a docstring to add() in calc.py, add a sub(a, b) function, then run the tests. Do only the first step for now.", [
@@ -116,10 +115,6 @@ SCENARIOS_LIST = [
                 {"text": "Step 1 is done: add() has a docstring."},
                 # The open-todo nudge: the user limited the work, so stop.
                 {"text": "You asked for step 1 only. Still open: add sub(a, b), run the tests."},
-                # The verification nudge: run the smallest relevant check.
-                {"tool_calls": [call("shell", command="python3 -m unittest -q")]},
-                # The model already kept the user's limit: no second open-todo nudge this turn.
-                {"text": "The tests pass. Step 1 is done; as you asked, add sub(a, b) and run the tests are still open."},
             ]),
             Turn("Now do the rest.", [
                 {"tool_calls": [call("edit", path=W("calc.py"), oldString="    return a + b\n", newString="    return a + b\n\n\ndef sub(a, b):\n    return a - b\n")]},
@@ -202,9 +197,9 @@ SCENARIOS_LIST = [
         summary="## Objective\n- Answer questions about the calculator project.\n\n## Next Move\n1. Answer the next question.",
     ),
     Scenario(
-        "lean_history",
-        "Lean steps: earlier turns are only abbreviated when that reclaims enough context, so a "
-        "short follow-up resends the previous turn unchanged and the cached prefix holds.",
+        "whole_history",
+        "A long read stays whole in every later request, its reasoning too: the history only grows at its "
+        "end, so the cached prefix holds and the model never loses what it read.",
         [
             Turn("Read NOTES.md and tell me how values are stored.", [
                 {"tool_calls": [call("read", path=W("NOTES.md"))]},

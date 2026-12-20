@@ -130,18 +130,17 @@ def test_harnessbench_prompt_uses_actual_mount_only_for_workspace_paths(tmp_path
     )
 
 
-@pytest.mark.parametrize("overrides,expected", [({}, "minimal"), ({"LOCALCODE_CONTEXT": "full"}, "full")])
-def test_trial_uses_interactive_context_default(monkeypatch, tmp_path, overrides, expected):
+def test_trial_uses_the_launchers_context(monkeypatch, tmp_path):
     import shutil
     from localcode_evals import agent
 
     monkeypatch.setattr(agent, "MODELS_DIR", tmp_path)
     monkeypatch.setenv("LOCALCODE_CONTEXT", "full")
     rt = object.__new__(agent.Runtime)
-    rt.ram_gb, rt.overrides = None, overrides
+    rt.ram_gb, rt.overrides = None, {}
     rt._prepare()
     try:
-        assert rt.base_env["LOCALCODE_CONTEXT"] == expected
+        assert rt.base_env["LOCALCODE_CONTEXT"] == "minimal"
     finally:
         shutil.rmtree(rt.home)
 

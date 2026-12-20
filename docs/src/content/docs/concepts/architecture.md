@@ -34,13 +34,11 @@ One model server runs per user. Opening `localcode` in another terminal starts a
 
 Small local models finish a task when the loop makes them. The plugin adds localcode's completion discipline to the runtime:
 
-- **Orient from a snapshot** - the first message of a session carries a snapshot of the project's layout, and later messages report files that changed outside the session, so the model does not spend steps listing directories.
 - **Plan first** - for work of three or more steps the model lays out the steps in the todo list before editing, and marks each one done as its last edit lands.
 - **Keep going** - a turn does not end while todo items are still open.
-- **Prove it** - after edits, the plugin runs the project's own typecheck and tests and feeds failures back to the model.
-- **Audit stubs** - placeholder code and `TODO` bodies are flagged before the task counts as done.
-- **No foreground servers** - a command that would block the session, such as a dev server, is refused with a hint to run it in the background.
-- **Stop cleanly** - when the model only repeats itself across rounds, the plugin asks it to wrap up; if that does not help it refuses further tool calls with the reason, so the model reports what it has and the turn ends. A task that keeps covering new ground is never stopped.
+- **Whole history** - the conversation goes to the model as it happened and only grows at its end, so nothing it read disappears and the prompt cache holds. It is summarized only when the context window is nearly full.
+- **Errors that say what to do** - a miscopied path, a refused write or a wrong argument comes back as a short message with the correct form.
+- **Stop a stuck call** - the same call returning the same result is pointed out once; repeated again, the turn ends with an explanation. Nothing else the model does is counted or judged.
 
 ## Built specifically for small models
 

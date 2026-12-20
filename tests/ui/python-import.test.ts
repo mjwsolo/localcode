@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pythonImportHint, pythonTestHint } from "../../src/localcode/ui/plugin/localcode";
 
-test("Python check advice requires a failed check and a matching source inside its workspace", () => {
+test("Python check advice requires a failed command and a matching source inside its workspace", () => {
   const parent = mkdtempSync(join(tmpdir(), "lc-import-"));
   try {
     const root = join(parent, "workspace");
@@ -25,7 +25,6 @@ test("Python check advice requires a failed check and a matching source inside i
     expect(hint("pkg.child")).toBeUndefined();
     expect(hint("pkg", "pytest", 0)).toBeUndefined();
     expect(hint("pkg", "PYTHONPATH=src pytest")).toBeUndefined();
-    expect(hint("pkg", "cat test.log")).toBeUndefined();
     expect(hint("pkg", "pytest", 1, ".")).toBeUndefined();
     symlinkSync(join(root, "sub project"), join(parent, "alias"));
     expect(hint("pkg", "pytest", 1, "../alias")).toContain("PYTHONPATH=src");

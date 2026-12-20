@@ -93,30 +93,22 @@ def test_store_roundtrip_and_fork_mismatch(tmp_path, monkeypatch):
     assert not f.exists()
 
 
-def test_enabled_in_every_context_mode(monkeypatch):
+def test_enabled_by_default(monkeypatch):
     monkeypatch.delenv("LOCALCODE_PROMPT_WARMUP", raising=False)
-    for mode in ("minimal", "full"):
-        monkeypatch.setenv("LOCALCODE_CONTEXT", mode)
-        assert warmup.enabled()
-    monkeypatch.delenv("LOCALCODE_CONTEXT")
     assert warmup.enabled()
     monkeypatch.setenv("LOCALCODE_PROMPT_WARMUP", "0")   # the test suite's fixed launch commands
     assert not warmup.enabled()
 
 
-def test_capture_does_not_cross_context_profiles_or_replay_legacy_history(tmp_path, monkeypatch):
+def test_capture_from_the_removed_full_mode_or_an_older_prefix_is_not_replayed(tmp_path, monkeypatch):
     monkeypatch.setenv('LOCALCODE_AGENT_RUN_DIR', str(tmp_path))
-    monkeypatch.setenv('LOCALCODE_CONTEXT', 'full')
     tokens = list(range(700))
-    warmup.store('model', tokens)
-    assert warmup.load('model') == tokens
-    monkeypatch.setenv('LOCALCODE_CONTEXT', 'minimal')
-    assert warmup.load('model') is None
-    monkeypatch.setenv('LOCALCODE_CONTEXT', 'full')
     file = tmp_path / 'warm/model.json'
-    data = json.loads(file.read_text()); data.pop('prefix_revision')
-    file.write_text(json.dumps(data))
-    assert warmup.load('model') is None
+    for change in ({'context': 'full'}, {'prefix_revision': None}):
+        warmup.store('model', tokens)
+        assert warmup.load('model') == tokens
+        file.write_text(json.dumps({**json.loads(file.read_text()), **change}))
+        assert warmup.load('model') is None
 
 
 def test_server_command_carries_slot_save_path(tmp_path, monkeypatch):

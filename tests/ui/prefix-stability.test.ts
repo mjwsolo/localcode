@@ -4,67 +4,17 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isTurnStart, leanBoundary, leanMessages, leanMinimum, turnStartIndices } from "../../src/localcode/ui/plugin/context";
-import Plugin, { projectStateDir } from "../../src/localcode/ui/plugin/localcode";
+import { isTurnStart, turnStartIndices } from "../../src/localcode/ui/plugin/context";
+import { projectStateDir } from "../../src/localcode/ui/plugin/localcode";
 import server, { splitSessionInstructions, stableTools, withSessionContext } from "../../src/localcode/ui/plugin/server";
 
 const typed = (text: string) => ({ role: "user", metadata: { localcode: { turn: true } }, content: [{ type: "text", text }] });
-const turn = (n: number, size: number) => [
-  typed("request " + n),
-  { role: "assistant", content: [{ type: "reasoning", text: "thinking " + n }, { type: "tool-call", id: "c" + n, name: "shell", input: { command: "seq " + n } }] },
-  { role: "tool", content: [{ type: "tool-result", id: "c" + n, name: "shell", result: { type: "text", value: String(n).repeat(size) } }] },
-  { role: "assistant", content: [{ type: "text", text: "done " + n }] },
-];
-const conversation = (turns: number, size: number) => Array.from({ length: turns }, (_, i) => turn(i + 1, size)).flat();
-const sent = (messages: any[], minimum: number) => leanMessages(messages, false, { minimum }).map((m) => JSON.stringify(m));
-
-test("a follow-up keeps the earlier turns byte-identical until a large enough step", () => {
-  const minimum = 20_000;
-  let previous: string[] = [];
-  const breaks: number[] = [];
-  for (let turns = 1; turns <= 12; turns++) {
-    const now = sent(conversation(turns, 3000), minimum);
-    // The first changed message: anything before it is reused from the cache.
-    const changed = previous.findIndex((m, i) => m !== now[i]);
-    if (changed >= 0) breaks.push(turns);
-    previous = now;
-  }
-  // ~3,000 characters saved per turn: one step every 7 turns, not one per message.
-  expect(breaks.length).toBeGreaterThan(0);
-  expect(breaks.length).toBeLessThanOrEqual(2);
-});
-
-test("the last two turns are never abbreviated, and a step once taken never moves", () => {
-  const messages = conversation(6, 9000);
-  const boundary = leanBoundary(messages, { minimum: 1 });
-  const starts = turnStartIndices(messages);
-  expect(boundary).toBe(starts.at(-2));
-  const lean = leanMessages(messages, false, { minimum: 1 });
-  expect(lean.at(-2).content[0].result.value).toHaveLength(9000);          // current turn
-  expect(lean[starts.at(-2)! + 2].content[0].result.value).toHaveLength(9000); // previous turn
-  expect(lean[2].content[0].result.value.length).toBeLessThanOrEqual(800);  // older
-  expect(lean[1].content.some((p: any) => p.type === "reasoning")).toBe(false);
-  // More turns: every earlier abbreviated message stays exactly as it was.
-  const more = sent(conversation(9, 9000), 1);
-  const before = sent(messages, 1);
-  for (let i = 0; i < boundary; i++) expect(more[i]).toBe(before[i]);
-});
-
-test("the step size follows the input budget in powers of two", () => {
-  expect(leanMinimum(0)).toBe(8192 * 4);
-  expect(leanMinimum(6_000)).toBe(2048 * 4);
-  expect(leanMinimum(24_000)).toBe(4096 * 4);
-  expect(leanMinimum(32_000)).toBe(4096 * 4);
-  expect(leanMinimum(43_690)).toBe(8192 * 4);
-  expect(leanMinimum(65_536)).toBe(16384 * 4);
-});
 
 test("a message typed mid-turn continues that turn; one queued after the answer starts a new one", () => {
-  const big = "r".repeat(5000);
   const messages = [
     typed("fix it"),
     { role: "assistant", content: [{ type: "tool-call", id: "c1", name: "read", input: { path: "a.py" } }] },
-    { role: "tool", content: [{ type: "tool-result", id: "c1", name: "read", result: { type: "text", value: big } }] },
+    { role: "tool", content: [{ type: "tool-result", id: "c1", name: "read", result: { type: "text", value: "x = 1" } }] },
     { role: "user", metadata: { localcode: { mid: "m2" } }, content: [{ type: "text", text: "also the readme" }] },
     { role: "assistant", content: [{ type: "text", text: "Done." }] },
     { role: "user", metadata: { localcode: { mid: "m3" } }, content: [{ type: "text", text: "and then the tests" }] },
@@ -72,7 +22,6 @@ test("a message typed mid-turn continues that turn; one queued after the answer 
   expect(isTurnStart(messages[3], true, messages[2])).toBe(false);
   expect(isTurnStart(messages[5], true, messages[4])).toBe(true);
   expect(turnStartIndices(messages)).toEqual([0, 5]);
-  expect(leanMessages(messages.slice(0, 4), false, { keep: 1, minimum: 0 })[2].content[0].result.value).toBe(big);
 });
 
 test("per-session instructions leave the system message and lead the first user message", () => {
@@ -187,55 +136,12 @@ test("a session leaves nothing new in the project folder except the user's own f
   } finally { await dispose(); }
 });
 
-test("a passing check stays valid after a non-code edit, and goes stale after a code edit", () => {
-  const { progressOf, newProgressMemory } = Plugin as any;
-  const mem = newProgressMemory();
-  progressOf({ tool: "bash", args: { command: "pytest -q" }, output: "3 passed in 0.12s", metadata: { exit: 0 } }, mem, "/p");
-  expect(mem.lastCheckPassed).toBe(true);
-  progressOf({ tool: "edit", args: { filePath: "README.md" }, metadata: { diff: "a" } }, mem, "/p");
-  expect(mem.lastCheckPassed).toBe(true);
-  progressOf({ tool: "edit", args: { filePath: "app.py" }, metadata: { diff: "b" } }, mem, "/p");
-  expect(mem.lastCheckPassed).toBe(null);
-});
-
-test("minimal environment shortens only identical roots and leaves other instructions alone", () => {
+test("the environment note shortens only identical roots and leaves other instructions alone", () => {
   const text = "  Working directory: /repo/a b\n  Workspace root folder: /repo/a b"
-  const split = (value: string, minimal: boolean, key = "core/environment") =>
-    splitSessionInstructions([{ metadata: { experimental: { instructions: [{ key, text: value }] } } }], minimal).session
-  expect(split(text, true)).toBe("  Working directory: . (workspace root)\n  Absolute path: /repo/a b")
-  expect(split(text, false)).toBe(text)
-  expect(split(text, true, "core/date")).toBe(text)
-  expect(split(text + "-other", true)).toBe(text + "-other")
-  expect(split(text.replace("a b\n", "a b/src\n"), true)).toBe(text.replace("a b\n", "a b/src\n"))
+  const split = (value: string, key = "core/environment") =>
+    splitSessionInstructions([{ metadata: { experimental: { instructions: [{ key, text: value }] } } }]).session
+  expect(split(text)).toBe("  Working directory: . (workspace root)\n  Absolute path: /repo/a b")
+  expect(split(text, "core/date")).toBe(text)
+  expect(split(text + "-other")).toBe(text + "-other")
+  expect(split(text.replace("a b\n", "a b/src\n"))).toBe(text.replace("a b\n", "a b/src\n"))
 })
-
-test("same-model compaction retains the coding turn's read allowance and history prefix", async () => {
-  const rt = runtime();
-  const model = { providerID: "localcode", id: "coding" };
-  const original = process.env.LOCALCODE_CONTEXT;
-  process.env.LOCALCODE_CONTEXT = "minimal";
-  const dispose = await server.setup({ ...rt.ctx, model: { list: async () => [{ ...model, limit: { input: 131072 } }] } });
-  try {
-    const request = (selected = model) => {
-      const messages = [...turn(0, 4000), ...turn(1, 160000), ...turn(2, 6000), ...turn(3, 6000)];
-      messages[1].content[1].name = "read";
-      messages[2].content[0].name = "read";
-      return { sessionID: "prefix", agent: "build", model: selected, system: [], messages, tools: {} };
-    };
-    const coding = request();
-    const summary = request();
-    await rt.sessionHooks.get("context")!(coding);
-    await rt.sessionHooks.get("compaction")!(summary);
-    expect(coding.messages[2].content[0].result.value.length).toBe(4000);
-    expect(coding.messages[6].content[0].result.value.length).toBeLessThan(1000);
-    expect(summary.messages[2].content[0].result.value.length).toBe(4000);
-    expect(JSON.stringify(summary.messages.slice(0, coding.messages.length))).toBe(JSON.stringify(coding.messages));
-    const other = request({ ...model, id: "small" });
-    await rt.sessionHooks.get("compaction")!(other);
-    expect(other.messages[2].content[0].result.value.length).toBeLessThan(1000);
-  } finally {
-    if (original === undefined) delete process.env.LOCALCODE_CONTEXT;
-    else process.env.LOCALCODE_CONTEXT = original;
-    await dispose();
-  }
-});

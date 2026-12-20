@@ -39,7 +39,7 @@ def script(body):
         return {"tool": "read", "args": {"path": os.path.join(WS, "README.md")}}
     if "todowrite" in names:
         return {"tool": "todowrite", "args": {"todos": [
-            {"id": "1", "content": "Add a docstring to add()", "status": "in_progress", "priority": "medium"},
+            {"id": "1", "content": "Add a docstring to add()", "status": "pending", "priority": "medium"},
             {"id": "2", "content": "Run the tests", "status": "pending", "priority": "medium"}]}}
     return {"text": "Canned answer."}
 

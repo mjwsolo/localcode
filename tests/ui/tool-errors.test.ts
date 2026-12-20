@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readableToolErrors, toolErrorText, turnRefusals } from "../../src/localcode/ui/plugin/context";
-import { citesRefused, routesAroundRefusal } from "../../src/localcode/ui/plugin/localcode";
+import { routesAroundRefusal } from "../../src/localcode/ui/plugin/localcode";
 
 const directories: string[] = [];
 afterAll(() => { for (const directory of directories) rmSync(directory, { recursive: true, force: true }); });
@@ -109,15 +109,6 @@ test("LocalCode's own refusal reads as a refusal with no generic hint after it",
   const text = toolErrorText("write", { type: "tool.execution", message });
   expect(text).toStartWith("The write call was refused: /tmp/copy.md is outside the project and would redo the write that was just refused for ~/sum.md");
   expect(text).not.toContain("try again");
-});
-
-test("an answer that names the refused file is not sent back as citing a missing file", () => {
-  const root = project();
-  const refused = [{ tool: "write", path: join(root, "..", "elsewhere", "sum.md"), content: "x" }];
-  expect(citesRefused("~/sum.md", [{ tool: "write", path: "~/sum.md" }], root)).toBe(true);
-  expect(citesRefused("../elsewhere/sum.md", refused, root)).toBe(true);
-  expect(citesRefused("src/missing.py:12", refused, root)).toBe(false);
-  expect(citesRefused("~/sum.md", [], root)).toBe(false);
 });
 
 test("a site that refuses a web fetch reads as a dead end with a way forward, not a cause to fix", () => {

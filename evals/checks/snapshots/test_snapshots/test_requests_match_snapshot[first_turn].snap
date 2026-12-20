@@ -5,7 +5,7 @@ One question, one read, one answer: the request a new session starts with.
 1. 'What does calc.py do?' (exit 0; new session) -> requests 1, 2
 
 ## Prefix (request 1)
-system prompt: 3352 chars, sha=f7aa25e7c638
+system prompt: 3308 chars, sha=2f50bd64b5d3
 settings: {"max_completion_tokens": 28473, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 tools (13; sha=736a344befbd):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a

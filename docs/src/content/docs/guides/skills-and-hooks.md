@@ -38,4 +38,4 @@ Skills are read from disk only. localcode does not fetch skills from a URL.
 
 ## Hooks
 
-localcode has no user-defined lifecycle hooks. The discipline plugin runs the project's own checks after edits and feeds failures back to the model; see [Architecture](/localcode/concepts/architecture). To run something on every commit, use your repository's own pre-commit hooks; the agent's `git commit` goes through them like yours does.
+localcode has no user-defined lifecycle hooks. To run something on every commit, use your repository's own pre-commit hooks; the agent's `git commit` goes through them like yours does.

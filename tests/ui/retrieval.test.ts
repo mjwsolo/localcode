@@ -128,10 +128,10 @@ async function proc(dir: string, status: Record<string, unknown>) {
   const client: any = { session: { prompt: async () => ({}), abort: async () => ({}) } };
   const hooks: any = await (LocalcodePlugin as any)({ client, directory: dir });
   return {
-    user: async (text: string, sid = "ses_1") => {
+    user: async (text: string, sid = "ses_1", nudge = false) => {
       const out = { parts: [{ type: "text", text }] };
       process.env.LOCALCODE_CONTROL_URL = `http://127.0.0.1:${server.port}`;
-      await hooks["chat.message"]({ sessionID: sid }, out);
+      await hooks["chat.message"]({ sessionID: sid, nudge }, out);
       return out.parts.slice(1).map((p: any) => p.text as string);
     },
     close: () => { server.stop(true); if (previous === undefined) delete process.env.LOCALCODE_CONTROL_URL; else process.env.LOCALCODE_CONTROL_URL = previous; },
@@ -164,7 +164,7 @@ describe("reopened sessions", () => {
     expect((await unknown.user(Q)).join("\n")).not.toContain(EXCERPTS_HEADER);
     unknown.close();
     const nudged = await proc(dir, { state: "ready", ctx: 32768 });
-    expect((await nudged.user("SYSTEM: keep going with nameWidth columns")).join("\n")).not.toContain(EXCERPTS_HEADER);
+    expect((await nudged.user("SYSTEM: keep going with nameWidth columns", "ses_1", true)).join("\n")).not.toContain(EXCERPTS_HEADER);
     nudged.close();
   });
 });

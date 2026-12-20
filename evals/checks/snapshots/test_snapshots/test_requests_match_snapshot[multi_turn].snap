@@ -7,7 +7,7 @@ Two turns in one session, then a new session in the same workspace. The prefix m
 3. 'Hello again. Is the calculator tested?' (exit 0; new session) -> requests 5, 6
 
 ## Prefix (request 1)
-system prompt: 3352 chars, sha=f7aa25e7c638
+system prompt: 3308 chars, sha=2f50bd64b5d3
 settings: {"max_completion_tokens": 28465, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 tools (13; sha=736a344befbd):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a

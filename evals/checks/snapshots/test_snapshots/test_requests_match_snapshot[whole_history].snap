@@ -1,12 +1,12 @@
-Scenario: lean_history
-Lean steps: earlier turns are only abbreviated when that reclaims enough context, so a short follow-up resends the previous turn unchanged and the cached prefix holds.
+Scenario: whole_history
+A long read stays whole in every later request, its reasoning too: the history only grows at its end, so the cached prefix holds and the model never loses what it read.
 
 ## Turns
 1. 'Read NOTES.md and tell me how values are stored.' (exit 0; new session) -> requests 1, 2
 2. 'And what does README.md say?' (exit 0) -> requests 3, 4
 
 ## Prefix (request 1)
-system prompt: 3352 chars, sha=f7aa25e7c638
+system prompt: 3308 chars, sha=2f50bd64b5d3
 settings: {"max_completion_tokens": 28465, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 tools (13; sha=736a344befbd):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a

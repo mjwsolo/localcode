@@ -391,7 +391,7 @@ def _session_directory(session_id: str) -> Path | None:
 def runtime_env(config_path: Path, ctrl: int, *, trust_project: bool = False) -> dict[str, str]:
     """Project configuration can execute code before tool permissions apply."""
     env = dict(os.environ)
-    env.setdefault("LOCALCODE_CONTEXT", "minimal")
+    env["LOCALCODE_CONTEXT"] = "minimal"   # the UI runtime reads it: the small startup prompt, always
     bypass_local_proxies(env)
     env["LOCALCODE_CONTROL_URL"] = f"http://127.0.0.1:{ctrl}"
     env["LOCALCODE_CONFIG"] = str(config_path)

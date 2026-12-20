@@ -250,7 +250,7 @@ def agent_turns(server):
         env = {**{k: v for k, v in runtime_env(config, 1).items() if k not in {"GH_TOKEN", "GITHUB_TOKEN"}},
                "OPENCODE_CONFIG": str(config), "XDG_DATA_HOME": str(server.work / "data"),
                "XDG_CONFIG_HOME": str(server.work / "config"), "XDG_CACHE_HOME": str(server.work / "cache"),
-               "LOCALCODE_CONTROL_PORT": "1", "LOCALCODE_AUTO_CHECK": "0",
+               "LOCALCODE_CONTROL_PORT": "1",
                # The client takes the project folder from PWD, not the process's working directory.
                "PWD": str(work)}
         result = subprocess.run([str(BIN / "localcode-ui"), "run", "--format", "json", "-m", f"localcode/{server.choice.key}", prompt],

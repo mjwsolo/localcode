@@ -2,11 +2,7 @@
 """Drive the real localcode UI runtime headlessly against canned servers and
 collect every model request plus the UI log. No model, no supervisor.
 
-  run_checks.py <repo-root> <outdir> [--slots N] [--plugin path] [--context minimal|full]
-
---context is the launcher's context mode (`localcode --context`), minimal by default as for a
-user. It is always set explicitly: the UI otherwise inherits whatever the calling shell has, and
-with none at all the plugin runs a mode no user gets (no lean history, no workspace snapshot).
+  run_checks.py <repo-root> <outdir> [--slots N] [--plugin path]
 
 <repo-root> must have src/localcode/bin/localcode-ui; localcode must be importable by
 LOCALCODE_PY, <repo-root>/.venv/bin/python, or this interpreter (in that order).
@@ -14,10 +10,10 @@ Writes <outdir>/req-NN.json, <outdir>/ui.log, <outdir>/events-turnN.jsonl, <outd
 """
 import argparse, json, os, shutil, signal, subprocess, sys, tempfile, time, urllib.request
 from pathlib import Path
+from scenario_runner import noon_zone
 
 ap = argparse.ArgumentParser(); ap.add_argument("repo"); ap.add_argument("out"); ap.add_argument("--slots", type=int, default=1); ap.add_argument("--plugin", help="a plugin directory to load instead of the bundled one"); ap.add_argument("--keep", action="store_true")
 ap.add_argument("--force-compaction", action="store_true"); ap.add_argument("--installed", action="store_true")
-ap.add_argument("--context", choices=["minimal", "full"], default="minimal")
 a = ap.parse_args()
 REPO = Path(a.repo).resolve(); OUT = Path(a.out).resolve(); OUT.mkdir(parents=True, exist_ok=True)
 for f in OUT.glob("req-*.json"): f.unlink()
@@ -83,13 +79,12 @@ subprocess.run([str(PY), "-c", code], check=True)
 
 env = {**os.environ, "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS": "1", "HOME": str(home), "LOCALCODE_CONFIG": str(cfg), "LOCALCODE_CONTROL_URL": f"http://127.0.0.1:{cport}",
        "OPENCODE_DISABLE_LSP_DOWNLOAD": "1", "LOCALCODE_PARALLEL": str(a.slots), "LOCALCODE_TEST_HOME": str(home), "PWD": str(ws), "LOCALCODE_AGENT_RUN_DIR": str(home / "run"),
-       "LOCALCODE_CONTEXT": a.context}
-env.pop("LOCALCODE_WORKSPACE_CONTEXT", None)
-if a.force_compaction: env["LOCALCODE_COMPACTION_CHECKLIST"] = "1"
+       "LOCALCODE_CONTEXT": "minimal",   # as the launcher sets it
+       "TZ": noon_zone()}
 turns = ["Read README.md and tell me in one sentence what this project is.",
-         "Now plan two steps with todowrite: add a docstring to add() in a.py, then run the tests. Do step 1."]
+         "Now plan two steps with todowrite: add a docstring to add() in a.py, then run the tests. Do not start yet."]
 if a.force_compaction: turns[0] += " Constraint: do not edit a.py."
-summary = {"turns": [], "slots": a.slots, "context": a.context}
+summary = {"turns": [], "slots": a.slots}
 for i, text in enumerate(turns, 1):
     args = [str(UI), "run", "--format", "json", "-m", f"localcode/{alias}"] + (["--continue"] if i > 1 else []) + [text]
     t0 = time.time()
