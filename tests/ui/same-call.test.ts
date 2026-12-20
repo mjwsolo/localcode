@@ -139,3 +139,15 @@ test("an interruption drops the plan and stays an interruption until the next me
   await h.idle();
   expect(h.prompts).toHaveLength(1);
 });
+
+test("a checklist call refused the same way each time is a loop like any other", async () => {
+  // Gemma sent todoprogress {"done":1,"start":1} 357 times; the adapter reports it as todowrite.
+  const h = await boot();
+  await h.user("fix both bugs");
+  const refused = { tool: "todowrite", args: { done: 1, start: 1 }, output: "No change. Start a pending item when none is active.", metadata: { error: true } };
+  for (let i = 0; i < SAME_CALL_NUDGE_AFTER; i++) await h.call(refused);
+  expect(h.prompts).toHaveLength(1);
+  expect(h.prompts[0]).toContain("todowrite was called");
+  for (let i = SAME_CALL_NUDGE_AFTER; i < SAME_CALL_STOP_AFTER; i++) await h.call(refused);
+  await expect(h.before(refused)).rejects.toThrow("stopped");
+});

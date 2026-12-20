@@ -428,14 +428,15 @@ const computerOp = (ev: ToolEvent) => ev.tool.startsWith("computer_") ? String(e
 /**
  * The same call returning the same result, back to back: nothing new can come of another one. The runtime's own
  * check (doom_loop) sees identical calls only within one model step, and a looping model makes one per step.
- * A checklist posted again is harmless, and scrolling or pressing a key again is how a long page is read.
+ * No tool is exempt, as in opencode's and Gemini CLI's loop checks: a checklist call refused the same way
+ * 382 times went unseen while todowrite was. Scrolling or pressing a key again is how a long page is read.
  */
 export class SameCall {
   private key = "";
   count = 0;
   evidence = "";
   observe(ev: ToolEvent): "none" | "nudge" | "stop" {
-    if (ev.tool === "todowrite" || ["scroll", "press_key", "hotkey"].includes(computerOp(ev))) return "none";
+    if (["scroll", "press_key", "hotkey"].includes(computerOp(ev))) return "none";
     const result = String(ev.output ?? "");
     // A call with no result to compare is a different call: it breaks the run.
     const key = result.trim() ? createHash("sha256").update(JSON.stringify([ev.tool, ev.args ?? null, result])).digest("hex") : "";
