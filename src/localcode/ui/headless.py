@@ -212,8 +212,8 @@ PROTOCOL = "2025-06-18"
 INSTRUCTIONS = (
     "This is LocalCode, a coding agent on the user's Mac that runs a local model. In a folder you name it can read, "
     "search, write and edit files, run commands in a sandbox, search the web and read pages (localcode_task). "
-    "It can also just answer a question (ask_local_model). It sees only what you send, not this conversation, and "
-    "does one task at a time. When you connected: {model} What it can do well depends on the model, so judge each "
+    "It can also just answer a question (ask_local_model). It sees only what you send, not this conversation, plus "
+    "the folder's LOCALCODE.md (project notes it reads for every task), and does one task at a time. When you connected: {model} What it can do well depends on the model, so judge each "
     "task by it; every result names the model that did it, and a task id to go on with. "
     "localcode_control: status tells what is loaded now and which other models are downloaded, model loads one.")
 

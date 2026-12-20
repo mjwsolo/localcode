@@ -41,6 +41,8 @@ Each result also has a task id. The app can send it back to go on in the same ch
 earlier work. Apps that show progress see the current step, whether LocalCode waits for your approval, and
 how much of the context is used.
 
+Notes that every task in a project should follow, such as build commands, go in a `LOCALCODE.md` in its folder.
+
 Ask for the status to see how much memory each downloaded model takes on your Mac, and the measured speed
 of the loaded one.
 
