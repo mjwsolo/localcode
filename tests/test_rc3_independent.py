@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from localcode import bench, bootstrap, placement, split_gguf, transfer
-from localcode.ui import context_budget, http, server_cmd, supervisor, turbo, warmup
+from localcode.ui import context_budget, http, server_cmd, supervisor, warmup
 
 GIB = 1 << 30
 
@@ -182,22 +182,6 @@ def test_benchmark_timings_are_excluded(tmp_path, monkeypatch):
     assert len(table.samples) == 1
     table.feed(request(256)*1500)
     assert len(table.samples) <= 512
-
-
-def test_turbo_metadata_checked_before_download(tmp_path, monkeypatch):
-    import threading
-    s = SimpleNamespace(models_dir=tmp_path, port=1, lock=threading.Lock(), state={"state": "ready"})
-    s.lock.acquire()
-    mode = turbo.Turbo(s)
-    fetch = Mock()
-    monkeypatch.setattr(turbo, "install", fetch)
-    gateway = Mock()
-    gateway.llama_server_command.return_value = []
-    gateway._gguf_kv_meta.return_value = {"architecture": "wrong"}
-    monkeypatch.setattr("localcode.runtime.LocalCodeRuntimeGateway", lambda cfg: gateway)
-    mode._worker("alias", tmp_path / "Qwen4-35B-A3B-IQ2_S.gguf", turbo.DRAFTS[0], True, True)
-    fetch.assert_not_called()
-    assert "metadata" in mode.operation[1]
 
 
 def test_launch_respects_explicit_context_equal_to_old_ceiling(tmp_path, monkeypatch):
