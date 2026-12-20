@@ -17,7 +17,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## 0.6.0 - 2026-12-19
 
-Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc21 below have the details.
+Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc22 below have the details.
 
 ### Added
 
@@ -89,6 +89,24 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc21 below have t
 - LocalCode's control token is sent only to LocalCode itself, and support reports remove more kinds of secrets.
 - Computer use can no longer write a screenshot over a file, and asks before each action.
 - Read aloud cannot be made to write files by the text of a reply.
+
+## 0.6.0rc22 - 2026-12-20
+
+### Changed
+
+- Models get the context they were trained for, up to 1M tokens, when the Mac has the memory and keeps enough free for other apps. Every Mac from 64 GB up used to stop at 128K. Macs up to 36 GB keep their measured sizes.
+- Web search finds answers in fewer steps. The first time the model searches, LocalCode asks how: through Exa (then Parallel, then DuckDuckGo) for the best results, through DuckDuckGo only, or not at all. Change it with **Web search** in `/settings`.
+- Web pages reach the model as the article, without menus (Mozilla Readability). The model can ask for the whole page.
+- Tasks from other apps and `localcode run` have no 60-minute limit. Cancel them, or close the window, to stop them.
+
+### Fixed
+
+- A search service that refuses is no longer reported as "no results", which made the model reword the same search again and again.
+- A page that shows nothing without JavaScript or a login says so instead of coming back empty.
+- After a failed load or a crash, other apps are no longer told that the old model is still loaded.
+- Two apps can use LocalCode at once while one waits for your answer. A task ends at once when its window is closed or crashes.
+- Downloads use the Mac's own trusted certificates, so they work behind a company proxy. A blocked Hugging Face is no longer called "no internet".
+- A model that macOS stopped for lack of memory says so and is not started again by itself.
 
 ## 0.6.0rc21 - 2026-12-19
 

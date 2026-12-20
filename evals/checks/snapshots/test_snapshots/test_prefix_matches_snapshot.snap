@@ -33,7 +33,7 @@ WORKSPACE TASK COMPLETION:
 - Use measured limits and timings; do not invent token counts or inference speed. If blocked, state the specific blocker.
 - Look things up instead of guessing when your knowledge may be stale or missing: an unfamiliar or version-specific library, API, file format or command flag, an error you cannot explain from the project's code, or a request for the latest, current or modern way (including design). Find sources with websearch rather than guessing URLs, read the best ones with webfetch (official docs, changelogs, real examples), then build from what you read.
 
-## Tools (13; sha=736a344befbd)
+## Tools (13; sha=34819915cce7)
 [
   {
     "type": "function",
@@ -428,6 +428,10 @@ WORKSPACE TASK COMPLETION:
             ],
             "description": "Default markdown"
           },
+          "full": {
+            "type": "boolean",
+            "description": "Return the whole page, menus included"
+          },
           "timeout": {
             "type": "number",
             "exclusiveMinimum": 0,
@@ -447,7 +451,7 @@ WORKSPACE TASK COMPLETION:
     "type": "function",
     "function": {
       "name": "websearch",
-      "description": "Search the web using the user's selected search integration. Use this for current information beyond knowledge cutoff.\n\nThe current year is 2026. Use this year when searching for recent information or current events.",
+      "description": "Search the web. Use this for current information beyond knowledge cutoff.\n\nThe current year is 2026. Use this year when searching for recent information or current events.",
       "parameters": {
         "type": "object",
         "properties": {

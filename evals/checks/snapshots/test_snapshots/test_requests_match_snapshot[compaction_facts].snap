@@ -9,8 +9,8 @@ Facts given in chat and in a notes file, then two compactions whose summaries dr
 
 ## Prefix (request 1)
 system prompt: 3352 chars, sha=f7aa25e7c638
-settings: {"max_completion_tokens": 12228, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
-tools (13; sha=736a344befbd):
+settings: {"max_completion_tokens": 12198, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+tools (13; sha=34819915cce7):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
   - glob: Find files by name pattern, for example "**/*.js" or "src/**/*.ts".; args=[hidden, limit, path, pattern]; sha=7d6bc3f2902f
   - grep: Search file contents with a regular expression (or exact text with literal). Returns fi...; args=[caseSensitive, include, limit, literal, path, pattern]; sha=68e70cf976f7
@@ -21,8 +21,8 @@ tools (13; sha=736a344befbd):
   - skill: Load one of the available skills by id. Its instructions and resources are added to the...; args=[id]; sha=aa3d7d8535dc
   - todoprogress: Update by item number after verification. Omit the list.; args=[done, start]; sha=1df42c1c5dcb
   - todowrite: Plan once for 3+ steps or multiple tasks. Include each deliverable and keep user comman...; args=[todos]; sha=589a989a5105
-  - webfetch: Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html....; args=[format, timeout, url]; sha=2527a0e9bf4f
-  - websearch: Search the web using the user's selected search integration. Use this for current infor...; args=[query]; sha=33496ae02815
+  - webfetch: Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html....; args=[format, full, timeout, url]; sha=3fabc5b9b6f9
+  - websearch: Search the web. Use this for current information beyond knowledge cutoff. The current y...; args=[query]; sha=ffd3fd2079cd
   - write: Write a whole file, overwriting any existing file at that path; missing parent director...; args=[content, path]; sha=8550b07038ce
 
 ## Requests
@@ -99,7 +99,7 @@ settings: {"max_completion_tokens": 4096, "model": "canned-model", "stream": tru
     Account for the latest task and corrections in the objective. The transcript continues separately. Do not infer completion or authorization from this excerpt.
 -- request 6 (turn 3; scripted #5; DIVERGES from request 5) --
 !! message 00 (user) changed at char 411: 'r external access.\\n</env>\\n\\nKeep in mind for this session: the staging host is' -> 'r external access.\\n</env>\\n\\n<conversation-checkpoint>\\nThe following is a summ'
-settings: {"max_completion_tokens": 12108, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+settings: {"max_completion_tokens": 12078, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [00] user:
     Today's date: <DATE>
 
@@ -173,7 +173,7 @@ settings: {"max_completion_tokens": 4096, "model": "canned-model", "stream": tru
     Account for the latest task and corrections in the objective. The transcript continues separately. Do not infer completion or authorization from this excerpt.
 -- request 9 (turn 4; scripted #7; DIVERGES from request 8) --
 !! message 00 (user) changed at char 1365: 'it says.\\n[Assistant]: Done.\\n</earlier-user-messages>\\n\\n<recent-context>\\n[Use' -> 'it says.\\n[Assistant]: Done.\\n[User]: What does test_calc.py check?\\n</earlier-u'
-settings: {"max_completion_tokens": 12103, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+settings: {"max_completion_tokens": 12073, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [00] user:
     Today's date: <DATE>
 
