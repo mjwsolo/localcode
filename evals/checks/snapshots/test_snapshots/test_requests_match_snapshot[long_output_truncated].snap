@@ -5,7 +5,7 @@ A shell command prints far more than the preview limit; the model sees a truncat
 1. 'Print the numbers 1 to 20000 and tell me the last one.' (exit 0; new session) -> requests 1, 2
 
 ## Prefix (request 1)
-system prompt: 3308 chars, sha=2f50bd64b5d3
+system prompt: 3461 chars, sha=635ab3d38cff
 settings: {"max_completion_tokens": 28433, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 tools (13; sha=34819915cce7):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
