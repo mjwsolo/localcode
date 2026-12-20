@@ -68,9 +68,10 @@ def test_a_load_can_be_cancelled(session):
     session.start("big-Q4_K_M", wait="loading")
     session.until(lambda: session.status()["server_running"])
     model = session.model_pid()
-    assert session.call("/cancel", {}) == {"ok": True}
+    assert session.call("/cancel", {"load": True}) == {"ok": True}
     status = session.until(lambda: (s := session.status())["state"] != "loading" and s)
     assert status["detail"] == LOAD_CANCELLED and status["server_running"] is False
+    assert "error" in session.call("/cancel", {"load": True})
     with pytest.raises(ProcessLookupError):
         os.kill(model, 0)
 

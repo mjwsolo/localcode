@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import LocalcodePlugin from "../../src/localcode/ui/plugin/localcode";
 import { splitSessionInstructions, withSessionContext } from "../../src/localcode/ui/plugin/server";
-import { forgetUserRecord, recordReplies, recordUserText, renderUserRecord, sweepUserRecords, userRecordLimit, withUserRecord } from "../../src/localcode/ui/plugin/session-state";
+import { forgetUserRecord, readText, recordReplies, recordUserText, renderUserRecord, sweepUserRecords, userRecordLimit, withUserRecord } from "../../src/localcode/ui/plugin/session-state";
 
 const dirs: string[] = [];
 afterAll(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
@@ -233,4 +233,11 @@ describe("the user's own words ride beside a compaction summary", () => {
     await recordUserText(broken, "ses_r", "hello");
     expect(await withUserRecord(messages, broken, "ses_r", 4000)).toBe(messages);
   });
+});
+
+test("the record keeps a large paste as the model read it, with the saved file, not whole again", () => {
+  const text = "one\ntwo\nthree\nWhy?";
+  const pasted = [{ start: 0, end: 13, shown: 3, note: "[saved to /tmp/x]" }];
+  expect(readText(text, { pasted })).toBe("one\n[saved to /tmp/x]\n\nWhy?");
+  for (const metadata of [undefined, {}, { pasted: [{ start: 0, end: 13 }] }]) expect(readText(text, metadata)).toBe(text);
 });

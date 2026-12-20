@@ -45,6 +45,21 @@ export async function sweepUserRecords(store: KeyStore | undefined, exists: (ses
 /** Messages kept per session; the record shows at most a share of the context anyway. */
 const SAID_MAX = 200;
 
+/**
+ * A message's text as the model reads it: a large paste was saved as a file when it was sent, and the model gets its
+ * start and a note with the file (metadata.pasted). The record beside a summary keeps that, not the whole paste again.
+ */
+export function readText(text: string, metadata: any): string {
+  const pastes = Array.isArray(metadata?.pasted) ? metadata.pasted : [];
+  return pastes
+    .filter((paste: any) => typeof paste?.note === "string" && paste.end <= text.length)
+    .sort((a: any, b: any) => b.start - a.start)
+    .reduce((out: string, paste: any) => {
+      const shown = text.slice(paste.start, paste.start + paste.shown);
+      return `${out.slice(0, paste.start)}${shown}${shown ? "\n" : ""}${paste.note}${paste.end === text.length ? "" : "\n"}${out.slice(paste.end)}`;
+    }, text);
+}
+
 /** Keep what the user typed, word for word. LocalCode's own nudges are not recorded. Failures are silent. */
 export async function recordUserText(store: KeyValue | undefined, sessionID: string, text: string): Promise<void> {
   const said = text.trim();

@@ -5,6 +5,14 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+### Added
+
+- `/models` can cancel a model that is loading, on the Mac and on the phone. The model that was loaded before it comes back.
+
+### Changed
+
+- A very long paste no longer fills the context. It is saved to a file, like long tool output, and the model gets its start and the file to search. You still see the `[Pasted ~N lines]` chip, and what you type is always sent whole. Paste the same text again to expand the chip and send it whole.
+
 ## 0.6.0 - 2026-12-19
 
 Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc22 below have the details.
@@ -88,7 +96,7 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc22 below have t
 - The chat goes to the model whole. Old tool results and reasoning are no longer shortened behind its back; the chat is only summarized when the context is nearly full. In a simulated 20-turn chat at 131K context the model re-read a third less.
 - `localcode --context` and its "full" mode are removed, with the environment switches that tuned the messages above.
 - Models get the context they were trained for, up to 1M tokens, when the Mac has the memory and keeps enough free for other apps. Every Mac from 64 GB up used to stop at 128K. Macs up to 36 GB keep their measured sizes.
-- Web search finds answers in fewer steps. The first time the model searches, LocalCode asks how: through Exa (then Parallel, then DuckDuckGo) for the best results, through DuckDuckGo only, or not at all. Change it with **Web search** in `/settings`.
+- Web search finds answers in fewer steps. Searches go to Exa, and to Parallel and then DuckDuckGo when a service fails. No account or key is needed, only the search words are sent, and each search shows which service answered. Choose DuckDuckGo only, or turn web search off, with **Web search** in `/settings`.
 - Web pages reach the model as the article, without menus (Mozilla Readability). The model can ask for the whole page.
 - Tasks from other apps and `localcode run` have no 60-minute limit. Cancel them, or close the window, to stop them.
 

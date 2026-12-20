@@ -23,7 +23,7 @@ import { resolve } from "node:path";
 import LocalcodePlugin, { pythonImportHint, pythonTestHint } from "./localcode";
 import { readableToolErrors, turnRefusals, turnStartIndices } from "./context";
 import { LocalcodeRpc } from "./rpc";
-import { forgetUserRecord, recordReplies, recordUserText, startsFromCheckpoint, sweepUserRecords, userRecordLimit, withUserRecord } from "./session-state";
+import { forgetUserRecord, readText, recordReplies, recordUserText, startsFromCheckpoint, sweepUserRecords, userRecordLimit, withUserRecord } from "./session-state";
 
 // Check only the supplied write body. Never import project code, open the target
 // path, or resolve an interpreter from the workspace. A diagnostic is advisory
@@ -650,7 +650,7 @@ export default {
       // unless it turns out to have been queued behind it (startQueuedTurns).
       const mid = typed && busy.has(event.sessionID);
       // Kept word for word for the record that rides beside a compaction summary (withUserRecord).
-      if (typed) await recordUserText(ctx.storage, event.sessionID, text);
+      if (typed) await recordUserText(ctx.storage, event.sessionID, readText(text, event.metadata));
       await hooks["chat.message"]({ sessionID: event.sessionID, agent, messageID: event.messageID, continuation: mid, nudge }, { parts });
       // Files the engine removed are removed from the prompt itself (the runtime reads event.prompt back).
       const kept = parts.filter((part) => part?.type === "file" && original.includes(part)).map((part) => part.file);

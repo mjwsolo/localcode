@@ -2819,9 +2819,15 @@ class Supervisor:
         self.speech_proc = subprocess.Popen(["say", "--", text[:4000]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return {"ok": True, "speaking": True}
 
-    def cancel_download(self, filename: str | None = None, remove: bool = False) -> dict:
+    def cancel_download(self, filename: str | None = None, remove: bool = False, load: bool = False) -> dict:
         if remove:
             return self.remove_download(filename or "")
+        if load:
+            # A model loading into memory, which a download may be running beside.
+            if self.state["state"] != "loading":
+                return {"error": "no model is loading"}
+            self.cancel.set()
+            return {"ok": True}
         if self.downloading():
             # Stopped by the user: what is downloaded is kept and listed as paused, but it never resumes by itself.
             self._update_intent(self.download.get("filename", ""), paused=True, error="")
@@ -3224,8 +3230,10 @@ def make_handler(sup: Supervisor):
                 return self._json(sup.cancel_warmup())
             if u.path == "/cancel":
                 # {"filename", "remove": true}: delete an unfinished download (the pickers' Remove).
+                # {"load": true}: stop the model that is loading, not a download.
                 remove = isinstance(body, dict) and body.get("remove") is True
-                res = sup.cancel_download(str(body.get("filename", "")) if remove else None, remove=remove)
+                res = sup.cancel_download(str(body.get("filename", "")) if remove else None, remove=remove,
+                                          load=isinstance(body, dict) and body.get("load") is True)
                 return self._json(res, 200 if "error" not in res else 409)
             if u.path == "/models_dir":
                 res = sup.set_models_dir(str(body.get("path", "")))
