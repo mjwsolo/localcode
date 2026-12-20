@@ -5,6 +5,16 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
+### Fixed
+
+- A model that failed, crashed or was stopped is no longer offered to other apps as loaded.
+- Several apps can use LocalCode at once: an open question no longer makes the others hear that no window is open. A task ends when the window running it is closed, and tasks have no time limit.
+- A model that is loading can be cancelled; the one before it comes back.
+- `localcode run` and a second window wait for a model that is still loading, and say why when it did not load. Two launches at the same moment share one LocalCode, and a slow Mac no longer looks like LocalCode is closed.
+- Downloads use the certificates installed on the Mac, so they work behind a company proxy. A failed drafter or image support download gives the real reason, and an unreachable Hugging Face is not called "no internet".
+- When macOS stops the model because memory ran out, LocalCode says so and does not load it again by itself.
+- A failed voice setup says what went wrong.
+
 ## 0.6.0 - 2026-12-19
 
 Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc21 below have the details.

@@ -64,7 +64,7 @@ with patch('socket.getfqdn', return_value='localhost'):
         else: raise AssertionError('first instance did not start')
         model = int((root / 'model.pid').read_text())
         second = subprocess.run(args, env=env, capture_output=True, text=True, timeout=5)
-        assert second.returncode == 1, second
+        assert second.returncode == 75, second   # ALREADY_RUNNING
         assert second.stderr == '', second.stderr
         assert alive(model), 'second launch interfered with first model'
         parent.kill()

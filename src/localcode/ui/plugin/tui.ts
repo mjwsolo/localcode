@@ -59,17 +59,26 @@ export function setupOutsideControl(context: TuiContext): () => void {
   const headers = { "content-type": "application/json", "x-localcode-token": process.env.LOCALCODE_CONTROL_TOKEN ?? "" };
   const post = async (path: string, body: unknown): Promise<any> =>
     (await fetch(base + path, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(5_000) })).json();
+  // Questions wait for each other, not the requests: while one was open, every other request from another app
+  // found nobody listening and was told that no window is open.
+  let asking: Promise<unknown> = Promise.resolve();
+  const inTurn = <T>(ask: () => Promise<T>): Promise<T> => {
+    const mine = asking.then(ask, ask);
+    asking = mine.catch(() => {});
+    return mine;
+  };
   const act = async (id: string, request: ControlInput & Outside) => {
     const window: ControlHost["window"] = async (wanted) => windowControl(context, wanted, switching(context), await canTurnThinkingOff());
     try {
       const message = await control(request, {
         servers: async () => serverList(await context.client.mcp.list()),
         skills: () => installedSkills(),
-        ask: askOutside(request, async (what) => {
+        ask: askOutside(request, (what) => inTurn(async () => {
+          if (!(await post("/control/pending", { id })).pending) throw new Error("The request had already ended.");
           const yes = await context.ui.dialog.confirm({ title: "Another app asks LocalCode to", message: what, label: { confirm: "Allow once", cancel: "Reject" } });
           if (!yes) throw new Error("The user said no. Nothing was changed.");
           if (!(await post("/control/pending", { id })).pending) throw new Error("The request had already ended.");
-        }),
+        })),
         window,
         models: installedModels,
         switchModel: switchIn(window),
@@ -90,12 +99,11 @@ export function setupOutsideControl(context: TuiContext): () => void {
   void (async () => {
     while (!stop.signal.aborted) {
       try {
-        const r = await fetch(base + "/control/next", { headers, signal: AbortSignal.any([stop.signal, AbortSignal.timeout(15_000)]) });
+        const r = await fetch(`${base}/control/next?window=${process.pid}`, { headers, signal: AbortSignal.any([stop.signal, AbortSignal.timeout(15_000)]) });
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const next: any = await r.json();
-        // A task can take an hour: other requests go on meanwhile.
-        if (next.id && next.request?.action === "task") void runTask(next.id, next.request);
-        else if (next.id) await act(next.id, next.request);
+        // None of them holds up the next: a task can take an hour, a question as long as the person likes.
+        if (next.id) void (next.request?.action === "task" ? runTask : act)(next.id, next.request);
       } catch {
         if (!stop.signal.aborted) await new Promise((resolve) => setTimeout(resolve, 3_000));
       }
@@ -114,7 +122,7 @@ export async function showLoadFailure(context: Pick<ModesContext, "ui">): Promis
   try {
     const headers = { "x-localcode-token": process.env.LOCALCODE_CONTROL_TOKEN ?? "" };
     const status: any = await (await fetch(base + "/status", { headers, signal: AbortSignal.timeout(5_000) })).json();
-    if (status.state !== "error" || status.current || !status.detail) return;
+    if (status.state !== "error" || status.server_running || !status.detail) return;
     context.ui.toast.show({ variant: "error", title: "Model not loaded", message: String(status.detail), duration: 30_000 });
   } catch { /* The service is not answering: the launcher reports that itself. */ }
 }

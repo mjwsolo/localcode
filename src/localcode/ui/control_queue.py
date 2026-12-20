@@ -5,24 +5,41 @@ the chat's `localcode` tool (plugin/control.ts), asks the person there, and post
 """
 from __future__ import annotations
 
+import os
 import threading
 import time
 import uuid
 
-TASK_TIMEOUT_S = 3600   # a task sent from another app
 NO_WINDOW = "No LocalCode window is open. Open LocalCode, then try again."
+BUSY_WINDOW = "The open LocalCode window is not responding. Check it, then try again."
+CLOSED_WINDOW = "The LocalCode window working on this was closed."
+NO_ANSWER = "No answer in the LocalCode window."
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
 
 
 class ControlQueue:
-    def __init__(self):
+    def __init__(self, alive=pid_alive):
         self._changed = threading.Condition()
         self._waiting: list[dict] = []
         self._tokens: dict[str, str] = {}
         self._asked: dict[str, dict | None] = {}    # id -> the answer, None until it arrives
+        self._taken: dict[str, int] = {}            # id -> the window (pid) that took it
+        self._windows: set[int] = set()             # the windows that have asked for requests
+        self._alive = alive
 
-    def submit(self, request: dict, *, pickup: float = 6.0, answer: float = 300.0, token: str = "") -> dict:
+    def submit(self, request: dict, *, pickup: float = 6.0, answer: float | None = 300.0, token: str = "") -> dict:
         """Hand `request` to a window and wait for its answer. `pickup` bounds how long a window may
-        take to collect it, `answer` how long the person may take to decide. `token` names it for cancel()."""
+        take to collect it, `answer` how long the person may take to decide (None: until it is done or
+        its window closes). `token` names it for cancel()."""
         key = uuid.uuid4().hex
         item = {"id": key, "request": request}
         with self._changed:
@@ -33,14 +50,24 @@ class ControlQueue:
             self._changed.notify_all()
             try:
                 if not self._changed.wait_for(lambda: item not in self._waiting, pickup):
-                    return {"ok": False, "message": NO_WINDOW}
-                self._changed.wait_for(lambda: self._asked[key] is not None, answer)
-                # Cancelled or timed out: the key goes away, which tells the window that nobody waits any more.
-                return self._asked[key] or {"ok": False, "message": "No answer in the LocalCode window."}
+                    self._windows = {pid for pid in self._windows if self._alive(pid)}
+                    return {"ok": False, "message": BUSY_WINDOW if self._windows else NO_WINDOW}
+                deadline = None if answer is None else time.monotonic() + answer
+                while self._asked[key] is None:
+                    left = 1.0 if deadline is None else min(1.0, deadline - time.monotonic())
+                    if left <= 0:
+                        return {"ok": False, "message": NO_ANSWER}
+                    self._changed.wait(left)
+                    window = self._taken.get(key, 0)
+                    if self._asked[key] is None and window and not self._alive(window):
+                        return {"ok": False, "message": CLOSED_WINDOW}
+                return self._asked[key]
             finally:
+                # The key goes away, which tells the window that nobody waits any more.
                 if item in self._waiting:
                     self._waiting.remove(item)
                 del self._asked[key]
+                self._taken.pop(key, None)
                 self._tokens.pop(token, None)
 
     def cancel(self, token: str) -> bool:
@@ -53,16 +80,20 @@ class ControlQueue:
             self._changed.notify_all()
             return True
 
-    def next(self, wait: float) -> dict | None:
-        """The next request for a window, or None after `wait` seconds."""
+    def next(self, wait: float, window: int = 0) -> dict | None:
+        """The next request for a window (its pid), or None after `wait` seconds."""
         deadline = time.monotonic() + wait
         with self._changed:
+            if window > 0:
+                self._windows.add(window)
             while not self._waiting:
                 left = deadline - time.monotonic()
                 if left <= 0:
                     return None
                 self._changed.wait(left)
             item = self._waiting.pop(0)
+            if window > 0:
+                self._taken[item["id"]] = window
             self._changed.notify_all()
             return item
 
