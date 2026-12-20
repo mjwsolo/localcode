@@ -207,7 +207,7 @@ def test_run_uses_the_open_sessions_model(monkeypatch, tmp_path):
 
     def popen(argv, cwd, env, **kw):
         seen.update(argv=argv, cwd=cwd, env=env)
-        return SimpleNamespace(wait=lambda timeout: 0)
+        return SimpleNamespace(wait=lambda: 0)
     monkeypatch.setattr(subprocess, "Popen", popen)
     assert headless.run_task("fix the bug", tmp_path) == 0
     assert seen["argv"] == ["/bin/ui", "run", "-m", "localcode/Model-Q4", "fix the bug"]

@@ -29,8 +29,6 @@ import threading
 import time
 from pathlib import Path
 
-RUN_TIMEOUT_S = 3600
-
 RUN_HELP = """Run one task with the LocalCode agent, without the terminal UI, and print its answer.
 
 The agent works in --dir (default: the current folder) with its usual tools and sandbox.
@@ -108,9 +106,9 @@ def _run_task(task: str, project: Path, *, model: str | None = None, json_events
     from localcode import __version__
     from localcode.ui import run_dir, ui_binary_path
     from localcode.ui.launch import (_llama_server, _model_alias, _models_dir, _other_windows,
-                                     _release_supervisor, _window_lease, attached_config, owned_config,
-                                     runtime_env, start_supervisor)
-    from localcode.ui.ports import find_running
+                                     _release_supervisor, _window_lease, attached_config, other_session, owned_config,
+                                     runtime_env, start_supervisor, wait_while_loading)
+    from localcode.ui.ports import find_running, loaded_model
     ui_bin, server = ui_binary_path(), _llama_server()
     if ui_bin is None or server is None:
         print("localcode run: this install is incomplete. Reinstall with `uv tool install --reinstall localcode`.", file=sys.stderr)
@@ -134,11 +132,7 @@ def _run_task(task: str, project: Path, *, model: str | None = None, json_events
         argv = [str(ui_bin), "run", *fmt, "-m", f"localcode/{current}", task]
         agent = subprocess.Popen(argv, cwd=str(project), env=env, stdout=stdout, stdin=subprocess.DEVNULL)
         try:
-            return agent.wait(timeout=RUN_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            _end(agent, 5)
-            print(f"localcode run: stopped after {RUN_TIMEOUT_S // 60} minutes", file=sys.stderr)
-            return 124
+            return agent.wait()
         except BaseException:
             _end(agent, 5)
             raise
@@ -150,14 +144,22 @@ def _run_task(task: str, project: Path, *, model: str | None = None, json_events
             print("localcode run: LocalCode from an earlier installation is open. Close it, then run again.",
                   file=sys.stderr)
             return 1
-        current = attached_config(ctrl, status, config_path)
+        if status.get("state") == "loading":
+            print(f"localcode run: waiting for {status.get('model') or 'the model'} to load...", file=sys.stderr)
+            status = wait_while_loading(ctrl, status)
+        current = loaded_model(status)
         if not current:
-            config_path.unlink(missing_ok=True)
-            print("localcode run: LocalCode is open with no model loaded. Pick one with /models.", file=sys.stderr)
+            print(f"localcode run: {_load_state(status) or 'LocalCode is open with no model loaded. Pick one with /models.'}",
+                  file=sys.stderr)
             return 1
+        attached_config(ctrl, status, config_path)
         if alias and alias != current:
             print(f"localcode run: using the open LocalCode's model {current}", file=sys.stderr)
-        lease, _ = _window_lease(ctrl, "attach")
+        lease, body = _window_lease(ctrl, "attach")
+        if lease == 409:
+            config_path.unlink(missing_ok=True)
+            print(f"localcode run: {body.get('error') or 'LocalCode is closing. Run again in a moment.'}", file=sys.stderr)
+            return 1
         try:
             return call(current, runtime_env(config_path, ctrl, trust_project=trust_project))
         finally:
@@ -179,6 +181,9 @@ def _run_task(task: str, project: Path, *, model: str | None = None, json_events
     try:
         print(f"localcode run: loading {alias}...", file=sys.stderr)
         if not owned_config(sup, alias, port, ctrl, models_dir, config_path):
+            # Another LocalCode was started at the same moment: use that one.
+            if other_session(sup) is not None:
+                return _run_task(task, project, model=model, json_events=json_events, trust_project=trust_project, stdout=stdout)
             return 1
         return call(alias, runtime_env(config_path, ctrl, trust_project=trust_project))
     finally:
@@ -215,7 +220,8 @@ def _loaded(status: dict | None) -> str:
     """The loaded model in one sentence, for the model that decides what to send it."""
     if status is None:
         return "LocalCode is closed; a task loads the user's usual model."
-    if not status.get("current"):
+    from localcode.ui.ports import loaded_model
+    if not loaded_model(status):
         return _load_state(status) or "No model is loaded."
     ctx = int(status.get("ctx") or 0)
     return (f"{status['current']} is loaded" + (f", {ctx // 1024}K context" if ctx else "")
@@ -308,10 +314,10 @@ def _text(text: str, error: bool = False) -> dict:
 def _ask(prompt: str) -> dict:
     from localcode.ui.auth import read_auth_file
     from localcode.ui.http import local_urlopen
-    from localcode.ui.ports import find_running
+    from localcode.ui.ports import find_running, loaded_model
     import urllib.request
     running = find_running()
-    if running is None or not running[1].get("current"):
+    if running is None or not loaded_model(running[1]):
         return _text(_no_model(running[1]) if running else "LocalCode is not open. Open it and pick a model first.", True)
     status = running[1]
     port = int(status.get("port") or status.get("inference_port"))
@@ -448,14 +454,20 @@ def _task_in_window(task: str, project: Path) -> dict | None:
     """Run the task as a chat in the open LocalCode window. None when there is no window that can: it runs by itself."""
     from localcode.ui import run_dir
     from localcode.ui.auth import control_headers, read_auth_file
-    from localcode.ui.control_queue import NO_WINDOW, TASK_TIMEOUT_S
+    from localcode.ui.control_queue import NO_WINDOW
     from localcode.ui.http import local_urlopen
-    from localcode.ui.ports import find_running
+    from localcode.ui.launch import wait_while_loading
+    from localcode.ui.ports import find_running, loaded_model
     import urllib.error
     import urllib.request
     running = find_running()
-    if running is None or not running[1].get("current"):
+    if running is None:
         return None
+    if running[1].get("state") == "loading":
+        running = running[0], wait_while_loading(*running, stop=lambda: _inbox is not None and _inbox.cancelled)
+    model = loaded_model(running[1])
+    if not model:
+        return _text(_no_model(running[1]), True)
     auth = read_auth_file(run_dir())
     token = secrets.token_hex(16)
 
@@ -468,7 +480,7 @@ def _task_in_window(task: str, project: Path) -> dict | None:
             pass
     try:
         with _stoppable(stop), local_urlopen(request(action="task", name=str(project), value=task, token=token),
-                                             timeout=TASK_TIMEOUT_S + 30) as r:
+                                             timeout=None) as r:   # until it is done or cancelled
             reply = json.loads(r.read().decode())
     except urllib.error.HTTPError:
         return None   # refused before any window saw it
@@ -480,7 +492,7 @@ def _task_in_window(task: str, project: Path) -> dict | None:
     message = str(reply.get("message") or "")
     if reply.get("ok") is not True and (message == NO_WINDOW or message.startswith("Unknown action")):
         return None
-    return _answer(message, running[1]["current"]) if reply.get("ok") is True else _text(message, True)
+    return _answer(message, model) if reply.get("ok") is True else _text(message, True)
 
 
 def _task(task: str, folder: str) -> dict:
@@ -494,10 +506,7 @@ def _task(task: str, folder: str) -> dict:
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
     try:
         with _stoppable(lambda: _end(run, 45)):   # it stops its agent and its model first
-            stdout, stderr = run.communicate(timeout=RUN_TIMEOUT_S + 60)
-    except subprocess.TimeoutExpired:
-        _end(run, 45)
-        return _text("The task ran out of time.", True)
+            stdout, stderr = run.communicate()
     except BaseException:
         _end(run, 45)
         raise

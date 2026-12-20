@@ -70,6 +70,7 @@ def _bare(tmp_path) -> Supervisor:
     s.lock = threading.Lock()
     s._process_lock = threading.RLock()
     s._closing = threading.Event()
+    s.cancel = threading.Event()
     s._warm_stop = threading.Event()
     s._warm_replay = None
     s._budget_lock = threading.Lock()

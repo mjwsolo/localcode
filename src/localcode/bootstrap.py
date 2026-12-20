@@ -597,23 +597,43 @@ def _is_transport_error(e: Exception) -> bool:
     return any(c.__name__ == "TransportError" and c.__module__.startswith("httpx") for c in type(e).__mro__)
 
 
+_DOWNLOAD_ERRORS = {
+    "disk_full":  "Could not finish the download: the disk is full. Free up space and try again.",
+    "permission": "Could not save the download: LocalCode cannot write to the models folder. Fix the folder's permissions and try again.",
+    "auth":       "Hugging Face did not allow the download. The model may need a sign-in or token. Check your Hugging Face token and try again.",
+    "not_found":  "Could not find the model file on Hugging Face. It may have been moved or removed. Try again later.",
+    "changed":    _FILE_CHANGED,
+    "rate_limited": "Hugging Face is limiting downloads right now, try again in a few minutes.",
+    "timeout":    "The download timed out. Check your connection and try again.",
+    "proxy":      "Could not download through your proxy. Ask your IT team for the approved proxy settings, and do not share proxy passwords.",
+    "network":    "Could not download: no connection. Check your internet and try again.",
+    "ssl":        "Could not make a secure connection. Ask your IT team to trust your network's certificate on this Mac. Do not turn off security checks.",
+    "unknown":    "Could not download the model. Try again.",
+}
+# The same, after "The drafter could not be downloaded: ".
+_SHORT_REASONS = {
+    "disk_full": "not enough free disk space",
+    "permission": "LocalCode cannot write to the models folder",
+    "auth": "Hugging Face did not allow it, check your Hugging Face token",
+    "not_found": "the file is not on Hugging Face any more",
+    "changed": "the file on Hugging Face has changed",
+    "rate_limited": "Hugging Face is limiting downloads right now, try again in a few minutes",
+    "timeout": "the connection timed out",
+    "proxy": "your proxy refused it",
+    "network": "no connection",
+    "ssl": "your network's certificate is not trusted on this Mac",
+}
+
+
+def short_reason(message: str) -> str:
+    """The short form of a message from _format_download_error, or "" for any other text."""
+    return next((_SHORT_REASONS.get(cat, "") for cat, text in _DOWNLOAD_ERRORS.items() if text == message), "")
+
+
 def _format_download_error(category: str, e: Exception) -> str:
     """User-facing error string for a classified download failure. The raw detail goes to the log only."""
     logging.getLogger("localcode").info("download failed (%s): %s", category, str(e)[:200].replace("\n", " "))
-    by_cat = {
-        "disk_full":  "Could not finish the download: the disk is full. Free up space and try again.",
-        "permission": "Could not save the download: LocalCode cannot write to the models folder. Fix the folder's permissions and try again.",
-        "auth":       "Hugging Face did not allow the download. The model may need a sign-in or token. Check your Hugging Face token and try again.",
-        "not_found":  "Could not find the model file on Hugging Face. It may have been moved or removed. Try again later.",
-        "changed":    _FILE_CHANGED,
-        "rate_limited": "Hugging Face is limiting downloads right now, try again in a few minutes.",
-        "timeout":    "The download timed out. Check your connection and try again.",
-        "proxy":      "Could not download through your proxy. Ask your IT team for the approved proxy settings, and do not share proxy passwords.",
-        "network":    "Could not download: no connection. Check your internet and try again.",
-        "ssl":        "Could not make a secure connection. Ask your IT team to trust your network's certificate on this Mac. Do not turn off security checks.",
-        "unknown":    "Could not download the model. Try again.",
-    }
-    return by_cat.get(category, by_cat["unknown"])
+    return _DOWNLOAD_ERRORS.get(category, _DOWNLOAD_ERRORS["unknown"])
 
 
 def _parse_progress(line: str) -> tuple[int | None, int | None, int | None]:

@@ -408,14 +408,23 @@ def test_the_previous_model_is_tried_only_once(sup):
     assert sup.state["state"] == "error" and sup.state["detail"] == "new needs more memory."
 
 
-@pytest.mark.parametrize("asked", ["cancel", "closing", "stopped before"])
-def test_no_previous_model_after_a_cancel_or_a_stop(sup, asked):
+def test_cancelling_a_load_brings_the_previous_model_back(sup):
+    def loads(alias):
+        if alias == "new":
+            sup.cancel.set()
+        return alias == "old"
+    sup.loads = loads
+    switch(sup)
+    assert sup.started == ["new", "old"] and sup.state["state"] == "ready" and not sup.cancel.is_set()
+    assert sup.state["notice"]["detail"].endswith("The previous model is loaded again.")
+
+
+@pytest.mark.parametrize("asked", ["closing", "stopped before"])
+def test_no_previous_model_after_a_stop(sup, asked):
     if asked == "stopped before":
         sup.stop()
 
     def loads(alias):
-        if asked == "cancel":
-            sup.cancel.set()
         if asked == "closing":
             sup._closing.set()
         return False
