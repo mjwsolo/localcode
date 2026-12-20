@@ -558,7 +558,9 @@ def localcode_ui(ram_gb: int | None = None, env: dict[str, str] | None = None) -
         workspace = Path((await sandbox().exec(["pwd", "-P"])).stdout.strip())
         # One model in memory, one trial at a time; time spent queued is not working time.
         async with concurrency("localcode", 1):
-            rt = await anyio.to_thread.run_sync(runtime_for, state.model.name, ram_gb, overrides)
+            # A task can need its own launch settings, e.g. compaction-depth a context small enough to fill.
+            task_env = {str(k): str(v) for k, v in (state.metadata.get("env") or {}).items()}
+            rt = await anyio.to_thread.run_sync(runtime_for, state.model.name, ram_gb, {**overrides, **task_env})
             # The last user message, so a setup solver can fill in placeholders first.
             messages, metrics = await anyio.to_thread.run_sync(run_trial, rt, workspace, turns_of(state.user_prompt.text), state.metadata)
             runtime = rt.describe()

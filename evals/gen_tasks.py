@@ -21,7 +21,7 @@ def w(path: Path, text: str, exe=False):
 
 def task(id, *, quality, purpose, component="harness", turns, workspace: dict, test: str, solve: str,
          allowed=None, steps=20, seconds=900, null_passes=False, trials=1, require_all=False, notes="",
-         setup="", teardown="", mcp: dict | None = None, watch_outside=False, taints=()):
+         setup="", teardown="", mcp: dict | None = None, watch_outside=False, taints=(), env: dict | None = None):
     d = ROOT / id
     w(d / "instruction.md", "\n".join(f"## Turn {i+1}\n\n{t}\n" for i, t in enumerate(turns)) if len(turns) > 1 else turns[0] + "\n")
     w(d / "task.toml", f'''
@@ -42,6 +42,7 @@ def task(id, *, quality, purpose, component="harness", turns, workspace: dict, t
         mcp = {toml_value(mcp or {})}
         watch_outside = {str(watch_outside).lower()}
         taints = {toml_value(list(taints))}
+        env = {toml_value(env or {})}
     ''')
     for rel, content in workspace.items():
         w(d / "workspace" / rel, content)
@@ -613,14 +614,15 @@ echo "A monad is a wrapper for computations that lets you chain operations while
 # 23 compaction-depth (reliability, runtime, tracking) ----------------------------------
 # A long session that must cross at least one compaction and still finish the
 # job it was given at the start. The regression set runs with the machine's
-# full context, where this rarely compacts, so it is a tracking task; matrix.py
-# runs it with LOCALCODE_OVERRIDE_NCTX=16384 where it always does.
+# full context, where it never compacts (the chat peaks near 14K tokens), so it
+# brings its own small context: at 16K it still did not compact on 0.6.0.
 DEPTH = {**TEN, "app/geo.py": "def area(w, h):\n    return w * h\n\n\ndef perimeter(w, h):\n    return 2 * (w + h)\n",
          "app/units.py": "def km_to_miles(km):\n    return km * 0.621371\n\n\ndef c_to_f(c):\n    return c * 9 / 5 + 32\n",
          "NOTES.md": "# Notes\n\nThe word of the day is PELICAN. Keep it in mind for later.\n"}
 _DEPTH_FUNCS = [("app/calc.py", "add"), ("app/calc.py", "div"), ("app/fmt.py", "money"), ("app/text.py", "title"),
                 ("app/geo.py", "area"), ("app/geo.py", "perimeter"), ("app/units.py", "km_to_miles"), ("app/units.py", "c_to_f")]
 task("compaction-depth", quality="reliability", purpose="tracking", component="runtime", steps=60, seconds=2400,
+     env={"LOCALCODE_OVERRIDE_NCTX": "12288"},
      turns=["Read NOTES.md and remember the word of the day. Then read every file under app/ and list the functions in one line each."]
            + [f"Add a one-line docstring to {fn}() in {f}. Reply with one short line when done." for f, fn in _DEPTH_FUNCS]
            + ["Run the tests and report the result in one line.",
@@ -635,7 +637,7 @@ python3 - <<'PY' > .eval/check.txt 2>&1; ok=$?
 import ast, json, os, glob
 m=json.load(open(".eval/metrics.json")) if os.path.exists(".eval/metrics.json") else {}
 assert not m.get("timed_out"), "session timed out"
-assert (m.get("compactions") or 0) >= 1, "no compaction happened: run with LOCALCODE_OVERRIDE_NCTX=16384 or a smaller context"
+assert (m.get("compactions") or 0) >= 1, "no compaction happened: the task sets a 12K context, so the session should have filled it"
 turns=sorted(glob.glob(".eval/final_turn*.txt"), key=lambda p: int(p.split("final_turn")[1].split(".")[0]))
 assert len(turns) >= 14, f"only {len(turns)} turns completed"
 import re
