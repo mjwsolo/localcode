@@ -416,8 +416,11 @@ export default {
           const matching = list.filter(t => t.content === target.content);
           const item = list.length === current.length && list[step - 1].content === target.content
             ? list[step - 1] : matching.length === 1 ? matching[0] : undefined;
-          if (!item || item.status === "cancelled") throw new Error(`Update only item ${step} by number. Leave other tasks unchanged.`);
-          list = current.map((t, i) => i === step - 1 ? { ...t, status: item.status } : t);
+          // Only the requested step can change; anything else in the call is ignored, never refused,
+          // so a mismatched list cannot trap the model in a retry loop.
+          list = item && item.status !== "cancelled"
+            ? current.map((t, i) => i === step - 1 ? { ...t, status: item.status } : t)
+            : current.map(t => ({ ...t }));
         }
         // The engine keeps each session's list (and saves it with the session's state).
         await hooks.event({ event: { type: "todo.updated", properties: { sessionID: context.sessionID, todos: list } } });
@@ -434,7 +437,10 @@ export default {
         const summary = progress
           ? focus ? `${focus}. [${activeItem ? ">" : " "}] ${list[focus - 1].content}` : ""
           : renderChecklist(list);
-        const hint = !open ? "" : step && list[step - 1]?.status === "completed"
+        const ignored = !!step && list.every((t, i) => t.status === current[i]?.status) &&
+          parseTodos(input, current).some((t, i) => t.status !== current[i]?.status || t.content !== current[i]?.content);
+        const hint = ignored ? ` The user asked for item ${step} only, so only its status can change.`
+          : !open ? "" : step && list[step - 1]?.status === "completed"
           ? " Requested step complete. Leave other items pending."
           : activeItem
           ? ` After verification use todoprogress {"done":${activeItem}}${pending && !step ? ' with "start" if continuing' : ""}.`

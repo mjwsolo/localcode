@@ -315,6 +315,24 @@ test("an unknown item number is refused with the list to choose from", () => {
   expect(() => parseTodos({ start: 3 }, current)).toThrow(/There is no item 3[\s\S]*2\. \[ \] b/);
 });
 
+test("when only one step was asked for, other changes are ignored and explained, never refused", async () => {
+  const runtime = fakeRuntime();
+  const dispose = await plugin.setup(runtime.ctx);
+  try {
+    const [write] = runtime.tools;
+    const ctx = { sessionID: "scoped" };
+    const plan = [{content: "a", status: "completed"}, {content: "b", status: "pending"}, {content: "c", status: "pending"}];
+    await write.execute({todos: plan}, ctx);
+    await runtime.sessionHooks.get("prompt")!({ sessionID: "scoped", messageID: "m", prompt: { text: "Do only step 2." }, metadata: {} });
+    // Resending only the remaining work would cancel step 3: ignored, with the reason, not an error.
+    const dropped = await write.execute({todos: [{content: "c", status: "cancelled"}]}, ctx);
+    expect(dropped.metadata.todos.map((t: any) => t.status)).toEqual(["completed", "pending", "pending"]);
+    expect(dropped.content).toContain("asked for item 2 only");
+    const done = await write.execute({todos: plan.map((t, i) => i === 1 ? {...t, status: "completed"} : i === 2 ? {...t, status: "completed"} : t)}, ctx);
+    expect(done.metadata.todos.map((t: any) => t.status)).toEqual(["completed", "completed", "pending"]);
+  } finally { await dispose?.(); }
+});
+
 test("numbered checklist updates are isolated by session", async () => {
   const runtime = fakeRuntime();
   const dispose = await plugin.setup(runtime.ctx);
