@@ -61,3 +61,14 @@ test("the chat stops when the app that asked no longer waits", async () => {
   await runOutsideTask(context, tmpdir(), "x", 0, async () => false, 5);
   expect(log.at(-1)).toEqual(["interrupt", "new"]);
 });
+
+test("a task uses the model that is loaded, not the one this window still shows after a switch", async () => {
+  const run = async (loaded: () => Promise<string | undefined>) => {
+    const { context, log } = window();
+    await runOutsideTask(context, tmpdir(), "x", 0, undefined, undefined, loaded);
+    return log[0][1].model;
+  };
+  expect(await run(async () => "other-Q4")).toEqual({ id: "other-Q4", providerID: "localcode" });
+  expect(await run(async () => "m-Q4")).toEqual({ id: "m-Q4", providerID: "localcode", variant: "low" });
+  expect(await run(async () => { throw new Error("no answer"); })).toEqual({ id: "m-Q4", providerID: "localcode", variant: "low" });
+});

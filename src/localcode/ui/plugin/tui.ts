@@ -92,7 +92,7 @@ export function setupOutsideControl(context: TuiContext): () => void {
   const runTask = async (id: string, request: { name?: string; value?: string }) => {
     let result: { ok: boolean; message: string };
     try { result = { ok: true, message: await runOutsideTask(context as unknown as TaskContext, request.name ?? "", request.value ?? "", undefined,
-      async () => (await post("/control/pending", { id })).pending !== false) }; }
+      async () => (await post("/control/pending", { id })).pending !== false, undefined, async () => (await installedModels()).current) }; }
     catch (error) { result = { ok: false, message: error instanceof Error ? error.message : String(error) }; }
     await post("/control/result", { id, ...result }).catch(() => {});
   };

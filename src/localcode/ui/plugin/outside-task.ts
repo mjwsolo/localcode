@@ -51,8 +51,12 @@ export function taskAnswer(messages: readonly Message[]): string {
 
 /** Run `task` in `folder` in this window and wait for its answer. `settle`: LocalCode's own
  *  follow-ups start a moment after a reply ends. `wanted`: whether the app that asked still waits; when not, the chat stops. */
-export async function runOutsideTask(context: TaskContext, folder: string, task: string, settle = 3_000, wanted: () => Promise<boolean> = async () => true, every = 2_000): Promise<string> {
-  const model = context.ui.model.current();
+export async function runOutsideTask(context: TaskContext, folder: string, task: string, settle = 3_000, wanted: () => Promise<boolean> = async () => true, every = 2_000,
+    loaded: () => Promise<string | undefined> = async () => undefined): Promise<string> {
+  // The service knows what is loaded; right after a switch this window's own selection can still be the model before.
+  const shown = context.ui.model.current();
+  const current = await loaded().catch(() => undefined);
+  const model = current && shown?.modelID !== current ? { modelID: current, providerID: "localcode", variant: undefined } : shown;
   const session = await context.client.session.create({
     location: { directory: realpathSync(folder) },
     ...(model ? { model: { id: model.modelID, providerID: model.providerID ?? "localcode", ...(model.variant ? { variant: model.variant } : {}) } } : {}),
