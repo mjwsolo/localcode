@@ -35,6 +35,15 @@ The app you connect stays in charge. LocalCode tells it what it is, what it can 
 loaded, and the app's own model decides what to hand over. You can also say "use localcode for this".
 Tasks run one at a time.
 
+A task's result has the answer, the model that gave it, and what the work did: files changed, commands run,
+pages opened and steps that failed. If a task fails or is stopped, what it wrote until then comes back too.
+Each result also has a task id. The app can send it back to go on in the same chat, which remembers the
+earlier work. Apps that show progress see the current step, whether LocalCode waits for your approval, and
+how much of the context is used.
+
+Ask for the status to see how much memory each downloaded model takes on your Mac, and the measured speed
+of the loaded one.
+
 ## What it can control
 
 Ask in plain words, for example "use localcode to turn off my Outlook MCP" or "switch localcode to Qwen".

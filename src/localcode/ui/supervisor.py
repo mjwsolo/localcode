@@ -1695,6 +1695,29 @@ class Supervisor:
                 **({"local": True, "architecture": local.architecture, "context_length": local.context_length,
                     "tools": local.tools} if local is not None else {})}
 
+    def model_facts(self, filename: str, key: str) -> dict:
+        """What a downloaded model takes on this Mac, by the plan that would load it. Empty when it cannot be told."""
+        from localcode import local_models
+        from localcode.hf_quants import Quant, _parse_label
+        from localcode.models_catalog import group_for_filename
+        try:
+            q = Quant(filename, total_bytes(self._installed_models()[filename]) / 1e9, _parse_label(filename) or "GGUF", False)
+            group = self._group(key) if local_models.is_key(key) else group_for_filename(filename)
+            placed = self._row_plan(q, group)
+            return {"memory_gb": round(self._row_loaded_gb(q, group, placed)),
+                    "fit": "split" if placed.where == "split" else placed.fit}
+        except Exception as exc:  # noqa: BLE001 - one odd file must not hide the others
+            log(f"No memory facts for a model: {type(exc).__name__}")
+            return {}
+
+    def measured_speed(self) -> dict | None:
+        """Tokens per second of the loaded model's own replies since it loaded."""
+        if self._timing is None:
+            return None
+        with self._budget_lock:
+            self._read_timings()
+            return self._timing.speed()
+
     def _row_layout(self, q):
         """Where a quant row's bytes can live (localcode.placement): exact once downloaded."""
         from localcode.hf_quants import local_name
@@ -3056,7 +3079,11 @@ def make_handler(sup: Supervisor):
                 from localcode.installed_models import installed
                 from localcode.ui.ports import loaded_model
                 current = loaded_model(dict(sup.server_status(), current=sup.current))
-                return self._json({"current": current, "models": installed(list(sup._installed_models().values()))})
+                models = installed(list(sup._installed_models().values()))
+                if parse_qs(u.query).get("facts"):
+                    for row in models:
+                        row.update(sup.model_facts(row["filename"], row["group"]))
+                return self._json({"current": current, "models": models, "speed": sup.measured_speed() if current else None})
             if u.path == "/catalog":
                 return self._json(sup.catalog())
             if u.path == "/quants":
@@ -3185,19 +3212,22 @@ def make_handler(sup: Supervisor):
             if u.path == "/control":
                 if not isinstance(body, dict) or not isinstance(body.get("action"), str):
                     return self._json({"error": "action required"}, 400)
-                request = {k: body[k] for k in ("action", "name", "value", "confirm", "confirmed") if isinstance(body.get(k), str)}
+                request = {k: body[k] for k in ("action", "name", "value", "confirm", "confirmed", "resume") if isinstance(body.get(k), str)}
                 # A task is answered when it is done; everything else when the person has decided.
                 token = str(body.get("token") or "")
                 if request["action"] == "task_cancel":
                     return self._json({"ok": sup.control_queue.cancel(token)})
+                if request["action"] == "task_progress":
+                    return self._json({"progress": sup.control_queue.progress(token)})
                 wait = {"answer": None, "token": token} if request["action"] == "task" else {}
                 return self._json(sup.control_queue.submit(request, **wait))
             if u.path in ("/control/pending", "/control/result"):
                 key = str(body.get("id", "")) if isinstance(body, dict) else ""
                 if u.path == "/control/pending":
-                    return self._json({"pending": sup.control_queue.pending(key)})
+                    return self._json({"pending": sup.control_queue.pending(key, body.get("progress") if isinstance(body, dict) else None)})
                 return self._json({"ok": sup.control_queue.finish(key, body.get("ok") is True, str(body.get("message", "")),
-                                                                     str(body.get("confirm") or ""))
+                                                                     str(body.get("confirm") or ""),
+                                                                     task=str(body.get("task") or ""), details=str(body.get("details") or ""))
                                    if key else False})
             if u.path == "/windows/attach":
                 pid = _request_pid(body)

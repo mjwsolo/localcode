@@ -99,6 +99,9 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc22 below have t
 - Web search finds answers in fewer steps. Searches go to Exa, and to Parallel and then DuckDuckGo when a service fails. No account or key is needed, only the search words are sent, and each search shows which service answered. Choose DuckDuckGo only, or turn web search off, with **Web search** in `/settings`.
 - Web pages reach the model as the article, without menus (Mozilla Readability). The model can ask for the whole page.
 - Tasks from other apps and `localcode run` have no 60-minute limit. Cancel them, or close the window, to stop them.
+- Tasks from other apps return more than the answer: files changed, commands run, pages opened and failed steps. A task that fails or is stopped returns what it wrote until then.
+- Other apps can go on with an earlier task in the same chat, and see its progress: the current step, a question waiting for you, and the context used.
+- LocalCode's status for other apps shows the memory each downloaded model takes and the measured speed of the loaded one.
 
 ### Fixed
 

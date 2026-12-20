@@ -137,8 +137,9 @@ def test_a_task_that_loads_its_own_model_names_it(monkeypatch, tmp_path):
     fake = tmp_path / "localcode"
     fake.mkdir()
     (fake / "__init__.py").write_text("")
-    (fake / "__main__.py").write_text("import sys\nprint('localcode run: loading gemma-4-12b-Q4...', file=sys.stderr)\nprint('Done.')\n")
+    (fake / "__main__.py").write_text("import sys\nprint('localcode run: loading gemma-4-12b-Q4...', file=sys.stderr)\nprint('{\"type\":\"text\",\"part\":{\"text\":\"Done.\"}}')\n")
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
     monkeypatch.setattr(ports, "find_running", lambda *a: None)
     reply = headless._task("x", str(tmp_path))
-    assert [c["text"] for c in reply["content"]] == ["Done.", "Model: gemma-4-12b-Q4"] and reply["isError"] is False
+    answer, facts = (c["text"] for c in reply["content"])
+    assert answer == "Done." and facts.startswith("Model: gemma-4-12b-Q4\nTask: ses_") and reply["isError"] is False

@@ -48,6 +48,7 @@ def run_main(argv: list[str]) -> int:
     parser.add_argument("task", nargs="+", help='what to do, e.g. "add a test for parse_date"; - reads stdin')
     parser.add_argument("--dir", default=".", help="the folder the agent works in")
     parser.add_argument("--model", help="installed model to load when LocalCode is not open")
+    parser.add_argument("--session", help="go on in this chat (its id), or start one with that id")
     parser.add_argument("--json", action="store_true", help="print the agent's events as JSON lines")
     parser.add_argument("--trust-project", action="store_true",
                         help="load the folder's own localcode.json (it can run code)")
@@ -60,7 +61,8 @@ def run_main(argv: list[str]) -> int:
     if project is None:
         print(f"localcode run: directory not found: {args.dir}", file=sys.stderr)
         return 2
-    return run_task(task, project, model=args.model, json_events=args.json, trust_project=args.trust_project)
+    return run_task(task, project, model=args.model, json_events=args.json, trust_project=args.trust_project,
+                    session=args.session)
 
 
 def _end(process: subprocess.Popen, wait_s: float) -> None:
@@ -101,7 +103,7 @@ def run_task(task: str, project: Path, **options) -> int:
 
 
 def _run_task(task: str, project: Path, *, model: str | None = None, json_events: bool = False,
-             trust_project: bool = False, stdout=None) -> int:
+             trust_project: bool = False, stdout=None, session: str | None = None) -> int:
     """Run ``task`` in ``project`` with the agent; its output goes to ``stdout`` (default: ours)."""
     from localcode import __version__
     from localcode.ui import run_dir, ui_binary_path
@@ -129,7 +131,7 @@ def _run_task(task: str, project: Path, *, model: str | None = None, json_events
 
     def call(current: str, env: dict) -> int:
         env["PWD"] = str(project)   # the runtime's non-TUI modes take their directory from PWD
-        argv = [str(ui_bin), "run", *fmt, "-m", f"localcode/{current}", task]
+        argv = [str(ui_bin), "run", *fmt, *(["--session", session] if session else []), "-m", f"localcode/{current}", task]
         agent = subprocess.Popen(argv, cwd=str(project), env=env, stdout=stdout, stdin=subprocess.DEVNULL)
         try:
             return agent.wait()
@@ -212,7 +214,7 @@ INSTRUCTIONS = (
     "search, write and edit files, run commands in a sandbox, search the web and read pages (localcode_task). "
     "It can also just answer a question (ask_local_model). It sees only what you send, not this conversation, and "
     "does one task at a time. When you connected: {model} What it can do well depends on the model, so judge each "
-    "task by it; every result names the model that did it. "
+    "task by it; every result names the model that did it, and a task id to go on with. "
     "localcode_control: status tells what is loaded now and which other models are downloaded, model loads one.")
 
 
@@ -243,9 +245,10 @@ TOOLS = [
                      "and sandbox and a local model. Returns the agent's final answer. Runs as a chat in the open "
                      "LocalCode window, which asks the person for permissions; with no window open, such steps "
                      "are refused. Can take minutes."),
-     "inputSchema": {"type": "object", "required": ["task", "folder"], "properties": {
+     "inputSchema": {"type": "object", "required": ["task"], "properties": {
          "task": {"type": "string", "description": "What to do, in plain words"},
-         "folder": {"type": "string", "description": "Absolute path of the folder to work in"}}}},
+         "folder": {"type": "string", "description": "Absolute path of the folder to work in"},
+         "continue": {"type": "string", "description": "Task id from an earlier result: go on in that chat, which remembers its work"}}}},
     {"name": "ask_local_model",
      "description": "Ask the model LocalCode has loaded on this Mac a question (no tools, no files). Needs LocalCode open.",
      "inputSchema": {"type": "object", "required": ["prompt"], "properties": {
@@ -299,11 +302,13 @@ def _wait_loaded(alias: str, before: dict | None, *, sleep=time.sleep, clock=tim
     return _text(f"{state or f'{alias} is not loaded yet.'} Use localcode_control with action status to check on it.")
 
 
-def _answer(text: str, model: str | None) -> dict:
-    """A model's words, and which model said them: the person can switch models at any time."""
-    result = _text(text)
-    if model:
-        result["content"].append({"type": "text", "text": f"Model: {model}"})
+def _answer(text: str, model: str | None, *, task: str = "", details: str = "", error: bool = False) -> dict:
+    """A model's words, then the facts: which model said them (the person can switch at any time), what the work
+    touched, and the id to go on with."""
+    result = _text(text, error)
+    facts = [f"Model: {model}" if model else "", f"Task: {task} (to go on with it, send it as continue)" if task else "", details]
+    if any(facts):
+        result["content"].append({"type": "text", "text": "\n".join(fact for fact in facts if fact)})
     return result
 
 
@@ -450,7 +455,7 @@ def _control_once(arguments: dict) -> tuple[dict, str]:
     return _text(message, not ok), str(reply.get("confirm") or "")
 
 
-def _task_in_window(task: str, project: Path) -> dict | None:
+def _task_in_window(task: str, project: Path | None, resume: str = "") -> dict | None:
     """Run the task as a chat in the open LocalCode window. None when there is no window that can: it runs by itself."""
     from localcode.ui import run_dir
     from localcode.ui.auth import control_headers, read_auth_file
@@ -479,8 +484,14 @@ def _task_in_window(task: str, project: Path) -> dict | None:
         with contextlib.suppress(Exception), local_urlopen(request(action="task_cancel", token=token), timeout=5):
             pass
     try:
-        with _stoppable(stop), local_urlopen(request(action="task", name=str(project), value=task, token=token),
-                                             timeout=None) as r:   # until it is done or cancelled
+        def progress() -> str:
+            with local_urlopen(request(action="task_progress", token=token), timeout=5) as r:
+                now = json.loads(r.read().decode()).get("progress") or {}
+            room = f" ({now['tokens'] / 1024:.0f}K of {running[1]['ctx'] / 1024:.0f}K context used)" if now.get("tokens") and running[1].get("ctx") else ""
+            return f"{now['text']}{room}" if now.get("text") else ""
+        with _stoppable(stop), _reporting(progress), local_urlopen(
+                request(action="task", name=str(project or ""), value=task, token=token, **({"resume": resume} if resume else {})),
+                timeout=None) as r:   # until it is done or cancelled
             reply = json.loads(r.read().decode())
     except urllib.error.HTTPError:
         return None   # refused before any window saw it
@@ -492,32 +503,95 @@ def _task_in_window(task: str, project: Path) -> dict | None:
     message = str(reply.get("message") or "")
     if reply.get("ok") is not True and (message == NO_WINDOW or message.startswith("Unknown action")):
         return None
-    return _answer(message, model) if reply.get("ok") is True else _text(message, True)
+    return _answer(message, model, task=str(reply.get("task") or ""), details=str(reply.get("details") or ""),
+                   error=reply.get("ok") is not True)
 
 
-def _task(task: str, folder: str) -> dict:
+class _Work:
+    """What a task run by itself did, from the runtime's own events (`run --json`). The window's tasks report the
+    same from their chat (plugin/outside-task.ts)."""
+
+    def __init__(self):
+        self.started, self.texts, self.tools, self.errors = False, [], [], []
+
+    def add(self, line: str) -> None:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            return
+        part = event.get("part") or {}
+        self.started = True
+        if event.get("type") == "text" and (part.get("text") or "").strip():
+            self.texts.append(part["text"].strip())
+        elif event.get("type") == "tool_use":
+            self.tools.append((str(part.get("tool") or ""), part.get("state") or {}))
+        elif event.get("type") == "error":
+            self.errors.append(str((event.get("error") or {}).get("message") or "The task failed."))
+
+    def now(self) -> str:
+        if not self.tools:
+            return "working" if self.started else "starting"
+        name, state = self.tools[-1]
+        about = state.get("input") or {}
+        what = next((str(about[k]) for k in ("query", "url", "command", "path", "pattern") if about.get(k)), "")
+        return f"step {len(self.tools)} done: {name} {what.splitlines()[0] if what else ''}".strip()
+
+    def details(self) -> str:
+        files, commands, pages, failed = {}, [], {}, []
+        for name, state in self.tools:
+            about, meta, done = state.get("input") or {}, state.get("metadata") or {}, state.get("status") == "completed"
+            if done and isinstance(meta.get("files"), list):
+                files.update({f.get("file") or f.get("path"): 1 for f in meta["files"] if isinstance(f, dict)})
+            elif done and name in ("write", "edit"):
+                files[about.get("path")] = 1
+            if name == "shell":
+                commands.append((str(about.get("command") or "").splitlines() or [""])[0]
+                                + (f" (exit {meta['exit']})" if meta.get("exit") else ""))
+            if done and name == "webfetch":
+                pages[about.get("url")] = 1
+            if state.get("status") == "error":
+                failed.append(f"{name}: {(str(state.get('error') or '').splitlines() or [''])[0]}")
+        lists = (("Files changed", [f for f in files if f]), ("Commands run", commands),
+                 ("Pages opened", [p for p in pages if p]), ("Failed steps", failed))
+        return "\n".join(f"{title}:\n" + "\n".join(f"- {item}" for item in items) for title, items in lists if items)
+
+
+def _task(task: str, folder: str, resume: str = "") -> dict:
     project = _project(folder) if folder else None
-    if project is None:
+    if project is None and (folder or not resume):
         return _text(f"Folder not found: {folder}", True)
-    shown = _task_in_window(task, project)
+    shown = _task_in_window(task, project, resume)
     if shown is not None:
         return shown
-    run = subprocess.Popen([sys.executable, "-m", "localcode", "run", "--dir", str(project), task],
+    if project is None:
+        return _text("LocalCode has no window open: send the folder too.", True)
+    session = resume or f"ses_{secrets.token_hex(13)}"
+    run = subprocess.Popen([sys.executable, "-m", "localcode", "run", "--json", "--dir", str(project), "--session", session, task],
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL)
+    work, errors = _Work(), []
+    reader = threading.Thread(target=lambda: errors.append(run.stderr.read()), daemon=True)   # a full pipe would stop it
+    reader.start()
     try:
-        with _stoppable(lambda: _end(run, 45)):   # it stops its agent and its model first
-            stdout, stderr = run.communicate()
+        with _stoppable(lambda: _end(run, 45)), _reporting(work.now):   # it stops its agent and its model first
+            for line in run.stdout:
+                work.add(line)
+            run.wait()
     except BaseException:
         _end(run, 45)
         raise
-    out = (stdout or "").strip()
+    reader.join()
+    stderr = "".join(errors)
     if run.returncode != 0:
         if "no model loaded" in (stderr or ""):
             from localcode.ui.ports import find_running
             return _text(_no_model((find_running() or (0, {}))[1]), True)
-        return _text((out + "\n" if out else "") + (stderr or "").strip()[-2000:], True)
+        why = "\n".join(work.errors) or stderr.strip()[-2000:] or "The task failed."
+        wrote = "\n\n".join(work.texts)
+        return _answer(why + (f"\n\nWhat it wrote before that:\n{wrote}" if wrote else ""), None,
+                       task=session if work.started else "", details=work.details(), error=True)
     loaded = re.search(r"localcode run: loading (\S+?)\.\.\.", stderr or "")   # this run's own model (no window open)
-    return _answer(out or "(the agent finished without a written answer)", loaded[1] if loaded else None)
+    return _answer(work.texts[-1] if work.texts else "(the agent finished without a written answer)",
+                   loaded[1] if loaded else None, task=session, details=work.details())
 
 
 def handle(message: dict) -> dict | None:
@@ -538,7 +612,7 @@ def handle(message: dict) -> dict | None:
         params = message.get("params") or {}
         name, arguments = params.get("name"), params.get("arguments") or {}
         if name == "localcode_task":
-            result = _task(str(arguments.get("task") or ""), str(arguments.get("folder") or ""))
+            result = _task(str(arguments.get("task") or ""), str(arguments.get("folder") or ""), str(arguments.get("continue") or ""))
         elif name == "ask_local_model":
             result = _ask(str(arguments.get("prompt") or ""))
         elif name == "localcode_control":
@@ -616,12 +690,56 @@ class _Inbox:
 _inbox: _Inbox | None = None
 
 
+# Sends one progress line to the client for the running call; None when it did not ask for progress.
+_report = None
+
+
+@contextlib.contextmanager
+def _reporting(read):
+    """While the block runs, tell the client what `read` says, each time it changes (MCP progress)."""
+    if _report is None:
+        yield
+        return
+    done = threading.Event()
+
+    def watch() -> None:
+        last = ""
+        while not done.wait(2):
+            with contextlib.suppress(Exception):
+                now = read()
+                if now and now != last and not done.is_set():
+                    last = now
+                    _report(now)
+    thread = threading.Thread(target=watch, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join(10)   # nothing is written after the answer
+
+
+def _reporter(message: dict, stdout):
+    token = ((message.get("params") or {}).get("_meta") or {}).get("progressToken")
+    if token is None:
+        return None
+    count = 0
+
+    def report(text: str) -> None:
+        nonlocal count
+        count += 1
+        stdout.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/progress",
+                                 "params": {"progressToken": token, "progress": count, "message": text}}) + "\n")
+        stdout.flush()
+    return report
+
+
 def _stoppable(stop):
     return _inbox.stoppable(stop) if _inbox is not None else contextlib.nullcontext()
 
 
 def _mcp_loop(stdin, stdout) -> int:
-    global _ask_client, _inbox
+    global _ask_client, _inbox, _report
     _ask_client, _inbox = None, _Inbox(stdin)
     waiting: list = []   # messages that arrived while the person was being asked
     while True:
@@ -637,6 +755,7 @@ def _mcp_loop(stdin, stdout) -> int:
                 forms = isinstance(able, dict) and (not able or "form" in able)
                 _ask_client = _confirm_in_client(_inbox, stdout, waiting) if forms else None
             _inbox.begin(message.get("id") if isinstance(message, dict) else None)
+            _report = _reporter(message, stdout) if isinstance(message, dict) else None
             reply = handle(message) if isinstance(message, dict) else None
             if _inbox.cancelled:
                 reply = None   # the client no longer waits for it

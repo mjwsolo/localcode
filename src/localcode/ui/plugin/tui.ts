@@ -6,7 +6,7 @@
 import { LocalcodeRpc, type Toast } from "./rpc";
 import { setupModes, type ModesContext } from "./modes";
 import { askOutside, control, NeedsConfirm, type Outside, installedModels, installedSkills, serverList, setComputerUse, switchIn, switchModel, canTurnThinkingOff, windowControl, type ControlHost, type ControlInput, type InstalledModel, type WindowContext } from "./control";
-import { runOutsideTask, type TaskContext } from "./outside-task";
+import { runOutsideTask, type TaskContext, type TaskResult } from "./outside-task";
 import { existsSync, readdirSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -89,10 +89,14 @@ export function setupOutsideControl(context: TuiContext): () => void {
       await post("/control/result", { id, ok: false, message: error instanceof Error ? error.message : String(error), ...(error instanceof NeedsConfirm ? { confirm: error.what } : {}) }).catch(() => {});
     }
   };
-  const runTask = async (id: string, request: { name?: string; value?: string }) => {
-    let result: { ok: boolean; message: string };
-    try { result = { ok: true, message: await runOutsideTask(context as unknown as TaskContext, request.name ?? "", request.value ?? "", undefined,
-      async () => (await post("/control/pending", { id })).pending !== false, undefined, async () => (await installedModels()).current) }; }
+  const runTask = async (id: string, request: { name?: string; value?: string; resume?: string }) => {
+    let result: TaskResult;
+    try {
+      result = await runOutsideTask(context as unknown as TaskContext, { folder: request.name ?? "", task: request.value ?? "", resume: request.resume }, {
+        waiting: async (progress) => (await post("/control/pending", { id, progress })).pending !== false,
+        loaded: async () => (await installedModels()).current,
+      });
+    }
     catch (error) { result = { ok: false, message: error instanceof Error ? error.message : String(error) }; }
     await post("/control/result", { id, ...result }).catch(() => {});
   };

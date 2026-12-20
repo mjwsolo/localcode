@@ -71,6 +71,14 @@ class TimingTable:
                 self._pending.pop(k, None)
         return added
 
+    def speed(self) -> dict | None:
+        """What real replies since the load measured: the middle value, over replies long enough to time."""
+        def middle(values: list[float]) -> int | None:
+            return round(sorted(values)[len(values) // 2]) if values else None
+        write = middle([s.tg_tps for s in self.samples if s.tg_tps and s.tg_n >= 64])
+        read = middle([s.pp_tps for s in self.samples if s.pp_tps and s.pp_n >= 1024])
+        return {"write": write, "read": read} if write or read else None
+
     def clear(self) -> None:
         self._pending.clear(); self._carry = ""; self.samples.clear()
 

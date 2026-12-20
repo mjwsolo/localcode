@@ -80,7 +80,15 @@ export function mcpSpec(value: string): Json {
   return { type: "local", command, enabled: true };
 }
 
-export type InstalledModel = { alias: string; title: string; group: string; filename: string };
+export type InstalledModel = { alias: string; title: string; group: string; filename: string; memory_gb?: number; fit?: string };
+export type InstalledModels = { current?: string; models: InstalledModel[]; speed?: { write?: number | null; read?: number | null } | null };
+
+/** A downloaded model with what it takes on this Mac. */
+const modelFacts = (m: InstalledModel, current?: string) => {
+  const facts = [m.alias === current ? "loaded" : "", m.fit === "too_big" ? "too big for this Mac" : m.memory_gb ? `${m.memory_gb} GB of memory` : "",
+    m.fit === "split" ? "partly on the CPU, slower" : ""].filter(Boolean);
+  return m.alias + (facts.length ? ` (${facts.join(", ")})` : "");
+};
 
 export type ControlHost = {
   servers(): Promise<{ name: string; status: string; error?: string }[]>;
@@ -89,7 +97,7 @@ export type ControlHost = {
   ask(what: string): Promise<void>;
   /** Ask the window that shows this session; undefined when no window answers (a headless run). */
   window(request: { open?: string; thinking?: string; info?: boolean; model?: InstalledModel }): Promise<{ ok: boolean; message: string } | undefined>;
-  models(): Promise<{ current?: string; models: InstalledModel[] }>;
+  models(facts?: boolean): Promise<InstalledModels>;
   /** Start loading a downloaded model; resolves with what to tell the model that asked. */
   switchModel(model: InstalledModel): Promise<string>;
   computerUse(on: boolean): Promise<void>;
@@ -136,11 +144,12 @@ export async function control(input: ControlInput, host: ControlHost): Promise<s
     const off = new Set<string>(readJson(cli).session?.disabled_skills ?? []);
     const servers = await host.servers();
     const skills = host.skills();
-    const [info, { current, models }] = [await host.window({ info: true }), await host.models()];
+    const [info, { current, models, speed }] = [await host.window({ info: true }), await host.models(true)];
     return [
       `MCPs: ${servers.map((s) => `${s.name} (${s.status}${s.error ? ": " + s.error.slice(0, 120) : ""})`).join(", ") || "none"}`,
       `Skills: ${skills.map((s) => `${s} (${off.has(s) ? "off" : "on"})`).join(", ") || "none"}`,
-      `Models: ${models.map((m) => m.alias + (m.alias === current ? " (loaded)" : "")).join(", ") || "none"}`,
+      `Models: ${models.map((m) => modelFacts(m, current)).join(", ") || "none"}`,
+      ...(speed ? [`Measured speed of the loaded model: ${[speed.write ? `writes ${speed.write}` : "", speed.read ? `reads ${speed.read}` : ""].filter(Boolean).join(", ")} tokens a second`] : []),
       ...(info ? [] : [`Thinking: ${readJson(cli).session?.reasoning ?? "off"}`]),
       permissionsNow(cli),
       info?.message ?? NO_WINDOW,
@@ -302,9 +311,9 @@ const service = async (path: string, body?: unknown): Promise<any> => {
   return { status: r.status, ...(await r.json().catch(() => ({}))) };
 };
 
-export async function installedModels(): Promise<{ current?: string; models: InstalledModel[] }> {
-  const r = await service("/control/models");
-  return { current: r.current ?? undefined, models: r.models ?? [] };
+export async function installedModels(facts = false): Promise<InstalledModels> {
+  const r = await service(`/control/models${facts ? "?facts=1" : ""}`);
+  return { current: r.current ?? undefined, models: r.models ?? [], speed: r.speed };
 }
 
 type Notify = (variant: "info" | "success" | "error", message: string) => void;

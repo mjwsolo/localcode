@@ -31,6 +31,7 @@ class ControlQueue:
         self._changed = threading.Condition()
         self._waiting: list[dict] = []
         self._tokens: dict[str, str] = {}
+        self._progress: dict[str, dict] = {}
         self._asked: dict[str, dict | None] = {}    # id -> the answer, None until it arrives
         self._taken: dict[str, int] = {}            # id -> the window (pid) that took it
         self._windows: set[int] = set()             # the windows that have asked for requests
@@ -69,6 +70,7 @@ class ControlQueue:
                 del self._asked[key]
                 self._taken.pop(key, None)
                 self._tokens.pop(token, None)
+                self._progress.pop(key, None)
 
     def cancel(self, token: str) -> bool:
         """The app that sent this request gave up on it."""
@@ -97,15 +99,23 @@ class ControlQueue:
             self._changed.notify_all()
             return item
 
-    def pending(self, key: str) -> bool:
+    def progress(self, token: str) -> dict | None:
+        """What the window last said about the running task `token`."""
+        with self._changed:
+            return self._progress.get(self._tokens.get(token, ""))
+
+    def pending(self, key: str, progress: dict | None = None) -> bool:
         """Whether someone still waits for this answer: a late yes must not change anything."""
         with self._changed:
+            if key in self._asked and isinstance(progress, dict):
+                self._progress[key] = {"text": str(progress.get("text") or ""), "tokens": progress.get("tokens")}
             return key in self._asked
 
-    def finish(self, key: str, ok: bool, message: str, confirm: str = "") -> bool:
+    def finish(self, key: str, ok: bool, message: str, confirm: str = "", **more: str) -> bool:
         with self._changed:
             if key not in self._asked:
                 return False
-            self._asked[key] = {"ok": ok, "message": message, **({"confirm": confirm} if confirm else {})}
+            self._asked[key] = {"ok": ok, "message": message, **({"confirm": confirm} if confirm else {}),
+                                **{name: value for name, value in more.items() if value}}
             self._changed.notify_all()
             return True
