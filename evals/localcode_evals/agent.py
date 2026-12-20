@@ -133,7 +133,10 @@ class Runtime:
             # Headless runs skip entrypoint.main and runtime_env. Use the same
             # default as interactive sessions unless a trial explicitly overrides it.
             **clean_environ(), "LOCALCODE_CONTEXT": "minimal", **self.overrides,
-            "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_DATA_HOME": str(self.home / ".local/share"),
+            "HOME": str(self.home),
+            # zsh reads its start-up files from ZDOTDIR: inherited, the caller's own ~/.zshenv ran in every shell
+            # command and printed its errors, naming the caller's real home, into every tool result.
+            "ZDOTDIR": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_DATA_HOME": str(self.home / ".local/share"),
             "XDG_CACHE_HOME": str(self.home / ".cache"), "XDG_STATE_HOME": str(self.home / ".local/state"),
             "TMPDIR": str(self.tmp) + "/",
             "LOCALCODE_CONTROL_TOKEN": self.token, "LOCALCODE_SERVER_KEY": self.key,
