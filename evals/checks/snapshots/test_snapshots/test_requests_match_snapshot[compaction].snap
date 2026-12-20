@@ -77,7 +77,7 @@ settings: {"max_completion_tokens": 1024, "model": "canned-model", "stream": tru
     Break the objective into smaller goals and report which are completed, which are being worked on, and which are blocked.
     ### Completed
     - [goals that have been comple
-    <... 1906 chars elided; whole text 3506 chars, sha=598a791d181f ...>
+    <... 2022 chars elided; whole text 3622 chars, sha=42e36b5c0d03 ...>
      exact wording when carrying one forward.
     - Preserve consequential workflow state, including whether changes are uncommitted, committed, pushed, under review, or merged.
     - Do not mention the summary process or that context was compacted.

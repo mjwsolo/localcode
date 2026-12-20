@@ -90,7 +90,7 @@ settings: {"max_completion_tokens": 4096, "model": "canned-model", "stream": tru
     Break the objective into smaller goals and report which are completed, which are being worked on, and which are blocked.
     ### Completed
     - [goals that have been comple
-    <... 2184 chars elided; whole text 3784 chars, sha=04b6007bbc31 ...>
+    <... 2300 chars elided; whole text 3900 chars, sha=465b095b260e ...>
 
 
     Return only the structured summary in the requested format. Do not include a preamble, explanation, or other commentary.
@@ -159,14 +159,14 @@ settings: {"max_completion_tokens": 4096, "model": "canned-model", "stream": tru
 [05] user:
     Update the existing checkpoint in the conversation above into one consolidated summary.
 
-    Newer history always takes precedence over the existing checkpoint. Preserve previous information unless newer history clearly contradicts, supersedes, resolves, or makes it stale. If something is no longer relevant to continuing the work, you may remove it, except facts and rules the user stated or asked you to remember: keep those word for word unless the user changed them. Keep what is under Findings in full until the answer that needs it has been given.
+    Newer history always takes precedence over the existing checkpoint. Preserve previous information unless newer history clearly contradicts, supersedes, resolves, or makes it stale. If something is no longer relevant to continuing the work, you may remove it, except facts and rules the user stated or asked you to remember: keep those word for word unless the user changed them. Keep each fact under Findings until the answer that needs it has been given.
 
     Incorporate newer requirements, decisions, findings, progress, and context. Reconcile Work State and Next Move: move completed work out of Active, remove resolved blockers and answered questions, and preserve unresolved or pending work.
 
     Return only the updated Markdown sections. Do not reproduce the `<conversation-checkpoint>`, `<summary>`, or `<recent-context>` wrapper tags from the previous checkpoint.
 
-    Summarize only what the user and the assistant said and did. Leave out instructions and setup the assistant was given rather than told by the user: repository conventions, instruction files such as AGENTS.md, and environment details like
-    <... 3043 chars elided; whole text 4643 chars, sha=2247976371d0 ...>
+    Summarize only what the user and the assistant said and did. Leave out instructions and setup the assistant was given rather than told by the user: repository conventions, instruction files such as AGENTS.md, and environment details like the se
+    <... 3153 chars elided; whole text 4753 chars, sha=cf32948ba20e ...>
     ctured summary in the requested format. Do not include a preamble, explanation, or other commentary.
 
     User messages in the retained transcript (quoted history only, possibly abbreviated): "Without opening any file: what is the staging host?"

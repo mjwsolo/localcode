@@ -3,19 +3,9 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
-
-### Added
-
-- `/models` can cancel a model that is loading, on the Mac and on the phone. The model that was loaded before it comes back.
-
-### Changed
-
-- A very long paste no longer fills the context. It is saved to a file, like long tool output, and the model gets its start and the file to search. You still see the `[Pasted ~N lines]` chip, and what you type is always sent whole. Paste the same text again to expand the chip and send it whole.
-
 ## 0.6.0 - 2026-12-19
 
-Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc22 below have the details.
+Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc23 below have the details.
 
 ### Added
 
@@ -88,6 +78,24 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc22 below have t
 - Computer use can no longer write a screenshot over a file, and asks before each action.
 - Read aloud cannot be made to write files by the text of a reply.
 
+## 0.6.0rc23 - 2026-12-20
+
+### Added
+
+- `/models` can cancel a model that is loading, on the Mac and on the phone. The model that was loaded before it comes back.
+
+### Changed
+
+- Tasks from other apps return more than the answer: files changed, commands run, pages opened and failed steps. A task that fails or is stopped returns what it wrote until then.
+- Other apps can go on with an earlier task in the same chat, and see its progress: the current step, a question waiting for you, and the context used.
+- LocalCode's status for other apps shows the memory each downloaded model takes and the measured speed of the loaded one.
+- A very long paste no longer fills the context. It is saved to a file, like long tool output, and the model gets its start and the file to search. You still see the `[Pasted ~N lines]` chip, and what you type is always sent whole. Paste the same text again to expand the chip and send it whole.
+- The line under a running reply says "reading context" at once, with a figure as soon as there is one. It used to start at "0 tokens", which looked stuck.
+
+### Fixed
+
+- A summary that went wrong could stop the chat. One ran for 15 minutes, hit its limit and failed the whole session. A summary now gets the room of one reply, is used as far as it was written, and stops when it only repeats itself. When none can be made, the chat says so and goes on with what you wrote, the previous summary and the latest messages.
+
 ## 0.6.0rc22 - 2026-12-20
 
 ### Changed
@@ -97,11 +105,8 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc22 below have t
 - `localcode --context` and its "full" mode are removed, with the environment switches that tuned the messages above.
 - Models get the context they were trained for, up to 1M tokens, when the Mac has the memory and keeps enough free for other apps. Every Mac from 64 GB up used to stop at 128K. Macs up to 36 GB keep their measured sizes.
 - Web search finds answers in fewer steps. Searches go to Exa, and to Parallel and then DuckDuckGo when a service fails. No account or key is needed, only the search words are sent, and each search shows which service answered. Choose DuckDuckGo only, or turn web search off, with **Web search** in `/settings`.
-- Web pages reach the model as the article, without menus (Mozilla Readability). The model can ask for the whole page.
+- Web pages reach the model without their menus, sidebars, header and footer, as the page itself marks them. Everything else is kept, lists included, and the model can ask for the whole page.
 - Tasks from other apps and `localcode run` have no 60-minute limit. Cancel them, or close the window, to stop them.
-- Tasks from other apps return more than the answer: files changed, commands run, pages opened and failed steps. A task that fails or is stopped returns what it wrote until then.
-- Other apps can go on with an earlier task in the same chat, and see its progress: the current step, a question waiting for you, and the context used.
-- LocalCode's status for other apps shows the memory each downloaded model takes and the measured speed of the loaded one.
 
 ### Fixed
 

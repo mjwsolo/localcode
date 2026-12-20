@@ -33,7 +33,7 @@ Loopback alone is not a boundary, since a web page can send requests to a local 
 | 3 | **Image projector** | `huggingface.co` | With a vision model's download, included in the size you agree to, or when you paste an image into a model downloaded without it and confirm the size |
 | 4 | **Voice** | The recorder runtime (about 60 MB) and speech model (about 514 MB) | The first time you use voice input, after a consent screen that lists both |
 | 5 | **`websearch` tool** | Exa, then Parallel, then DuckDuckGo, each only when the one before fails. Or DuckDuckGo only, or nobody: your choice in `/settings`. No account or key | Whenever the model calls it. Only the search words are sent |
-| 6 | **`webfetch` tool** | The URL named in the call | Whenever the model calls it. Page text is capped at 20,000 characters |
+| 6 | **`webfetch` tool** | The URL named in the call | Whenever the model calls it. The page's own menus, sidebars, header and footer are left out unless the model asks for the whole page. Page text is capped at 20,000 characters |
 | 7 | **MCP servers** | Wherever you pointed them | Whenever the model calls one of their tools |
 | 8 | **Shell commands** | Wherever the command goes | Whenever a `bash` call runs; commands inside the project do not prompt |
 

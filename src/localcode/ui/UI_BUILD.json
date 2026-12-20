@@ -1,6 +1,6 @@
 {
   "binaries": {
-    "localcode-ui": "39a8b3beca1ab3fe8c2d567c0d357b87f722325f471475cdd136f4c9d8fafb19",
+    "localcode-ui": "455a9e3a0e83a0865d4577e88bad20a2ce3cbd83f4ab44c21ad01397da6f7940",
     "localcode-web.bin": "46d387cca8a6ede028c43fb1e96e4410ff996ecdcdaa02eb6238de533c6e65f8"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
@@ -72,6 +72,7 @@
     "0067-bug-list-checks.patch": "f77854a63ea6d1d143c9cf1567f5e1a0a9324f8e36d1fe1c254f2fc3b853a50f",
     "0068-article-without-menus.patch": "1e4ec9e4f9f97f0894b2a13fa7a7875051d33439ef6c46ec3bb0fd79fe640d2d",
     "0069-web-search-services.patch": "a3137db62852078341c42a3a87cf16a6a5ae54a01a07921a158f74ba8fb7288d",
-    "0070-long-pastes-cancel-loading-and-search-fallback.patch": "61282677404c5f1b70013213b52ef405562c8e6bb7efe04bb4442ad3d46aef2e"
+    "0070-long-pastes-cancel-loading-and-search-fallback.patch": "61282677404c5f1b70013213b52ef405562c8e6bb7efe04bb4442ad3d46aef2e",
+    "0071-pages-reading-line-and-summaries.patch": "feb3a5b62eb4a030a38e0422e991f024d8baf505affef05359bf43a30b37175f"
   }
 }
