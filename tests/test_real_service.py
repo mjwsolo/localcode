@@ -239,10 +239,17 @@ def test_a_waiting_serve_stops_when_asked(session, tmp_path):
 def test_downloads_trust_a_certificate_installed_on_this_mac(tmp_path):
     """A company proxy that inspects traffic signs every site with its own certificate. The Keychain cannot be
     changed in a test, so the certificate comes from the system's other place for them (SSL_CERT_FILE)."""
-    key, cert = tmp_path / "key.pem", tmp_path / "cert.pem"
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(cert), "-days", "30",
-                    "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost", "-addext", "extendedKeyUsage=serverAuth"],
-                   check=True, capture_output=True)
+    key, cert, ca_key, ca, request, names = (tmp_path / n for n in ("key.pem", "cert.pem", "ca-key.pem", "ca.pem", "request.pem", "names"))
+
+    def openssl(*args: object) -> None:
+        subprocess.run(["openssl", *map(str, args)], check=True, capture_output=True)
+    # An authority and a site certificate it signed, each saying what it is: the defaults differ between openssl builds.
+    (tmp_path / "ca.cnf").write_text("[req]\ndistinguished_name=dn\nx509_extensions=ca\nprompt=no\n[dn]\nCN=Company proxy\n"
+                                     "[ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign\nsubjectKeyIdentifier=hash\n")
+    names.write_text("basicConstraints=CA:FALSE\nsubjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n")
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", ca_key, "-out", ca, "-days", 30, "-config", tmp_path / "ca.cnf")
+    openssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", request, "-subj", "/CN=localhost")
+    openssl("x509", "-req", "-in", request, "-CA", ca, "-CAkey", ca_key, "-set_serial", 2, "-days", 30, "-extfile", names, "-out", cert)
     data = b"weights" * 1000
 
     class Files(BaseHTTPRequestHandler):
@@ -277,7 +284,7 @@ def test_downloads_trust_a_certificate_installed_on_this_mac(tmp_path):
     try:
         refused = subprocess.run([sys.executable, "-c", code, str(tmp_path / "a")], env=env, capture_output=True, text=True, timeout=90)
         assert refused.returncode != 0 and "certificate" in refused.stderr.lower()
-        trusted = subprocess.run([sys.executable, "-c", code, str(tmp_path / "b")], env={**env, "SSL_CERT_FILE": str(cert)},
+        trusted = subprocess.run([sys.executable, "-c", code, str(tmp_path / "b")], env={**env, "SSL_CERT_FILE": str(ca)},
                                  capture_output=True, text=True, timeout=90)
         assert trusted.returncode == 0, trusted.stderr[-600:]
         assert (tmp_path / "b").read_bytes() == data and trusted.stdout.startswith("True")

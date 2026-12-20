@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -72,8 +73,9 @@ class Session:
         (self.models / "answer").write_text(how)
 
     def start(self, model: str = "", *, wait: str | None = "ready") -> None:
-        from localcode.ui.ports import available
-        free = [p for p in range(18100, 18400) if available(p)]
+        # From the system, not "the first free one": two test runs on one Mac would both take that.
+        with socket.create_server(("127.0.0.1", 0)) as a, socket.create_server(("127.0.0.1", 0)) as b:
+            free = [a.getsockname()[1], b.getsockname()[1]]
         self.port = free[1]
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "localcode.ui.supervisor", "--model", model, "--port", str(free[0]), "--control-port", str(self.port),
