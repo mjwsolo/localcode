@@ -29,9 +29,9 @@ SYSTEM_CHARS = 12_000                     # today: 8,882 (planning rules include
 TOOL_SCHEMA_BYTES = 9_800                 # today: 9,491 for 13 tools (the localcode tool is about 116 tokens of it)
 
 
-def _run(slots: int, plugin: str | None = None, force_compaction: bool = False, context: str = "minimal") -> dict:
+def _run(slots: int, plugin: str | None = None, force_compaction: bool = False) -> dict:
     out = Path(tempfile.mkdtemp(prefix=f"lc-checks-{slots}-"))
-    cmd = [sys.executable, str(DRIVER), str(REPO), str(out), "--slots", str(slots), "--context", context] + (["--plugin", plugin] if plugin else [])
+    cmd = [sys.executable, str(DRIVER), str(REPO), str(out), "--slots", str(slots)] + (["--plugin", plugin] if plugin else [])
     if os.environ.get("LOCALCODE_CHECK_INSTALLED") == "1": cmd.append("--installed")
     if force_compaction: cmd.append("--force-compaction")
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
@@ -135,31 +135,6 @@ def test_compaction_request_reuses_the_conversation_prefix():
         assert r["body"]["messages"][: len(prior)] == prior, "compaction did not extend the cached conversation"
     assert all(r["id_slot"] is None for r in run["reqs"]), [(r["name"], r["id_slot"]) for r in run["reqs"]]
     assert all(t["rc"] == 0 for t in run["summary"]["turns"])
-
-
-# ── Both context modes a user can launch with ────────────────────────
-
-def _user_texts(run) -> list[str]:
-    return [json.dumps(m["content"]) for r in _agent_requests(run) for m in r["body"]["messages"] if m["role"] == "user"]
-
-
-def test_runs_in_the_users_default_context_mode(four):
-    assert four["summary"]["context"] == "minimal"
-    assert not any("WORKSPACE SNAPSHOT AT SESSION START" in t for t in _user_texts(four))
-
-
-@pytest.fixture(scope="module")
-def full():
-    return _run(4, context="full")
-
-
-def test_full_context_mode_sends_the_snapshot_and_keeps_the_prefix(full):
-    assert full["summary"]["context"] == "full"
-    assert [t["rc"] for t in full["summary"]["turns"]] == [0, 0]
-    assert any("WORKSPACE SNAPSHOT AT SESSION START" in t for t in _user_texts(full))
-    agent = _agent_requests(full)
-    assert len({r["sys_sha"] for r in agent}) == 1, [r["sys_sha"] for r in agent]
-    assert len({r["tools_sha"] for r in agent}) == 1
 
 
 # ── Fidelity: the model is told the truth about itself ───────────────

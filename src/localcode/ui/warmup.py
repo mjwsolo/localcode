@@ -184,7 +184,7 @@ def load(alias: str, model_path: Path | None = None) -> list[int] | None:
         # An older capture may run past the first user message: never keep it.
         forget(alias)
         return None
-    if data.get("context") != os.environ.get("LOCALCODE_CONTEXT", "minimal"):
+    if data.get("context", "minimal") != "minimal":   # captured by a version that had a full mode
         return None
     if model_path is not None:
         try:
@@ -211,7 +211,7 @@ def store(alias: str, tokens: list[int], model_path: Path | None = None) -> None
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
     data = {"fork": fork_commit(), "saved": time.time(), "tokens": tokens,
-            "prefix_revision": PREFIX_REVISION, "context": os.environ.get("LOCALCODE_CONTEXT", "minimal")}
+            "prefix_revision": PREFIX_REVISION}
     if model_path is not None:
         data["model"] = model_identity(model_path)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)

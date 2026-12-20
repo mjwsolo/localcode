@@ -5,16 +5,6 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ## Unreleased
 
-### Fixed
-
-- A model that failed, crashed or was stopped is no longer offered to other apps as loaded.
-- Several apps can use LocalCode at once: an open question no longer makes the others hear that no window is open. A task ends when the window running it is closed, and tasks have no time limit.
-- A model that is loading can be cancelled; the one before it comes back.
-- `localcode run` and a second window wait for a model that is still loading, and say why when it did not load. Two launches at the same moment share one LocalCode, and a slow Mac no longer looks like LocalCode is closed.
-- Downloads use the certificates installed on the Mac, so they work behind a company proxy. A failed drafter or image support download gives the real reason, and an unreachable Hugging Face is not called "no internet".
-- When macOS stops the model because memory ran out, LocalCode says so and does not load it again by itself.
-- A failed voice setup says what went wrong.
-
 ## 0.6.0 - 2026-12-19
 
 Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc22 below have the details.
@@ -94,6 +84,9 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc22 below have t
 
 ### Changed
 
+- LocalCode no longer second-guesses the model. Gone are the hidden messages sent after a reply because of its wording (placeholders, "let me search", cited files, "run a check", "open the page", a plan reminder every 8 tool calls), refused or rewritten shell commands (pipes after tests, servers in the foreground), passing commands called failed because of words in their output, and the stop for "no new progress".
+- The chat goes to the model whole. Old tool results and reasoning are no longer shortened behind its back; the chat is only summarized when the context is nearly full. In a simulated 20-turn chat at 131K context the model re-read a third less.
+- `localcode --context` and its "full" mode are removed, with the environment switches that tuned the messages above.
 - Models get the context they were trained for, up to 1M tokens, when the Mac has the memory and keeps enough free for other apps. Every Mac from 64 GB up used to stop at 128K. Macs up to 36 GB keep their measured sizes.
 - Web search finds answers in fewer steps. The first time the model searches, LocalCode asks how: through Exa (then Parallel, then DuckDuckGo) for the best results, through DuckDuckGo only, or not at all. Change it with **Web search** in `/settings`.
 - Web pages reach the model as the article, without menus (Mozilla Readability). The model can ask for the whole page.
@@ -101,6 +94,13 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc22 below have t
 
 ### Fixed
 
+- A file path that does not exist is never changed to another place silently: the error names the likely project file.
+- A message you start with "SYSTEM:" is treated as your message.
+- The loaded model's name reaches the prompt when the first status lookup fails.
+- When the agent ends by asking you something, it waits for your answer even with open todos.
+- A single call that keeps returning the same result is still pointed out, then stopped. Nothing else is.
+- `localcode run` and a second window wait for a model that is still loading. Two launches at the same moment share one LocalCode.
+- A failed voice setup says what went wrong.
 - A search service that refuses is no longer reported as "no results", which made the model reword the same search again and again.
 - A page that shows nothing without JavaScript or a login says so instead of coming back empty.
 - After a failed load or a crash, other apps are no longer told that the old model is still loaded.

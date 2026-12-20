@@ -17,8 +17,6 @@ def build_parser() -> argparse.ArgumentParser:
     # Decisions mode is hidden for now (not in help or the menus); the option still works for existing scripts.
     parser.add_argument("--mode", choices=["chat", "decisions"], default="chat", help=argparse.SUPPRESS)
     parser.add_argument("--trust-project", action="store_true", help="Allow this project's configuration, plugins and MCP startup commands to load")
-    parser.add_argument("--context", choices=["minimal", "full"], default=os.environ.get("LOCALCODE_CONTEXT", "minimal"),
-                        help="Minimal context by default; full includes project instructions, skills and complete tool history")
     parser.add_argument("--model", help="Model alias to load (otherwise the picker asks)")
     parser.add_argument("--resume", dest="resume", metavar="SESSION_ID", nargs="?", const="last",
                         help="Resume the latest chat or a specific session ID in its saved folder")
@@ -93,7 +91,6 @@ def main(argv: list[str] | None = None) -> None:
     # For the UI only (plugin modes.ts opens decisions mode from it). config.load_config does not read
     # it, so "chat" never becomes runtime.mode or reaches config.toml.
     os.environ["LOCALCODE_MODE"] = args.mode
-    os.environ["LOCALCODE_CONTEXT"] = args.context
 
     if args.version:
         from . import __version__

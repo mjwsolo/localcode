@@ -10,18 +10,13 @@ There is nothing to configure before the first run. Most day-to-day settings liv
 Sessions start with minimal context: assistant instructions, the working directory,
 tool definitions and the current conversation. They do not automatically attach
 workspace listings, project instruction files or skill catalogs. Files can still
-be read when needed for the work you request. Older tool arguments and results
-are abbreviated in requests; the complete conversation stays saved on disk.
-
-Use `localcode --context full` to include project instructions, skill and MCP
-instructions, automatic workspace listings and unabridged tool history in requests.
-Normal context-window limits and compaction still apply. Combine
-it with `--trust-project` when using repository configuration. Saved warmup
-captures are not replayed in minimal mode.
+be read when needed for the work you request. The conversation goes to the model
+whole, tool results included, until it nearly fills the context window; then it is
+summarized. The complete conversation stays saved on disk.
 
 MCP servers without an explicit `enabled: true` setting stay disconnected at
 minimal startup. Enable the server you need with `/mcps`, or set `enabled: true`
-in its configuration. Full context mode retains the previous connection defaults.
+in its configuration.
 
 Switching models in an active chat offers **Start a new chat** first. The previous
 conversation remains saved, and unsent text moves to the new chat. Choose **Continue this chat** to have the new model
@@ -110,12 +105,12 @@ See [MCP](/localcode/guides/mcp) for the server shapes. The model provider secti
 
 Skill folders are read from `<project>/.localcode-agent/skills/` and `~/.config/localcode-agent/skills/`. See [Skills](/localcode/guides/skills-and-hooks).
 
-Their catalog is included in full context mode. Minimal mode does not list skills
-automatically; a named skill can still be loaded when explicitly requested.
+Skills are not listed to the model automatically. Type `@` and a skill's name, or name it in
+your message and the model loads it.
 
 ## Local service diagnostics
 
-`localcode doctor` reports the selected context mode, detected GGUF files,
+`localcode doctor` reports detected GGUF files,
 model process IDs and memory usage, and the running service state. It omits
 API keys, prompt contents and full process arguments. Use it when a local API
 cannot connect or a model switch appears to leave a previous server running.

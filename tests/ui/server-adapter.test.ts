@@ -4,9 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import plugin, { engineEvents, engineTool, parseTodos, renderChecklist, transformSystem, withToolChoiceNone, withTurnContext } from "../../src/localcode/ui/plugin/server";
-import LocalcodePluginDefault, { promisesBuild, stoppedBeforeLooking } from "../../src/localcode/ui/plugin/localcode";
 
-const { editedPaths } = LocalcodePluginDefault as any;
 const directories: string[] = [];
 afterAll(() => { for (const directory of directories) rmSync(directory, { recursive: true, force: true }); });
 
@@ -62,9 +60,6 @@ test("v2 tool names map to the names the engine's gates were written for", () =>
   expect(engineTool("shell")).toBe("bash");
   expect(engineTool("patch")).toBe("apply_patch");
   expect(engineTool("read")).toBe("read");
-  // v2 edit results list changed files under `file`.
-  expect(editedPaths({ tool: "apply_patch", args: {}, metadata: { files: [{ file: "/p/a.ts" }] } })).toEqual(["/p/a.ts"]);
-  expect(editedPaths({ tool: "write", args: { path: "/p/b.ts", content: "x" } })).toEqual(["/p/b.ts"]);
 });
 
 test("the todo tool validates its input and renders a checklist", () => {
@@ -103,10 +98,8 @@ test("runtime events translate to the events the engine's gates read", () => {
   expect(engineEvents({ type: "session.updated", data: {} }, "build")).toEqual([]);
 });
 
-test("the server plugin registers the todo tool, carries turn context, guards tools and nudges on open todos", async () => {
+test("the server plugin registers the todo tool, guards tools and nudges on open todos", async () => {
   const runtime = fakeRuntime();
-  const mode = process.env.LOCALCODE_CONTEXT;
-  process.env.LOCALCODE_CONTEXT = "full"; // workspace snapshots are opt-in
   const dispose = await plugin.setup(runtime.ctx);
   try {
     expect(runtime.tools.map((tool) => tool.name)).toEqual(["todowrite", "todoprogress", "localcode"]);
@@ -114,13 +107,9 @@ test("the server plugin registers the todo tool, carries turn context, guards to
     expect(runtime.tools[0].input.properties.todos.items.required).toEqual(["content", "status"]);
     for (const name of ["context", "compaction", "generate", "prompt"]) expect(runtime.sessionHooks.has(name)).toBe(true);
 
-    // A user prompt: the workspace snapshot rides in the message metadata, not the system prompt.
     const prompt: any = { sessionID: "ses", messageID: "msg", prompt: { text: "build it" }, metadata: {} };
     await runtime.sessionHooks.get("prompt")!(prompt);
-    const context: string[] = prompt.metadata.localcode?.context ?? [];
-    expect(context.some((text) => text.startsWith("WORKSPACE SNAPSHOT AT SESSION START") && text.includes("app.py"))).toBe(true);
-
-    // The request for that turn: system merged, snapshot added back to the user message.
+    // The request for that turn: system merged, the message as typed.
     const request: any = {
       agent: "build",
       system: [{ type: "text", text: "You are a coding agent." }, { type: "text", text: "Environment" }],
@@ -129,7 +118,7 @@ test("the server plugin registers the todo tool, carries turn context, guards to
     };
     await runtime.sessionHooks.get("context")!(request);
     expect(request.system).toHaveLength(1);
-    expect(request.messages[0].content.some((part: any) => part.metadata?.localcode === true && part.text.startsWith("WORKSPACE SNAPSHOT"))).toBe(true);
+    expect(request.messages[0].content).toEqual([{ type: "text", text: "build it" }]);
 
     // Not stopped: tools stay.
     expect(Object.keys(request.tools)).toEqual(["shell", "todowrite"]);
@@ -162,77 +151,6 @@ test("the server plugin registers the todo tool, carries turn context, guards to
     expect(runtime.synthetic[0].text).toContain("write app");
     await settle(() => runtime.toasts.length > 0);
     expect(runtime.toasts[0]).toMatchObject({ name: "toast", data: { title: "Continuing", variant: "info" } });
-  } finally {
-    await dispose();
-    if (mode === undefined) delete process.env.LOCALCODE_CONTEXT;
-    else process.env.LOCALCODE_CONTEXT = mode;
-  }
-});
-
-test("old tool output is pruned at a new turn using the local model's input budget, then stays fixed within the turn", async () => {
-  const runtime = fakeRuntime();
-  (runtime.ctx as any).model = { async list() { return { data: [{ providerID: "localcode", id: "m", limit: { context: 16384, input: 8192, output: 4096 } }] }; } };
-  const dispose = await plugin.setup(runtime.ctx);
-  try {
-    const turn = (n: number) => [
-      { role: "user", content: [{ type: "text", text: "turn " + n }] },
-      { role: "assistant", content: [{ type: "tool-call", id: "c" + n, name: "read", input: {} }] },
-      { role: "tool", content: [{ type: "tool-result", id: "c" + n, name: "read", result: { type: "text", value: "x".repeat(12000) } }] },
-    ];
-    const request = (messages: any[]) => ({ sessionID: "ses", agent: "build", model: { providerID: "localcode", id: "m" }, system: [], tools: {}, messages });
-    const history = [...turn(1), ...turn(2), ...turn(3), ...turn(4), ...turn(5)];
-    // Budget 8192: protect 2,048 tokens, prune at 1,024 reclaimable. Each output is 3,000 tokens;
-    // the last two user turns are never pruned, so turns 1-3 go.
-    const first: any = request(history);
-    await runtime.sessionHooks.get("context")!(first);
-    const values = (event: any) => event.messages.filter((m: any) => m.role === "tool").map((m: any) => m.content[0].result.value);
-    expect(values(first).map((v: string) => v === "[Old tool result content cleared]")).toEqual([true, true, true, false, false]);
-    // A smaller budget mid-turn changes nothing until the next user turn starts.
-    (runtime.ctx as any).model = { async list() { return { data: [{ providerID: "localcode", id: "m", limit: { context: 4096, input: 2048, output: 1024 } }] }; } };
-    const more: any = request([...history, { role: "assistant", content: [{ type: "text", text: "ok" }] }]);
-    await runtime.sessionHooks.get("context")!(more);
-    expect(values(more).map((v: string) => v === "[Old tool result content cleared]")).toEqual([true, true, true, false, false]);
-    // The next turn: turn 4 falls outside the last two user turns and is pruned.
-    const next: any = request([...history, ...turn(6)]);
-    await runtime.sessionHooks.get("context")!(next);
-    expect(values(next).map((v: string) => v === "[Old tool result content cleared]")).toEqual([true, true, true, true, false, false]);
-    // Another provider keeps opencode's default limits (nothing reaches them here).
-    const other: any = { ...request([...history, ...turn(6)]), sessionID: "other", model: { providerID: "else", id: "x" } };
-    await runtime.sessionHooks.get("context")!(other);
-    expect(values(other).some((v: string) => v === "[Old tool result content cleared]")).toBe(false);
-  } finally {
-    await dispose();
-  }
-});
-
-test("a plan with open items gets one reminder after 8 tool calls without a todowrite", async () => {
-  const runtime = fakeRuntime();
-  const dispose = await plugin.setup(runtime.ctx);
-  try {
-    await runtime.sessionHooks.get("prompt")!({ sessionID: "ses", messageID: "msg", prompt: { text: "build it" }, metadata: {} });
-    await runtime.tools[0].execute({ todos: [{ content: "write app", status: "in_progress" }, { content: "test app", status: "pending" }] }, { sessionID: "ses" });
-    const call = async (n: number) => {
-      for (let i = 0; i < n; i++) {
-        const shell = { tool: "shell", sessionID: "ses", input: { command: `echo ${i}` } };
-        await runtime.toolHooks.get("execute.before")!(shell);
-        await runtime.toolHooks.get("execute.after")!({ ...shell, status: "completed", result: { content: [{ type: "text", text: `${i}` }], metadata: { exit: 0 } } });
-      }
-    };
-    const reminders = () => runtime.synthetic.filter((s) => s.text.includes("Plan check"));
-    await call(7);
-    await Bun.sleep(20);
-    expect(reminders()).toHaveLength(0);
-    await call(1);
-    await settle(() => reminders().length > 0);
-    expect(reminders()).toHaveLength(1);
-    expect(reminders()[0]).toMatchObject({ sessionID: "ses", delivery: "steer" });
-    expect(reminders()[0].text).toContain("[>] write app");
-    // A todowrite resets the count; a finished plan is never reminded.
-    await runtime.tools[0].execute({ todos: [{ content: "write app", status: "completed" }, { content: "test app", status: "completed" }] }, { sessionID: "ses" });
-    await runtime.toolHooks.get("execute.after")!({ tool: "todowrite", sessionID: "ses", input: {}, status: "completed", result: { content: [] } });
-    await call(10);
-    await Bun.sleep(20);
-    expect(reminders()).toHaveLength(1);
   } finally {
     await dispose();
   }
@@ -279,14 +197,17 @@ test("a subagent's first prompt leaves the parent's turn alone", async () => {
     const child = { sessionID: "child-1", messageID: "m2", prompt: { text: "You are a subagent spawned by another session.\nfind the config" }, metadata: {} as any };
     await runtime.sessionHooks.get("prompt")!(child);
     expect(child.metadata).toEqual({});
-    // The parent still owns the turn: its plan reminder fires on its own tool calls.
-    for (let i = 0; i < 8; i++) {
-      const shell = { tool: "shell", sessionID: "ses", input: { command: `echo ${i}` } };
-      await runtime.toolHooks.get("execute.before")!(shell);
-      await runtime.toolHooks.get("execute.after")!({ ...shell, status: "completed", result: { content: [{ type: "text", text: `${i}` }], metadata: { exit: 0 } } });
-    }
-    await settle(() => runtime.synthetic.some((s) => s.text.includes("Plan check")));
-    expect(runtime.synthetic.filter((s) => s.text.includes("Plan check"))[0]).toMatchObject({ sessionID: "ses" });
+    // The parent still owns the turn: its open todos continue it when it stops, and the child's end does not.
+    const shell = { tool: "shell", sessionID: "ses", input: { command: "ls" } };
+    await runtime.toolHooks.get("execute.before")!(shell);
+    await runtime.toolHooks.get("execute.after")!({ ...shell, status: "completed", result: { content: [{ type: "text", text: "app.py" }], metadata: { exit: 0 } } });
+    runtime.publish({ type: "session.execution.succeeded", data: { sessionID: "child-1" } });
+    await Bun.sleep(50);
+    expect(runtime.synthetic).toHaveLength(0);
+    runtime.publish({ type: "session.execution.succeeded", data: { sessionID: "ses" } });
+    await settle(() => runtime.synthetic.length > 0);
+    expect(runtime.synthetic[0]).toMatchObject({ sessionID: "ses" });
+    expect(runtime.synthetic[0].text).toContain("2 unfinished todo(s)");
   } finally {
     await dispose();
   }
@@ -462,25 +383,6 @@ test("checklist retries preserve the active item and accept a previously complet
   expect(() => parseTodos({done:2,start:2}, next)).toThrow();
 });
 
-test("a different passing check carries an inline reminder until the affected project passes", async () => {
-  const runtime = fakeRuntime();
-  const dispose = await plugin.setup(runtime.ctx);
-  try {
-    await runtime.sessionHooks.get("prompt")!({ sessionID: "ses", messageID: "msg", prompt: { text: "verify both packages" }, metadata: {} });
-    const run = async (command: string, exit: number) => {
-      const event = { tool: "shell", sessionID: "ses", input: { command }, status: "completed",
-        result: { content: [{ type: "text", text: exit ? "failed" : "ok" }], metadata: { exit } } };
-      await runtime.toolHooks.get("execute.after")!(event);
-      return event.result.content.map(p => p.text).join(" ");
-    };
-    expect(await run("npm --prefix client run build", 1)).toBe("failed");
-    expect(await run("npm --prefix server run build", 0)).toContain("Earlier build failure");
-    expect(await run("npm --prefix client test -- build", 0)).toContain("Earlier build failure");
-    expect(await run("npm --prefix client run build", 0)).toBe("ok");
-    expect(runtime.synthetic).toHaveLength(0);
-  } finally { await dispose?.(); }
-});
-
 test("only a matching project read header loses the absolute prefix", async () => {
   const runtime = fakeRuntime();
   const dispose = await plugin.setup(runtime.ctx);
@@ -548,51 +450,6 @@ test("a fresh active checklist followed by a promise cannot silently end a build
     expect(runtime.synthetic).toHaveLength(1);
     expect(runtime.synthetic[0].text).toContain("Implement report");
   } finally { await dispose?.(); }
-});
-
-test("a turn that ends on an announced lookup is asked once to do it", async () => {
-  const runtime = fakeRuntime();
-  const dispose = await plugin.setup(runtime.ctx);
-  const sessionID = "lookup";
-  try {
-    await runtime.sessionHooks.get("prompt")!({sessionID, prompt:{text:"Which file defines the port?"}, metadata:{}});
-    for (let i = 0; i < 2; i++) {
-      runtime.publish({type:"session.text.ended", data:{sessionID, text:"I need to find that file. Let me search for this."}});
-      runtime.publish({type:"session.execution.succeeded", data:{sessionID}});
-      await settle(() => runtime.synthetic.length > 0);
-    }
-    expect(runtime.synthetic).toHaveLength(1);
-    expect(runtime.synthetic[0].text).toContain("no tool ran");
-  } finally { await dispose?.(); }
-});
-
-test("what counts as a lookup that never ran", () => {
-  const ask = "Which file defines the port?";
-  for (const text of ["I need to find it. Let me search for this.", "Let me explore the workspace to understand the project structure and locate this function.",
-    "I'll check the config files:", "grep", 'grep -rn "def.*port" --include="*.py" | head -20']) {
-    expect(stoppedBeforeLooking(ask, text, false)).toBe(true);
-  }
-  for (const text of ["src/inventory/ports.py", "Let me know if you want more.", "I'll check it once you confirm.", "I will look into it if you want.",
-    "Let me read it first?", "I searched the project. The port is 8417.", "Let me search for this.\n\nFound it: src/ports.py", "find the port in src/ports.py\nline 2", "I'll keep it as it is."]) {
-    expect(stoppedBeforeLooking(ask, text, false)).toBe(false);
-  }
-  // A command is the answer when that is the question, and after tools ran.
-  expect(stoppedBeforeLooking("What command lists hidden files?", "ls -la", false)).toBe(false);
-  expect(stoppedBeforeLooking("How do I list hidden files?", "ls -la", false)).toBe(false);
-  expect(stoppedBeforeLooking(ask, "ls -la", true)).toBe(false);
-});
-
-test("a checklist reminder needs a direct request and an unconditional promise", () => {
-  const promise = "I'll implement the report.";
-  expect(promisesBuild("Input is a CSV. Create a report for files with only the header.", promise)).toBe(true);
-  for (const request of ["Write a plan only", "Build it after my approval", "How would you build it?",
-    "Implement step 2 only", "Please create this and wait", "Explain how to write tests"]) {
-    expect(promisesBuild(request, promise)).toBe(false);
-  }
-  for (const answer of ["I'll build it when you approve.", "I will implement it if you agree.",
-    "I will not implement it.", "I built it.", "Let me test it?", "I need access."]) {
-    expect(promisesBuild("Build the report.", answer)).toBe(false);
-  }
 });
 
 test("with tools off, the loaded model's own tool-call token is forbidden too", async () => {
