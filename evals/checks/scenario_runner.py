@@ -135,6 +135,8 @@ def run_scenario(sc: Scenario, repo: Path = DEFAULT_REPO, out: Path | None = Non
         turns = []
         for i, turn in enumerate(sc.turns, 1):
             before = _count(out)
+            for rel, text in turn.edits.items():
+                (ws / rel).write_text(text)
             args = [str(ui), "run", "--format", "json", "-m", f"localcode/{alias}"]
             if i > 1 and not turn.new_session:
                 args.append("--continue")

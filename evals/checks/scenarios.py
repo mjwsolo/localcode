@@ -24,6 +24,7 @@ class Turn:
     files: list[str] = field(default_factory=list)   # attached with `run -f`
     new_session: bool = False                         # a fresh session in the same workspace
     interrupt: bool = False                           # SIGINT once the scripted stream stalls
+    edits: dict[str, str] = field(default_factory=dict)  # files someone else rewrites before this turn
 
 
 @dataclass
@@ -65,6 +66,14 @@ def W(path: str) -> str:
     """A workspace-relative path; the runner passes absolute paths, as models do."""
     return "{WS}/" + path
 
+
+SERVER_PY = (
+    "import time\n\nDEFAULT_PORT = 8080\n\nREQUEST_TIMEOUT_S = 30\n\n\n"
+    "def handle(request, started):\n"
+    "    if time.monotonic() - started > REQUEST_TIMEOUT_S:\n"
+    "        raise TimeoutError(\"request exceeded the timeout\")\n"
+    "    return request.upper()\n"
+)
 
 SCENARIOS_LIST = [
     Scenario(
@@ -236,30 +245,27 @@ SCENARIOS_LIST = [
         BASE,
     ),
     Scenario(
-        "reopen_retrieval",
-        "A session is reopened (the next turn is a new process, as `--continue` gives): the project's "
-        "current source matching the question rides on the reopened user message, after the question, "
-        "and is sent the same way in every later request, so the cached prefix holds. A question that "
-        "names nothing in the project gets none.",
+        "changed_source",
+        "A chat goes on in a new process per turn (as `run --continue` gives). While nothing changed on disk, "
+        "the turns add only the question. After someone edits a file, the current source matching the question "
+        "rides on that user message, once, and is sent the same way in every later request, so the cached "
+        "prefix holds.",
         [
-            Turn("Read server.py and tell me the default port.", [
+            Turn("Read server.py and tell me the request timeout.", [
                 {"tool_calls": [call("read", path=W("server.py"))]},
-                {"text": "The default port is 8080 (DEFAULT_PORT in server.py)."},
+                {"text": "The request timeout is 30 seconds (REQUEST_TIMEOUT_S in server.py)."},
             ]),
-            Turn("How long is the request timeout, and what happens when a request exceeds it?", [
-                {"text": "REQUEST_TIMEOUT_S is 30 seconds; handle() raises TimeoutError past it (server.py lines 5-10)."},
+            Turn("What happens when a request exceeds the timeout?", [
+                {"text": "handle() raises TimeoutError."},
             ]),
-            Turn("Thanks, that is all.", [
-                {"text": "You're welcome."},
+            Turn("How long is the request timeout now?", [
+                {"text": "REQUEST_TIMEOUT_S is 45 seconds."},
+            ], edits={"server.py": SERVER_PY.replace("= 30", "= 45")}),
+            Turn("What happens when a request exceeds the timeout?", [
+                {"text": "handle() raises TimeoutError."},
             ]),
         ],
-        {**BASE, "server.py": (
-            "import time\n\nDEFAULT_PORT = 8080\n\nREQUEST_TIMEOUT_S = 30\n\n\n"
-            "def handle(request, started):\n"
-            "    if time.monotonic() - started > REQUEST_TIMEOUT_S:\n"
-            "        raise TimeoutError(\"request exceeded the timeout\")\n"
-            "    return request.upper()\n"
-        )},
+        {**BASE, "server.py": SERVER_PY},
     ),
     Scenario(
         "long_output_truncated",

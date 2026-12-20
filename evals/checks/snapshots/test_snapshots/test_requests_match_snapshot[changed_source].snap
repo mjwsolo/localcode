@@ -1,14 +1,16 @@
-Scenario: reopen_retrieval
-A session is reopened (the next turn is a new process, as `--continue` gives): the project's current source matching the question rides on the reopened user message, after the question, and is sent the same way in every later request, so the cached prefix holds. A question that names nothing in the project gets none.
+Scenario: changed_source
+A chat goes on in a new process per turn (as `run --continue` gives). While nothing changed on disk, the turns add only the question. After someone edits a file, the current source matching the question rides on that user message, once, and is sent the same way in every later request, so the cached prefix holds.
 
 ## Turns
-1. 'Read server.py and tell me the default port.' (exit 0; new session) -> requests 1, 2
-2. 'How long is the request timeout, and what happens when a request exceeds it?' (exit 0) -> requests 3
-3. 'Thanks, that is all.' (exit 0) -> requests 4
+1. 'Read server.py and tell me the request timeout.' (exit 0; new session) -> requests 1, 2
+2. 'What happens when a request exceeds the timeout?' (exit 0) -> requests 3
+3. 'How long is the request timeout now?' (exit 0) -> requests 4
+4. 'What happens when a request exceeds the timeout?' (exit 0) -> requests 5
+workspace changes: server.py
 
 ## Prefix (request 1)
 system prompt: 3308 chars, sha=2f50bd64b5d3
-settings: {"max_completion_tokens": 28436, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+settings: {"max_completion_tokens": 28435, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 tools (13; sha=34819915cce7):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
   - glob: Find files by name pattern, for example "**/*.js" or "src/**/*.ts".; args=[hidden, limit, path, pattern]; sha=7d6bc3f2902f
@@ -38,7 +40,7 @@ tools (13; sha=34819915cce7):
       Prefer <TMPDIR>/localcode-agent over generic system temporary directories such as /tmp; it is pre-created and approved for external access.
     </env>
 
-    Read server.py and tell me the default port.
+    Read server.py and tell me the request timeout.
 -- request 2 (turn 1; scripted #2; extends request 1 (+2)) --
 settings: {"max_completion_tokens": 32234, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [01] assistant:
@@ -57,29 +59,35 @@ settings: {"max_completion_tokens": 32234, "model": "canned-model", "stream": tr
     10:         raise TimeoutError("request exceeded the timeout")
     11:     return request.upper()
 -- request 3 (turn 2; scripted #3; extends request 2 (+2)) --
-settings: {"max_completion_tokens": 32298, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+settings: {"max_completion_tokens": 32306, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [03] assistant:
-    The default port is 8080 (DEFAULT_PORT in server.py).
+    The request timeout is <DURATION> (REQUEST_TIMEOUT_S in server.py).
 [04] user:
-    How long is the request timeout, and what happens when a request exceeds it?
+    What happens when a request exceeds the timeout?
+-- request 4 (turn 3; scripted #4; extends request 3 (+2)) --
+settings: {"max_completion_tokens": 32309, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+[05] assistant:
+    handle() raises TimeoutError.
+[06] user:
+    How long is the request timeout now?
 
-    CURRENT PROJECT SOURCE FOR THIS QUESTION (this session was reopened, so LocalCode read these lines from disk just now, matched to the question's words. Earlier messages may describe an older version of these files; where they differ, these lines are current. Other relevant code may not be shown):
+    CURRENT PROJECT SOURCE FOR THIS QUESTION (files changed on disk since your last step, so LocalCode read these lines from disk just now, matched to the question's words. Earlier messages may describe an older version of these files; where they differ, these lines are current. Other relevant code may not be shown):
 
     server.py (lines 1-11):
     1: import time
     2:
     3: DEFAULT_PORT = 8080
     4:
-    5: REQUEST_TIMEOUT_S = 30
+    5: REQUEST_TIMEOUT_S = 45
     6:
     7:
     8: def handle(request, started):
     9:     if time.monotonic() - started > REQUEST_TIMEOUT_S:
     10:         raise TimeoutError("request exceeded the timeout")
     11:     return request.upper()
--- request 4 (turn 3; scripted #4; extends request 3 (+2)) --
-settings: {"max_completion_tokens": 32314, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
-[05] assistant:
-    REQUEST_TIMEOUT_S is <DURATION>; handle() raises TimeoutError past it (server.py lines 5-10).
-[06] user:
-    Thanks, that is all.
+-- request 5 (turn 4; scripted #5; extends request 4 (+2)) --
+settings: {"max_completion_tokens": 32306, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+[07] assistant:
+    REQUEST_TIMEOUT_S is <DURATION>.
+[08] user:
+    What happens when a request exceeds the timeout?

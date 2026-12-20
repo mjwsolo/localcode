@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import LocalcodePlugin from "../../src/localcode/ui/plugin/localcode";
@@ -134,37 +134,80 @@ async function proc(dir: string, status: Record<string, unknown>) {
       await hooks["chat.message"]({ sessionID: sid, nudge }, out);
       return out.parts.slice(1).map((p: any) => p.text as string);
     },
+    tool: (tool: string, sid = "ses_1") => hooks["tool.execute.after"]({ tool, args: {}, sessionID: sid }, { output: "ok" }),
     close: () => { server.stop(true); if (previous === undefined) delete process.env.LOCALCODE_CONTROL_URL; else process.env.LOCALCODE_CONTROL_URL = previous; },
   };
 }
 
-describe("reopened sessions", () => {
+describe("source that changed since the session's last step", () => {
   const Q = "What does nameWidth return for a terminal narrower than 80 columns?";
-  test("only the first turn of a session with earlier turns, in a new process, gets the source", async () => {
+  const ready = { state: "ready", ctx: 32768 };
+  // The clock has moved on between two steps of a session, as it has between a person's messages.
+  const later = () => Bun.sleep(5);
+  const edit = async (dir: string, file = "src/picker.ts", from = "return 32", to = "return 48") => {
+    await later();
+    writeFileSync(join(dir, file), (FILES as Record<string, string>)[file].replace(from, to));
+    await later();
+  };
+
+  test("an unchanged project adds nothing, however many processes the turns use", async () => {
     const dir = project(FILES);
-    const first = await proc(dir, { state: "ready", ctx: 32768 });
-    expect((await first.user(Q)).join("\n")).not.toContain(EXCERPTS_HEADER);        // a new session
-    expect((await first.user(Q)).join("\n")).not.toContain(EXCERPTS_HEADER);        // same process, next turn
-    expect((await first.user(Q, "ses_2")).join("\n")).not.toContain(EXCERPTS_HEADER); // another new session
-    first.close();
-    const second = await proc(dir, { state: "ready", ctx: 32768 });
-    const added = await second.user(Q);
-    expect(added[0]).toContain(EXCERPTS_HEADER);
-    expect(added[0]).toContain("if (columns < 80) return 32;");
-    expect((await second.user(Q)).join("\n")).not.toContain(EXCERPTS_HEADER);
-    second.close();
+    await later();
+    for (let turn = 0; turn < 4; turn++) {
+      const p = await proc(dir, ready);
+      expect((await p.user(Q)).join("\n")).not.toContain(EXCERPTS_HEADER);
+      p.close();
+      await later();
+    }
   });
 
-  test("nothing is added without a context size to bound it, or for LocalCode's own nudges", async () => {
+  for (const same of [false, true]) test(`an edit made between turns is shown once (${same ? "same process" : "new process"})`, async () => {
     const dir = project(FILES);
-    const first = await proc(dir, { state: "ready", ctx: 32768 });
+    const first = await proc(dir, ready);
     await first.user(Q);
+    await edit(dir);
+    const second = same ? first : await proc(dir, ready);
+    const added = await second.user(Q);
+    expect(added[0]).toContain(EXCERPTS_HEADER);
+    expect(added[0]).toContain("if (columns < 80) return 48;");
+    expect((await second.user(Q)).join("\n")).not.toContain(EXCERPTS_HEADER);
     first.close();
+    if (!same) second.close();
+  });
+
+  test("a file moved into place with an old modification time counts as changed", async () => {
+    const dir = project(FILES);
+    const p = await proc(dir, ready);
+    await p.user(Q);
+    await edit(dir);
+    utimesSync(join(dir, "src/picker.ts"), new Date(2020, 0, 1), new Date(2020, 0, 1));
+    expect((await p.user(Q))[0]).toContain("return 48");
+    p.close();
+  });
+
+  test("the session's own edits, and edits to files the question is not about, add nothing", async () => {
+    const dir = project(FILES);
+    const p = await proc(dir, ready);
+    await p.user(Q);
+    await edit(dir);
+    await p.tool("edit");
+    await later();
+    expect((await p.user(Q)).join("\n")).not.toContain(EXCERPTS_HEADER);
+    await edit(dir, "src/server.ts", "8471", "9000");
+    expect((await p.user(Q)).join("\n")).not.toContain(EXCERPTS_HEADER);
+    p.close();
+  });
+
+  test("a new session, an unknown context size and LocalCode's own nudges add nothing", async () => {
+    const dir = project(FILES);
+    const p = await proc(dir, ready);
+    await p.user(Q);
+    await edit(dir);
+    expect((await p.user(Q, "ses_2")).join("\n")).not.toContain(EXCERPTS_HEADER);
+    expect((await p.user("SYSTEM: keep going with nameWidth columns", "ses_1", true)).join("\n")).not.toContain(EXCERPTS_HEADER);
     const unknown = await proc(dir, { state: "ready" });
     expect((await unknown.user(Q)).join("\n")).not.toContain(EXCERPTS_HEADER);
     unknown.close();
-    const nudged = await proc(dir, { state: "ready", ctx: 32768 });
-    expect((await nudged.user("SYSTEM: keep going with nameWidth columns", "ses_1", true)).join("\n")).not.toContain(EXCERPTS_HEADER);
-    nudged.close();
+    p.close();
   });
 });

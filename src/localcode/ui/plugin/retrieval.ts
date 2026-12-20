@@ -1,12 +1,13 @@
 /**
- * Source retrieval for a reopened session.
+ * Source retrieval for a question whose code changed since the session last worked on it.
  *
- * When a session with earlier turns is picked up by a new UI process (`--continue`, picking an old
- * session, every turn of a headless `run --session`), the model has the conversation but not the
- * files as they are now. Asked about the code, it tends to answer from what the history said, which
- * may be stale or partial, instead of rereading. A study of exactly this (#272) found that putting
- * the matching source lines next to the reopened question took exact answers from 3/12 to 11/12 on
- * Qwen 3.6 and from 2/12 to 12/12 on Gemma 4 12B.
+ * When the project's files change between two turns of a session (edited while it was closed, or beside
+ * an open window), the model has the conversation but not the files as they are now, and answers from
+ * the conversation. On held-out tasks (#272) with a file changed between the turns, the matching source
+ * lines next to the question took correct answers from 0/18 to 17/18 on Qwen 3.6 and 0/9 to 8/9 on
+ * Gemma 4 12B. With nothing changed they did harm: Qwen answered from the few lines shown instead of
+ * reading the files (23/24 down to 12/24), and every turn of a headless `run --continue` read them
+ * anew. So they are given only when a file they come from changed after the session's last step.
  *
  * The retrieval is lexical and cheap: the question's words (identifiers split at camelCase and
  * snake_case) are matched with BM25 against 12-line windows (8-line stride) of the project's text
@@ -16,7 +17,7 @@
  * read or the files beside the excerpts. No model, no index on disk. It is bounded by a share of the
  * session's context budget, and it is skipped when the question names nothing the project contains.
  *
- * The result rides on the reopened user message (see chat.message in localcode.ts), stored with
+ * The result rides on that user message (see chat.message in localcode.ts), stored with
  * it and sent identically in every later request, so the cached prefix never changes.
  */
 import { execFile, spawnSync } from "node:child_process";
@@ -358,13 +359,21 @@ export async function retrieve(root: string, question: string, maxTokens: number
   return out;
 }
 
+/** Whether any file the excerpts come from changed on disk after `at` (ms). The change time, not the
+ *  modification time: moving or copying a file into place can keep an old modification time. */
+export function changedSince(root: string, excerpts: Excerpt[], at: number): boolean {
+  return [...new Set(excerpts.map((excerpt) => excerpt.path))].some((path) => {
+    try { return Math.floor(statSync(join(root, path)).ctimeMs) > at; } catch { return false; }
+  });
+}
+
 export const EXCERPTS_HEADER = "CURRENT PROJECT SOURCE FOR THIS QUESTION";
 
 /** The excerpts as one text part for the user message. Empty when there are none. */
 export function renderExcerpts(excerpts: Excerpt[]): string {
   if (!excerpts.length) return "";
   const body = excerpts.map((excerpt) => `${excerpt.path} (lines ${excerpt.lo}-${excerpt.hi}):\n${excerpt.lines.join("\n")}`).join("\n\n");
-  return `${EXCERPTS_HEADER} (this session was reopened, so LocalCode read these lines from disk just now, matched to the question's words. Earlier messages may describe an older version of these files; where they differ, these lines are current. Other relevant code may not be shown):\n\n${body}`;
+  return `${EXCERPTS_HEADER} (files changed on disk since your last step, so LocalCode read these lines from disk just now, matched to the question's words. Earlier messages may describe an older version of these files; where they differ, these lines are current. Other relevant code may not be shown):\n\n${body}`;
 }
 
 /** Tokens the excerpts may use: a share of the session's context budget (the supervisor's measured budget, else the window). */

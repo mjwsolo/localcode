@@ -21,7 +21,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isNudge } from "./context";
 import { isImagePart, needsVision } from "./vision";
-import { renderExcerpts, retrievalTokens, retrieve } from "./retrieval";
+import { changedSince, renderExcerpts, retrievalTokens, retrieve } from "./retrieval";
 
 /** What the engine needs from its host: nudges, aborts and notifications. */
 export type EngineClient = {
@@ -470,7 +470,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   // Where earlier versions kept it: still read (never written or deleted) so a session keeps its state.
   const legacyStateDir = join(directory, ".localcode-agent");
   const stateFile = (sessionID: string) => `session-${sessionID.replace(/[^A-Za-z0-9_-]/g, "_")}.json`;
-  type SessionState = { todos?: Todo[]; model?: string | null; toolOrder?: string[]; seen?: boolean };
+  type SessionState = { todos?: Todo[]; model?: string | null; toolOrder?: string[]; at?: number };
   const loadSession = (sessionID: string): SessionState => {
     for (const dir of [stateDir, legacyStateDir]) { try { return JSON.parse(readFileSync(join(dir, stateFile(sessionID)), "utf8")) ?? {}; } catch {} }
     return {};
@@ -607,9 +607,6 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     } catch {}
   }
 
-  // Sessions this process has handled a user turn of. The first user turn of a session that already has
-  // turns on disk, in a process that has not seen it, is a reopen (see retrieval.ts).
-  const seenSessions = new Set<string>();
   async function contextBudget(): Promise<{ budget?: number; ctx?: number }> {
     const control = process.env.LOCALCODE_CONTROL_URL;
     if (!control) return {};
@@ -621,18 +618,20 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       return {};
     }
   }
-  /** Current source matching a reopened session's question, as a text part (empty when nothing matches). */
-  async function reopenExcerpts(question: string): Promise<string> {
+  /** Current source matching the question, as a text part: only when some of it changed on disk after `at`,
+   *  the session's last step (see retrieval.ts). Empty when the chat is up to date or nothing matches. */
+  async function changedSource(question: string, at: number): Promise<string> {
     const { budget, ctx } = await contextBudget();
     const tokens = retrievalTokens(budget, ctx);
     if (!tokens) return "";
     try {
       const started = Date.now();
       const excerpts = await retrieve(directory, question, tokens);
-      log(`reopen retrieval: ${excerpts.length} excerpt(s) in ${Date.now() - started} ms, up to ${tokens} tokens`);
-      return renderExcerpts(excerpts);
+      const stale = changedSince(directory, excerpts, at);
+      log(`changed source: ${excerpts.length} excerpt(s) in ${Date.now() - started} ms, up to ${tokens} tokens, ${stale ? "attached" : "not attached (unchanged)"}`);
+      return stale ? renderExcerpts(excerpts) : "";
     } catch (e: any) {
-      log(`reopen retrieval failed: ${e?.message ?? e}`);
+      log(`changed source failed: ${e?.message ?? e}`);
       return "";
     }
   }
@@ -769,14 +768,14 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       }
       beginTurn(input.sessionID, text);
       const add = (value: string) => output.parts.push({ type: "text", text: `\n\n${value}`, synthetic: true, sessionID: input.sessionID, messageID: input.messageID } as any);
-      // A session with earlier turns, first seen by this process: give the model the project's
-      // current source for the question, right after it (it rides with this message from now on).
-      const reopened = !seenSessions.has(input.sessionID) && Object.keys(loadSession(input.sessionID)).length > 0;
-      seenSessions.add(input.sessionID);
-      if (!reopened) saveSession(input.sessionID, { seen: true });
-      if (reopened && userText) {
-        const excerpts = await reopenExcerpts(userText);
-        if (excerpts) add(excerpts);
+      // The question's source changed since this session's last step (someone edited it meanwhile): give
+      // the model the current lines, right after the question (they ride with this message from now on).
+      // Which process handles the turn says nothing about that: a headless `run` is one process per turn.
+      const { at } = loadSession(input.sessionID);
+      saveSession(input.sessionID, { at: Date.now() });
+      if (userText && at !== undefined) {
+        const source = await changedSource(userText, at);
+        if (source) add(source);
       }
       // Open todos travel with the turn (user message or nudge), never in the
       // system prompt, so the cached prefix stays stable across todo updates.
@@ -787,6 +786,8 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     "tool.execute.after": async (input: { tool: string; args: any; sessionID?: string }, output: { output?: string; metadata?: any }) => {
       const ev: ToolEvent = { tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata };
       if (input.sessionID) {
+        // What the session's own tools changed is not news to it.
+        saveSession(input.sessionID, { at: Date.now() });
         breakLoop(input.sessionID, ev);
         const pid = ev.metadata?.status === "running" ? ev.metadata.pid : undefined;
         if (input.tool === "bash" && Number.isInteger(pid) && pid > 0) waitingFor.set(input.sessionID, { pid, at: Date.now() });

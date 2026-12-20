@@ -60,7 +60,7 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc23 below have t
 - It stops going in circles sooner, and no longer stops work that was making progress.
 - It looks up current facts instead of guessing, and does not end a turn on a search it never ran.
 - A command that hangs is stopped, and dev servers the agent starts can run in the background.
-- When you reopen a project, it reads the current code instead of answering from memory.
+- When the code changed since your last message, it reads the current code instead of answering from memory. When nothing changed, nothing extra is sent.
 - Subagents no longer take over the main chat's plan.
 
 **App**
