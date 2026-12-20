@@ -319,7 +319,7 @@ function printedTool(answer: string, truncated = false) {
   if (!tool || (!truncated && !answer.trimEnd().endsWith("</tool_call>"))) return;
   if (tool.startsWith("computer_")) return { kind: "desktop", prefix };
   if (/^(?:websearch|webfetch|web_search|web_fetch)$/.test(tool)) return { kind: "web", prefix };
-  if (/^(?:bash|shell|write|edit|read|glob|grep|apply_patch|patch|todowrite|todoprogress)$/.test(tool)) return { kind: "workspace", prefix };
+  if (/^(?:bash|shell|write|edit|read|glob|grep|apply_patch|patch|todowrite)$/.test(tool)) return { kind: "workspace", prefix };
 }
 
 export function printedToolKind(answer: string, truncated = false) {
@@ -1026,7 +1026,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       const asked = lastTyped.length > 400 ? `${lastTyped.slice(0, 150)} … ${lastTyped.slice(-250)}` : lastTyped;
       // Todos from an earlier request: the user may have moved on to something else.
       const moved = todosThisTurn ? "" : ` These todos are from an earlier request: if the latest message asks for something else, cancel them with todowrite and finish.`;
-      await nudge(sessionID, `${NUDGE_PREFIX} You still have ${open.length} unfinished todo(s). Re-read the user's latest message: "${asked}".${moved} If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: ${next.content}. Mark a todo completed via todoprogress only when it is genuinely done; if it already is, just mark it.${onScreen(lastAnswer)}`);
+      await nudge(sessionID, `${NUDGE_PREFIX} You still have ${open.length} unfinished todo(s). Re-read the user's latest message: "${asked}".${moved} If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: ${next.content}. Mark a todo completed with todowrite only when it is genuinely done; if it already is, just mark it.${onScreen(lastAnswer)}`);
     },
   };
 };

@@ -141,7 +141,7 @@ test("an interruption drops the plan and stays an interruption until the next me
 });
 
 test("a checklist call refused the same way each time is a loop like any other", async () => {
-  // Gemma sent todoprogress {"done":1,"start":1} 357 times; the adapter reports it as todowrite.
+  // Gemma sent one refused checklist call 357 times; checklist calls used to be exempt from this guard.
   const h = await boot();
   await h.user("fix both bugs");
   const refused = { tool: "todowrite", args: { done: 1, start: 1 }, output: "No change. Start a pending item when none is active.", metadata: { error: true } };

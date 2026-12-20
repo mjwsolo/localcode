@@ -57,7 +57,7 @@ export async function pythonWriteHint(tool: string, args: any, python = process.
 }
 
 /** Tool names the engine was written against (opencode v1) for the v2 tools that replaced them. */
-const ENGINE_TOOL: Record<string, string> = { shell: "bash", patch: "apply_patch", todoprogress: "todowrite" };
+const ENGINE_TOOL: Record<string, string> = { shell: "bash", patch: "apply_patch" };
 export const engineTool = (name: string) => ENGINE_TOOL[name] ?? name;
 
 /** Key under which turn context (project excerpts, open todos) is stored on a user message. */
@@ -67,15 +67,13 @@ export type Todo = { content: string; status: "pending" | "in_progress" | "compl
 
 const STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
 
-/** Checklist replacements and one-based progress updates. Older lists may also carry IDs and priorities. */
+/** The whole checklist, sent in full on every update. Older lists may also carry IDs and priorities. */
 export const TodoInput = {
   type: "object",
   properties: {
-    done: { type: "integer", minimum: 1, description: "Number of the item just verified" },
-    start: { type: "integer", minimum: 1, description: "Number of the pending item to start" },
     todos: {
       type: "array",
-      description: "Full list only for initial planning or changes to tasks. Omit for progress.",
+      description: "The full list with each item's current status.",
       items: {
         type: "object",
         properties: {
@@ -88,25 +86,10 @@ export const TodoInput = {
   },
 } as const;
 
-/** Read the model's checklist. Like Codex's update_plan and opencode's todowrite, a progress call
- *  records the state it names and never judges the transition: it fails only when an item number
- *  does not exist. Transition rules (done only while active, no reopening, echoes must match)
- *  rejected sensible calls; Gemma resent a rejected {"done":2,"start":2} 382 times. */
-export function parseTodos(input: unknown, current: readonly Todo[] = []): Todo[] {
-  const { done, start } = (input ?? {}) as { done?: number; start?: number };
-  if (done !== undefined || start !== undefined) {
-    // Numbers name the change, so an echoed todos list (often [] or the old list) is ignored.
-    for (const n of [done, start]) {
-      if (n !== undefined && !(Number.isSafeInteger(n) && n >= 1 && n <= current.length)) {
-        throw new Error(`There is no item ${JSON.stringify(n)}. Use a number from this list:\n${renderChecklist(current)}`);
-      }
-    }
-    const updated = current.map(item => ({ ...item }));
-    if (done !== undefined) updated[done - 1].status = "completed";
-    // The same number in both fields means "this one is done", never "reopen it".
-    if (start !== undefined && start !== done) updated[start - 1].status = "in_progress";
-    return updated;
-  }
+/** Read the model's checklist. As with Codex's update_plan and opencode's todowrite, every update is
+ *  the full list with each item's status, recorded as sent. A numbered done/start form (0.6.0 betas)
+ *  let Gemma reopen finished items with {"done":2,"start":1} and flip between states 478 times. */
+export function parseTodos(input: unknown): Todo[] {
   const todos = (input as { todos?: unknown } | null)?.todos;
   if (!Array.isArray(todos)) throw new Error("todowrite needs a todos array: [{content, status}]");
   return todos.map((item, index) => {
@@ -125,7 +108,7 @@ export function parseTodos(input: unknown, current: readonly Todo[] = []): Todo[
 // Status names are already in the schema. Keep the shared prompt small.
 export const TODO_DESCRIPTION = [
   "Plan once for 3+ steps or multiple tasks. Include each deliverable and keep user commands verbatim.",
-  "Start one item at a time. Use todoprogress by number after each verified step, alongside independent work.",
+  "Send the full list with each item's status every time. Mark an item completed only after it is done and verified.",
   "Keep blocked work in_progress and add a follow-up explaining why.",
 ].join(" ");
 
@@ -408,7 +391,7 @@ export default {
       const execute = async (input: unknown, context: { sessionID: string }) => {
         const current: Todo[] = hooks["localcode.todos"](context.sessionID);
         const step: number | undefined = hooks["localcode.requestedStep"](context.sessionID);
-        let list = parseTodos(input, current);
+        let list = parseTodos(input);
         // A model may resend only the remaining tasks, cancelling deferred work.
         // Keep the original numbering and only accept the requested status change.
         if (step && current[step - 1]) {
@@ -425,51 +408,20 @@ export default {
         // The engine keeps each session's list (and saves it with the session's state).
         await hooks.event({ event: { type: "todo.updated", properties: { sessionID: context.sessionID, todos: list } } });
         const open = list.filter((todo) => todo.status !== "completed" && todo.status !== "cancelled").length;
-        const activeItem = list.findIndex(t => t.status === "in_progress") + 1;
         const cancelled = list.filter(t => t.status === "cancelled").length;
         const counts = `${open} open, ${list.length - open - cancelled} done.${cancelled ? ` ${cancelled} cancelled.` : ""}`;
-        const pending = list.findIndex(t => t.status === "pending") + 1;
-        // Only the model-facing progress receipt is shortened. Keep the full
-        // checklist for initial plans, revisions, scoped requests and retries.
-        const progress = !step && !Array.isArray((input as { todos?: unknown }).todos) &&
-          list.some((item, i) => item.status !== current[i]?.status);
-        const focus = activeItem || pending;
-        const summary = progress
-          ? focus ? `${focus}. [${activeItem ? ">" : " "}] ${list[focus - 1].content}` : ""
-          : renderChecklist(list);
         const ignored = !!step && list.every((t, i) => t.status === current[i]?.status) &&
-          parseTodos(input, current).some((t, i) => t.status !== current[i]?.status || t.content !== current[i]?.content);
+          parseTodos(input).some((t, i) => t.status !== current[i]?.status || t.content !== current[i]?.content);
         const hint = ignored ? ` The user asked for item ${step} only, so only its status can change.`
-          : !open ? "" : step && list[step - 1]?.status === "completed"
-          ? " Requested step complete. Leave other items pending."
-          : activeItem
-          ? ` After verification use todoprogress {"done":${activeItem}}${pending && !step ? ' with "start" if continuing' : ""}.`
-          : ' To begin a pending item, call todoprogress with "start" and its number only.';
-        return { content: `${summary ? summary + "\n" : ""}${counts}${hint}`, metadata: { todos: list } };
+          : open && step && list[step - 1]?.status === "completed" ? " Requested step complete. Leave other items pending." : "";
+        return { content: `${renderChecklist(list)}\n${counts}${hint}`, metadata: { todos: list } };
       };
-      // Keep the schemas stable across turns. Echoing all task descriptions
-      // alongside item numbers otherwise cancels the generation savings.
-      const { todos, done, start } = TodoInput.properties;
       tools.add({
         name: "todowrite",
         description: TODO_DESCRIPTION,
-        input: { type: "object", properties: { todos }, required: ["todos"] },
+        input: { type: "object", properties: { todos: TodoInput.properties.todos }, required: ["todos"] },
         options: { codemode: false },
         execute,
-      });
-      tools.add({
-        name: "todoprogress",
-        description: "Update by item number after verification. Omit the list.",
-        input: { type: "object", properties: { done, start }, additionalProperties: false },
-        options: { codemode: false },
-        execute: (input: unknown, context: { sessionID: string }) => {
-          const { done, start } = (input ?? {}) as { done?: number; start?: number };
-          if (done === undefined && start === undefined) {
-            throw new Error("Send done or start with an item number. Use todowrite to revise the list.");
-          }
-          // Only the numbers count; an extra field such as an echoed list is ignored, not refused.
-          return execute({ done, start }, context);
-        },
       });
       tools.add({
         name: "localcode",

@@ -102,7 +102,7 @@ test("the server plugin registers the todo tool, guards tools and nudges on open
   const runtime = fakeRuntime();
   const dispose = await plugin.setup(runtime.ctx);
   try {
-    expect(runtime.tools.map((tool) => tool.name)).toEqual(["todowrite", "todoprogress", "localcode"]);
+    expect(runtime.tools.map((tool) => tool.name)).toEqual(["todowrite", "localcode"]);
     expect(runtime.tools[0].options).toEqual({ codemode: false });
     expect(runtime.tools[0].input.properties.todos.items.required).toEqual(["content", "status"]);
     for (const name of ["context", "compaction", "generate", "prompt"]) expect(runtime.sessionHooks.has(name)).toBe(true);
@@ -275,46 +275,6 @@ test("tool_choice none is only added to a JSON request that carries tools", asyn
   expect(JSON.parse(await next!.text())).toEqual({ tools: [{ a: 1 }], max_tokens: 5, tool_choice: "none" });
 });
 
-test("numbered progress records the named state and keeps task text", () => {
-  const current = parseTodos({ todos: [
-    { content: "compile", status: "in_progress", priority: "high", id: "build" },
-    { content: "test", status: "pending" },
-    { content: "deploy", status: "cancelled" },
-  ] });
-  expect(parseTodos({ done: 1, start: 2 }, current)).toEqual([
-    { ...current[0], status: "completed" }, { ...current[1], status: "in_progress" }, current[2],
-  ]);
-  expect(parseTodos({ done: 1 }, current)[1].status).toBe("pending");
-  // Like Codex's update_plan, the model's call is recorded, not judged.
-  expect(parseTodos({ done: 2 }, current).map(t => t.status)).toEqual(["in_progress", "completed", "cancelled"]);
-  expect(parseTodos({ start: 3 }, current)[2].status).toBe("in_progress");
-  for (const invalid of [{done:0}, {done:4}, {start:9}, {done:1.5}, {done:"1"}]) {
-    expect(() => parseTodos(invalid, current)).toThrow("There is no item");
-  }
-  // An echoed list next to the numbers is ignored, never a replacement or a reason to refuse.
-  for (const todos of [[], current, [{content: "other", status: "pending"}]]) {
-    expect(parseTodos({ done: 1, todos }, current)).toEqual(parseTodos({ done: 1 }, current));
-  }
-  expect(current.map(t => t.status)).toEqual(["in_progress", "pending", "cancelled"]);
-});
-
-test("the same number in done and start completes that item instead of rejecting the call", () => {
-  // Gemma sent {"done":2,"start":2} 382 times: each call was rejected whole, so the done never landed.
-  const current = parseTodos({ todos: [
-    { content: "add test", status: "completed" }, { content: "run pytest", status: "in_progress" },
-  ] });
-  expect(parseTodos({ done: 2, start: 2 }, current).map(t => t.status)).toEqual(["completed", "completed"]);
-  const fresh = parseTodos({ todos: [{ content: "a", status: "pending" }, { content: "b", status: "pending" }] });
-  expect(parseTodos({ done: 1, start: 1 }, fresh).map(t => t.status)).toEqual(["completed", "pending"]);
-  expect(parseTodos({ done: 2, start: 2, todos: [{ content: "run pytest", status: "completed" }] }, current)[1].status)
-    .toBe("completed");
-});
-
-test("an unknown item number is refused with the list to choose from", () => {
-  const current = parseTodos({ todos: [{ content: "a", status: "completed" }, { content: "b", status: "pending" }] });
-  expect(() => parseTodos({ start: 3 }, current)).toThrow(/There is no item 3[\s\S]*2\. \[ \] b/);
-});
-
 test("when only one step was asked for, other changes are ignored and explained, never refused", async () => {
   const runtime = fakeRuntime();
   const dispose = await plugin.setup(runtime.ctx);
@@ -333,30 +293,6 @@ test("when only one step was asked for, other changes are ignored and explained,
   } finally { await dispose?.(); }
 });
 
-test("numbered checklist updates are isolated by session", async () => {
-  const runtime = fakeRuntime();
-  const dispose = await plugin.setup(runtime.ctx);
-  try {
-    const call = runtime.tools[0].execute;
-    for (const sessionID of ["left", "right"]) {
-      await call({todos:[{content: sessionID, status:"in_progress"}]}, {sessionID});
-    }
-    for (const sessionID of ["left", "right"]) {
-      const updated = await call({done:1}, {sessionID});
-      expect(updated.metadata.todos).toEqual([{content: sessionID, status:"completed"}]);
-      expect((await call({done:1}, {sessionID})).metadata.todos).toEqual(updated.metadata.todos);
-    }
-  } finally { await dispose?.(); }
-});
-
-test("an echoed list cannot change task text through numbered progress", () => {
-  const current = parseTodos({ todos: [{ content: "check", status: "in_progress", id: "a" }] });
-  for (const edit of [{content:"different"}, {status:"pending"}, {id:"b"}]) {
-    expect(parseTodos({ done: 1, todos: [{ content: "check", status: "completed", ...edit }] }, current))
-      .toEqual([{ content: "check", status: "completed", id: "a" }]);
-  }
-});
-
 test("a scoped update cannot renumber completed work or cancel a deferred step", async () => {
   const runtime = fakeRuntime();
   const dispose = await plugin.setup(runtime.ctx);
@@ -372,54 +308,14 @@ test("a scoped update cannot renumber completed work or cancel a deferred step",
     const second = {content:"two", status:"in_progress"};
     const result = await call({todos:[second, {...third, status:"cancelled"}]});
     expect(result.metadata.todos).toEqual([first, second, third]);
-    const done = await call({done:2, start:3});
+    const done = await call({todos:[first, {...second,status:"completed"}, {...third,status:"in_progress"}]});
     expect(done.metadata.todos).toEqual([first, {...second,status:"completed"}, third]);
     expect(done.content).toContain("3. [ ] three");
-    expect(done.content).not.toContain("start");
+    expect(done.content).toContain("Requested step complete");
     await prompt("Now continue");
-    expect((await call({start:3})).metadata.todos[2].status).toBe("in_progress");
+    expect((await call({todos:[first, {...second,status:"completed"}, {...third,status:"in_progress"}]})).metadata.todos[2].status).toBe("in_progress");
     expect((await call({todos:[first, {...third,status:"cancelled"}]})).content).toContain("1 done. 1 cancelled.");
   } finally { await dispose?.(); }
-});
-
-test("progress updates cannot clear a checklist or overwrite task descriptions", async () => {
-  const runtime = fakeRuntime();
-  const dispose = await plugin.setup(runtime.ctx);
-  try {
-    const [write, progress] = runtime.tools;
-    const ctx = { sessionID: "updates" };
-    expect(engineTool(progress.name)).toBe("todowrite");
-    expect(Object.keys(write.input.properties)).toEqual(["todos"]);
-    expect(Object.keys(progress.input.properties)).toEqual(["done", "start"]);
-    const todos = [{content: "create", status: "in_progress"}, {content: "test", status: "pending"}];
-    await write.execute({todos}, ctx);
-    for (const bad of [{}, {todos: []}, {start: 3}]) {
-      await expect(Promise.resolve().then(() => progress.execute(bad, ctx))).rejects.toThrow();
-    }
-    // An echoed list rides along and is ignored: the numbers alone decide.
-    const echoed = await progress.execute({done: 1, todos: []}, ctx);
-    expect(echoed.metadata.todos).toHaveLength(2);
-    await write.execute({todos}, ctx);
-    const result = await progress.execute({done: 1, start: 2}, ctx);
-    expect(result.content).toContain("2. [>] test");
-    expect(result.content).not.toContain("create");
-    const retry = await progress.execute({done: 1, start: 2}, ctx);
-    expect(retry.content).toContain("1. [x] create");
-    expect(retry.metadata.todos).toEqual(result.metadata.todos);
-    expect(result.metadata.todos).toEqual([
-      {content: "create", status: "completed"}, {content: "test", status: "in_progress"},
-    ]);
-  } finally { await dispose?.(); }
-});
-
-test("repeating a progress call changes nothing and never loops on a refusal", () => {
-  const before = parseTodos({todos:[{content:"open",status:"in_progress"},{content:"search",status:"pending"}]});
-  const next = parseTodos({done:1,start:2}, before);
-  expect(next.map(t => t.status)).toEqual(["completed","in_progress"]);
-  for (const retry of [{done:1,start:2},{done:1},{start:2}]) expect(parseTodos(retry,next)).toEqual(next);
-  // Same as {done:2}: the repeated number cannot reopen the item it completes.
-  expect(parseTodos({done:2,start:2}, next)).toEqual(parseTodos({done:2}, next));
-  expect(parseTodos({start:1}, next).map(t => t.status)).toEqual(["in_progress","in_progress"]);
 });
 
 test("only a matching project read header loses the absolute prefix", async () => {
