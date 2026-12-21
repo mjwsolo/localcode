@@ -102,7 +102,8 @@ test("the window opens menus, sets levels, and leaves chat-ending commands to th
 });
 
 test("the tool stays small: it is part of every request", () => {
-  expect(JSON.stringify(ControlSchema).length + CONTROL_DESCRIPTION.length).toBeLessThan(470);
+  // 470 before models could be found and downloaded from the chat; the cached prefix carries it.
+  expect(JSON.stringify(ControlSchema).length + CONTROL_DESCRIPTION.length).toBeLessThan(590);
 });
 
 test("a model is found by name; an unclear or missing one changes nothing", async () => {
@@ -198,4 +199,102 @@ test("a yes given in another app counts only for the question it answered", asyn
   await ask({ confirm: "client", confirmed: "A" })("A");
   await expect(ask({ confirm: "client", confirmed: "A" })("B")).rejects.toThrow("B");
   expect(here).toEqual(["A"]);
+});
+
+
+// ---- models found, downloaded and loaded from the chat ----------------------
+
+const QUANTS = {
+  group: "hf:Org/Model-GGUF", display_name: "Model", ram_gb: 16, quants: [
+    { label: "IQ2_XXS", filename: "M-IQ2_XXS.gguf", alias: "M-IQ2_XXS", size_gb: 11.9, fit: "split", recommended: true },
+    { label: "Q4_K_M", filename: "M-Q4_K_M.gguf", alias: "M-Q4_K_M", size_gb: 21.5, fit: "too_big", needs_ram_gb: 32 },
+    { label: "Q3_K_S", filename: "M-Q3_K_S.gguf", alias: "M-Q3_K_S", size_gb: 15, fit: "fits", downloaded: true },
+  ],
+};
+const withService = (routes: Record<string, any>, calls: string[] = []): ControlHost => ({
+  ...host, service: async (path: string, body?: unknown) => { calls.push(path + (body === undefined ? "" : " " + JSON.stringify(body))); return routes[path.split("?")[0]] ?? {}; },
+});
+
+test("model_search lists catalog and Hugging Face matches with what blocks a download", async () => {
+  const h = withService({
+    "/catalog": { groups: [{ key: "qwen4", display_name: "Qwen 4 35B-A3B", hf_repo: "unsloth/Qwen4-35B-A3B-GGUF", maker: "Alibaba", installed_count: 1 }] },
+    "/hf/search": { results: [{ key: "hf:AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF", repo: "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF", display_name: "Qwen4-35B-A3B-Uncensored", params: "35B", status: "community" },
+      { key: "hf:x/Qwen4-LoRA", repo: "x/Qwen4-LoRA", display_name: "Qwen4-LoRA", status: "blocked", reason: "No GGUF model files found" }] },
+  });
+  const out = await control({ action: "model_search", name: "qwen4" }, h);
+  expect(out).toContain("qwen4: Qwen 4 35B-A3B (verified, downloaded)");
+  expect(out).toContain("hf:AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF");
+  expect(out).toContain("cannot download: No GGUF model files found");
+});
+
+test("model_download lists sizes, refuses what cannot run, and downloads only after a yes", async () => {
+  const calls: string[] = [];
+  const h = withService({ "/quants": QUANTS }, calls);
+  const sizes = await control({ action: "model_download", name: "Org/Model-GGUF" }, h);
+  expect(calls[0]).toBe("/quants?group=hf%3AOrg%2FModel-GGUF");
+  expect(sizes).toContain("IQ2_XXS: 11.9 GB, recommended, partly on the CPU, slower");
+  expect(sizes).toContain("Q4_K_M: 21.5 GB, too big for this Mac");
+  expect(asked).toEqual([]);
+  await expect(control({ action: "model_download", name: "hf:Org/Model-GGUF", value: "Q4_K_M" }, h)).rejects.toThrow("needs about 32 GB");
+  allow = false;
+  await expect(control({ action: "model_download", name: "hf:Org/Model-GGUF", value: "iq2_xxs" }, h)).rejects.toThrow("denied");
+  expect(asked).toEqual(["Download Model IQ2_XXS (11.9 GB, partly on the CPU, slower) and load it"]);
+  allow = true;
+  expect(await control({ action: "model_download", name: "hf:Org/Model-GGUF", value: "IQ2_XXS" }, h)).toBe("to M-IQ2_XXS");
+  // Already downloaded: it just loads, nothing to agree to.
+  asked = [];
+  expect(await control({ action: "model_download", name: "hf:Org/Model-GGUF", value: "Q3_K_S" }, h)).toBe("to M-Q3_K_S");
+  expect(asked).toEqual([]);
+});
+
+test("service actions say LocalCode must be open when it is not", async () => {
+  for (const action of ["model_search", "model_download", "model_cancel", "diagnose", "update"] as const)
+    await expect(control({ action, name: "x" }, host)).rejects.toThrow("not open");
+});
+
+test("update and image support ask first; experimental on asks, off does not", async () => {
+  const calls: string[] = [];
+  const h = withService({ "/control/update": { ok: true, message: "Updated LocalCode 0.6.0 to 0.6.1." },
+    "/status": { current: "M", vision: false, vision_available: true, vision_size_gb: 0.9 }, "/vision/install": { ok: true } }, calls);
+  allow = false;
+  await expect(control({ action: "update" }, h)).rejects.toThrow("denied");
+  expect(calls).toEqual([]);
+  allow = true;
+  expect(await control({ action: "update" }, h)).toContain("0.6.1");
+  expect(await control({ action: "vision", name: "on" }, h)).toContain("Downloading image support");
+  expect(asked).toContain("Download image support for M (0.9 GB)");
+  asked = [];
+  await control({ action: "experimental", name: "off" }, h);
+  expect(asked).toEqual([]);
+  expect(JSON.parse(readFileSync(join(dir, "cli.json"), "utf8")).experimental).toEqual({ enabled: false });
+  await control({ action: "experimental", name: "on" }, h);
+  expect(asked).toHaveLength(1);
+  expect(JSON.parse(readFileSync(join(dir, "cli.json"), "utf8")).theme).toEqual({ name: "x" });
+});
+
+
+test("a download that fails is reported at once, not after the load wait", async () => {
+  const realFetch = globalThis.fetch;
+  process.env.LOCALCODE_CONTROL_URL = "http://svc";
+  const notes: string[] = [];
+  globalThis.fetch = (async (url: string) => new Response(JSON.stringify(String(url).endsWith("/select") ? { ok: true }
+    : { state: "ready", current: "gemma", download: { filename: "M-IQ2_XXS.gguf", state: "error", detail: "Not enough disk space" } }))) as any;
+  try {
+    await switchModel({ alias: "M-IQ2_XXS", title: "M", group: "hf:M", filename: "M-IQ2_XXS.gguf" }, () => true, () => false,
+      (_v, m) => notes.push(m), 1, 5);
+  } finally { globalThis.fetch = realFetch; delete process.env.LOCALCODE_CONTROL_URL; }
+  expect(notes.at(-1)).toBe("Could not switch to M-IQ2_XXS: Not enough disk space");
+});
+
+
+test("model_delete says what it frees, asks, and deletes only after a yes", async () => {
+  const calls: string[] = [];
+  const h = withService({ "/models/delete": { ok: true, model: "Qwen-3.8-Q8", size_gb: 8.1 } }, calls);
+  allow = false;
+  await expect(control({ action: "model_delete", name: "qwen 3.8 q8" }, h)).rejects.toThrow("denied");
+  expect(asked).toEqual(["Delete Qwen-3.8-Q8 from this Mac (frees 8.1 GB)"]);
+  expect(calls).toEqual(['/models/delete {"filename":"Qwen-3.8-Q8.gguf","dry":true}']);
+  allow = true;
+  expect(await control({ action: "model_delete", name: "qwen 3.8 q8" }, h)).toBe("Deleted Qwen-3.8-Q8; 8.1 GB freed.");
+  expect(calls.at(-1)).toBe('/models/delete {"filename":"Qwen-3.8-Q8.gguf"}');
 });

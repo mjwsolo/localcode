@@ -48,8 +48,8 @@ of the loaded one.
 
 ## What it can control
 
-Ask in plain words, for example "use localcode to turn off my Outlook MCP" or "switch localcode to Qwen".
-The same requests work in LocalCode's own chat.
+Ask in plain words, for example "use localcode to turn off my Outlook MCP", "switch localcode to Qwen" or
+"download AtomicChat's Qwen 4 at IQ2_XXS and run it". The same requests work in LocalCode's own chat.
 
 | | LocalCode open | LocalCode closed |
 | --- | --- | --- |
@@ -57,10 +57,18 @@ The same requests work in LocalCode's own chat.
 | Skills: on, off | Yes | Yes |
 | Thinking level | Now, and saved | Saved for next time |
 | Permissions: ask or auto | Yes | Yes |
-| Model | Loads when the current reply ends | Opens LocalCode with it |
+| Model: load a downloaded one | Loads when the current reply ends | Opens LocalCode with it |
+| Models: search the catalog and Hugging Face, list sizes with what fits this Mac | Yes | No |
+| Models: download a size and load it, stop a download | Yes, after you agree to the size | No |
+| Models: delete a downloaded one (not the loaded one) | Yes, after you agree to the space it frees | No |
+| Image support for the loaded model | Yes, after you agree to the size | No |
+| Experimental features: on, off | Yes | Yes |
+| Diagnose: the support report's text (doctor, settings, log tail, personal details removed) | Yes | No |
+| Update LocalCode | Yes, after you agree; restart to use it | No |
 | Open a menu | Yes | No |
 
-It switches between downloaded models only and never starts a download.
+Nothing downloads or is deleted until you agree to the size it shows. Starting a new chat, undo, exit and restart stay
+yours to type; everything else in the menus can be opened for you to choose.
 
 ## You stay in control
 
@@ -68,7 +76,7 @@ A task sent while LocalCode is open runs as a chat in its window: you see it wor
 questions there, and can stop it with Esc. If a reply is already running, it starts in a new chat that you open with `/resume`. With no
 window open, the task runs by itself, and steps that need a permission are refused.
 
-Adding, removing or turning something on, and auto-accepting permissions, asks you first, in the app you
+Adding, removing, downloading, updating or turning something on, and auto-accepting permissions, asks you first, in the app you
 are using: Claude Code and Codex show the question with Accept and Decline. For an app that cannot show
 it, LocalCode asks in its open window, or in a macOS dialog while it is closed. Adding a server shows its full command. The
 shell sandbox cannot be changed this way, only in its menu.

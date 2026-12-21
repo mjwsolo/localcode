@@ -5,7 +5,7 @@
  */
 import { LocalcodeRpc, type Toast } from "./rpc";
 import { setupModes, type ModesContext } from "./modes";
-import { askOutside, control, NeedsConfirm, type Outside, installedModels, installedSkills, serverList, setComputerUse, switchIn, switchModel, canTurnThinkingOff, windowControl, type ControlHost, type ControlInput, type InstalledModel, type WindowContext } from "./control";
+import { askOutside, control, NeedsConfirm, service, type Outside, installedModels, installedSkills, serverList, setComputerUse, switchIn, switchModel, canTurnThinkingOff, windowControl, type ControlHost, type ControlInput, type InstalledModel, type WindowContext } from "./control";
 import { runOutsideTask, type TaskContext, type TaskResult } from "./outside-task";
 import { existsSync, readdirSync } from "fs";
 import path from "path";
@@ -83,6 +83,7 @@ export function setupOutsideControl(context: TuiContext): () => void {
         models: installedModels,
         switchModel: switchIn(window),
         computerUse: setComputerUse,
+        service,
       });
       await post("/control/result", { id, ok: true, message });
     } catch (error) {

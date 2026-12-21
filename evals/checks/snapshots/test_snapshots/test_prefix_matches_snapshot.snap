@@ -33,7 +33,7 @@ WORKSPACE TASK COMPLETION:
 - Use measured limits and timings; do not invent token counts or inference speed. If blocked, state the specific blocker.
 - Look things up instead of guessing when your knowledge may be stale or missing: an unfamiliar or version-specific library, API, file format or command flag, an error you cannot explain from the project's code, or a request for the latest, current or modern way (including design). Find sources with websearch rather than guessing URLs, read the best ones with webfetch (official docs, changelogs, real examples), then build from what you read.
 
-## Tools (12; sha=eb539f270f44)
+## Tools (12; sha=d0a384a102cf)
 [
   {
     "type": "function",
@@ -151,7 +151,7 @@ WORKSPACE TASK COMPLETION:
     "type": "function",
     "function": {
       "name": "localcode",
-      "description": "Control LocalCode: MCPs, skills, thinking, model, permissions (ask/auto), menus. status lists names.",
+      "description": "Control LocalCode itself, not via the shell: find/download/load/delete models, settings, MCPs, skills, diagnose, update, menus. status lists names.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -159,15 +159,23 @@ WORKSPACE TASK COMPLETION:
             "type": "string",
             "enum": [
               "status",
+              "model",
+              "model_search",
+              "model_download",
+              "model_cancel",
+              "model_delete",
+              "vision",
+              "thinking",
+              "permissions",
+              "experimental",
               "mcp_on",
               "mcp_off",
               "mcp_add",
               "mcp_remove",
               "skill_on",
               "skill_off",
-              "thinking",
-              "model",
-              "permissions",
+              "diagnose",
+              "update",
               "open"
             ]
           },
@@ -176,7 +184,7 @@ WORKSPACE TASK COMPLETION:
           },
           "value": {
             "type": "string",
-            "description": "mcp_add: command or URL"
+            "description": "mcp_add: command/URL. model_download: size"
           }
         },
         "required": [

@@ -3,6 +3,12 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- LocalCode can manage itself when asked, in its own chat or from Claude Code and Codex over MCP: search the catalog and Hugging Face for a model, list its sizes with what fits this Mac, download one and load it (after you agree to the size), stop a download, delete a downloaded model to free space (after you agree), add image support, turn Experimental features on or off, read its own diagnosis (the support report's text) and update itself. Asking "download AtomicChat's Qwen 4 at IQ2_XXS and run it" now works instead of ending in a shell command.
+
 ## 0.6.0 - 2026-12-19
 
 Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc23 below have the details.
