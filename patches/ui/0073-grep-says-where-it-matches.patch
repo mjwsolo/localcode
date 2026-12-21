@@ -1,0 +1,135 @@
+diff --git a/packages/core/src/tool/plugin/grep.ts b/packages/core/src/tool/plugin/grep.ts
+index 60e2e4c4e9..906fd47164 100644
+--- a/packages/core/src/tool/plugin/grep.ts
++++ b/packages/core/src/tool/plugin/grep.ts
+@@ -42,12 +42,30 @@ export const Output = Schema.Array(FileSystem.Match)
+ type EncodedOutput = typeof Output.Encoded
+ 
+ /** Format raw search matches into concise model content. */
+-export const toModelContent = (matches: EncodedOutput, truncated = false, include?: string) => {
+-  // LocalCode: a filtered search that finds nothing says what it left out, so a model does not read
+-  // "no matches in *.py" as "not in the project" and give up (seen on small models in the release gate).
+-  const none = include
+-    ? `No matches found in files matching ${include}. Other file types were not searched.`
+-    : "No matches found"
++/** Matching lines per file extension, most first: "118 in .py files, 2 in .md files". */
++const byType = (counts: Record<string, number>) =>
++  Object.entries(counts)
++    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
++    .map(([ext, n]) => `${n} in ${ext ? `.${ext} files` : "files without an extension"}`)
++    .join(", ")
++
++export const toModelContent = (
++  matches: EncodedOutput,
++  truncated = false,
++  include?: string,
++  elsewhere?: { counts: Record<string, number>; truncated: boolean },
++) => {
++  // LocalCode: a filtered search that finds nothing says where the pattern does match. Told only that
++  // "other file types were not searched", Qwen 3.6 filtered a Python project to *.{ts,js,json}, read the
++  // empty result as "not in the project" and searched the whole disk for eight minutes.
++  const total = elsewhere ? Object.values(elsewhere.counts).reduce((a, b) => a + b, 0) : 0
++  const none = !include
++    ? "No matches found"
++    : !elsewhere
++      ? `No matches found in files matching ${include}. Other file types were not searched.`
++      : total === 0
++        ? `No matches found in files matching ${include}, nor in any other file in the search path.`
++        : `No matches found in files matching ${include}. Without that filter the pattern matches ${elsewhere.truncated ? "at least " : ""}${total} lines in the search path: ${byType(elsewhere.counts)}. Search again with a matching include, or none.`
+   const lines = matches.length === 0 ? [none] : [`Found ${matches.length} matches`]
+   let current = ""
+   for (const match of matches) {
+@@ -126,7 +144,33 @@ export const Plugin = {
+                   limit,
+                 }),
+               )
++              // A filtered search that found nothing: count what the same search finds without the filter.
++              const elsewhere =
++                input.include && result.items.length === 0
++                  ? yield* ToolSearch.bounded(200, (limit) =>
++                      ripgrep.grep({
++                        cwd,
++                        pattern: input.pattern,
++                        file: type === "file" ? path.basename(root) : undefined,
++                        literal: input.literal,
++                        caseSensitive: input.caseSensitive,
++                        limit,
++                      }),
++                    ).pipe(
++                      Effect.map((other) => {
++                        const counts: Record<string, number> = {}
++                        for (const match of other.items) {
++                          const base = path.basename(match.entry.path)
++                          const ext = base.includes(".", 1) ? base.slice(base.lastIndexOf(".") + 1) : ""
++                          counts[ext] = (counts[ext] ?? 0) + 1
++                        }
++                        return { counts, truncated: other.truncated }
++                      }),
++                      Effect.orElseSucceed(() => undefined),
++                    )
++                  : undefined
+               return {
++                elsewhere,
+                 matches: result.items.map((match) =>
+                   FileSystem.Match.make({
+                     ...match,
+@@ -148,6 +192,7 @@ export const Plugin = {
+                   })),
+                   result.truncated,
+                   input.include,
++                  result.elsewhere,
+                 ),
+                 metadata: { matches: result.matches.length, truncated: result.truncated },
+               })),
+diff --git a/packages/core/test/tool-search.test.ts b/packages/core/test/tool-search.test.ts
+index f0558eae15..607631e5df 100644
+--- a/packages/core/test/tool-search.test.ts
++++ b/packages/core/test/tool-search.test.ts
+@@ -237,9 +237,13 @@ describe("search tools", () => {
+     ),
+   )
+ 
+-  it.live("a filtered grep with no matches says other file types were not searched", () =>
++  it.live("a filtered grep with no matches says where the pattern does match", () =>
+     withTempDir((tmp) =>
+-      Effect.promise(() => fs.writeFile(path.join(tmp.path, "limits.toml"), "needle = 1\n")).pipe(
++      Effect.promise(async () => {
++        await fs.writeFile(path.join(tmp.path, "limits.toml"), "needle = 1\n")
++        await fs.writeFile(path.join(tmp.path, "a.ts"), "needle\nneedle again\n")
++        await fs.writeFile(path.join(tmp.path, "Makefile"), "needle:\n")
++      }).pipe(
+         Effect.andThen(
+           withTools(tmp.path, (registry) => executeTool(registry, call("grep", { pattern: "needle", include: "*.py" }))),
+         ),
+@@ -248,7 +252,30 @@ describe("search tools", () => {
+             expect(result).toMatchObject({
+               status: "completed",
+               content: [
+-                { type: "text", text: "No matches found in files matching *.py. Other file types were not searched." },
++                {
++                  type: "text",
++                  text: "No matches found in files matching *.py. Without that filter the pattern matches 4 lines in the search path: 2 in .ts files, 1 in files without an extension, 1 in .toml files. Search again with a matching include, or none.",
++                },
++              ],
++            })
++          }),
++        ),
++      ),
++    ),
++  )
++
++  it.live("a filtered grep that matches nowhere says so", () =>
++    withTempDir((tmp) =>
++      Effect.promise(() => fs.writeFile(path.join(tmp.path, "file.txt"), "haystack\n")).pipe(
++        Effect.andThen(
++          withTools(tmp.path, (registry) => executeTool(registry, call("grep", { pattern: "needle", include: "*.py" }))),
++        ),
++        Effect.tap((result) =>
++          Effect.sync(() => {
++            expect(result).toMatchObject({
++              status: "completed",
++              content: [
++                { type: "text", text: "No matches found in files matching *.py, nor in any other file in the search path." },
+               ],
+             })
+           }),

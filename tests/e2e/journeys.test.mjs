@@ -1256,10 +1256,11 @@ test("a numbered plan shares rounds with independent tools and verifies the edit
     assert.equal(results.length, 7)
     assert.match(results[5], /Ran 1 test.*OK/)
     assert.match(results[0], /Inspect the existing calculation/)
+    // Full-list updates (as Codex and opencode): the reply is the whole list with its counts.
+    assert.match(results[2], /1\. \[x\] Inspect the existing calculation/)
     assert.match(results[2], /2\. \[>\] Correct the addition operator/)
-    assert.doesNotMatch(results[2], /Inspect the existing calculation/)
     assert.match(results[4], /3\. \[>\] Verify the arithmetic tests/)
-    assert.equal(results[6], JSON.stringify("0 open, 3 done."))
+    assert.match(results[6], /0 open, 3 done\./)
   })
 })
 

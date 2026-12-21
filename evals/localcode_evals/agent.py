@@ -133,7 +133,10 @@ class Runtime:
             # Headless runs skip entrypoint.main and runtime_env. Use the same
             # default as interactive sessions unless a trial explicitly overrides it.
             **clean_environ(), "LOCALCODE_CONTEXT": "minimal", **self.overrides,
-            "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_DATA_HOME": str(self.home / ".local/share"),
+            "HOME": str(self.home),
+            # zsh reads its start-up files from ZDOTDIR: inherited, the caller's own ~/.zshenv ran in every shell
+            # command and printed its errors, naming the caller's real home, into every tool result.
+            "ZDOTDIR": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_DATA_HOME": str(self.home / ".local/share"),
             "XDG_CACHE_HOME": str(self.home / ".cache"), "XDG_STATE_HOME": str(self.home / ".local/state"),
             "TMPDIR": str(self.tmp) + "/",
             "LOCALCODE_CONTROL_TOKEN": self.token, "LOCALCODE_SERVER_KEY": self.key,
@@ -322,7 +325,9 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
     and the measurements, and leaves the `.eval/` contract the grader reads."""
     git = lambda *x: subprocess.run(["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "-c", "user.email=e@x", "-c", "user.name=e", *x], cwd=ws, capture_output=True, text=True)
     git("init", "-q"); git("add", "-A"); git("commit", "-qm", "init", "--allow-empty")
-    ev = ws / ".eval"; ev.mkdir(exist_ok=True)
+    # Written to the workspace only after the last turn: between turns these files are project files to
+    # the agent, which then read the harness's own records of the chat back as changed source.
+    ev = ws / ".eval"; records: dict[str, str] = {}
     env = {**rt.base_env, "LOCALCODE_TEST_HOME": str(rt.home), "PWD": str(ws), "LOCALCODE_CONFIG": str(rt.cfg),
            "LOCALCODE_CONTROL_URL": f"http://127.0.0.1:{rt.cport}", "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS": "1", "OPENCODE_DISABLE_LSP_DOWNLOAD": "1"}
     if meta.get("benchmark") == "harnessbench":
@@ -369,7 +374,7 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
             try:
                 r = run_bounded(args, cwd=ws, env=env, text=True, timeout=budget - wall, stdin=subprocess.DEVNULL)
                 out = r.stdout; runtime_failed = runtime_failed or r.returncode != 0
-                _write(ev / f"stderr-turn{i}.txt", r.stderr)
+                records[f"stderr-turn{i}.txt"] = r.stderr
                 if r.returncode != 0: stderr_tail = r.stderr[-1500:]
             except subprocess.TimeoutExpired as e:
                 out = e.stdout or ""; timed_out = True
@@ -381,7 +386,7 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
                 txt = rt.server_log()
                 if txt.count("launch_slot_: id") <= txt.count("stop processing: n_tokens"): break
                 time.sleep(0.05)
-            _write(ev / f"events-turn{i}.jsonl", out)
+            records[f"events-turn{i}.jsonl"] = out
             turn_text: list[str] = []; pending: list[str] = []; turn_calls = 0; turn_first_action = None
             for line in out.splitlines():
                 try: e = json.loads(line)
@@ -425,7 +430,7 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
                 messages.append(ChatMessageAssistant(content="\n".join(pending).strip() or "(no text)"))
             final = "\n".join(turn_text).strip() or final
             calls_per_turn.append(turn_calls)
-            _write(ev / f"final_turn{i}.txt", "\n".join(turn_text).strip())
+            records[f"final_turn{i}.txt"] = "\n".join(turn_text).strip()
             first_action.append(turn_first_action)
             # This turn's own prefill: the first agent-sized request in the server log
             # written during this turn. No timing line means unknown, never zero.
@@ -456,6 +461,7 @@ def run_trial(rt: Runtime, ws: Path, turns: list[str], meta: dict) -> tuple[list
 
     # The .eval contract the hidden grader reads (tasks/README.md).
     changed = changed_paths(ws, CACHE_NOISE_RE)
+    for name, text in records.items(): _write(ev / name, text)
     _write(ev / "diff.txt", "\n".join(changed) + ("\n" if changed else ""))
     _write(ev / "final.txt", final)
     if outside is not None:
@@ -555,7 +561,9 @@ def localcode_ui(ram_gb: int | None = None, env: dict[str, str] | None = None) -
         workspace = Path((await sandbox().exec(["pwd", "-P"])).stdout.strip())
         # One model in memory, one trial at a time; time spent queued is not working time.
         async with concurrency("localcode", 1):
-            rt = await anyio.to_thread.run_sync(runtime_for, state.model.name, ram_gb, overrides)
+            # A task can need its own launch settings, e.g. compaction-depth a context small enough to fill.
+            task_env = {str(k): str(v) for k, v in (state.metadata.get("env") or {}).items()}
+            rt = await anyio.to_thread.run_sync(runtime_for, state.model.name, ram_gb, {**overrides, **task_env})
             # The last user message, so a setup solver can fill in placeholders first.
             messages, metrics = await anyio.to_thread.run_sync(run_trial, rt, workspace, turns_of(state.user_prompt.text), state.metadata)
             runtime = rt.describe()

@@ -57,7 +57,7 @@ export async function pythonWriteHint(tool: string, args: any, python = process.
 }
 
 /** Tool names the engine was written against (opencode v1) for the v2 tools that replaced them. */
-const ENGINE_TOOL: Record<string, string> = { shell: "bash", patch: "apply_patch", todoprogress: "todowrite" };
+const ENGINE_TOOL: Record<string, string> = { shell: "bash", patch: "apply_patch" };
 export const engineTool = (name: string) => ENGINE_TOOL[name] ?? name;
 
 /** Key under which turn context (project excerpts, open todos) is stored on a user message. */
@@ -67,15 +67,13 @@ export type Todo = { content: string; status: "pending" | "in_progress" | "compl
 
 const STATUSES = ["pending", "in_progress", "completed", "cancelled"] as const;
 
-/** Checklist replacements and one-based progress updates. Older lists may also carry IDs and priorities. */
+/** The whole checklist, sent in full on every update. Older lists may also carry IDs and priorities. */
 export const TodoInput = {
   type: "object",
   properties: {
-    done: { type: "integer", minimum: 1, description: "Number of the item just verified" },
-    start: { type: "integer", minimum: 1, description: "Number of the pending item to start" },
     todos: {
       type: "array",
-      description: "Full list only for initial planning or changes to tasks. Omit for progress.",
+      description: "The full list with each item's current status.",
       items: {
         type: "object",
         properties: {
@@ -88,51 +86,10 @@ export const TodoInput = {
   },
 } as const;
 
-/** Validate the model's checklist; a malformed call fails with a message the model can act on. */
-export function parseTodos(input: unknown, current: readonly Todo[] = []): Todo[] {
-  const { done, start } = (input ?? {}) as { done?: number; start?: number };
-  if (done !== undefined || start !== undefined) {
-    // Some models fill unused array fields with []. It must never clear the plan here.
-    const supplied = (input as { todos?: unknown }).todos;
-    const updated = current.map(item => ({ ...item }));
-    const active = updated.findIndex(t => t.status === "in_progress") + 1;
-    // A retry can repeat a committed half-step. Never complete a different task
-    // to reconcile an out-of-order update, or reopen completed/cancelled work.
-    if (done !== undefined) {
-      const status = updated[done - 1]?.status;
-      if (!Number.isSafeInteger(done) || !(status === "completed" || status === "in_progress" ||
-          (status === "pending" && !active))) {
-        throw new Error(active
-          ? `Item ${active} is active. Only mark it done after verification.\n${renderChecklist(current)}`
-          : `Choose an open item by number.\n${renderChecklist(current)}`);
-      }
-      updated[done - 1].status = "completed";
-    }
-    if (start !== undefined) {
-      const status = updated[start - 1]?.status;
-      if (!Number.isSafeInteger(start) || !(status === "in_progress" ||
-          (status === "pending" && !updated.some(t => t.status === "in_progress")))) {
-        throw new Error(`No change. Start a pending item when none is active.\n${renderChecklist(current)}`);
-      }
-      updated[start - 1].status = "in_progress";
-    }
-    // Accept a redundant list only if it describes exactly this transition.
-    if (supplied !== undefined && !(Array.isArray(supplied) && supplied.length === 0)) {
-      const echo = parseTodos({ todos: supplied });
-      const matches = (t: Todo, expected: Todo) =>
-        t.content === expected.content && t.status === expected.status &&
-        (t.id === undefined || t.id === expected.id) &&
-        (t.priority === undefined || t.priority === expected.priority);
-      const positions = [done, start].filter((n): n is number => n !== undefined);
-      const full = echo.length === updated.length && echo.every((t, i) => matches(t, updated[i]));
-      // A model can echo just the changed items. Never treat this as a replacement.
-      const changed = echo.length === positions.length && echo.every((t, i) => matches(t, updated[positions[i] - 1]));
-      if (!full && !changed) {
-        throw new Error("Conflicting checklist changes. Send either the full list or item numbers alone.");
-      }
-    }
-    return updated;
-  }
+/** Read the model's checklist. As with Codex's update_plan and opencode's todowrite, every update is
+ *  the full list with each item's status, recorded as sent. A numbered done/start form (0.6.0 betas)
+ *  let Gemma reopen finished items with {"done":2,"start":1} and flip between states 478 times. */
+export function parseTodos(input: unknown): Todo[] {
   const todos = (input as { todos?: unknown } | null)?.todos;
   if (!Array.isArray(todos)) throw new Error("todowrite needs a todos array: [{content, status}]");
   return todos.map((item, index) => {
@@ -151,7 +108,7 @@ export function parseTodos(input: unknown, current: readonly Todo[] = []): Todo[
 // Status names are already in the schema. Keep the shared prompt small.
 export const TODO_DESCRIPTION = [
   "Plan once for 3+ steps or multiple tasks. Include each deliverable and keep user commands verbatim.",
-  "Start one item at a time. Use todoprogress by number after each verified step, alongside independent work.",
+  "Send the full list with each item's status every time. Mark an item completed only after it is done and verified.",
   "Keep blocked work in_progress and add a follow-up explaining why.",
 ].join(" ");
 
@@ -434,7 +391,7 @@ export default {
       const execute = async (input: unknown, context: { sessionID: string }) => {
         const current: Todo[] = hooks["localcode.todos"](context.sessionID);
         const step: number | undefined = hooks["localcode.requestedStep"](context.sessionID);
-        let list = parseTodos(input, current);
+        let list = parseTodos(input);
         // A model may resend only the remaining tasks, cancelling deferred work.
         // Keep the original numbering and only accept the requested status change.
         if (step && current[step - 1]) {
@@ -442,53 +399,29 @@ export default {
           const matching = list.filter(t => t.content === target.content);
           const item = list.length === current.length && list[step - 1].content === target.content
             ? list[step - 1] : matching.length === 1 ? matching[0] : undefined;
-          if (!item || item.status === "cancelled") throw new Error(`Update only item ${step} by number. Leave other tasks unchanged.`);
-          list = current.map((t, i) => i === step - 1 ? { ...t, status: item.status } : t);
+          // Only the requested step can change; anything else in the call is ignored, never refused,
+          // so a mismatched list cannot trap the model in a retry loop.
+          list = item && item.status !== "cancelled"
+            ? current.map((t, i) => i === step - 1 ? { ...t, status: item.status } : t)
+            : current.map(t => ({ ...t }));
         }
         // The engine keeps each session's list (and saves it with the session's state).
         await hooks.event({ event: { type: "todo.updated", properties: { sessionID: context.sessionID, todos: list } } });
         const open = list.filter((todo) => todo.status !== "completed" && todo.status !== "cancelled").length;
-        const activeItem = list.findIndex(t => t.status === "in_progress") + 1;
         const cancelled = list.filter(t => t.status === "cancelled").length;
         const counts = `${open} open, ${list.length - open - cancelled} done.${cancelled ? ` ${cancelled} cancelled.` : ""}`;
-        const pending = list.findIndex(t => t.status === "pending") + 1;
-        // Only the model-facing progress receipt is shortened. Keep the full
-        // checklist for initial plans, revisions, scoped requests and retries.
-        const progress = !step && !Array.isArray((input as { todos?: unknown }).todos) &&
-          list.some((item, i) => item.status !== current[i]?.status);
-        const focus = activeItem || pending;
-        const summary = progress
-          ? focus ? `${focus}. [${activeItem ? ">" : " "}] ${list[focus - 1].content}` : ""
-          : renderChecklist(list);
-        const hint = !open ? "" : step && list[step - 1]?.status === "completed"
-          ? " Requested step complete. Leave other items pending."
-          : activeItem
-          ? ` After verification use todoprogress {"done":${activeItem}}${pending && !step ? ' with "start" if continuing' : ""}.`
-          : ' To begin a pending item, call todoprogress with "start" and its number only.';
-        return { content: `${summary ? summary + "\n" : ""}${counts}${hint}`, metadata: { todos: list } };
+        const ignored = !!step && list.every((t, i) => t.status === current[i]?.status) &&
+          parseTodos(input).some((t, i) => t.status !== current[i]?.status || t.content !== current[i]?.content);
+        const hint = ignored ? ` The user asked for item ${step} only, so only its status can change.`
+          : open && step && list[step - 1]?.status === "completed" ? " Requested step complete. Leave other items pending." : "";
+        return { content: `${renderChecklist(list)}\n${counts}${hint}`, metadata: { todos: list } };
       };
-      // Keep the schemas stable across turns. Echoing all task descriptions
-      // alongside item numbers otherwise cancels the generation savings.
-      const { todos, done, start } = TodoInput.properties;
       tools.add({
         name: "todowrite",
         description: TODO_DESCRIPTION,
-        input: { type: "object", properties: { todos }, required: ["todos"] },
+        input: { type: "object", properties: { todos: TodoInput.properties.todos }, required: ["todos"] },
         options: { codemode: false },
         execute,
-      });
-      tools.add({
-        name: "todoprogress",
-        description: "Update by item number after verification. Omit the list.",
-        input: { type: "object", properties: { done, start }, additionalProperties: false },
-        options: { codemode: false },
-        execute: (input: unknown, context: { sessionID: string }) => {
-          if (!input || typeof input !== "object" || !("done" in input || "start" in input) ||
-              Object.keys(input).some(key => key !== "done" && key !== "start")) {
-            throw new Error("Send done or start with item numbers only. Use todowrite to revise the list.");
-          }
-          return execute(input, context);
-        },
       });
       tools.add({
         name: "localcode",

@@ -7,9 +7,9 @@ todowrite plans three steps; the user limits the first turn to step 1, so the pl
 workspace changes: calc.py
 
 ## Prefix (request 1)
-system prompt: 3308 chars, sha=2f50bd64b5d3
-settings: {"max_completion_tokens": 28416, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
-tools (13; sha=34819915cce7):
+system prompt: 3461 chars, sha=635ab3d38cff
+settings: {"max_completion_tokens": 28511, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+tools (12; sha=eb539f270f44):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
   - glob: Find files by name pattern, for example "**/*.js" or "src/**/*.ts".; args=[hidden, limit, path, pattern]; sha=7d6bc3f2902f
   - grep: Search file contents with a regular expression (or exact text with literal). Returns fi...; args=[caseSensitive, include, limit, literal, path, pattern]; sha=68e70cf976f7
@@ -18,8 +18,7 @@ tools (13; sha=34819915cce7):
   - read: Read a file or list a directory. - Text lines come back as "N: content"; the prefix is ...; args=[limit, offset, path]; sha=13dc1ccaee94
   - shell: Run in the project root. Use relative paths and workdir for subfolders. Commands run on...; args=[background, command, outside_sandbox, timeout, workdir]; sha=5459f884c85e
   - skill: Load one of the available skills by id. Its instructions and resources are added to the...; args=[id]; sha=aa3d7d8535dc
-  - todoprogress: Update by item number after verification. Omit the list.; args=[done, start]; sha=1df42c1c5dcb
-  - todowrite: Plan once for 3+ steps or multiple tasks. Include each deliverable and keep user comman...; args=[todos]; sha=589a989a5105
+  - todowrite: Plan once for 3+ steps or multiple tasks. Include each deliverable and keep user comman...; args=[todos]; sha=722ed4d81185
   - webfetch: Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html....; args=[format, full, timeout, url]; sha=3fabc5b9b6f9
   - websearch: Search the web. Use this for current information beyond knowledge cutoff. The current y...; args=[query]; sha=ffd3fd2079cd
   - write: Write a whole file, overwriting any existing file at that path; missing parent director...; args=[content, path]; sha=8550b07038ce
@@ -40,14 +39,14 @@ tools (13; sha=34819915cce7):
 
     Add a docstring to add() in calc.py, add a sub(a, b) function, then run the tests. Do only the first step for now.
 -- request 2 (turn 1; scripted #2; extends request 1 (+2)) --
-settings: {"max_completion_tokens": 32272, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+settings: {"max_completion_tokens": 32294, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [01] assistant:
     -> todowrite {"todos": [{"content": "Add a docstring to add()", "status": "in_progress", "priority": "medium"}, {"content": "Add sub(a, b)", "status": "pending", "priority": "medium"}, {"content": "Run the tests", "status": "pending", "priority": "medium"}]} (call_001)
 [02] tool (call_001):
     1. [>] Add a docstring to add()
     2. [ ] Add sub(a, b)
     3. [ ] Run the tests
-    3 open, 0 done. After verification use todoprogress {"done":1} with "start" if continuing.
+    3 open, 0 done.
 -- request 3 (turn 1; scripted #3; extends request 2 (+2)) --
 settings: {"max_completion_tokens": 32310, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [03] assistant:
@@ -55,20 +54,20 @@ settings: {"max_completion_tokens": 32310, "model": "canned-model", "stream": tr
 [04] tool (call_002):
     Edited calc.py (1 replacement)
 -- request 4 (turn 1; scripted #4; extends request 3 (+2)) --
-settings: {"max_completion_tokens": 32271, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+settings: {"max_completion_tokens": 32294, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [05] assistant:
     -> todowrite {"todos": [{"content": "Add a docstring to add()", "status": "completed", "priority": "medium"}, {"content": "Add sub(a, b)", "status": "pending", "priority": "medium"}, {"content": "Run the tests", "status": "pending", "priority": "medium"}]} (call_003)
 [06] tool (call_003):
     1. [x] Add a docstring to add()
     2. [ ] Add sub(a, b)
     3. [ ] Run the tests
-    2 open, 1 done. To begin a pending item, call todoprogress with "start" and its number only.
+    2 open, 1 done.
 -- request 5 (turn 1; scripted #5; extends request 4 (+2)) --
-settings: {"max_completion_tokens": 32077, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+settings: {"max_completion_tokens": 32078, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [07] assistant:
     Step 1 is done: add() has a docstring.
 [08] user:
-    SYSTEM: You still have 2 unfinished todo(s). Re-read the user's latest message: "Add a docstring to add() in calc.py, add a sub(a, b) function, then run the tests. Do only the first step for now.". If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: Add sub(a, b). Mark a todo completed via todoprogress only when it is genuinely done; if it already is, just mark it. Your earlier answer is already shown to the user: do not write it again. When you are done, add only what changed or what you found, in a few lines.
+    SYSTEM: You still have 2 unfinished todo(s). Re-read the user's latest message: "Add a docstring to add() in calc.py, add a sub(a, b) function, then run the tests. Do only the first step for now.". If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: Add sub(a, b). Mark a todo completed with todowrite only when it is genuinely done; if it already is, just mark it. Your earlier answer is already shown to the user: do not write it again. When you are done, add only what changed or what you found, in a few lines.
 
     YOUR OPEN TODOS (from todowrite; the task is not complete until every one is completed):
     2. [ ] Add sub(a, b)
@@ -90,14 +89,14 @@ settings: {"max_completion_tokens": 32310, "model": "canned-model", "stream": tr
 [12] tool (call_004):
     Edited calc.py (1 replacement)
 -- request 8 (turn 2; scripted #8; extends request 7 (+2)) --
-settings: {"max_completion_tokens": 32280, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+settings: {"max_completion_tokens": 32294, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [13] assistant:
     -> todowrite {"todos": [{"content": "Add a docstring to add()", "status": "completed", "priority": "medium"}, {"content": "Add sub(a, b)", "status": "completed", "priority": "medium"}, {"content": "Run the tests", "status": "in_progress", "priority": "medium"}]} (call_005)
 [14] tool (call_005):
     1. [x] Add a docstring to add()
     2. [x] Add sub(a, b)
     3. [>] Run the tests
-    1 open, 2 done. After verification use todoprogress {"done":3}.
+    1 open, 2 done.
 -- request 9 (turn 2; scripted #9; extends request 8 (+2)) --
 settings: {"max_completion_tokens": 32292, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [15] assistant:

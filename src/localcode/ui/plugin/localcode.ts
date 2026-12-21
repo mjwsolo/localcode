@@ -21,7 +21,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isNudge } from "./context";
 import { isImagePart, needsVision } from "./vision";
-import { renderExcerpts, retrievalTokens, retrieve } from "./retrieval";
+import { changedFiles, changedTokens, refresh, renderChanged, toolPath, type Seen } from "./changed";
 
 /** What the engine needs from its host: nudges, aborts and notifications. */
 export type EngineClient = {
@@ -319,7 +319,7 @@ function printedTool(answer: string, truncated = false) {
   if (!tool || (!truncated && !answer.trimEnd().endsWith("</tool_call>"))) return;
   if (tool.startsWith("computer_")) return { kind: "desktop", prefix };
   if (/^(?:websearch|webfetch|web_search|web_fetch)$/.test(tool)) return { kind: "web", prefix };
-  if (/^(?:bash|shell|write|edit|read|glob|grep|apply_patch|patch|todowrite|todoprogress)$/.test(tool)) return { kind: "workspace", prefix };
+  if (/^(?:bash|shell|write|edit|read|glob|grep|apply_patch|patch|todowrite)$/.test(tool)) return { kind: "workspace", prefix };
 }
 
 export function printedToolKind(answer: string, truncated = false) {
@@ -428,14 +428,15 @@ const computerOp = (ev: ToolEvent) => ev.tool.startsWith("computer_") ? String(e
 /**
  * The same call returning the same result, back to back: nothing new can come of another one. The runtime's own
  * check (doom_loop) sees identical calls only within one model step, and a looping model makes one per step.
- * A checklist posted again is harmless, and scrolling or pressing a key again is how a long page is read.
+ * No tool is exempt, as in opencode's and Gemini CLI's loop checks: a checklist call refused the same way
+ * 382 times went unseen while todowrite was. Scrolling or pressing a key again is how a long page is read.
  */
 export class SameCall {
   private key = "";
   count = 0;
   evidence = "";
   observe(ev: ToolEvent): "none" | "nudge" | "stop" {
-    if (ev.tool === "todowrite" || ["scroll", "press_key", "hotkey"].includes(computerOp(ev))) return "none";
+    if (["scroll", "press_key", "hotkey"].includes(computerOp(ev))) return "none";
     const result = String(ev.output ?? "");
     // A call with no result to compare is a different call: it breaks the run.
     const key = result.trim() ? createHash("sha256").update(JSON.stringify([ev.tool, ev.args ?? null, result])).digest("hex") : "";
@@ -470,7 +471,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   // Where earlier versions kept it: still read (never written or deleted) so a session keeps its state.
   const legacyStateDir = join(directory, ".localcode-agent");
   const stateFile = (sessionID: string) => `session-${sessionID.replace(/[^A-Za-z0-9_-]/g, "_")}.json`;
-  type SessionState = { todos?: Todo[]; model?: string | null; toolOrder?: string[]; seen?: boolean };
+  type SessionState = { todos?: Todo[]; model?: string | null; toolOrder?: string[]; seen?: Seen };
   const loadSession = (sessionID: string): SessionState => {
     for (const dir of [stateDir, legacyStateDir]) { try { return JSON.parse(readFileSync(join(dir, stateFile(sessionID)), "utf8")) ?? {}; } catch {} }
     return {};
@@ -607,9 +608,6 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     } catch {}
   }
 
-  // Sessions this process has handled a user turn of. The first user turn of a session that already has
-  // turns on disk, in a process that has not seen it, is a reopen (see retrieval.ts).
-  const seenSessions = new Set<string>();
   async function contextBudget(): Promise<{ budget?: number; ctx?: number }> {
     const control = process.env.LOCALCODE_CONTROL_URL;
     if (!control) return {};
@@ -621,20 +619,16 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       return {};
     }
   }
-  /** Current source matching a reopened session's question, as a text part (empty when nothing matches). */
-  async function reopenExcerpts(question: string): Promise<string> {
+  /** The files this session read or wrote that changed on disk since it last saw them, as a text part
+   *  with their current lines (see changed.ts). Empty when none changed. */
+  async function changedSource(sessionID: string): Promise<string> {
+    const seen = loadSession(sessionID).seen ?? {};
+    const files = changedFiles(seen);
+    if (!files.length) return "";
+    saveSession(sessionID, { seen: refresh(seen) });
     const { budget, ctx } = await contextBudget();
-    const tokens = retrievalTokens(budget, ctx);
-    if (!tokens) return "";
-    try {
-      const started = Date.now();
-      const excerpts = await retrieve(directory, question, tokens);
-      log(`reopen retrieval: ${excerpts.length} excerpt(s) in ${Date.now() - started} ms, up to ${tokens} tokens`);
-      return renderExcerpts(excerpts);
-    } catch (e: any) {
-      log(`reopen retrieval failed: ${e?.message ?? e}`);
-      return "";
-    }
+    log(`changed on disk since last seen: ${files.length} file(s)`);
+    return renderChanged(files, directory, changedTokens(budget, ctx));
   }
 
   async function nudge(sessionID: string, text: string) {
@@ -769,15 +763,11 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       }
       beginTurn(input.sessionID, text);
       const add = (value: string) => output.parts.push({ type: "text", text: `\n\n${value}`, synthetic: true, sessionID: input.sessionID, messageID: input.messageID } as any);
-      // A session with earlier turns, first seen by this process: give the model the project's
-      // current source for the question, right after it (it rides with this message from now on).
-      const reopened = !seenSessions.has(input.sessionID) && Object.keys(loadSession(input.sessionID)).length > 0;
-      seenSessions.add(input.sessionID);
-      if (!reopened) saveSession(input.sessionID, { seen: true });
-      if (reopened && userText) {
-        const excerpts = await reopenExcerpts(userText);
-        if (excerpts) add(excerpts);
-      }
+      // A file this session read or wrote was edited outside it since (by the user, between messages):
+      // give the model its current lines with this message, as Claude Code does. Only those files are
+      // checked. The list is kept on disk: a headless `run` is one process per turn.
+      const source = await changedSource(input.sessionID);
+      if (source) add(source);
       // Open todos travel with the turn (user message or nudge), never in the
       // system prompt, so the cached prefix stays stable across todo updates.
       const open = renderTodos(todos, true);
@@ -787,6 +777,9 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
     "tool.execute.after": async (input: { tool: string; args: any; sessionID?: string }, output: { output?: string; metadata?: any }) => {
       const ev: ToolEvent = { tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata };
       if (input.sessionID) {
+        // What the session's own tools changed is not news to it.
+        const read = ["read", "write", "edit", "multiedit"].includes(input.tool) && ev.metadata?.error !== true ? toolPath(input.args, directory) : undefined;
+        saveSession(input.sessionID, { seen: refresh(loadSession(input.sessionID).seen ?? {}, read) });
         breakLoop(input.sessionID, ev);
         const pid = ev.metadata?.status === "running" ? ev.metadata.pid : undefined;
         if (input.tool === "bash" && Number.isInteger(pid) && pid > 0) waitingFor.set(input.sessionID, { pid, at: Date.now() });
@@ -1024,7 +1017,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       const asked = lastTyped.length > 400 ? `${lastTyped.slice(0, 150)} … ${lastTyped.slice(-250)}` : lastTyped;
       // Todos from an earlier request: the user may have moved on to something else.
       const moved = todosThisTurn ? "" : ` These todos are from an earlier request: if the latest message asks for something else, cancel them with todowrite and finish.`;
-      await nudge(sessionID, `${NUDGE_PREFIX} You still have ${open.length} unfinished todo(s). Re-read the user's latest message: "${asked}".${moved} If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: ${next.content}. Mark a todo completed via todoprogress only when it is genuinely done; if it already is, just mark it.${onScreen(lastAnswer)}`);
+      await nudge(sessionID, `${NUDGE_PREFIX} You still have ${open.length} unfinished todo(s). Re-read the user's latest message: "${asked}".${moved} If it limited the work (only some of the steps, or stop and wait), stop now: leave the remaining todos pending, do not do them, and tell the user what you did and which todos are still open. Otherwise the task is not complete: continue now with: ${next.content}. Mark a todo completed with todowrite only when it is genuinely done; if it already is, just mark it.${onScreen(lastAnswer)}`);
     },
   };
 };

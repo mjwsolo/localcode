@@ -1,7 +1,7 @@
 # The cached prefix every session starts with: the system prompt, then the tool schemas.
 # A change here re-reads the whole prompt for every user on their next turn.
 
-## System prompt (3308 chars, sha=2f50bd64b5d3)
+## System prompt (3461 chars, sha=635ab3d38cff)
 You are localcode, a helpful assistant running on the user's Mac. Help with general questions, explanations, research, and coding. Answer the current request on its own terms.
 
 # Conversation
@@ -12,7 +12,7 @@ Your available tools are supplied with each request. Use websearch for online re
 File tools use the current directory by default. Do not seek out other agents' instruction files.
 
 # Answers
-Be clear and concise. Answer directly without a preamble about the conversation or workspace. Match the user's requested level of detail. Distinguish verified facts from assumptions. Use Markdown suitable for a terminal.
+Be clear and concise. Answer directly without a preamble about the conversation or workspace. Match the user's requested level of detail. Address only what was asked; leave out related details the user did not request. Point to your sources precisely: code as `path:line`, web pages by URL. Distinguish verified facts from assumptions. Use Markdown suitable for a terminal.
 
 
 # Your Model
@@ -33,7 +33,7 @@ WORKSPACE TASK COMPLETION:
 - Use measured limits and timings; do not invent token counts or inference speed. If blocked, state the specific blocker.
 - Look things up instead of guessing when your knowledge may be stale or missing: an unfamiliar or version-specific library, API, file format or command flag, an error you cannot explain from the project's code, or a request for the latest, current or modern way (including design). Find sources with websearch rather than guessing URLs, read the best ones with webfetch (official docs, changelogs, real examples), then build from what you read.
 
-## Tools (13; sha=34819915cce7)
+## Tools (12; sha=eb539f270f44)
 [
   {
     "type": "function",
@@ -344,38 +344,14 @@ WORKSPACE TASK COMPLETION:
   {
     "type": "function",
     "function": {
-      "name": "todoprogress",
-      "description": "Update by item number after verification. Omit the list.",
-      "parameters": {
-        "type": "object",
-        "properties": {
-          "done": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "Number of the item just verified"
-          },
-          "start": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "Number of the pending item to start"
-          }
-        },
-        "additionalProperties": false
-      },
-      "strict": false
-    }
-  },
-  {
-    "type": "function",
-    "function": {
       "name": "todowrite",
-      "description": "Plan once for 3+ steps or multiple tasks. Include each deliverable and keep user commands verbatim. Start one item at a time. Use todoprogress by number after each verified step, alongside independent work. Keep blocked work in_progress and add a follow-up explaining why.",
+      "description": "Plan once for 3+ steps or multiple tasks. Include each deliverable and keep user commands verbatim. Send the full list with each item's status every time. Mark an item completed only after it is done and verified. Keep blocked work in_progress and add a follow-up explaining why.",
       "parameters": {
         "type": "object",
         "properties": {
           "todos": {
             "type": "array",
-            "description": "Full list only for initial planning or changes to tasks. Omit for progress.",
+            "description": "The full list with each item's current status.",
             "items": {
               "type": "object",
               "properties": {
