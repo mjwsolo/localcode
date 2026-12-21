@@ -1,13 +1,44 @@
 # Demo recordings
 
-The README aquarium is a 13-second illustration. It uses synthetic interactions and
-shows the result of a follow-up edit. The timing is illustrative. To rebuild it on
-a Mac with Node and ffmpeg, run these commands from the repository root.
+## README demo (`readme/`)
 
-    work=$(mktemp -d)
-    cp docs/demo-tapes/aquarium.cjs "$work/"
-    npm install --prefix "$work" --no-save --ignore-scripts @napi-rs/canvas@0.1.80
-    node "$work/aquarium.cjs" | ffmpeg -y -f rawvideo -pix_fmt rgba -s 960x500 -r 25 -i - -filter_complex 'split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=none:diff_mode=rectangle' -loop 0 docs/assets/demo/localcode-demo.gif
+The README GIF and the landing-page video are one real LocalCode 0.6.0 run, cut like a
+short launch video. Nothing in the window is drawn: the terminal is the real TUI filmed
+by VHS, the browser window is the page the agent wrote, filmed by Playwright. The only
+drawn parts are the wallpaper, window frames, captions, the speed pill and the two cards.
+
+Script (28.8 s):
+
+| Time | Shot | Caption |
+| --- | --- | --- |
+| 0.0 | Intro card: logo, "A coding agent that runs on your Mac." | |
+| 2.6 | LocalCode home screen, Qwen 4 35B (Q4) loaded, 1x | Qwen 4 35B, running on this Mac. |
+| 4.0 | The prompt being typed, 4x | Ask for a real app: an agent trace viewer. |
+| 7.2 | The agent planning, writing `index.html` and checking it, 10x | It plans, writes the code and checks its own work. |
+| 14.8 | Its summary, "Completed in 1m 17s", 1x | Done in 1m 17s, on a local model. |
+| 17.3 | The viewer it built, served on `localhost:8000`, loaded with the trace of this same run (`trace_export.py`), one row expanded, 1x | The viewer it built, replaying its own run. |
+| 25.4 | Outro card: tagline and `uv tool install localcode` | |
+
+The prompt is in `readme/prompt.txt`. The take is unedited apart from the speed ramps;
+the agent's own files are filmed as written, with its sample `trace.jsonl` swapped for
+the export of the real session so the viewer shows the run you just watched.
+
+To rebuild (needs vhs, tmux, ffmpeg, Python with Pillow, numpy and Playwright, and the
+Qwen 4 35B-A3B Q4 files already downloaded):
+
+    cd docs/demo-tapes/readme
+    VENV=/path/to/venv-with-localcode ./record.sh          # real take into takef/
+    S=/private/tmp/lcdemo/home/code/trace-viewer
+    python3 trace_export.py /private/tmp/lcdemo/home/.local/share/localcode-agent/opencode.db "$S/trace.jsonl"
+    (cd "$S" && python3 -m http.server 8000 --bind 127.0.0.1 &)
+    python3 film_page.py http://localhost:8000/ viewf view_plan.json
+    python3 build.py cut.json takef viewf ../../public/demo/localcode-demo.mp4 ../../assets/demo/localcode-demo.gif
+
+`record.sh` makes a throwaway HOME under `/private/tmp/lcdemo`, so no personal path or
+account name reaches the screen, and `drive.py` types the prompt and answers LocalCode's
+own permission prompts with "Allow once". Every run of the model is different: check the
+take's frames, then set the source seconds in `cut.json` to match. Check every frame for
+personal details before committing.
 
 The step-by-step GIFs under `docs/public/demo/` are recorded from the real app with
 [vhs](https://github.com/charmbracelet/vhs). Re-record after any change to

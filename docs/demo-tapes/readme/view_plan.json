@@ -1,0 +1,1 @@
+[["hold",1.8],["scroll",190,0.9],["hold",0.2],["movesel",".row >> nth=4",0.8],["click"],["hold",2.2],["scroll",230,1.0],["hold",1.2]]

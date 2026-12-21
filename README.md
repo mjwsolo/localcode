@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://mjwsolo.github.io/localcode/"><img src="https://raw.githubusercontent.com/mjwsolo/localcode/main/docs/assets/demo/localcode-demo.gif" alt="Illustrated LocalCode demo. Build a pixel aquarium, ask to feed the fish, and click to watch them swim toward the food." width="900"></a>
+  <a href="https://mjwsolo.github.io/localcode/"><img src="https://raw.githubusercontent.com/mjwsolo/localcode/main/docs/assets/demo/localcode-demo.gif" alt="Real LocalCode 0.6.0 run with Qwen 4 35B on a Mac: one prompt builds an agent trace viewer, the agent checks its own work, and the viewer replays the run that built it." width="900"></a>
 </p>
 
 ## Install
