@@ -271,3 +271,17 @@ test("update and image support ask first; experimental on asks, off does not", a
   expect(asked).toHaveLength(1);
   expect(JSON.parse(readFileSync(join(dir, "cli.json"), "utf8")).theme).toEqual({ name: "x" });
 });
+
+
+test("a download that fails is reported at once, not after the load wait", async () => {
+  const realFetch = globalThis.fetch;
+  process.env.LOCALCODE_CONTROL_URL = "http://svc";
+  const notes: string[] = [];
+  globalThis.fetch = (async (url: string) => new Response(JSON.stringify(String(url).endsWith("/select") ? { ok: true }
+    : { state: "ready", current: "gemma", download: { filename: "M-IQ2_XXS.gguf", state: "error", detail: "Not enough disk space" } }))) as any;
+  try {
+    await switchModel({ alias: "M-IQ2_XXS", title: "M", group: "hf:M", filename: "M-IQ2_XXS.gguf" }, () => true, () => false,
+      (_v, m) => notes.push(m), 1, 5);
+  } finally { globalThis.fetch = realFetch; delete process.env.LOCALCODE_CONTROL_URL; }
+  expect(notes.at(-1)).toBe("Could not switch to M-IQ2_XXS: Not enough disk space");
+});

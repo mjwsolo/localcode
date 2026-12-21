@@ -440,6 +440,8 @@ export async function switchModel(model: InstalledModel, select: () => boolean, 
     for (let n = 0; ; n++) {
       const st = await service("/status");
       if (st.state === "error") throw new Error(st.detail || "it could not be loaded");
+      // A download that fails (no disk space, no connection) leaves the loaded model ready: say why at once.
+      if (st.download?.filename === model.filename && st.download.state === "error") throw new Error(st.download.detail || "the download failed");
       if (st.state === "ready" && st.current === model.alias && select()) break;
       if (n > limit && st.state !== "downloading") throw new Error("it took too long to load");
       await pause();
