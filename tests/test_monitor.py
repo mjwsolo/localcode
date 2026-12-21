@@ -14,9 +14,10 @@ def test_monitor_survives_launcher(tmp_path):
 
     log = tmp_path / "build.log"
     log.write_text("DONE")
-    first = cli("start", str(log), "--until", "DONE")
-    second = cli("start", str(log), "--until", "NEVER")
-    third = cli("start", str(log), "--until", "TIMEOUT", "--timeout", "1")
+    # --quiet: a match here must not post a real notification on the Mac running the tests.
+    first = cli("start", str(log), "--until", "DONE", "--quiet")
+    second = cli("start", str(log), "--until", "NEVER", "--quiet")
+    third = cli("start", str(log), "--until", "TIMEOUT", "--timeout", "1", "--quiet")
     cli("stop", second)
     assert first + " watching" in cli("list")
     with log.open("a") as out:

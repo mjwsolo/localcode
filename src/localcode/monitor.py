@@ -44,9 +44,9 @@ def worker():
         cfg = json.load(sys.stdin)
         state = _watch(job, cfg["fd"], cfg["needle"].encode(), cfg["timeout"])
     except Exception:
-        state = "failed"
+        cfg, state = {}, "failed"
     _save(job, state)
-    if state == "matched" and sys.platform == "darwin":
+    if state == "matched" and cfg.get("notify", True) and sys.platform == "darwin":
         subprocess.run(["/usr/bin/osascript", "-e",
                         'display notification "Log match found" with title "LocalCode monitor"'],
                        timeout=10, check=False)
@@ -59,6 +59,7 @@ def main(argv):
     start.add_argument("file", type=Path)
     start.add_argument("--until", required=True)
     start.add_argument("--timeout", type=int, default=3600)
+    start.add_argument("--quiet", action="store_true", help="record the match without a macOS notification")
     sub.add_parser("list")
     sub.add_parser("stop").add_argument("id")
     args = parser.parse_args(argv)
@@ -93,7 +94,7 @@ def main(argv):
                 pass_fds=(fd,), cwd="/", stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, start_new_session=True, env={"HOME": str(Path.home())})
             with proc.stdin as stream:
-                stream.write(json.dumps(dict(fd=fd, needle=args.until, timeout=args.timeout)).encode())
+                stream.write(json.dumps(dict(fd=fd, needle=args.until, timeout=args.timeout, notify=not args.quiet)).encode())
         except OSError:
             _save(job, "failed")
             raise
