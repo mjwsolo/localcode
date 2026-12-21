@@ -1489,7 +1489,9 @@ class Supervisor:
         rows, fetched = memory.get(g.hf_repo, cached or ([], 0))
         if cached and cached[1] > fetched:
             rows, fetched = cached
-        if refresh and time.time() - fetched >= 86400:
+        # Opening the picker re-checks the repo (one small request, at most once a minute): a listing
+        # is reused while the repo's commit is unchanged, so sizes uploaded since show at once.
+        if refresh:
             lock = self.__dict__.setdefault("_quant_lock", threading.Lock())
             with lock:
                 pending = self.__dict__.setdefault("_quant_pending", set())
@@ -1501,7 +1503,7 @@ class Supervisor:
                     self.__dict__.setdefault("_quant_done", {})[g.hf_repo] = done
                     def fetch():
                         try:
-                            listed = fetch_quants(g.hf_repo)
+                            listed = fetch_quants(g.hf_repo, revalidate=True)
                             # Stamp with the time the listing was really fetched. A failed
                             # fetch returns the stale cache or [] and writes nothing, so it
                             # must not look fresh (that hid variants for a day).

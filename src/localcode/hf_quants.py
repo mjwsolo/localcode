@@ -28,6 +28,7 @@ from .split_gguf import display_alias, parse_shard
 # weights) carry their real size under entry["lfs"]["size"]; small files use
 # entry["size"]. We read both defensively.
 _TREE_URL = "https://huggingface.co/api/models/{repo}/tree/{revision}?recursive=true"
+_INFO_URL = "https://huggingface.co/api/models/{repo}"
 _CACHE_TTL_SEC = 24 * 60 * 60  # treat cache fresh for 24h
 _TIMEOUT_SEC = 15.0
 
@@ -313,11 +314,33 @@ def _read_cache(hf_repo: str, revision: str | None = None) -> tuple[list[Quant],
         return None
 
 
-def _write_cache(hf_repo: str, quants: list[Quant], revision: str = "main") -> None:
+def _cached_sha(hf_repo: str, revision: str = "main") -> str:
+    """The repo commit the saved listing was taken at, "" when unknown."""
+    try:
+        return str(json.loads(_cache_path(hf_repo, revision).read_text()).get("sha") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def repo_sha(hf_repo: str) -> str:
+    """The repo's current commit on Hugging Face (one small request), "" when it cannot be told."""
+    try:
+        resp = httpx.get(_INFO_URL.format(repo=hf_repo), params={"expand[]": "sha"}, timeout=_TIMEOUT_SEC,
+                         follow_redirects=True, headers={"User-Agent": "localcode/hf_quants"})
+        resp.raise_for_status()
+        sha = resp.json().get("sha")
+        return sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha) else ""
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return ""
+
+
+def _write_cache(hf_repo: str, quants: list[Quant], revision: str = "main", sha: str = "") -> None:
     p = _cache_path(hf_repo, revision)
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         payload = {"header_labels": 4, "hashes": 1, "fetched_at": time.time(), "quants": [asdict(q) for q in quants]}
+        if sha:
+            payload["sha"] = sha
         p.write_text(json.dumps(payload, indent=2))
     except OSError:
         pass  # caching is best-effort; never fail the caller over it
@@ -379,7 +402,7 @@ def listing_failed(hf_repo: str) -> bool:
     return hf_repo in _failed
 
 
-def fetch_quants(hf_repo: str, revision: str | None = None) -> list[Quant]:
+def fetch_quants(hf_repo: str, revision: str | None = None, revalidate: bool = False) -> list[Quant]:
     """List the GGUF quants of ``hf_repo`` (sorted by size ascending) at ``revision``
     (default: the commit its downloads are pinned to, see pinned_revision).
 
@@ -390,8 +413,13 @@ def fetch_quants(hf_repo: str, revision: str | None = None) -> list[Quant]:
     """
     revision = revision or pinned_revision(hf_repo)
     cached = _read_cache(hf_repo, revision)
-    # Fresh cache wins outright — no network call needed.
-    if cached and cached[1] and (revision != "main" or (time.time() - cached[1]) < _CACHE_TTL_SEC):
+    # ``revalidate`` (the picker was opened): a listing of `main` is reused only while the repo's
+    # commit is the one it was taken at, so sizes uploaded since show at once. One small request.
+    sha = repo_sha(hf_repo) if revalidate and revision == "main" else ""
+    if cached and cached[1] and sha and sha == _cached_sha(hf_repo, revision):
+        return cached[0]
+    # Otherwise a fresh cache wins outright — no network call needed.
+    if cached and cached[1] and not sha and (revision != "main" or (time.time() - cached[1]) < _CACHE_TTL_SEC):
         return cached[0]
 
     try:
@@ -442,7 +470,7 @@ def fetch_quants(hf_repo: str, revision: str | None = None) -> list[Quant]:
             if candidates and not quants:
                 return []  # retry a failed header request instead of caching it forever
     quants.sort(key=lambda q: q.size_gb)
-    _write_cache(hf_repo, quants, revision)
+    _write_cache(hf_repo, quants, revision, sha)
     return quants
 
 

@@ -1837,6 +1837,15 @@ def _quant_label(filename: str) -> str:
     return tail or stem
 
 
+def _listed_revision(group: ModelGroup) -> str:
+    """The commit a quant listing of ``group`` describes: a community repo's pinned commit, else the
+    commit of `main` the listing was taken at ("main" when that was not recorded)."""
+    if getattr(group, "community", False):
+        return group.revision
+    from .hf_quants import _cached_sha
+    return _cached_sha(group.hf_repo) or "main"
+
+
 def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
                      shards: tuple[tuple[str, int], ...] | list = (), sha256: str | None = None) -> ModelChoice:
     """Mint a ModelChoice for a specific quant of `group` so the EXISTING
@@ -1872,11 +1881,12 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
                   else (None, 0.0, None, (), None))
     return ModelChoice(
         key=f"{group.key}:{label}",
-        revision=exact.revision if exact else group.revision,
-        # The listing's digest describes the revision that was listed: the pinned commit of a
-        # community repo, else `main`. A group pinned elsewhere downloads another revision.
-        sha256=exact.sha256 if exact else (
-            (sha256 or None) if getattr(group, "community", False) or group.revision == "main" else None),
+        # A size only the listing knows downloads from the commit that listing was taken at: a
+        # community repo's pinned commit, else the commit of `main` the picker listed. The curated
+        # pin is older than sizes uploaded since, which then could not be found (404).
+        revision=exact.revision if exact else _listed_revision(group),
+        # The listing's digest describes the revision that was listed.
+        sha256=exact.sha256 if exact else (sha256 or None),
         size_bytes=exact.size_bytes if exact else None,
         name=f"{group.display_name} ({label})",
         hf_repo=group.hf_repo,
