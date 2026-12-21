@@ -95,8 +95,10 @@ def test_choice_carries_the_listing_hash_for_unpinned_downloads():
     from localcode.models_catalog import choice_for_quant
     assert choice_for_quant(_group(), "m-Q4_K_M.gguf", 5.0, (), SHA).sha256 == SHA
     assert choice_for_quant(_group(community=False, revision="main"), "m-Q4_K_M.gguf", 5.0, (), SHA).sha256 == SHA
-    # Listed at main but downloaded at another commit: the listing's digest does not apply.
-    assert choice_for_quant(_group(community=False), "m-Q4_K_M.gguf", 5.0, (), SHA).sha256 is None
+    # A pinned group's size that only the listing knows downloads from the listed commit, so the
+    # listing's digest applies (the pin predates it: fetching there was a 404).
+    pinned = choice_for_quant(_group(community=False), "m-Q4_K_M.gguf", 5.0, (), SHA)
+    assert pinned.sha256 == SHA and pinned.revision != "c" * 40
     projector = choice_for_quant(_group(mmproj_filename="mm.gguf", mmproj_hf_filename="mmproj-F16.gguf",
                                         mmproj_sha256=SHA), "m-Q4_K_M.gguf", 5.0)
     assert projector.mmproj_sha256 == SHA
