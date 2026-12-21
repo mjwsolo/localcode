@@ -59,8 +59,7 @@ def service_report() -> dict:
     from .model_files import model_files
     from .models_catalog import model_dir
     from .ui.ports import find_running
-    result = {'context': os.environ.get('LOCALCODE_CONTEXT', 'minimal'),
-              'models_dir': str(model_dir()), 'installed_models': len(model_files(model_dir()))}
+    result = {'models_dir': str(model_dir()), 'installed_models': len(model_files(model_dir()))}
     try:
         processes = subprocess.check_output(['ps', '-axo', 'pid,ppid,rss,comm'], text=True, timeout=3)
         servers = []

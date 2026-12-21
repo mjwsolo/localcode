@@ -32,12 +32,22 @@ Loopback alone is not a boundary, since a web page can send requests to a local 
 | 2 | **Version listing** | Hugging Face repo API | When you open a model in `/models`, to list the versions its repo ships |
 | 3 | **Image projector** | `huggingface.co` | With a vision model's download, included in the size you agree to, or when you paste an image into a model downloaded without it and confirm the size |
 | 4 | **Voice** | The recorder runtime (about 60 MB) and speech model (about 514 MB) | The first time you use voice input, after a consent screen that lists both |
-| 5 | **`websearch` tool** | DuckDuckGo, with no account or key | Whenever the model calls it |
-| 6 | **`webfetch` tool** | The URL named in the call | Whenever the model calls it. Page text is capped at 20,000 characters |
+| 5 | **`websearch` tool** | Parallel, and DuckDuckGo when Parallel fails. Or DuckDuckGo only, or nobody: your choice in `/settings`. No account or key | Whenever the model calls it. Only the search words are sent. For a DuckDuckGo search, LocalCode also opens the first results itself, as with `webfetch` |
+| 6 | **`webfetch` tool** | The URL named in the call | Whenever the model calls it. The page's own menus, sidebars, header and footer are left out unless the model asks for the whole page. Page text is capped at 20,000 characters |
 | 7 | **MCP servers** | Wherever you pointed them | Whenever the model calls one of their tools |
 | 8 | **Shell commands** | Wherever the command goes | Whenever a `bash` call runs; commands inside the project do not prompt |
 
-Web search works out of the box with a keyless DuckDuckGo backend.
+The search words are sent without an account or key. The model writes them, so they can contain something from
+your chat or files. Each search in the chat shows which service answered. **Web search** in `/settings` decides who
+gets them, also for `localcode run` and tasks from other apps:
+
+- **Recommended** (the default): searches go to Parallel, a search company. It returns the parts of each page that
+  matter. Its free searches are limited per hour and connection; when they are used up, or Parallel fails, the same
+  search goes to DuckDuckGo. Parallel gets a random id per chat, which it asks for to count free searches.
+- **DuckDuckGo only**: DuckDuckGo names the pages, and LocalCode opens the first five itself and gives the model the
+  parts that match the search. DuckDuckGo stops answering a connection that searches a lot in a short time; LocalCode
+  then says so instead of reporting no results.
+- **Off**: LocalCode does not search the web.
 
 The web tools, MCP tools and shell commands all run without a permission prompt;
 see [Permissions](/localcode/start-here/permissions).

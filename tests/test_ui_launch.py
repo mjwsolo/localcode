@@ -56,7 +56,7 @@ def test_missing_binary_refuses_plainly(monkeypatch, capsys):
     with pytest.raises(SystemExit) as e:
         entrypoint.main([])
     assert e.value.code == 1
-    assert "pip install -U localcode" in capsys.readouterr().err
+    assert "uv tool install --reinstall localcode" in capsys.readouterr().err
 
 
 def test_missing_project_dir_is_an_error(tmp_path, capsys):

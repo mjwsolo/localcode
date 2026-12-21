@@ -810,6 +810,46 @@ void dequantize_tq1_0(device const block_tq1_0 * xb, short il, thread type4x4 & 
     reg = (type4x4) values;
 }
 
+// PTQ1_S: 16 interleaved groups of five trits, then 8 of five and two of four, one scale per 128
+// weights and one 2-bit step per 4 consecutive weights (ggml-common.h). Group g of a block, in weight order.
+constant float ptq1_s_step[20] = { GGML_PTQ1_S_STEP_TABLE };
+
+inline float4 ptq1_s_group(device const block_ptq1_s & xb, short g) {
+    constexpr ushort pow3[5] = {1, 3, 9, 27, 81};
+    ushort4 p;
+    if (g < 20) {
+        device const uint8_t * q = xb.qs + 4*(g & 3);
+        p = ushort4(q[0], q[1], q[2], q[3]) * pow3[g >> 2];
+    } else if (g < 30) {
+        device const uint8_t * q = xb.qs + 16 + 4*(g & 1);
+        p = ushort4(q[0], q[1], q[2], q[3]) * pow3[(g - 20) >> 1];
+    } else {
+        const ushort a = pow3[2*(g - 30)], b = pow3[2*(g - 30) + 1];
+        p = ushort4(xb.qh[0]*a, xb.qh[1]*a, xb.qh[0]*b, xb.qh[1]*b);
+    }
+    const ushort4 digit = ((p & 0xff) * 3) >> 8; // 1 is a zero weight
+    const ushort4 used  = select(ushort4(1), ushort4(0), digit == 1);
+    const ushort  code  = (xb.st[g >> 2] >> (2*(g & 3))) & 3;
+    return (float4(digit) - 1.0f) * ptq1_s_step[5*code + used.x + used.y + used.z + used.w];
+}
+
+// The same group times 4 activations: p is the power of 3 that brings each byte's trit to the top
+inline float ptq1_s_dot(uchar4 packed, ushort4 p, ushort code, float4 v) {
+    const uchar4 digit = uchar4((ushort4(uchar4(ushort4(packed) * p)) * 3) >> 8); // 1 is a zero weight
+    const ushort used  = popcount(as_type<uint>(digit ^ uchar4(1)) & 0x01010101u);
+    return ptq1_s_step[5*(code & 3) + used] * dot(float4(digit) - 1.0f, v);
+}
+
+template <typename type4x4>
+void dequantize_ptq1_s(device const block_ptq1_s * xb, short il, thread type4x4 & reg) {
+    const float d = xb->d;
+    float4x4 values;
+    FOR_UNROLL (short j = 0; j < 4; ++j) {
+        values[j] = d * ptq1_s_group(*xb, 4*il + j);
+    }
+    reg = (type4x4) values;
+}
+
 template <typename type4x4>
 void dequantize_tq2_0(device const block_tq2_0 * xb, short il, thread type4x4 & reg) {
     device const uint8_t * qs = xb->qs;

@@ -3,9 +3,9 @@
  * the request arrives on stdin, the answer leaves on stdout. The person is asked with a macOS dialog, and the
  * caller opens LocalCode when the answer names a model to `open`.
  */
-import { control, savedServers, installedSkills, type ControlInput, type InstalledModel } from "./control";
+import { askOutside, control, NeedsConfirm, savedServers, type Outside, installedSkills, type ControlInput, type InstalledModel } from "./control";
 
-const { request, models, python } = (await Bun.stdin.json()) as { request: ControlInput; models: InstalledModel[]; python: string };
+const { request, models, python } = (await Bun.stdin.json()) as { request: ControlInput & Outside; models: InstalledModel[]; python: string };
 
 // The text is an argument, never part of the script. Esc, Reject and no answer are all a no.
 const SCRIPT = `on run argv
@@ -18,14 +18,14 @@ try {
   const message = await control(request, {
     servers: async () => savedServers(),
     skills: () => installedSkills(),
-    async ask(what) {
+    ask: askOutside(request, async (what) => {
       const dialog = Bun.spawn(["/usr/bin/osascript", "-e", SCRIPT, `Another app asks LocalCode to:\n\n${what}`], { stdout: "ignore", stderr: "ignore" });
       if ((await dialog.exited) !== 0) throw new Error("The user said no. Nothing was changed.");
-    },
+    }),
     async window() { return undefined; },
     models: async () => ({ current: undefined, models }),
-    async switchModel(model, ask) {
-      await ask(`Open LocalCode with ${model.alias}`);
+    // Opening a downloaded model gives nobody any access, and an open window switches without asking too.
+    async switchModel(model) {
       open = model.alias;
       return `Opening LocalCode with ${model.alias}.`;
     },
@@ -40,5 +40,5 @@ try {
   });
   console.log(JSON.stringify({ ok: true, message, open }));
 } catch (error) {
-  console.log(JSON.stringify({ ok: false, message: error instanceof Error ? error.message : String(error) }));
+  console.log(JSON.stringify({ ok: false, message: error instanceof Error ? error.message : String(error), ...(error instanceof NeedsConfirm ? { confirm: error.what } : {}) }));
 }

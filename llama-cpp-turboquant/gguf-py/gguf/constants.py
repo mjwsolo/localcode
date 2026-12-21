@@ -7879,6 +7879,7 @@ class GGMLQuantizationType(IntEnum):
     Q2_0    = 42
     F8_E4M3 = 43
     PTQ1_0  = 143
+    PTQ1_S  = 146
     # TurboQuant (localcode fork-local) -- reserved block, see ggml.h
     TQ3_1S  = 67
     TQ4_1S  = 68
@@ -8145,6 +8146,7 @@ GGML_QUANT_SIZES: dict[GGMLQuantizationType, tuple[int, int]] = {
     GGMLQuantizationType.Q2_0:    (64, 2 + 16),
     GGMLQuantizationType.F8_E4M3: (1, 1),
     GGMLQuantizationType.PTQ1_0:  (128, 2 + 24 + 2),
+    GGMLQuantizationType.PTQ1_S:  (128, 2 + 24 + 2 + 8),
     GGMLQuantizationType.TQ3_1S:  (32, 2 + 2 + 12),
     GGMLQuantizationType.TQ4_1S:  (32, 2 + 2 + 16),
 }

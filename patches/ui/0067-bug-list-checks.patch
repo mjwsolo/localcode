@@ -1,0 +1,775 @@
+diff --git a/packages/app/src/localcode/sheet.tsx b/packages/app/src/localcode/sheet.tsx
+--- a/packages/app/src/localcode/sheet.tsx
++++ b/packages/app/src/localcode/sheet.tsx
+@@ -253,6 +253,8 @@ export function DialogLocalCode(props: {
+     }
+     listedSince = 0
+     setWaiting(undefined)
++    // Loaded, but something its download should have brought is missing (a drafter, image support).
++    if (st.detail) setError(st.detail)
+     if (entry) props.model?.set({ providerID: "localcode", modelID: alias }, { recent: true })
+     void refreshCatalog()
+   }
+@@ -631,7 +633,7 @@ function Versions(props: { group: Group; onPick: (q: Quant) => void; onBack: ()
+           </Show>
+           <Show when={community()}>
+             <span data-slot="localcode-community-note" class="px-1 pt-2 text-[13px] text-v2-text-text-muted">
+-              Community · Unverified
++              Community
+             </span>
+           </Show>
+         </Show>
+diff --git a/packages/core/src/session/compaction.ts b/packages/core/src/session/compaction.ts
+--- a/packages/core/src/session/compaction.ts
++++ b/packages/core/src/session/compaction.ts
+@@ -196,6 +196,9 @@ Break the objective into smaller goals and report which are completed, which are
+ ### Blocked
+ - [anything blocking progress, and why; otherwise "(none)"]
+ 
++## Findings
++- [what has been found so far that the final answer or the remaining work needs: the actual figures, names, dates, quotes, results and the link or file each came from, copied exactly; or "(none)"]
++
+ ## Next Move
+ 1. [ordered list of next actions, or "(none)"]
+ 
+@@ -210,6 +213,7 @@ List the files and directories, other than the current working directory, that a
+ const SUMMARY_RULES = `Rules:
+ - Keep each section concise. Use terse, single-line bullets, not prose paragraphs or nested lists.
+ - Prefer short references over detailed restatement. It is fine to leave out information the next agent can recover from the code or the files listed above.
++- What came from the web, a command or a tool cannot be recovered from files. Write the findings the answer depends on out in full under Findings; never only say that they were found.
+ - That never applies to what the user stated or asked you to remember, even when a file also holds it: write each such fact and rule out in full, word for word, under Requirements. The next agent may be asked for it without opening any file.
+ - Preserve exact file paths, symbols, commands, error strings, URLs, and identifiers.
+ - Carry forward only user questions or requests that remain unanswered or require further action. Do not repeat ones that newer history has answered or resolved. Preserve exact wording when carrying one forward.
+@@ -242,8 +246,8 @@ export const buildPrompt = (update: boolean, legacy = false) => {
+           "The existing checkpoint was written with an earlier format that recorded far more detail than this one asks for. Rewrite it at the level of detail described below rather than carrying its detail forward. Keep its requirements, decisions, and open questions; they came from earlier conversation with the user.",
+         ]
+       : []),
+-    "Newer history always takes precedence over the existing checkpoint. Preserve previous information unless newer history clearly contradicts, supersedes, resolves, or makes it stale. If something is no longer relevant to continuing the work, you may remove it, except facts and rules the user stated or asked you to remember: keep those word for word unless the user changed them.",
+-    "Incorporate newer requirements, decisions, progress, and context. Reconcile Work State and Next Move: move completed work out of Active, remove resolved blockers and answered questions, and preserve unresolved or pending work.",
++    "Newer history always takes precedence over the existing checkpoint. Preserve previous information unless newer history clearly contradicts, supersedes, resolves, or makes it stale. If something is no longer relevant to continuing the work, you may remove it, except facts and rules the user stated or asked you to remember: keep those word for word unless the user changed them. Keep what is under Findings in full until the answer that needs it has been given.",
++    "Incorporate newer requirements, decisions, findings, progress, and context. Reconcile Work State and Next Move: move completed work out of Active, remove resolved blockers and answered questions, and preserve unresolved or pending work.",
+     "Return only the updated Markdown sections. Do not reproduce the `<conversation-checkpoint>`, `<summary>`, or `<recent-context>` wrapper tags from the previous checkpoint.",
+     ...shared,
+   ].join("\n\n")
+diff --git a/packages/core/test/session-compaction.test.ts b/packages/core/test/session-compaction.test.ts
+--- a/packages/core/test/session-compaction.test.ts
++++ b/packages/core/test/session-compaction.test.ts
+@@ -378,12 +378,19 @@ test("compaction prompt requires the checkpoint headings in order", () => {
+     "### Completed",
+     "### Active",
+     "### Blocked",
++    "## Findings",
+     "## Next Move",
+     "## Relevant Files",
+     "## Important Context",
+   ])
+ })
+ 
++test("compaction asks for what was found, not only that it was found, and carries it forward", () => {
++  for (const prompt of [SessionCompaction.buildPrompt(false), SessionCompaction.buildPrompt(true)])
++    expect(prompt).toContain("never only say that they were found")
++  expect(SessionCompaction.buildPrompt(true)).toContain("Keep what is under Findings in full")
++})
++
+ test("compaction update prompt rewrites legacy checkpoints only when asked", () => {
+   const rewrite = "The existing checkpoint was written with an earlier format"
+   expect(SessionCompaction.buildPrompt(true, true)).toContain(rewrite)
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -990,7 +990,7 @@ function App() {
+         title: `Switch to session in quick slot ${i + 1}`,
+         category: "Session",
+         palette: undefined,
+-        enabled: () => !sessionTabs.enabled(),
++        enabled: () => !sessionTabs.enabled() && !controlUrl(),
+         run: () => local.session.quickSwitch(i + 1),
+       })),
+       {
+@@ -1439,7 +1439,7 @@ function App() {
+ 
+   Keymap.createLayer(() => ({
+     mode: "global",
+-    enabled: () => !sessionTabs.enabled(),
++    enabled: () => !sessionTabs.enabled() && !controlUrl(),
+     bindings: pinnedSessionBindingCommands,
+   }))
+ 
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -149,43 +149,6 @@ export const settings: Setting[] = [
+     labels: ["off", "on"],
+     keywords: ["seatbelt", "internet", "permissions", "sandbox"],
+   },
+-  {
+-    title: "Tabs",
+-    category: "Tabs",
+-    path: ["tabs", "mode"],
+-    description: "Whether sessions open in tabs",
+-    default: "auto",
+-    values: ["off", "on", "auto"],
+-  },
+-  {
+-    title: "Tabs shown for",
+-    category: "Tabs",
+-    path: ["tabs", "scope"],
+-    description: "Whether tabs are kept per folder or shared everywhere",
+-    default: "cwd",
+-    values: ["cwd", "global"],
+-    labels: ["this folder", "all folders"],
+-  },
+-  {
+-    title: "Tab position",
+-    category: "Tabs",
+-    path: ["tabs", "layout"],
+-    description: "Whether tabs run along the top or down the side",
+-    default: "horizontal",
+-    values: ["horizontal", "vertical"],
+-    labels: ["top", "side"],
+-    keywords: ["sidebar", "orientation", "left"],
+-  },
+-  {
+-    title: "Indicators",
+-    category: "Tabs",
+-    path: ["tabs", "indicators"],
+-    description: "Whether tabs show status icons or always numbers",
+-    default: "status",
+-    values: ["status", "numbers"],
+-    labels: ["status icons", "always show numbers"],
+-    keywords: ["tab numbers", "number mode", "status icons"],
+-  },
+   {
+     title: "Diff layout",
+     category: "Diffs",
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -58,12 +58,6 @@ type Group = {
+   drafting?: string
+ }
+ 
+-/** Picker column: what the model reads (text, or text and images), and what image support still costs to download. */
+-export function visionLabel(g: { vision?: string; vision_size_gb?: number }) {
+-  if (g.vision === "ready" || g.vision === "included") return "Text & Images"
+-  if (g.vision === "download") return `Text & Images +${(g.vision_size_gb ?? 0).toFixed(1)} GB`
+-  return "Text"
+-}
+ type Quant = {
+   unsupported?: string
+   filename: string
+@@ -851,6 +845,9 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+     const started = Date.now()
+     let shown = started
+     let ready = 0
++    let silent = 0
++    // What the download left out (a drafter, image support), said once the model is loaded.
++    let missing = ""
+     const timer = setInterval(async () => {
+       if (ready) {
+         // Up to 10 s for the runtime to list the new alias.
+@@ -865,7 +862,9 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+         }
+         local.model.set({ providerID: LOCALCODE_PROVIDER_ID, modelID: q.alias }, { recent: true })
+         toast.show(
+-          q.fit === "split"
++          missing
++            ? { variant: "warning", title: "Model loaded", message: `${label}. ${missing}`, duration: 12_000 }
++            : q.fit === "split"
+             ? {
+                 variant: "success",
+                 title: "Model loaded",
+@@ -876,15 +875,20 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+             : { variant: "success", title: "Model loaded", message: label },
+         )
+         // One toast at a time: for a split model the note above matters more than the images hint.
+-        if (q.fit !== "split") void import("./localcode-vision").then((m) => m.visionHint(toast))
++        if (q.fit !== "split" && !missing) void import("./localcode-vision").then((m) => m.visionHint(toast))
+         return
+       }
+       let st: Status
+       try {
+         st = await getJSON<Status>("/status")
+       } catch {
++        // A busy Mac can miss a few answers; a service that stays silent is gone.
++        if (++silent < 30) return
++        clearInterval(timer)
++        toast.show({ variant: "error", title: "Could not load model", message: "Could not reach the model service. Exit and run localcode again." })
+         return
+       }
++      silent = 0
+       setLastStatus(st)
+       if (st.state === "downloading") {
+         if (last !== "downloading") toast.show({ variant: "info", message: `Downloading ${props.group.display_name} · ${q.label}` })
+@@ -899,6 +903,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+           return
+         }
+         ready = Date.now()
++        missing = st.detail ?? ""
+         return
+       }
+       if (st.state === "error") {
+diff --git a/packages/tui/src/component/dialog-open.tsx b/packages/tui/src/component/dialog-open.tsx
+--- a/packages/tui/src/component/dialog-open.tsx
++++ b/packages/tui/src/component/dialog-open.tsx
+@@ -120,7 +120,7 @@ export function DialogOpen(props: { sessions: SessionInfo[]; onLoad: (sessions:
+   }
+   const [worktrees, worktreeActions] = createResource(projectID, (projectID) =>
+     client.api.worktree.list({ projectID }).catch((error: unknown) => {
+-      toast.show({ title: "Loading worktrees failed", message: errorMessage(error), variant: "error" })
++      toast.show({ title: "Could not load worktrees", message: errorMessage(error), variant: "error" })
+       return []
+     }),
+   )
+@@ -475,7 +475,7 @@ export function DialogOpen(props: { sessions: SessionInfo[]; onLoad: (sessions:
+                 location.set(target)
+               })
+               .catch((error: unknown) =>
+-                toast.show({ title: "Creating worktree failed", message: errorMessage(error), variant: "error" }),
++                toast.show({ title: "Could not create worktree", message: errorMessage(error), variant: "error" }),
+               )
+               .finally(() => setCreating(false))
+           }}
+diff --git a/packages/tui/src/component/dialog-session-list.tsx b/packages/tui/src/component/dialog-session-list.tsx
+--- a/packages/tui/src/component/dialog-session-list.tsx
++++ b/packages/tui/src/component/dialog-session-list.tsx
+@@ -18,6 +18,7 @@ import { DialogSessionRename } from "./dialog-session-rename"
+ import { Spinner } from "./spinner"
+ import { errorMessage } from "../util/error"
+ import { useSessionTabs } from "../context/session-tabs"
++import { controlUrl } from "../util/localcode"
+ import { useStorage } from "../context/storage"
+ import { useConfig, useNewDesigns } from "../config"
+ import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
+@@ -123,8 +124,10 @@ export function DialogSessionList() {
+     return { message: "No sessions.", error: false }
+   })
+ 
++  // Upstream pins chats and gives them number keys where there are no tabs. LocalCode has neither.
++  const noPins = () => sessionTabs.enabled() || !!controlUrl()
+   const quickSwitchHint = createMemo(() => {
+-    if (sessionTabs.enabled()) return
++    if (noPins()) return
+     const first = shortcuts.get("session.quick_switch.1")
+     const last = shortcuts.get("session.quick_switch.9")
+     if (!first || !last) return
+@@ -148,7 +151,7 @@ export function DialogSessionList() {
+         .filter((session) => !session.parentID)
+         .map((session) => [session.id, session]),
+     )
+-    const pinned = sessionTabs.enabled() ? [] : local.session.pinned().filter((sessionID) => sessionMap.has(sessionID))
++    const pinned = noPins() ? [] : local.session.pinned().filter((sessionID) => sessionMap.has(sessionID))
+     const pinnedSet = new Set(pinned)
+     const slotByID = new Map(local.session.slots().map((sessionID, index) => [sessionID, index + 1]))
+ 
+@@ -161,7 +164,7 @@ export function DialogSessionList() {
+         relative.startsWith("..") || path.isAbsolute(relative)
+           ? Locale.truncate(path.basename(relative), 25)
+           : undefined
+-      const slot = sessionTabs.enabled() ? undefined : slotByID.get(session.id)
++      const slot = noPins() ? undefined : slotByID.get(session.id)
+       const deleting = toDelete() === session.id
+       const attention = sessionTabs.status(session.id).attention
+       return {
+@@ -254,7 +257,7 @@ export function DialogSessionList() {
+         {
+           command: "session.pin.toggle",
+           title: "pin/unpin",
+-          hidden: sessionTabs.enabled(),
++          hidden: noPins(),
+           onTrigger: (option) => local.session.togglePin(option.value),
+         },
+         {
+diff --git a/packages/tui/src/component/dialog-session-rename.tsx b/packages/tui/src/component/dialog-session-rename.tsx
+--- a/packages/tui/src/component/dialog-session-rename.tsx
++++ b/packages/tui/src/component/dialog-session-rename.tsx
+@@ -22,7 +22,7 @@ export function DialogSessionRename(props: { sessionID: string; currentTitle?: s
+           .then(() => dialog.clear())
+           .catch((error) =>
+             toast.show({
+-              message: `Failed to rename session: ${errorMessage(error)}`,
++              message: `Could not rename session: ${errorMessage(error)}`,
+               variant: "error",
+               duration: 5000,
+             }),
+diff --git a/packages/tui/src/component/dialog-skill.tsx b/packages/tui/src/component/dialog-skill.tsx
+--- a/packages/tui/src/component/dialog-skill.tsx
++++ b/packages/tui/src/component/dialog-skill.tsx
+@@ -15,7 +15,6 @@ const IMPORT_SKILLS_ROW = "__import_skills__"
+ 
+ export type DialogSkillProps = {
+   location?: LocationRef
+-  onSelect: (skill: string) => void
+ }
+ 
+ /** The list of skills that are off after toggling `id`. */
+diff --git a/packages/tui/src/component/dialog-stash.tsx b/packages/tui/src/component/dialog-stash.tsx
+--- a/packages/tui/src/component/dialog-stash.tsx
++++ b/packages/tui/src/component/dialog-stash.tsx
+@@ -66,8 +66,9 @@ export function DialogStash(props: { onSelect: (entry: StashEntry) => void }) {
+         const entries = stash.list()
+         const entry = entries[option.value]
+         if (entry) {
+-          stash.remove(option.value)
++          // Restored first: if that fails, the prompt is still in the stash.
+           props.onSelect(entry)
++          stash.remove(option.value)
+         }
+         dialog.clear()
+       }}
+diff --git a/packages/tui/src/component/dialog-workspaces.tsx b/packages/tui/src/component/dialog-workspaces.tsx
+--- a/packages/tui/src/component/dialog-workspaces.tsx
++++ b/packages/tui/src/component/dialog-workspaces.tsx
+@@ -279,7 +279,7 @@ export function DialogWorkspaces(props: DialogWorkspacesProps) {
+         if (forcedError) {
+           toast.show({
+             variant: "error",
+-            title: "Failed to delete worktree",
++            title: "Could not delete worktree",
+             message: errorMessage(forcedError),
+           })
+           reopen()
+@@ -293,7 +293,7 @@ export function DialogWorkspaces(props: DialogWorkspacesProps) {
+       }
+       toast.show({
+         variant: "error",
+-        title: "Failed to delete worktree",
++        title: "Could not delete worktree",
+         message: errorMessage(error),
+       })
+       return
+diff --git a/packages/tui/src/component/localcode-import.tsx b/packages/tui/src/component/localcode-import.tsx
+--- a/packages/tui/src/component/localcode-import.tsx
++++ b/packages/tui/src/component/localcode-import.tsx
+@@ -63,6 +63,7 @@ export function DialogImport(props: { kind?: "mcp" | "skill" }) {
+       onBack={() => dialog.clear()}
+       onDismiss={() => { finishStepBack(); dialog.clear() }}
+       enterLabel="import"
++      footerKeys="space import"
+       actions={[{
+         command: "dialog.import.item", title: "Import", bind: "space", silent: true,
+         onTrigger: (option) => option.onSelect?.(dialog),
+diff --git a/packages/tui/src/component/localcode-voice.tsx b/packages/tui/src/component/localcode-voice.tsx
+--- a/packages/tui/src/component/localcode-voice.tsx
++++ b/packages/tui/src/component/localcode-voice.tsx
+@@ -50,7 +50,7 @@ export async function ensureVoiceReady(
+       <DialogConfirm
+         title="Set up voice?"
+         message={`Runs on this Mac. One-time download: ${totalMb} MB.`}
+-        label={{ confirm: "Download and enable" }}
++        label={{ confirm: "Download" }}
+         onConfirm={() => resolve(true)}
+         onCancel={() => resolve(false)}
+       />
+diff --git a/packages/tui/src/component/logo.tsx b/packages/tui/src/component/logo.tsx
+--- a/packages/tui/src/component/logo.tsx
++++ b/packages/tui/src/component/logo.tsx
+@@ -67,7 +67,7 @@ export function Logo() {
+     if (!controlUrl()) return local.model.catalogReady ? modelName(local.model.parsed().model) : previous
+     const st = lastStatus()
+     if (st?.state === "loading") return `Loading ${modelName(st.model ?? "model")}…`
+-    if (st?.state === "downloading") return "Model downloading"
++    if (st?.state === "downloading") return `Downloading ${modelName(st.model ?? "model")}…`
+     // A first download: its progress is in the footer, so the header only says nothing is loaded yet.
+     if (!st?.current && backgroundDownload(st)) return "No model loaded yet"
+     if (!st?.current) return "No model loaded · /models"
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -29,7 +29,6 @@ import { parseSlashHead } from "../../prompt/parse"
+ import { createStore, produce, unwrap } from "solid-js/store"
+ import { emptyPrompt, usePromptHistory, type ChipData, type PromptInfo, type PromptPartRef } from "../../prompt/history"
+ import { registerComposer, saveDraft, takeDraft } from "./draft-stash"
+-import { Skill } from "@opencode/schema/skill"
+ import { computePromptTraits } from "../../prompt/traits"
+ import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../prompt/part"
+ import { usePromptStash } from "../../prompt/stash"
+@@ -309,7 +308,7 @@ export function Prompt(props: PromptProps) {
+           if (!sessionID) {
+             setPendingDirectory(directory)
+             const location = await client.api.location.get({ location: { directory } }).catch((error) => {
+-              toast.show({ title: "Failed to change directory", message: errorMessage(error), variant: "error" })
++              toast.show({ title: "Could not change directory", message: errorMessage(error), variant: "error" })
+               return undefined
+             })
+             if (!location) {
+@@ -326,7 +325,7 @@ export function Prompt(props: PromptProps) {
+             (error) => error,
+           )
+           if (error) {
+-            toast.show({ title: "Failed to change directory", message: errorMessage(error), variant: "error" })
++            toast.show({ title: "Could not change directory", message: errorMessage(error), variant: "error" })
+             return
+           }
+           if (sourceProjectID) directoryRecents.touch(sourceProjectID, directory)
+@@ -780,36 +779,7 @@ export function Prompt(props: PromptProps) {
+         category: "Prompt",
+         slash: { name: "skills" },
+         run: () => {
+-          dialog.replace(() => (
+-            <DialogSkill
+-              location={currentLocation.ref}
+-              onSelect={(skill) => {
+-                if (store.prompt.skills?.some((item) => item.id === skill)) return
+-                const text = `@${skill}`
+-                const start = input.cursorOffset
+-                const end = start + measure(text)
+-                input.insertText(text + " ")
+-                const part = { id: Skill.ID.make(skill), mention: { start, end, text } }
+-                const extmarkId = input.extmarks.create({
+-                  start,
+-                  end,
+-                  virtual: true,
+-                  styleId: skillStyleId,
+-                  typeId: promptPartTypeId,
+-                  data: { skill: part } satisfies ChipData,
+-                })
+-                setStore(
+-                  produce((draft) => {
+-                    draft.prompt.text = input.plainText
+-                    const skills = (draft.prompt.skills ??= [])
+-                    const index = skills.length
+-                    skills.push(part)
+-                    draft.extmarkToPart.set(extmarkId, { type: "skill", index })
+-                  }),
+-                )
+-              }}
+-            />
+-          ))
++          dialog.replace(() => <DialogSkill location={currentLocation.ref} />)
+         },
+       },
+       {
+@@ -1115,8 +1085,12 @@ export function Prompt(props: PromptProps) {
+         category: "Prompt",
+         enabled: stash.list().length > 0,
+         run: () => {
+-          const entry = stash.pop()
+-          if (entry) ref.set(entry.prompt)
++          const entry = stash.list().at(-1)
++          // Restored first: if that fails, the prompt is still in the stash.
++          if (entry) {
++            ref.set(entry.prompt)
++            stash.pop()
++          }
+           dialog.clear()
+         },
+       },
+@@ -1566,7 +1540,7 @@ export function Prompt(props: PromptProps) {
+         }),
+         recover: (error) => {
+           toast.show({
+-            title: data.session.get(created.id) ? "Failed to set up session" : "Creating a session failed",
++            title: data.session.get(created.id) ? "Could not set up session" : "Could not create a session",
+             message: errorMessage(error),
+             variant: "error",
+           })
+@@ -1612,7 +1586,7 @@ export function Prompt(props: PromptProps) {
+     if (!trimmed) {
+       // Blank Enter in an existing session commits the composer's agent and
+       // model selection, then hands off to the route (queued prompt promotion).
+-      await attempt("Failed to prepare session", async () => {
++      await attempt("Could not prepare session", async () => {
+         await commitSelection()
+         await props.onEmptySubmit?.()
+       })
+@@ -1623,7 +1597,7 @@ export function Prompt(props: PromptProps) {
+       move.startSubmit()
+       const send = () => client.api.session.shell({ sessionID: target, command: inputText })
+       void (newSession ? newSession.gate.then(send) : send()).catch((error) =>
+-        newSession ? newSession.recover(error) : fail("Failed to run shell command", error),
++        newSession ? newSession.recover(error) : fail("Could not run shell command", error),
+       )
+       setStore("mode", "normal")
+     } else if (slashHead && isCommand) {
+@@ -1642,17 +1616,17 @@ export function Prompt(props: PromptProps) {
+         })
+       }
+       void (newSession ? newSession.gate.then(send) : send()).catch((error) =>
+-        newSession ? newSession.recover(error) : fail("Failed to run command", error),
++        newSession ? newSession.recover(error) : fail("Could not run command", error),
+       )
+     } else {
+       move.startSubmit()
+-      if (!(await attempt("Failed to prepare session", prepareAgent))) return true
++      if (!(await attempt("Could not prepare session", prepareAgent))) return true
+       // Revert must settle before optimistic admission: its committed echo
+       // splices every local row at or after the boundary, which would include
+       // a freshly admitted prompt.
+       if (
+         session?.revert &&
+-        !(await attempt("Failed to commit revert", () => client.api.session.revert.commit({ sessionID: target })))
++        !(await attempt("Could not commit revert", () => client.api.session.revert.commit({ sessionID: target })))
+       )
+         return false
+       if (pendingEditorSelection) {
+@@ -1666,7 +1640,7 @@ export function Prompt(props: PromptProps) {
+         // Fold into the setup gate so the context still admits before the
+         // user prompt once the session exists.
+         if (newSession) newSession.gate = newSession.gate.then(send)
+-        else if (!(await attempt("Failed to send editor context", send))) return false
++        else if (!(await attempt("Could not send editor context", send))) return false
+       }
+       // The data layer admits optimistically: the prompt renders immediately
+       // and rolls back if the server rejects it, so submission does not wait
+@@ -1686,7 +1660,7 @@ export function Prompt(props: PromptProps) {
+           // the server makes an unchanged selection a no-op.
+           prepare: commitModel,
+         })
+-        .catch((error) => (newSession ? newSession.recover(error) : fail("Failed to send prompt", error)))
++        .catch((error) => (newSession ? newSession.recover(error) : fail("Could not send prompt", error)))
+       if (pendingEditorSelection) editor.markSelectionSent()
+     }
+ 
+diff --git a/packages/tui/src/component/prompt/move.tsx b/packages/tui/src/component/prompt/move.tsx
+--- a/packages/tui/src/component/prompt/move.tsx
++++ b/packages/tui/src/component/prompt/move.tsx
+@@ -56,7 +56,7 @@ export function usePromptMove(input: { projectID: () => string | undefined; sess
+       setDestination(undefined)
+       setProgress(undefined)
+       setCreating(false)
+-      toast.show({ title: "Creating workspace failed", message: errorMessage(err), variant: "error" })
++      toast.show({ title: "Could not create workspace", message: errorMessage(err), variant: "error" })
+       return
+     }
+   }
+diff --git a/packages/tui/src/component/theme-error-toast.tsx b/packages/tui/src/component/theme-error-toast.tsx
+--- a/packages/tui/src/component/theme-error-toast.tsx
++++ b/packages/tui/src/component/theme-error-toast.tsx
+@@ -10,7 +10,7 @@ export function ThemeErrorToast() {
+     themes.onError(({ name, error }) =>
+       toast.show({
+         variant: "error",
+-        title: `Failed to load theme: ${name}`,
++        title: `Could not load theme: ${name}`,
+         message: error.message,
+       }),
+     ),
+diff --git a/packages/tui/src/config/index.tsx b/packages/tui/src/config/index.tsx
+--- a/packages/tui/src/config/index.tsx
++++ b/packages/tui/src/config/index.tsx
+@@ -315,6 +315,8 @@ export function resolve(
+   },
+ ): Resolved {
+   const tabsMode = input.tabs?.mode ?? (input.tabs?.enabled === undefined ? "auto" : input.tabs.enabled ? "on" : "off")
++  // LocalCode: one chat per window, whatever an older version saved. Other chats are in /resume.
++  const oneChat = !!(options.environment ?? process.env).LOCALCODE_CONTROL_URL
+   const keybinds: TuiKeybind.KeybindOverrides = { ...input.keybinds }
+   if (options.paletteKey === false && keybinds["command.palette.show"] === undefined)
+     keybinds["command.palette.show"] = "none"
+@@ -355,7 +357,9 @@ export function resolve(
+     tabs: {
+       ...input.tabs,
+       mode: tabsMode,
+-      enabled: tabsMode === "on" || (tabsMode === "auto" && (options.environment ?? process.env).HERDR_ENV !== "1"),
++      enabled:
++        !oneChat &&
++        (tabsMode === "on" || (tabsMode === "auto" && (options.environment ?? process.env).HERDR_ENV !== "1")),
+       scope: input.tabs?.scope ?? "cwd",
+       layout: input.tabs?.layout ?? "horizontal",
+       indicators: input.tabs?.indicators ?? "status",
+diff --git a/packages/tui/src/feature-plugins/system/plugins.tsx b/packages/tui/src/feature-plugins/system/plugins.tsx
+--- a/packages/tui/src/feature-plugins/system/plugins.tsx
++++ b/packages/tui/src/feature-plugins/system/plugins.tsx
+@@ -279,6 +279,7 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+               },
+             ]}
+             escLabel="close"
++            footerKeys={focusedOffered()?.installed ? "space on/off" : undefined}
+             enterLabel={
+               focusedOffered()
+                 ? focusedOffered()?.installed
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -651,7 +651,7 @@ export function Session(props: {
+     )
+     if (!error) return true
+     const label = failureLabel ?? (action === "cancel" ? "delete" : action)
+-    toast.show({ title: `Failed to ${label} pending prompt`, message: errorMessage(error), variant: "error" })
++    toast.show({ title: `Could not ${label} pending prompt`, message: errorMessage(error), variant: "error" })
+     return false
+   }
+   const mutatePending = async (action: PendingAction, inboxID: string) =>
+@@ -710,7 +710,7 @@ export function Session(props: {
+                 })
+                 .catch((error) =>
+                   toast.show({
+-                    title: "Failed to undo pending prompt",
++                    title: "Could not undo pending prompt",
+                     message: errorMessage(error),
+                     variant: "error",
+                   }),
+@@ -1229,7 +1229,7 @@ export function Session(props: {
+         clipboard
+           .write(text)
+           .then(() => toast.show({ message: "Message copied to clipboard!", variant: "success" }))
+-          .catch(() => toast.show({ message: "Failed to copy to clipboard", variant: "error" }))
++          .catch(() => toast.show({ message: "Could not copy to clipboard", variant: "error" }))
+         dialog.clear()
+       },
+     },
+@@ -1241,7 +1241,7 @@ export function Session(props: {
+         clipboard
+           .write(route.sessionID)
+           .then(() => toast.show({ message: "Session ID copied to clipboard!", variant: "success" }))
+-          .catch(() => toast.show({ message: "Failed to copy session ID", variant: "error" }))
++          .catch(() => toast.show({ message: "Could not copy session ID", variant: "error" }))
+         dialog.clear()
+       },
+     },
+@@ -1258,7 +1258,7 @@ export function Session(props: {
+           await clipboard.write(content)
+           toast.show({ message: "Session transcript copied to clipboard!", variant: "success" })
+         } catch {
+-          toast.show({ message: "Failed to copy session transcript", variant: "error" })
++          toast.show({ message: "Could not copy session transcript", variant: "error" })
+         }
+         dialog.clear()
+       },
+@@ -1302,7 +1302,7 @@ export function Session(props: {
+           await writeExport(filepath, content)
+           await DialogExportResult.show(dialog, filepath)
+         } catch {
+-          toast.show({ message: "Failed to export session", variant: "error" })
++          toast.show({ message: "Could not export session", variant: "error" })
+         }
+         dialog.clear()
+       },
+diff --git a/packages/tui/src/routes/session/location-missing.tsx b/packages/tui/src/routes/session/location-missing.tsx
+--- a/packages/tui/src/routes/session/location-missing.tsx
++++ b/packages/tui/src/routes/session/location-missing.tsx
+@@ -44,12 +44,12 @@ export function SessionLocationMissing(props: { directory: string; projectID: st
+               return result.directory
+             })
+             .catch((error) => {
+-              toast.show({ title: "Creating workspace failed", message: errorMessage(error), variant: "error" })
++              toast.show({ title: "Could not create workspace", message: errorMessage(error), variant: "error" })
+               return undefined
+             })
+     if (!directory) return
+     await client.api.session.move({ sessionID: props.sessionID, directory }).catch((error) => {
+-      toast.show({ title: "Failed to move session", message: errorMessage(error), variant: "error" })
++      toast.show({ title: "Could not move session", message: errorMessage(error), variant: "error" })
+     })
+   }
+ 
+diff --git a/packages/tui/src/util/error.ts b/packages/tui/src/util/error.ts
+--- a/packages/tui/src/util/error.ts
++++ b/packages/tui/src/util/error.ts
+@@ -30,7 +30,7 @@ export function cliErrorMessage(input: unknown): string | undefined {
+ 
+   const provider = configData(input, "ProviderInitError")
+   if (provider)
+-    return `Failed to initialize provider "${field(provider, "providerID")}". Check credentials and configuration.`
++    return `Could not initialize provider "${field(provider, "providerID")}". Check credentials and configuration.`
+ 
+   const json = configData(input, "ConfigJsonError")
+   if (json) {
+diff --git a/packages/tui/test/cli/tui/prompt-move.test.tsx b/packages/tui/test/cli/tui/prompt-move.test.tsx
+--- a/packages/tui/test/cli/tui/prompt-move.test.tsx
++++ b/packages/tui/test/cli/tui/prompt-move.test.tsx
+@@ -232,7 +232,7 @@ test("failed recovery does not navigate away from the session", async () => {
+ 
+     expect(fixture.moves).toEqual([{ directory: linked }])
+     expect(fixture.route.data).toEqual({ type: "session", sessionID: "ses_clone" })
+-    expect(fixture.toast.currentToast).toMatchObject({ title: "Failed to move session", variant: "error" })
++    expect(fixture.toast.currentToast).toMatchObject({ title: "Could not move session", variant: "error" })
+   } finally {
+     fixture.app.renderer.destroy()
+   }
+@@ -248,7 +248,7 @@ test.each([
+ 
+     expect(fixture.requests).toEqual([])
+     expect(fixture.moves).toEqual([])
+-    expect(fixture.toast.currentToast).toMatchObject({ title: "Creating workspace failed", variant: "error" })
++    expect(fixture.toast.currentToast).toMatchObject({ title: "Could not create workspace", variant: "error" })
+     expect(fixture.move.creating()).toBe(false)
+   } finally {
+     fixture.app.renderer.destroy()
+diff --git a/packages/tui/test/config-v2.test.tsx b/packages/tui/test/config-v2.test.tsx
+--- a/packages/tui/test/config-v2.test.tsx
++++ b/packages/tui/test/config-v2.test.tsx
+@@ -91,6 +91,12 @@ test("resolves automatic tabs from the terminal environment", () => {
+     resolve({ tabs: { mode: "on" } }, { terminalSuspend: true, environment: { HERDR_ENV: "1" } }).tabs.enabled,
+   ).toBe(true)
+   expect(resolve({ tabs: { mode: "off" } }, { terminalSuspend: true, environment: {} }).tabs.enabled).toBe(false)
++  // LocalCode: one chat per window, whatever was saved.
++  for (const mode of ["on", "auto"] as const)
++    expect(
++      resolve({ tabs: { mode } }, { terminalSuspend: true, environment: { LOCALCODE_CONTROL_URL: "http://127.0.0.1:1" } }).tabs
++        .enabled,
++    ).toBe(false)
+   expect(resolve({ tabs: { enabled: false } }, { terminalSuspend: true, environment: {} }).tabs).toMatchObject({
+     mode: "off",
+     enabled: false,
+@@ -100,19 +106,6 @@ test("resolves automatic tabs from the terminal environment", () => {
+   ).toMatchObject({ mode: "on", enabled: true })
+ })
+ 
+-test("shows resolved tab defaults in settings", () => {
+-  expect(settings.find((setting) => setting.path.join(".") === "tabs.mode")).toMatchObject({
+-    default: "auto",
+-    values: ["off", "on", "auto"],
+-  })
+-  expect(settings.find((setting) => setting.path.join(".") === "tabs.scope")?.default).toBe("cwd")
+-  expect(settings.find((setting) => setting.path.join(".") === "tabs.layout")?.default).toBe("horizontal")
+-  expect(settings.find((setting) => setting.path.join(".") === "tabs.indicators")).toMatchObject({
+-    default: "status",
+-    values: ["status", "numbers"],
+-  })
+-})
+-
+ test("shows the new session location default in settings", () => {
+   expect(settings.find((setting) => setting.path.join(".") === "session.new_location")?.default).toBe("launch")
+ })
+diff --git a/packages/tui/test/copy-session-id.test.tsx b/packages/tui/test/copy-session-id.test.tsx
+--- a/packages/tui/test/copy-session-id.test.tsx
++++ b/packages/tui/test/copy-session-id.test.tsx
+@@ -64,7 +64,7 @@ test.each(["success", "failure", "home"])("Copy session ID from Ctrl+P (%s)", as
+     await setup.waitForFrame((frame) => /Copy session ID\s+Session/.test(frame))
+     setup.mockInput.pressEnter()
+     const frame = await setup.waitForFrame((frame) =>
+-      frame.includes(mode === "success" ? "Session ID copied to clipboard!" : "Failed to copy session ID"),
++      frame.includes(mode === "success" ? "Session ID copied to clipboard!" : "Could not copy session ID"),
+     )
+     expect(copy).toHaveBeenCalledTimes(1)
+     expect(copy.mock.calls[0]?.[0]).toBe(sessionID)
+diff --git a/packages/tui/test/localcode-vision-label.test.ts b/packages/tui/test/localcode-vision-label.test.ts
+deleted file mode 100644
+--- a/packages/tui/test/localcode-vision-label.test.ts
++++ /dev/null
+@@ -1,9 +0,0 @@
+-import { expect, test } from "bun:test"
+-import { visionLabel } from "../src/component/dialog-localcode-model"
+-
+-test("the picker says what each model reads and what image support still costs to download", () => {
+-  expect(visionLabel({ vision: "ready", vision_size_gb: 0.64 })).toBe("Text & Images")
+-  expect(visionLabel({ vision: "included", vision_size_gb: 0 })).toBe("Text & Images")
+-  expect(visionLabel({ vision: "download", vision_size_gb: 1.2 })).toBe("Text & Images +1.2 GB")
+-  expect(visionLabel({ vision: "none", vision_size_gb: 0 })).toBe("Text")
+-})
+diff --git a/packages/tui/test/new-session-id.test.tsx b/packages/tui/test/new-session-id.test.tsx
+--- a/packages/tui/test/new-session-id.test.tsx
++++ b/packages/tui/test/new-session-id.test.tsx
+@@ -91,7 +91,7 @@ test("a failed first create keeps the launch session ID for the retry", async ()
+   await setup.waitForFrame((frame) => frame.includes("Demo Model"))
+   await setup.mockInput.typeText("hello 中文")
+   setup.mockInput.pressEnter()
+-  await setup.waitForFrame((frame) => frame.includes("Creating a session failed") && frame.includes("hello"))
++  await setup.waitForFrame((frame) => frame.includes("Could not create a session") && frame.includes("hello"))
+   expect(run.attempts).toEqual(["ses_chosen"])
+   await setup.mockInput.typeText("!")
+   expect(setup.renderer.currentFocusedEditor?.plainText).toBe("hello 中文!")
+diff --git a/packages/tui/test/prompt-shell-failure.test.tsx b/packages/tui/test/prompt-shell-failure.test.tsx
+--- a/packages/tui/test/prompt-shell-failure.test.tsx
++++ b/packages/tui/test/prompt-shell-failure.test.tsx
+@@ -66,7 +66,7 @@ test("a failed shell command in an existing session toasts and restores the comp
+     setup.mockInput.pressEnter()
+     expect(await shell.promise).toBe("echo restored")
+     const frame = await setup.waitForFrame((frame) => frame.includes("Shell unavailable"))
+-    expect(frame).toContain("Failed to run shell command")
++    expect(frame).toContain("Could not run shell command")
+     expect(frame).toContain("echo restored")
+   } finally {
+     setup.renderer.destroy()

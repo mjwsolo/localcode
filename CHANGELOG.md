@@ -3,11 +3,9 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## Unreleased
-
 ## 0.6.0 - 2026-12-19
 
-Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc8 below have the details.
+Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc23 below have the details.
 
 ### Added
 
@@ -16,6 +14,7 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc8 below have th
 - Muse Glimmer 1.5 30B, NemoChonk Nano 95B-A7B and DeepSeek V4.1 Flash 1214, plus smaller sizes of Qwen 4 (for 16 and 24 GB Macs) and Gemma 4 26B (Q2). All from Unsloth.
 - Hugging Face search in `/models`: run any GGUF model the bundled engine can load. Paste a name, a link or a `llama-server -hf` command. Results say what should run on your Mac, and five recommended ones show before you type.
 - Community models come with their own drafter and image support when the repo has them, and `/models` offers an update when a file is re-uploaded.
+- Pack of Pups and other models in the `PTQ1_S` format (ternary experts, about 2.25 bits per weight) run on the Mac's GPU. Search "Pack of Pups" in /models: `DogukanUrker/Pack-of-Pups-PTQ1_S-GGUF`, 17.1 GB. It uses Qwen 4's drafter (2.0 GB, shared with Qwen 4 if you have it).
 - `/models` shows how each model speeds up its replies. Inkling 2 and Qwen 4 now have drafters.
 
 **Working with the agent**
@@ -47,6 +46,7 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc8 below have th
 
 **Menus and downloads**
 
+- One chat per window: chat tabs are gone, and LocalCode opens on a new chat. Your other chats are in `/resume`.
 - Menus share one layout, one wording and the same keys. `/models` is grouped as Supported, Community, Hugging Face search and Settings, and opens with the whole list.
 - Whether a model fits is measured for each model. Sizes that are too big say which Mac they need.
 - Nothing downloads without you seeing its size first. Downloads are checked against the publisher's file, and show one progress figure for everything a model needs.
@@ -60,8 +60,14 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc8 below have th
 - It stops going in circles sooner, and no longer stops work that was making progress.
 - It looks up current facts instead of guessing, and does not end a turn on a search it never ran.
 - A command that hangs is stopped, and dev servers the agent starts can run in the background.
-- When you reopen a project, it reads the current code instead of answering from memory.
+- When the code changed since your last message, it reads the current code instead of answering from memory. When nothing changed, nothing extra is sent.
 - Subagents no longer take over the main chat's plan.
+- A size listed in `/models` that was uploaded after LocalCode's pinned version of the model (NemoChonk's smaller quants) failed with "Could not find the model file". It now downloads from the version the list came from.
+- `/models` shows sizes uploaded to Hugging Face since the list was last fetched as soon as you open it. Opening it checks the repo's current version with one small request and fetches the list again only when it changed; before, a saved list was trusted for a day, so a new model's smaller sizes stayed hidden.
+- The todo list is one list sent in full again, as in Codex and opencode. Updating items by number let a model reopen finished items and go round in circles until the time limit.
+- A call repeated with the same result is pointed out, then stopped, for every tool. Todo list calls were left out before.
+- Answers stick to what you asked, and point to code as `path:line` and to web pages by their address.
+- A search limited to some file types that finds nothing says which other file types match, instead of leaving the model to search outside the project.
 
 **App**
 
@@ -77,6 +83,145 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc8 below have th
 - LocalCode's control token is sent only to LocalCode itself, and support reports remove more kinds of secrets.
 - Computer use can no longer write a screenshot over a file, and asks before each action.
 - Read aloud cannot be made to write files by the text of a reply.
+
+## 0.6.0rc23 - 2026-12-20
+
+### Added
+
+- `/models` can cancel a model that is loading, on the Mac and on the phone. The model that was loaded before it comes back.
+
+### Changed
+
+- Web search no longer uses Exa, whose free searches ran out for the whole day. Searches go to Parallel, and to DuckDuckGo when Parallel fails.
+- DuckDuckGo searches now bring the answer, not just a line about each page: LocalCode opens the first five results itself, at once, and gives the model the parts that match the search.
+- Tasks from other apps return more than the answer: files changed, commands run, pages opened and failed steps. A task that fails or is stopped returns what it wrote until then.
+- Other apps can go on with an earlier task in the same chat, and see its progress: the current step, a question waiting for you, and the context used.
+- LocalCode's status for other apps shows the memory each downloaded model takes and the measured speed of the loaded one.
+- A very long paste no longer fills the context. It is saved to a file, like long tool output, and the model gets its start and the file to search. You still see the `[Pasted ~N lines]` chip, and what you type is always sent whole. Paste the same text again to expand the chip and send it whole.
+- The line under a running reply says "reading context" at once, with a figure as soon as there is one. It used to start at "0 tokens", which looked stuck.
+
+### Fixed
+
+- More web pages open. LocalCode half claimed to be a browser, which sites such as the Guardian, Amazon and npm refuse. It now says what it is.
+- A task from another app no longer waits for an answer nobody is there to give. The question goes back to that app, which can answer it and go on.
+- A summary that went wrong could stop the chat. One ran for 15 minutes, hit its limit and failed the whole session. A summary now gets the room of one reply, is used as far as it was written, and stops when it only repeats itself. When none can be made, the chat says so and goes on with what you wrote, the previous summary and the latest messages.
+
+## 0.6.0rc22 - 2026-12-20
+
+### Changed
+
+- LocalCode no longer second-guesses the model. Gone are the hidden messages sent after a reply because of its wording (placeholders, "let me search", cited files, "run a check", "open the page", a plan reminder every 8 tool calls), refused or rewritten shell commands (pipes after tests, servers in the foreground), passing commands called failed because of words in their output, and the stop for "no new progress".
+- The chat goes to the model whole. Old tool results and reasoning are no longer shortened behind its back; the chat is only summarized when the context is nearly full. In a simulated 20-turn chat at 131K context the model re-read a third less.
+- `localcode --context` and its "full" mode are removed, with the environment switches that tuned the messages above.
+- Models get the context they were trained for, up to 1M tokens, when the Mac has the memory and keeps enough free for other apps. Every Mac from 64 GB up used to stop at 128K. Macs up to 36 GB keep their measured sizes.
+- Web search finds answers in fewer steps. Searches go to a search service, and to the next one when it fails. No account or key is needed, only the search words are sent, and each search shows which service answered. Choose DuckDuckGo only, or turn web search off, with **Web search** in `/settings`.
+- Web pages reach the model without their menus, sidebars, header and footer, as the page itself marks them. Everything else is kept, lists included, and the model can ask for the whole page.
+- Tasks from other apps and `localcode run` have no 60-minute limit. Cancel them, or close the window, to stop them.
+
+### Fixed
+
+- A file path that does not exist is never changed to another place silently: the error names the likely project file.
+- A message you start with "SYSTEM:" is treated as your message.
+- The loaded model's name reaches the prompt when the first status lookup fails.
+- When the agent ends by asking you something, it waits for your answer even with open todos.
+- A single call that keeps returning the same result is still pointed out, then stopped. Nothing else is.
+- `localcode run` and a second window wait for a model that is still loading. Two launches at the same moment share one LocalCode.
+- A failed voice setup says what went wrong.
+- A search service that refuses is no longer reported as "no results", which made the model reword the same search again and again.
+- A page that shows nothing without JavaScript or a login says so instead of coming back empty.
+- After a failed load or a crash, other apps are no longer told that the old model is still loaded.
+- Two apps can use LocalCode at once while one waits for your answer. A task ends at once when its window is closed or crashes.
+- Downloads use the Mac's own trusted certificates, so they work behind a company proxy. A blocked Hugging Face is no longer called "no internet".
+- A model that macOS stopped for lack of memory says so and is not started again by itself.
+
+## 0.6.0rc21 - 2026-12-19
+
+### Changed
+
+- Chats are summarized only when the model's context is nearly full. LocalCode used to halve the limit when it guessed that re-reading the chat would be slow, so a 131K model was summarized at 65K.
+
+### Fixed
+
+- The precompiled GPU libraries are back, built with the verified compiler, so the first start is quick again.
+
+## 0.6.0rc20 - 2026-12-19
+
+### Fixed
+
+- Wrong answers from most models in 0.6.0rc16 to 0.6.0rc19. Their precompiled GPU libraries came from a new version of Apple's compiler that builds them incorrectly. Only compiler versions checked with real models are used now.
+
+## 0.6.0rc19 - 2026-12-19
+
+### Added
+
+- `localcode mcp serve` tells the app that connects what LocalCode is, what it can do and which model is loaded, so the app's own model can decide what to hand over. Every result names the model that did it. It works the same for Claude Code, Codex, Cursor and others.
+
+## 0.6.0rc16 - 2026-12-19
+
+### Changed
+
+- Cancelling a task in the app that sent it stops the work in LocalCode too, and frees the model.
+- When another app asks LocalCode to add a tool, turn something on or auto-accept permissions, the question now appears in that app (Claude Code, Codex), not in a separate popup. Only you can answer it.
+- Another app can open LocalCode with a downloaded model without a question first, as it already could switch models in an open window. Adding tools and auto-accepting permissions still ask.
+- One chat per window: chat tabs and their settings are gone, whatever was saved before. LocalCode opens on a new chat, and `/resume` lists the others.
+- Errors in the terminal all start with "Could not". The Import and Plugins menus say that space works too.
+- Reinstall advice in error messages matches the install command in the docs.
+
+### Fixed
+
+- Stopping a chat with Esc while it asks for permission keeps it stopped. Before, LocalCode could start it again by itself.
+- A new model whose drafter or image support could not be downloaded says so when it loads, instead of looking complete.
+- Waiting for a model ends with a message when the model service stops answering.
+- The home screen names the model that is downloading.
+- When a long chat is summarized, what was found on the web or by a command (figures, names, links) is written into the summary. Before, it could keep only that something was found, and the model searched again.
+- A stashed prompt leaves the stash only after it is back in the prompt.
+
+## 0.6.0rc15 - 2026-12-19
+
+### Changed
+
+- A task another app sends while LocalCode is open now runs as a chat in that window. You see it work, answer its permission questions and can stop it. If a reply is already running there, it starts in a new chat that you open with `/resume`.
+
+## 0.6.0rc14 - 2026-12-19
+
+### Fixed
+
+- A window that opens without its model because the load failed now says why.
+- Another app that asks LocalCode to load a model is told whether it loaded, is still loading, or failed and why. `status` says it too.
+- A model compressed in a format this version cannot read is no longer called damaged, with advice to delete it.
+
+## 0.6.0rc13 - 2026-12-19
+
+### Fixed
+
+- `localcode mcp serve`: other apps can control LocalCode while it is open. Every request was refused, because the session's secret was only looked for in LocalCode's own environment.
+- When no model is loaded, a task sent from another app now says how to load one from there.
+
+## 0.6.0rc12 - 2026-12-19
+
+### Fixed
+
+- Finished code is no longer sent back as unfinished because a comment contains a word like "placeholder", "stub" or "coming soon". The comment has to say that the work is missing.
+- Follow-ups sent after an answer (open todos, a failed check, an untested page) ask only for what is new, not for the answer again.
+
+## 0.6.0rc11 - 2026-12-19
+
+### Changed
+
+- An answer is no longer sent back to be rewritten over a file location once the model has searched or read files in the chat. The check now only covers an answer that names files without having looked at any.
+
+## 0.6.0rc10 - 2026-12-19
+
+### Fixed
+
+- LocalCode no longer writes a correct answer twice. The check for made-up file locations took the first file with a matching name, so `runtime.py:1339` was rejected when another, shorter `runtime.py` existed. It now looks at every file with that name.
+- When a location really is wrong, the model adds a short correction instead of writing the whole answer again.
+
+## 0.6.0rc9 - 2026-12-19
+
+### Fixed
+
+- Starting LocalCode in your home folder no longer prints a warning for every line of your own settings file. It was read a second time there, as if it belonged to a project.
 
 ## 0.6.0rc8 - 2026-12-19
 
@@ -199,7 +344,7 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc8 below have th
 
 - On Macs where Qwen 4, Qwen 3.6 35B-A3B or Gemma 4 26B does not fit the GPU, its experts now stream from the SSD into a fixed pool on the GPU instead of running partly on the CPU: the most used experts stay loaded and the rest are read as needed. At the 16 GB tier's GPU budget, Qwen 3.6 IQ2_M decodes at 55 tokens a second against 40 with the CPU split and Gemma 4 26B IQ3_S at 39.6 against 17, with output identical to running everything on the GPU. On a real 16 GB Mac, Qwen 3.6 IQ2_M decodes at 19-23 tokens a second against 14-18 and reads prompts about 3 times faster. When the pool would hold under a quarter of a model's experts, LocalCode keeps the CPU split.
 - Drafted tokens are checked faster on Macs whose GPU has Metal tensor units: a 17-row check on Qwen 3.8 27B takes 90-116 ms instead of 234-300 ms, and Qwen 3.6 and Qwen 4 35B-A3B checks are 1.2 to 1.75 times faster. Single-token decoding and long prompts are unchanged.
-- When you reopen a session (`--continue`, or picking an older session), your first question now comes with the project's current source lines that match it, read from disk at that moment. Before this, the model often answered from what the earlier conversation said, even after the files had changed. On new held-out reopen questions, exact answers went from 16 to 22 of 27 on Qwen 3.6 and from 14 of 27 to 22 of 26 on Gemma 4 12B. The lines are limited to a sixteenth of the session's context budget, nothing is added when the question names nothing in the project, and the earlier conversation is left as it was, so the cached prompt is reused.
+- When a file the chat already read or wrote is edited outside it (by you, between messages), your next message carries that file's current lines, as Claude Code does. Before this, the model often answered from what the earlier conversation said, even after the files had changed. Only the files the chat saw are checked, one look each, so a message is never held up by a large folder.
 - NemoChonk Nano 95B-A7B, Mistral's December 2026 preview (Mistral 5 Nano): a MoE with about 7B active parameters whose 44 blocks are mostly recurrent, with 8 sparse-attention layers, so its cache stays small at long context. The bundled server now runs its architecture (it loads the community MXFP4 quant, 55.2 GB, made for ds4) with the experts on the GPU, and LocalCode supplies its chat template, which the file lacks. It drafts with its own built-in prediction head, one token ahead, for about 17% faster replies with identical output: about 66 tokens a second on Apple Silicon. It answers a needle question correctly at 11K tokens. It needs a 96 GB Mac, has no image input here, and is never the default pick yet. Its reasoning levels are low, high and max; with thinking off (the default) it answers directly.
 - The bundled server also loads NemoChonk files in the standard `nemochonk` layout that llama.cpp now uses (upstream PR 35028), which is how most NemoChonk GGUFs on Hugging Face are published and how official quants are expected to be. The community `mistral5` file keeps working unchanged. Tested on an APEX I-Mini quant (39.5 GB): all layers on the GPU, about 52 tokens a second decoding and 600 a second reading a prompt, needle questions answered correctly at 11K and 32K tokens, and tool calls work with the template in the file. A file that carries the built-in prediction head drafts with it, one token ahead; a separate prediction-head file is not used yet. Qwen 3.8 and Gemma 4 output is unchanged.
 
@@ -234,7 +379,7 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc8 below have th
 - `localcode remote pair | devices | signout` pairs a phone from the terminal (also over `ssh -t`), lists paired devices and signs them out.
 - DeepSeek V4.1 Flash 1214 (DeepSeek's Dec 14 release), Unsloth's 1-bit quant: a 233 GB download, of which 111 GB is the Engram table that stays on disk and is read as needed. It loads on 96 GB Macs and up with part of its experts on the CPU. It is never picked automatically.
 - On 128 GB Macs DeepSeek V4.1 Flash streams its experts from the SSD into a 75 GB expert cache instead of keeping some of them on the CPU: prompts are read about 6x faster (about 190 vs 30 tokens/s) and replies are about 1.7x faster (11 vs 6.6). This uses llama.cpp's open expert-streaming change (PR #25294), carried as a patch.
-- Models too big for a Mac's GPU can still run when they are mixture-of-experts models (Qwen 4, Qwen 3.6, Gemma 4 26B, North, Inkling 2, Laguna, Mellum). LocalCode keeps the experts of as many layers as fit on the GPU and runs the rest on the CPU, read from the model file so macOS can drop and re-read them instead of swapping. /models marks those sizes "runs slower" and says so when you pick one; they are never the recommended size. Measured on Qwen 4: everything on the GPU 96 tok/s; 8 layers' experts on the CPU 68; 16 layers 51. Splitting by layer beat keeping every expert on the CPU (18 tok/s) and a GPU expert cache (28 tok/s), and the drafting head is left out in this mode because it made it slower (51 to 26-33 tok/s). Each family was loaded this way and checked to answer correctly; Diffusion Gemma is not split (71 to 17 tok/s).
+- Models too big for a Mac's GPU can still run when they are mixture-of-experts models (Qwen 4, Qwen 3.6, Gemma 4 26B, North Mini Code, Inkling 2, Laguna, Mellum). LocalCode keeps the experts of as many layers as fit on the GPU and runs the rest on the CPU, read from the model file so macOS can drop and re-read them instead of swapping. /models marks those sizes "runs slower" and says so when you pick one; they are never the recommended size. Measured on Qwen 4: everything on the GPU 96 tok/s; 8 layers' experts on the CPU 68; 16 layers 51. Splitting by layer beat keeping every expert on the CPU (18 tok/s) and a GPU expert cache (28 tok/s), and the drafting head is left out in this mode because it made it slower (51 to 26-33 tok/s). Each family was loaded this way and checked to answer correctly; Diffusion Gemma is not split (71 to 17 tok/s).
 - /plugins: optional features you choose to install, listed with their download size; nothing downloads until you confirm. Also in Settings > Plugins.
 - Computer use, the first plugin: the model can see and use your Mac's apps (read a window's accessibility tree and screenshot, click, type, press keys, open apps). It uses Cua Driver (trycua/cua, MIT), a 72 MB signed and notarized app that LocalCode downloads from GitHub only when you install the plugin, checks against its sha256 and Cua's Apple signature, and adds to Applications. Its telemetry and update check are switched off. /plugins walks you through the Accessibility and Screen Recording permissions. The model sees 17 of the driver's tools: reading runs freely, and every click, keystroke, scroll, drag, menu or app launch asks you first. A Cua Driver you installed yourself is used, never replaced or deleted. Computer use is marked Experimental and is off until you turn it on.
 - Run any GGUF model from Hugging Face: /models has a Hugging Face search. Results say which models are already in LocalCode's list, which should run here (community, not verified) and which will not, with the reason (an architecture the model server does not support, no tool calling in the chat template, an embedding model, or a gated repo). Before downloading, LocalCode reads the chosen file's header and refuses one whose weights would run on the CPU. Sizes, memory fit and downloads work as for catalog models, and the download is pinned to the version of the repo you opened.
@@ -396,7 +541,7 @@ Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc8 below have th
 
 ### Fixed
 
-- North-Mini-Code calls tools again (llama.cpp patch 0017), and after being stopped it answers in text instead of ending with nothing.
+- North Mini Code calls tools again (llama.cpp patch 0017), and after being stopped it answers in text instead of ending with nothing.
 - A turn that ran tools and then ended with an empty message is asked once to answer.
 - Apple's Terminal: no stray characters after exit and the cursor no longer jumps (OpenTUI 0.9.9).
 - /server status rows no longer reopen the dialog; the "Prompt cache: disabled" row was the warm start and is now labelled so.

@@ -2,7 +2,7 @@ import { beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { control, ControlSchema, SLOW_WINDOW, CONTROL_DESCRIPTION, savedServers, switchModel, mcpSpec, splitCommand, windowControl, type ControlHost } from "../../src/localcode/ui/plugin/control";
+import { askOutside, control, ControlSchema, NeedsConfirm, SLOW_WINDOW, CONTROL_DESCRIPTION, savedServers, switchModel, mcpSpec, splitCommand, windowControl, type ControlHost } from "../../src/localcode/ui/plugin/control";
 
 const MODELS = ["Qwen-3.8-Q4", "Qwen-3.8-Q8", "gemma-4-12b-Q4"].map((alias) => ({ alias, title: alias, group: "g", filename: alias + ".gguf" }));
 let dir: string, asked: string[], allow: boolean, computer: boolean[], host: ControlHost;
@@ -187,4 +187,15 @@ test("a window that is open but slow is not reported as closed, and changes noth
   await expect(control({ action: "thinking", name: "high" }, host)).rejects.toThrow("did not answer in time");
   expect(JSON.stringify(saved())).toBe(before);
   await expect(control({ action: "open", name: "models" }, host)).rejects.toThrow("did not answer in time");
+});
+
+test("a yes given in another app counts only for the question it answered", async () => {
+  const here: string[] = [];
+  const ask = (request: any) => askOutside(request, async (what) => { here.push(what); });
+  await ask({})("A");
+  expect(here).toEqual(["A"]);
+  await expect(ask({ confirm: "client" })("A")).rejects.toBeInstanceOf(NeedsConfirm);
+  await ask({ confirm: "client", confirmed: "A" })("A");
+  await expect(ask({ confirm: "client", confirmed: "A" })("B")).rejects.toThrow("B");
+  expect(here).toEqual(["A"]);
 });

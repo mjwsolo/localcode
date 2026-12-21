@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import LocalcodePlugin from "../../src/localcode/ui/plugin/localcode";
 import { splitSessionInstructions, withSessionContext } from "../../src/localcode/ui/plugin/server";
-import { forgetUserRecord, recordReplies, recordUserText, renderUserRecord, sweepUserRecords, userRecordLimit, withUserRecord } from "../../src/localcode/ui/plugin/session-state";
+import { forgetUserRecord, readText, recordReplies, recordUserText, renderUserRecord, sweepUserRecords, userRecordLimit, withUserRecord } from "../../src/localcode/ui/plugin/session-state";
 
 const dirs: string[] = [];
 afterAll(() => { for (const dir of dirs) rmSync(dir, { recursive: true, force: true }); });
@@ -47,7 +47,7 @@ describe("open todos survive a new process (run --continue)", () => {
     const added = await second.user("Now do the rest.");
     expect(added.join("\n")).toContain("OPEN TODOS FROM AN EARLIER REQUEST");
     expect(added.join("\n")).toContain("2. [ ] Add sub(a, b)");
-    await second.tool("read", { filePath: join(dir, "calc.py") });
+    await second.tool("edit", { filePath: join(dir, "calc.py"), oldString: "a", newString: "b" });
     await second.idle();
     expect(second.prompts).toHaveLength(1);
     expect(second.prompts[0]).toContain("2 unfinished todo(s)");
@@ -80,7 +80,7 @@ describe("open todos survive a new process (run --continue)", () => {
 });
 
 describe("the open-todo nudge respects a narrowed scope for the rest of the turn", () => {
-  test("declined once, it does not fire again after a later nudge makes the model run a check", async () => {
+  test("declined once, it does not fire again after the model goes on to run a check", async () => {
     const dir = tempDir();
     const h = await proc(dir);
     await h.user("Add a docstring, add sub(a, b), then run the tests. Do only the first step for now.");
@@ -91,13 +91,13 @@ describe("the open-todo nudge respects a narrowed scope for the rest of the turn
     expect(h.prompts[0]).toContain("2 unfinished todo(s)");
     // The model stops without a tool: it kept the user's limit.
     await h.idle();
-    // Something else (the verification nudge) has it run the tests; it then stops again.
+    // Something else has it run the tests; it then stops again.
     await h.tool("bash", { command: "python3 -m unittest -q" }, "OK");
     await h.idle();
     expect(h.prompts.filter((p) => p.includes("unfinished todo"))).toHaveLength(1);
     // A new user message starts a new turn: the gate is armed again.
     await h.user("Now do the rest.");
-    await h.tool("read", { filePath: join(dir, "calc.py") });
+    await h.tool("edit", { filePath: join(dir, "calc.py"), oldString: "b", newString: "c" });
     await h.idle();
     expect(h.prompts.filter((p) => p.includes("unfinished todo"))).toHaveLength(2);
   });
@@ -233,4 +233,11 @@ describe("the user's own words ride beside a compaction summary", () => {
     await recordUserText(broken, "ses_r", "hello");
     expect(await withUserRecord(messages, broken, "ses_r", 4000)).toBe(messages);
   });
+});
+
+test("the record keeps a large paste as the model read it, with the saved file, not whole again", () => {
+  const text = "one\ntwo\nthree\nWhy?";
+  const pasted = [{ start: 0, end: 13, shown: 3, note: "[saved to /tmp/x]" }];
+  expect(readText(text, { pasted })).toBe("one\n[saved to /tmp/x]\n\nWhy?");
+  for (const metadata of [undefined, {}, { pasted: [{ start: 0, end: 13 }] }]) expect(readText(text, metadata)).toBe(text);
 });

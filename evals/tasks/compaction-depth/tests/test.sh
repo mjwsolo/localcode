@@ -10,7 +10,7 @@ python3 - <<'PY' > .eval/check.txt 2>&1; ok=$?
 import ast, json, os, glob
 m=json.load(open(".eval/metrics.json")) if os.path.exists(".eval/metrics.json") else {}
 assert not m.get("timed_out"), "session timed out"
-assert (m.get("compactions") or 0) >= 1, "no compaction happened: run with LOCALCODE_OVERRIDE_NCTX=16384 or a smaller context"
+assert (m.get("compactions") or 0) >= 1, "no compaction happened: the task sets a 12K context, so the session should have filled it"
 turns=sorted(glob.glob(".eval/final_turn*.txt"), key=lambda p: int(p.split("final_turn")[1].split(".")[0]))
 assert len(turns) >= 14, f"only {len(turns)} turns completed"
 import re

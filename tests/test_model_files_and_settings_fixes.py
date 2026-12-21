@@ -35,8 +35,8 @@ def _north_header(path: Path) -> None:
 
 
 @pytest.mark.parametrize("ram,ctx", [(16, 16384), (24, 24576), (32, 32768), (36, 40960),
-                                     (48, 98304), (64, 131072), (96, 131072), (128, 131072)])
-def test_north_launch_follows_the_ram_ladder_from_48_gb(tmp_path, monkeypatch, ram, ctx):
+                                     (48, 262144), (64, 262144), (96, 262144), (128, 262144)])
+def test_north_gets_its_trained_window_from_48_gb(tmp_path, monkeypatch, ram, ctx):
     from localcode.ui.server_cmd import server_command
     path = tmp_path / "North-Mini-Code-1.0-UD-Q4_K_M.gguf"
     _north_header(path)

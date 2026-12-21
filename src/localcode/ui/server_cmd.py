@@ -62,7 +62,7 @@ def _community_template(path: Path, *, thinking: bool) -> str | None:
     return fixed if fixed != template else None
 
 
-def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draft: Path | None = None) -> list[str]:
+def server_command(gguf: str, port: int, alias: str | None = None) -> list[str]:
     cfg = load_config()
     g = LocalCodeRuntimeGateway(cfg.runtime)
     placement = launch_plan(gguf, g._system_ram_gb())
@@ -80,9 +80,7 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
     validate_kv_cache_settings(cmd)
     # Validate AFTER stored tuning and environment overrides have rewritten flags.
     ram_gb = g._system_ram_gb()
-    ceiling = min(g._ram_ctx_ceiling(ram_gb), g._kv_aware_ctx_ceiling(gguf, ram_gb, placement.cpu_bytes), g._model_max_ctx(gguf))
-    if g._is_cohere_gguf(gguf):
-        ceiling = min(ceiling, g._cohere_ctx_ceiling(ram_gb))
+    ceiling = g._target_num_ctx(model_path=gguf)
     try:
         requested_ctx = int(cmd[cmd.index("--ctx-size") + 1])
     except (ValueError, IndexError) as exc:
@@ -208,9 +206,6 @@ def server_command(gguf: str, port: int, alias: str | None = None, *, turbo_draf
             del cmd[i:i + 2]
         if "--context-shift" in cmd:
             cmd.remove("--context-shift")
-    if turbo_draft is not None:
-        from localcode.ui.turbo import prepare
-        prepare(cmd, turbo_draft, g._gguf_kv_meta(gguf) or {}, Path(gguf))
     # Budget every weight file actually passed to the server, including an
     # explicit user drafter. A 2048-token floor must not override lack of RAM.
     loaded_paths = set()

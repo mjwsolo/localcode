@@ -116,6 +116,8 @@ typedef sycl::half2 ggml_half2;
 
 #define QI_PTQ1_0 (QK_PTQ1_0 / 32)
 #define QR_PTQ1_0 1
+#define QI_PTQ1_S (QK_PTQ1_S / 32)
+#define QR_PTQ1_S 1
 
 
 #define QI4_0 (QK4_0 / (4 * QR4_0))
@@ -318,6 +320,27 @@ typedef struct {
     ggml_half d;
 } block_ptq1_0;
 static_assert(sizeof(block_ptq1_0) == sizeof(ggml_half) + QK_PTQ1_0 / 64 + (QK_PTQ1_0 - 4 * QK_PTQ1_0 / 64) / 5, "wrong ptq1_0 block size/padding");
+
+// PTQ1_S: the Pack of Pups (LoyalAI) expert format. A PTQ1_0 block (same trit packing, same element
+// order, same fp16 scale) plus one 2-bit step code per group of 4 consecutive elements:
+//   code(g)   = (st[g >> 2] >> (2*(g & 3))) & 3,   g = e/4
+//   weight[e] = d * trit[e] * M[code][used],       used = nonzero trits in the group
+//   M[c][u]   = clamp(1 + LEVELS[c]/sqrt(max(u, 1)), 0.125, 2), in float32
+// LEVELS is the "levels" array of pack.json version 2; the table below is M, index 5*code + used.
+#define QK_PTQ1_S 128
+typedef struct {
+    uint8_t qs[(QK_PTQ1_S - 4*QK_PTQ1_S/64)/5]; // 24 B
+    uint8_t qh[QK_PTQ1_S/64];                   //  2 B
+    ggml_half d;                                // scale
+    uint8_t st[QK_PTQ1_S/16];                   //  8 B, 2-bit step code per 4 weights
+} block_ptq1_s;
+static_assert(sizeof(block_ptq1_s) == 36, "wrong ptq1_s block size/padding");
+
+#define GGML_PTQ1_S_STEP_TABLE \
+    5.212848e-01f,  5.212848e-01f,  6.6149724e-01f, 7.236136e-01f,  7.606424e-01f,  \
+    8.9164203e-01f, 8.9164203e-01f, 9.2337936e-01f, 9.374395e-01f,  9.4582105e-01f, \
+    1.310256e+00f,  1.310256e+00f,  1.2193841e+00f, 1.1791264e+00f, 1.155128e+00f,  \
+    1.8389428e+00f, 1.8389428e+00f, 1.5932221e+00f, 1.4843639e+00f, 1.4194714e+00f
 // TurboQuant 3-bit MSE-only: 3-bit PolarQuant indices (no QJL)
 // Storage block size = 32 (matches q4_0 for optimal GPU parallelism)
 // Transform group size = 128 (head_dim, for rotation Gaussianization)

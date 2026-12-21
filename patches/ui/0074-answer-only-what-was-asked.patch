@@ -1,0 +1,10 @@
+diff --git a/packages/core/src/plugin/system-prompt/localcode.txt b/packages/core/src/plugin/system-prompt/localcode.txt
+index 3130e1e..ab62416 100644
+--- a/packages/core/src/plugin/system-prompt/localcode.txt
++++ b/packages/core/src/plugin/system-prompt/localcode.txt
+@@ -8,4 +8,4 @@ Your available tools are supplied with each request. Use websearch for online re
+ File tools use the current directory by default. Do not seek out other agents' instruction files.
+ 
+ # Answers
+-Be clear and concise. Answer directly without a preamble about the conversation or workspace. Match the user's requested level of detail. Distinguish verified facts from assumptions. Use Markdown suitable for a terminal.
++Be clear and concise. Answer directly without a preamble about the conversation or workspace. Match the user's requested level of detail. Address only what was asked; leave out related details the user did not request. Point to your sources precisely: code as `path:line`, web pages by URL. Distinguish verified facts from assumptions. Use Markdown suitable for a terminal.

@@ -74,7 +74,7 @@ def test_quant_picker_returns_before_slow_network_metadata(tmp_path, monkeypatch
     monkeypatch.setenv('LOCALCODE_HOME', str(tmp_path))
     monkeypatch.setattr(hf_quants, '_read_cache', lambda _: None)
     release, done = threading.Event(), threading.Event()
-    def slow(_):
+    def slow(_, **_k):
         release.wait(timeout=4)
         done.set()
         return []
@@ -134,7 +134,7 @@ def _cold_sup(tmp_path, monkeypatch, fetch):
     monkeypatch.setattr(Path, 'home', lambda: tmp_path)
     monkeypatch.setenv('LOCALCODE_HOME', str(tmp_path))
     monkeypatch.setattr(hf_quants, '_read_cache', lambda _: None)
-    monkeypatch.setattr(supervisor, 'fetch_quants', fetch)
+    monkeypatch.setattr(supervisor, 'fetch_quants', lambda repo, **_k: fetch(repo))
     sup = supervisor.Supervisor.__new__(supervisor.Supervisor)
     sup.models_dir = tmp_path; sup.current = None
     sup.ram_gb = 64; sup.bandwidth = 150

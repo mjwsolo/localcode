@@ -1,4 +1,5 @@
 """Model operations that fail, wait or repeat, and the processes LocalCode starts. No model, no GPU."""
+import json
 import os
 import signal
 import socket
@@ -166,6 +167,14 @@ def test_a_drafter_that_fails_to_download_does_not_reload_the_loaded_model(sup, 
     assert "no connection" in sup.server_status()["detail"]
 
 
+def test_a_new_model_says_what_its_download_left_out(sup, monkeypatch):
+    _missing_drafter(monkeypatch, (False, "Network error: timed out"))
+    assert sup.select(MODEL_GROUPS[0].key, "new.gguf", with_drafter=True)["ok"]
+    settle(sup)
+    assert serving(sup, "new")
+    assert sup.server_status()["detail"].startswith("The drafter could not be downloaded:")
+
+
 def test_extras_never_cut_off_a_reply_or_fetch_the_weights_again(sup, monkeypatch):
     calls = _missing_drafter(monkeypatch)
     sup.phase = "generating"
@@ -249,6 +258,42 @@ def test_sigterm_stops_the_agent_too(tmp_path, entry):
         proc.kill()
     assert _gone(pid), "the agent kept working after its command was stopped"
     assert not list((tmp_path / "state").glob("run-*.json"))
+
+
+def test_cancelling_the_call_stops_the_agent_and_the_server_goes_on(tmp_path):
+    """Seen 2026-12-19: a cancelled task kept its model and agent running until someone ended them by hand."""
+    agent = tmp_path / "agent.py"
+    agent.write_text(f"import os, time, pathlib\npathlib.Path({str(tmp_path / 'pid')!r}).write_text(str(os.getpid()))\ntime.sleep(60)\n")
+    server = tmp_path / "server.py"
+    server.write_text(textwrap.dedent(f"""\
+        import subprocess, sys; sys.path.insert(0, {str(SRC)!r})
+        import localcode.ui.ports as ports
+        from localcode.ui import headless
+        ports.find_running = lambda: None
+        real = subprocess.Popen
+        headless.subprocess.Popen = lambda argv, **k: real([sys.executable, {str(agent)!r}], **k)
+        headless.mcp_serve()
+        """))
+    proc = subprocess.Popen([sys.executable, str(server)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def send(**message):
+        proc.stdin.write(json.dumps(message) + "\n")
+        proc.stdin.flush()
+    try:
+        send(id=7, method="tools/call", params={"name": "localcode_task", "arguments": {"task": "x", "folder": "/tmp"}})
+        end = time.monotonic() + 30
+        while not ((tmp_path / "pid").exists() and (tmp_path / "pid").read_text()) and time.monotonic() < end:
+            time.sleep(0.05)
+        pid = int((tmp_path / "pid").read_text())
+        send(method="notifications/cancelled", params={"requestId": 6})   # another call: not this one
+        time.sleep(0.3)
+        os.kill(pid, 0)
+        send(method="notifications/cancelled", params={"requestId": 7})
+        assert _gone(pid), "the agent kept working after the call was cancelled"
+        send(id=8, method="ping")
+        assert json.loads(proc.stdout.readline())["id"] == 8   # and no answer to the cancelled call
+    finally:
+        proc.kill()
 
 
 # 5. sidecars beside a quant in a folder of the repo -------------------------------------
@@ -363,14 +408,23 @@ def test_the_previous_model_is_tried_only_once(sup):
     assert sup.state["state"] == "error" and sup.state["detail"] == "new needs more memory."
 
 
-@pytest.mark.parametrize("asked", ["cancel", "closing", "stopped before"])
-def test_no_previous_model_after_a_cancel_or_a_stop(sup, asked):
+def test_cancelling_a_load_brings_the_previous_model_back(sup):
+    def loads(alias):
+        if alias == "new":
+            sup.cancel.set()
+        return alias == "old"
+    sup.loads = loads
+    switch(sup)
+    assert sup.started == ["new", "old"] and sup.state["state"] == "ready" and not sup.cancel.is_set()
+    assert sup.state["notice"]["detail"].endswith("The previous model is loaded again.")
+
+
+@pytest.mark.parametrize("asked", ["closing", "stopped before"])
+def test_no_previous_model_after_a_stop(sup, asked):
     if asked == "stopped before":
         sup.stop()
 
     def loads(alias):
-        if asked == "cancel":
-            sup.cancel.set()
         if asked == "closing":
             sup._closing.set()
         return False

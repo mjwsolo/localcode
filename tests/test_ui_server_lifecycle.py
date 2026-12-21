@@ -287,12 +287,13 @@ def test_crash_watchdog_restarts_a_crashed_model_once(sup, monkeypatch):
     import localcode.ui.supervisor as module
     monkeypatch.setattr(module, "log", lambda message: None)
     sup._closing = threading.Event()
-    sup.proc = SimpleNamespace(poll=lambda: -9, pid=1)
+    sup.cancel = threading.Event()
+    sup.proc = SimpleNamespace(poll=lambda: -11, pid=1)
     starts = []
 
     def start(alias):
         starts.append(alias)
-        sup.proc = SimpleNamespace(poll=lambda: -9, pid=2)  # crashes again at once
+        sup.proc = SimpleNamespace(poll=lambda: -11, pid=2)  # crashes again at once
         if len(starts) == 1:
             sup.state = {'state': 'ready', 'model': alias}
         return True
@@ -313,7 +314,7 @@ def test_crash_watchdog_restarts_a_crashed_model_once(sup, monkeypatch):
     assert starts == ['test-model']
     assert not sup.lock.locked()
     # ...and it says so, instead of reporting "ready" until the next restart a cooldown later.
-    assert sup.state['state'] == 'error' and 'SIGKILL' in sup.state['detail']
+    assert sup.state['state'] == 'error' and 'SIGSEGV' in sup.state['detail']
 
 
 def test_signal_death_through_the_process_guard_reads_as_a_crash(sup):

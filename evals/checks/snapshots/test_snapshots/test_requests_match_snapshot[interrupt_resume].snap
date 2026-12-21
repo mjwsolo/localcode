@@ -6,9 +6,9 @@ The answer stream is interrupted mid-reply (Ctrl+C); the next turn resumes the s
 2. 'Go on.' (exit 0) -> requests 3
 
 ## Prefix (request 1)
-system prompt: 3352 chars, sha=f7aa25e7c638
-settings: {"max_completion_tokens": 28471, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
-tools (13; sha=736a344befbd):
+system prompt: 3461 chars, sha=635ab3d38cff
+settings: {"max_completion_tokens": 28536, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+tools (12; sha=eb539f270f44):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
   - glob: Find files by name pattern, for example "**/*.js" or "src/**/*.ts".; args=[hidden, limit, path, pattern]; sha=7d6bc3f2902f
   - grep: Search file contents with a regular expression (or exact text with literal). Returns fi...; args=[caseSensitive, include, limit, literal, path, pattern]; sha=68e70cf976f7
@@ -17,10 +17,9 @@ tools (13; sha=736a344befbd):
   - read: Read a file or list a directory. - Text lines come back as "N: content"; the prefix is ...; args=[limit, offset, path]; sha=13dc1ccaee94
   - shell: Run in the project root. Use relative paths and workdir for subfolders. Commands run on...; args=[background, command, outside_sandbox, timeout, workdir]; sha=5459f884c85e
   - skill: Load one of the available skills by id. Its instructions and resources are added to the...; args=[id]; sha=aa3d7d8535dc
-  - todoprogress: Update by item number after verification. Omit the list.; args=[done, start]; sha=1df42c1c5dcb
-  - todowrite: Plan once for 3+ steps or multiple tasks. Include each deliverable and keep user comman...; args=[todos]; sha=589a989a5105
-  - webfetch: Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html....; args=[format, timeout, url]; sha=2527a0e9bf4f
-  - websearch: Search the web using the user's selected search integration. Use this for current infor...; args=[query]; sha=33496ae02815
+  - todowrite: Plan once for 3+ steps or multiple tasks. Include each deliverable and keep user comman...; args=[todos]; sha=722ed4d81185
+  - webfetch: Fetch an HTTP or HTTPS URL and return its content as markdown (default), text, or html....; args=[format, full, timeout, url]; sha=3fabc5b9b6f9
+  - websearch: Search the web. Use this for current information beyond knowledge cutoff. The current y...; args=[query]; sha=ffd3fd2079cd
   - write: Write a whole file, overwriting any existing file at that path; missing parent director...; args=[content, path]; sha=8550b07038ce
 
 ## Requests

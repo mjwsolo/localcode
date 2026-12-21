@@ -15,3 +15,4 @@ teardown = ""
 mcp = {}
 watch_outside = false
 taints = []
+env = {"LOCALCODE_OVERRIDE_NCTX" = "12288"}

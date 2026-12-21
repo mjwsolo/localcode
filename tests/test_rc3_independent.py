@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from localcode import bench, bootstrap, placement, split_gguf, transfer
-from localcode.ui import context_budget, http, server_cmd, supervisor, turbo, warmup
+from localcode.ui import context_budget, http, server_cmd, supervisor, warmup
 
 GIB = 1 << 30
 
@@ -165,7 +165,7 @@ def test_capture_uses_unique_files(tmp_path, monkeypatch):
     assert len(set(names)) == 2
 
 
-def test_benchmark_excluded_and_prefix_preserved(tmp_path, monkeypatch):
+def test_benchmark_timings_are_excluded(tmp_path, monkeypatch):
     monkeypatch.setattr(supervisor, "HERE", tmp_path)
     sup = supervisor.Supervisor("x", 1, tmp_path, 8192)
     table = sup._timing = context_budget.TimingTable()
@@ -182,35 +182,15 @@ def test_benchmark_excluded_and_prefix_preserved(tmp_path, monkeypatch):
     assert len(table.samples) == 1
     table.feed(request(256)*1500)
     assert len(table.samples) <= 512
-    assert context_budget.prefix_tokens(table.samples) == 512
-
-
-def test_turbo_metadata_checked_before_download(tmp_path, monkeypatch):
-    import threading
-    s = SimpleNamespace(models_dir=tmp_path, port=1, lock=threading.Lock(), state={"state": "ready"})
-    s.lock.acquire()
-    mode = turbo.Turbo(s)
-    fetch = Mock()
-    monkeypatch.setattr(turbo, "install", fetch)
-    gateway = Mock()
-    gateway.llama_server_command.return_value = []
-    gateway._gguf_kv_meta.return_value = {"architecture": "wrong"}
-    monkeypatch.setattr("localcode.runtime.LocalCodeRuntimeGateway", lambda cfg: gateway)
-    mode._worker("alias", tmp_path / "Qwen4-35B-A3B-IQ2_S.gguf", turbo.DRAFTS[0], True, True)
-    fetch.assert_not_called()
-    assert "metadata" in mode.operation[1]
 
 
 def test_launch_respects_explicit_context_equal_to_old_ceiling(tmp_path, monkeypatch):
     # A saved override of 16384 is numerically identical to the previous automatic ceiling.
     g = Mock()
     g._system_ram_gb.return_value = 128
-    g._ram_ctx_ceiling.return_value = 131072
-    g._kv_aware_ctx_ceiling.side_effect = lambda path, ram, offload=0: 65536 if offload else 16384
-    g._model_max_ctx.return_value = 131072
     g._is_cohere_gguf.return_value = False
     g._kv_bytes_per_token.return_value = 0
-    g._target_num_ctx_uncapped.return_value = 131072
+    g._target_num_ctx.return_value = 131072
     g.llama_server_command.return_value = ["server", "--ctx-size", "16384"]
     monkeypatch.setattr(server_cmd, "LocalCodeRuntimeGateway", lambda cfg: g)
     monkeypatch.setattr(server_cmd, "launch_plan", lambda *a: placement.Plan("split", n_cpu_moe=1, cpu_bytes=1024))

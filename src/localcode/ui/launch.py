@@ -26,7 +26,7 @@ from urllib.parse import quote
 from localcode.ui import plugin_path, run_dir, ui_binary_path
 from localcode.ui.auth import KEY_ENV, TOKEN_ENV, control_headers, new_secret, read_auth_file, server_key
 from localcode.ui.context_budget import TOOL_PREVIEW_BYTES
-from localcode.ui.ports import choose_ports, find_running
+from localcode.ui.ports import choose_ports, find_running, loaded_model
 
 # The supervisor owns the load timeout (it watches the load progress and gives
 # up on a stall). The launcher only gives up when the supervisor itself stops
@@ -173,6 +173,9 @@ def _wait_ready(sup, ready_url: str, status_url: str, rd: Path, *, stall_s: floa
         if stop is not None and stop():
             return False
         if sup.poll() is not None:
+            from localcode.ui.supervisor import ALREADY_RUNNING
+            if sup.poll() == ALREADY_RUNNING:
+                return False   # the caller joins the other one (other_session)
             print("localcode: could not start the model server. Run localcode again. If it keeps happening, localcode doctor --report saves a report.", file=sys.stderr)
             return False
         status = _get_json(status_url)
@@ -391,7 +394,7 @@ def _session_directory(session_id: str) -> Path | None:
 def runtime_env(config_path: Path, ctrl: int, *, trust_project: bool = False) -> dict[str, str]:
     """Project configuration can execute code before tool permissions apply."""
     env = dict(os.environ)
-    env.setdefault("LOCALCODE_CONTEXT", "minimal")
+    env["LOCALCODE_CONTEXT"] = "minimal"   # the UI runtime reads it: the small startup prompt, always
     bypass_local_proxies(env)
     env["LOCALCODE_CONTROL_URL"] = f"http://127.0.0.1:{ctrl}"
     env["LOCALCODE_CONFIG"] = str(config_path)
@@ -567,7 +570,7 @@ def mcp_main(argv: list[str]) -> int:
         return mcp_remove(args[1:])
     ui_bin = ui_binary_path()
     if ui_bin is None:
-        print("localcode: the UI binary is missing from this install. Reinstall with `pip install -U localcode`.", file=sys.stderr)
+        print("localcode: the UI binary is missing from this install. Reinstall with `uv tool install --reinstall localcode`.", file=sys.stderr)
         return 1
     project_dir = Path.cwd()
     rd = run_dir()
@@ -613,9 +616,36 @@ def attached_config(ctrl: int, status: dict, config_path: Path) -> str | None:
         ctx = 0
     if not ctx:
         ctx = _context_size(_models_dir(), ctrl)
-    current = status.get("current") or None
+    current = loaded_model(status)
     write_config(config_path, port=port, ctx=ctx, alias=current)
     return current
+
+
+def wait_while_loading(ctrl: int, status: dict, *, stop=None, sleep=time.sleep) -> dict:
+    """/status once the open LocalCode has finished loading a model, or failed to. The supervisor ends a
+    load that stops progressing, so there is no deadline here; a supervisor that is gone ends the wait."""
+    from localcode.ui.ports import _checked_status
+    while status.get("state") == "loading" and not (stop is not None and stop()):
+        sleep(0.5)
+        answered = _checked_status(ctrl)
+        if answered is None:
+            return {**status, "state": "error", "current": None, "detail": "LocalCode closed while it was loading the model."}
+        status = answered[1]
+    return status
+
+
+def other_session(sup) -> tuple[int, dict] | None:
+    """The LocalCode that was started at the same moment as ours and won: our supervisor leaves at once
+    (see supervisor.main), before or after the other one can be found."""
+    from localcode.ui.supervisor import ALREADY_RUNNING
+    if sup.poll() != ALREADY_RUNNING:
+        return None
+    for _ in range(40):
+        found = find_running()
+        if found is not None:
+            return found
+        time.sleep(0.25)
+    return None
 
 
 def start_supervisor(server: Path, models_dir: Path, alias: str | None, *,
@@ -679,6 +709,9 @@ def attach(ctrl: int, status: dict, ui_bin: Path, project_dir: Path, alias: str 
     rd = run_dir()
     rd.mkdir(parents=True, exist_ok=True)
     config_path = rd / f"session-{os.getpid()}.json"
+    if status.get("state") == "loading":
+        print(f"localcode: waiting for {status.get('model') or 'the model'} to load in the other window...", file=sys.stderr)
+        status = wait_while_loading(ctrl, status)
     current = attached_config(ctrl, status, config_path)
     if alias and current and alias != current:
         print(f"localcode: attaching to the running session's model {current}; use /models there to switch.",
@@ -714,12 +747,12 @@ def main(model: str | None = None, project: str | None = None,
     ui_bin = ui_binary_path()
     if ui_bin is None:
         print("localcode: the UI binary is missing from this install. "
-              "Reinstall with `pip install -U localcode`.",
+              "Reinstall with `uv tool install --reinstall localcode`.",
               file=sys.stderr)
         return 1
     server = _llama_server()
     if server is None:
-        print("localcode: bundled llama-server not found (broken install). Reinstall with `pip install -U localcode`.",
+        print("localcode: bundled llama-server not found (broken install). Reinstall with `uv tool install --reinstall localcode`.",
               file=sys.stderr)
         return 1
     models_dir = _models_dir()
@@ -781,6 +814,10 @@ def main(model: str | None = None, project: str | None = None,
             print(f"localcode: loading {alias}; this can take a minute on the first start...", file=sys.stderr)
         config_path = rd / "session.json"
         if not owned_config(sup, alias, port, ctrl, models_dir, config_path):
+            # Two launches at the same moment: the other one won, so open a window on it.
+            other = other_session(sup)
+            if other is not None:
+                return attach(other[0], other[1], ui_bin, project_dir, alias, resume, trust_project=trust_project)
             # The named model did not load (the reason is printed, and in /status): open anyway, to pick another.
             if not alias or sup.poll() is not None or not owned_config(sup, None, port, ctrl, models_dir, config_path):
                 return 1

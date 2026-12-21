@@ -1,0 +1,2447 @@
+diff --git a/packages/app/src/localcode/errors.test.ts b/packages/app/src/localcode/errors.test.ts
+--- a/packages/app/src/localcode/errors.test.ts
++++ b/packages/app/src/localcode/errors.test.ts
+@@ -73,6 +73,11 @@ describe("errors on the phone say what happened and what to do", () => {
+       text: "Another model is loading right now. Wait for it to finish, then try again.",
+       action: "models",
+     })
++    expect(modelNotice({ state: "error", model: "Gemma", detail: "Loading was cancelled. The previous model is loaded again." })).toEqual({
++      tone: "info",
++      text: "Loading was cancelled. The previous model is loaded again.",
++      action: "models",
++    })
+     expect(modelNotice({ state: "stopped" })?.action).toBe("server")
+     expect(modelNotice({ state: "ready", bench_running: true })?.text).toContain("benchmark")
+   })
+diff --git a/packages/app/src/localcode/errors.ts b/packages/app/src/localcode/errors.ts
+--- a/packages/app/src/localcode/errors.ts
++++ b/packages/app/src/localcode/errors.ts
+@@ -60,6 +60,9 @@ export type ModelState = {
+ 
+ export type Notice = { tone: "info" | "danger"; text: string; action?: "models" | "server" } | undefined
+ 
++/** The load ended because the user cancelled it (the Mac's words): said plainly, not as a failure. */
++export const loadCancelled = (st: Pick<ModelState, "detail"> | undefined) => !!st?.detail?.startsWith("Loading was cancelled.")
++
+ const seconds = (since: number | undefined, now: number) =>
+   since == null ? "" : ` ${Math.max(0, Math.round((now - since) / 1000))} s`
+ 
+@@ -81,6 +84,7 @@ export function modelNotice(
+   if (st.state === "loading") return { tone: "info", text: `Loading ${name} into memory…${seconds(opts.since, now)}` }
+   if (st.state === "downloading")
+     return { tone: "info", text: `Downloading ${name}${st.pct == null ? "…" : `, ${Math.round(st.pct)}%`}` }
++  if (st.state === "error" && loadCancelled(st)) return { tone: "info", text: st.detail!, action: "models" }
+   if (st.state === "error")
+     return { tone: "danger", text: friendlyError(st.detail || `${name} stopped.`), action: "models" }
+   if (st.state === "stopped")
+diff --git a/packages/app/src/localcode/sheet.tsx b/packages/app/src/localcode/sheet.tsx
+--- a/packages/app/src/localcode/sheet.tsx
++++ b/packages/app/src/localcode/sheet.tsx
+@@ -7,7 +7,7 @@ import { useDialog } from "@opencode/ui/context/dialog"
+ import { load } from "./load"
+ import { hfDescription, hfRowName, hfTag, type HfResult } from "./hf"
+ import { groupState, pickerSections } from "./picker"
+-import { friendlyError, httpError, switchOutcome, UNREACHABLE } from "./errors"
++import { friendlyError, httpError, loadCancelled, switchOutcome, UNREACHABLE } from "./errors"
+ import { localcodeAvailable } from "./available"
+ 
+ export { localcodeAvailable }
+@@ -147,7 +147,7 @@ function statusLine(st: Status | undefined) {
+   if (st.state === "ready") return "Ready"
+   if (st.state === "loading") return "Loading into memory…"
+   if (st.state === "downloading") return `Downloading ${progress(st.pct)}`
+-  if (st.state === "error") return "Did not load"
++  if (st.state === "error") return loadCancelled(st) ? "Cancelled" : "Did not load"
+   if (st.state === "stopped") return "Model server stopped"
+   return "No model loaded"
+ }
+@@ -353,6 +353,15 @@ export function DialogLocalCode(props: {
+             )}
+           </Show>
+ 
++          <Show when={status()?.state === "loading"}>
++            <div data-slot="localcode-loading" class="flex items-center gap-3 rounded-[8px] bg-v2-background-bg-layer-02 px-3 py-2">
++              <span class="min-w-0 flex-1 truncate text-v2-text-text-base">Loading {status()?.model ?? "the model"}</span>
++              <Button variant="ghost" size="small" onClick={() => void act(() => post("/cancel", { load: true }))}>
++                Cancel
++              </Button>
++            </div>
++          </Show>
++
+           <Show when={confirm()}>
+             {(ask) => (
+               <div
+@@ -391,7 +400,7 @@ export function DialogLocalCode(props: {
+                 data-slot="localcode-load-failed"
+                 class="flex flex-col gap-2 rounded-[8px] border border-v2-border-border-muted px-3 py-3"
+               >
+-                <span class="font-semibold text-v2-text-text-base">{st().model ?? "The model"} did not load</span>
++                <span class="font-semibold text-v2-text-text-base">{loadCancelled(st()) ? (st().model ?? "The model") : `${st().model ?? "The model"} did not load`}</span>
+                 <span class="text-v2-text-text-base">{friendlyError(st().detail || "It stopped while loading.")}</span>
+                 <Show when={lastPick()}>
+                   {(last) => (
+diff --git a/packages/core/src/plugin/websearch/duckduckgo.ts b/packages/core/src/plugin/websearch/duckduckgo.ts
+--- a/packages/core/src/plugin/websearch/duckduckgo.ts
++++ b/packages/core/src/plugin/websearch/duckduckgo.ts
+@@ -2,7 +2,7 @@ export * as WebSearchDuckDuckGo from "./duckduckgo.js"
+ 
+ import { define } from "@opencode/plugin/effect/plugin"
+ import { Effect } from "effect"
+-import { RefusedError } from "../../websearch.js"
++import { refusedStatus, RefusedError, saysNoResults, unreadable } from "../../websearch.js"
+ 
+ export const endpoint = "https://html.duckduckgo.com/html/"
+ 
+@@ -54,28 +54,22 @@ export function blocked(status: number, html: string) {
+ }
+ 
+ export async function search(url: string, signal: AbortSignal) {
+-  const response = await fetch(url, {
++  const { response, html } = await fetch(url, {
+     headers: { "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" },
+     signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+-  }).catch((cause: unknown) => {
+-    const late = cause instanceof Error && cause.name === "TimeoutError"
+-    throw new RefusedError({ message: late ? "did not answer in time" : "could not be reached", lasting: false })
+   })
+-  const html = await response.text()
+-  const retryAfter = response.headers.get("retry-after")
+-  if (blocked(response.status, html))
+-    throw new RefusedError({
+-      message: "takes no more searches from this connection for now",
+-      lasting: true,
+-      ...(retryAfter ? { retryAfter } : {}),
+-    })
+-  if (!response.ok)
+-    throw new RefusedError({
+-      message: `refused the search (HTTP ${response.status})`,
+-      lasting: response.status < 500,
+-      ...(retryAfter ? { retryAfter } : {}),
++    .then(async (response) => ({ response, html: await response.text() }))
++    .catch((cause: unknown) => {
++      const late = cause instanceof Error && cause.name === "TimeoutError"
++      throw new RefusedError({ message: late ? "did not answer in time" : "could not be reached" })
+     })
+-  return parse(html)
++  const retryAfter = response.headers.get("retry-after") ?? undefined
++  if (blocked(response.status, html))
++    throw new RefusedError({ message: "takes no more searches from this connection for now", retryAfter })
++  if (!response.ok) throw refusedStatus(response.status, retryAfter)
++  const results = parse(html)
++  if (!results.length && !saysNoResults(text(html))) throw unreadable()
++  return results
+ }
+ 
+ // Keyless search: no account, no API key, and nothing is sent until the model calls the web search tool.
+diff --git a/packages/core/src/plugin/websearch/exa.ts b/packages/core/src/plugin/websearch/exa.ts
+--- a/packages/core/src/plugin/websearch/exa.ts
++++ b/packages/core/src/plugin/websearch/exa.ts
+@@ -3,6 +3,7 @@ export * as WebSearchExa from "./exa.js"
+ import { define } from "@opencode/plugin/effect/plugin"
+ import { Effect, Schema, Scope } from "effect"
+ import { HttpClient } from "effect/http"
++import { saysNoResults, unreadable } from "../../websearch.js"
+ import { WebSearchMcp } from "./mcp.js"
+ import { WebSearchProvider } from "./provider.js"
+ 
+@@ -41,8 +42,9 @@ export const Plugin = define<HttpClient.HttpClient | Scope.Scope>({
+             { query: input.query, numResults: 8 },
+             credential?.type === "key" ? { "x-api-key": credential.key } : {},
+           )
+-          const content = result?.content.find((item) => item.text)
+-          return content ? parseResults(content.text) : []
++          const text = result.content.map((item) => item.text).join("\n").trim()
++          const results = parseResults(text)
++          return results.length || !text || saysNoResults(text) ? results : yield* unreadable()
+         }),
+     })
+   }),
+diff --git a/packages/core/src/plugin/websearch/firecrawl.ts b/packages/core/src/plugin/websearch/firecrawl.ts
+--- a/packages/core/src/plugin/websearch/firecrawl.ts
++++ b/packages/core/src/plugin/websearch/firecrawl.ts
+@@ -1,7 +1,7 @@
+ export * as WebSearchFirecrawl from "./firecrawl.js"
+ 
+ import { define } from "@opencode/plugin/effect/plugin"
+-import { Effect, Option, Schema, Scope } from "effect"
++import { Effect, Schema, Scope } from "effect"
+ import { HttpClient } from "effect/http"
+ import { App } from "../../app.js"
+ import { WebSearchMcp } from "./mcp.js"
+@@ -32,7 +32,7 @@ const SearchResponse = Schema.fromJsonString(
+     }),
+   }),
+ )
+-const decodeSearchResponse = Schema.decodeUnknownOption(SearchResponse)
++const decodeSearchResponse = Schema.decodeUnknownEffect(SearchResponse)
+ 
+ export const Plugin = define<HttpClient.HttpClient | Scope.Scope>({
+   id: "opencode.websearch.firecrawl",
+@@ -55,16 +55,14 @@ export const Plugin = define<HttpClient.HttpClient | Scope.Scope>({
+               ...(credential?.type === "key" ? { Authorization: `Bearer ${credential.key}` } : {}),
+             },
+           )
+-          const content = result?.content.find((item) => item.text)
+-          const response = content ? Option.getOrUndefined(decodeSearchResponse(content.text)) : undefined
+-          return (
+-            response?.data.web.map((item) => ({
+-              url: item.url,
+-              ...(item.title ? { title: item.title } : {}),
+-              ...(item.description ? { content: item.description } : {}),
+-              time: {},
+-            })) ?? []
+-          )
++          const text = result.content.find((item) => item.text)?.text
++          const response = yield* decodeSearchResponse(text)
++          return response.data.web.map((item) => ({
++            url: item.url,
++            ...(item.title ? { title: item.title } : {}),
++            ...(item.description ? { content: item.description } : {}),
++            time: {},
++          }))
+         }),
+     })
+   }),
+diff --git a/packages/core/src/plugin/websearch/mcp.ts b/packages/core/src/plugin/websearch/mcp.ts
+--- a/packages/core/src/plugin/websearch/mcp.ts
++++ b/packages/core/src/plugin/websearch/mcp.ts
+@@ -2,7 +2,7 @@ export * as WebSearchMcp from "./mcp.js"
+ 
+ import { Duration, Effect, Schema } from "effect"
+ import { HttpClient, HttpClientRequest } from "effect/http"
+-import { RefusedError } from "../../websearch.js"
++import { RefusedError, unreadable } from "../../websearch.js"
+ import { collectBoundedResponseBody } from "../../tool/http-body.js"
+ 
+ export const MAX_RESPONSE_BYTES = 256 * 1024
+@@ -15,7 +15,7 @@ function failed(payload: string) {
+     return undefined
+   }
+   if (!message?.error && message?.result?.isError !== true) return undefined
+-  return new RefusedError({ message: "answered with an error instead of results", lasting: false })
++  return new RefusedError({ message: "answered with an error instead of results" })
+ }
+ 
+ export const parseResponse = <F extends Schema.Struct.Fields>(body: string, result: Schema.Struct<F>) => {
+@@ -37,6 +37,7 @@ export const parseResponse = <F extends Schema.Struct.Fields>(body: string, resu
+       const data = yield* parse(line.substring(6))
+       if (data) return data
+     }
++    return yield* unreadable()
+   })
+ }
+ 
+@@ -78,7 +79,7 @@ export const call = <F extends Schema.Struct.Fields, R extends Schema.Struct.Fie
+       Effect.scoped,
+       Effect.timeoutOrElse({
+         duration: Duration.seconds(25),
+-        orElse: () => Effect.fail(new RefusedError({ message: "did not answer in time", lasting: false })),
++        orElse: () => Effect.fail(new RefusedError({ message: "did not answer in time" })),
+       }),
+     )
+   })
+diff --git a/packages/core/src/plugin/websearch/parallel.ts b/packages/core/src/plugin/websearch/parallel.ts
+--- a/packages/core/src/plugin/websearch/parallel.ts
++++ b/packages/core/src/plugin/websearch/parallel.ts
+@@ -7,7 +7,7 @@ import { App } from "../../app.js"
+ import { WebSearchMcp } from "./mcp.js"
+ import { WebSearchProvider } from "./provider.js"
+ 
+-export const endpoint = "https://search.parallel.ai/mcp"
++export const endpoint = "https://mcp.parallel.ai/mcp"
+ 
+ const McpInput = Schema.Struct({
+   objective: Schema.String,
+@@ -73,17 +73,15 @@ export const Plugin = define<HttpClient.HttpClient | Scope.Scope>({
+               ...(credential?.type === "key" ? { Authorization: `Bearer ${credential.key}` } : {}),
+             },
+           )
+-          return (
+-            result?.structuredContent.results.map((item) => {
+-              const published = item.publish_date ? Date.parse(item.publish_date) : undefined
+-              return {
+-                url: item.url,
+-                ...(item.title ? { title: item.title } : {}),
+-                ...(item.excerpts.length ? { content: item.excerpts.join("\n\n") } : {}),
+-                time: { ...(published !== undefined && Number.isFinite(published) ? { published } : {}) },
+-              }
+-            }) ?? []
+-          )
++          return result.structuredContent.results.map((item) => {
++            const published = item.publish_date ? Date.parse(item.publish_date) : undefined
++            return {
++              url: item.url,
++              ...(item.title ? { title: item.title } : {}),
++              ...(item.excerpts.length ? { content: item.excerpts.join("\n\n") } : {}),
++              time: { ...(published !== undefined && Number.isFinite(published) ? { published } : {}) },
++            }
++          })
+         }),
+     })
+   }),
+diff --git a/packages/core/src/plugin/websearch/provider.ts b/packages/core/src/plugin/websearch/provider.ts
+--- a/packages/core/src/plugin/websearch/provider.ts
++++ b/packages/core/src/plugin/websearch/provider.ts
+@@ -4,6 +4,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
+ import type { Credential } from "@opencode/schema/credential"
+ import type { WebSearch } from "@opencode/schema/websearch"
+ import { Effect } from "effect"
++import { HttpClientError } from "effect/http"
+ import { refusal, RefusedError } from "../../websearch.js"
+ 
+ /** Registers a web search provider backed by an API key integration with the same ID and name. */
+@@ -42,7 +43,8 @@ export const register = Effect.fn("WebSearchProvider.register")(function* (
+           return yield* provider.execute(input, credential).pipe(
+             Effect.mapError((cause) => {
+               const refused = refusal(cause)
+-              return refused?.lasting
++              const status = HttpClientError.isHttpClientError(cause) ? cause.response?.status : undefined
++              return status && [401, 402, 403, 429].includes(status)
+                 ? new RefusedError({ ...refused, message: `${refused.message} with your key`, keyed: true })
+                 : cause
+             }),
+diff --git a/packages/core/src/plugin/websearch/tavily.ts b/packages/core/src/plugin/websearch/tavily.ts
+--- a/packages/core/src/plugin/websearch/tavily.ts
++++ b/packages/core/src/plugin/websearch/tavily.ts
+@@ -4,6 +4,7 @@ import { define } from "@opencode/plugin/effect/plugin"
+ import { Duration, Effect, Schema, Scope } from "effect"
+ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+ import { App } from "../../app.js"
++import { RefusedError } from "../../websearch.js"
+ import { WebSearchProvider } from "./provider.js"
+ 
+ export const endpoint = "https://api.tavily.com/search"
+@@ -58,7 +59,7 @@ export const Plugin = define<HttpClient.HttpClient | Scope.Scope>({
+               Effect.scoped,
+               Effect.timeoutOrElse({
+                 duration: Duration.seconds(25),
+-                orElse: () => Effect.fail(new Error("Tavily web search request timed out")),
++                orElse: () => Effect.fail(new RefusedError({ message: "did not answer in time" })),
+               }),
+             )
+           return response.results.map((item) => ({
+diff --git a/packages/core/src/plugin/websearch/tinyfish.ts b/packages/core/src/plugin/websearch/tinyfish.ts
+--- a/packages/core/src/plugin/websearch/tinyfish.ts
++++ b/packages/core/src/plugin/websearch/tinyfish.ts
+@@ -1,10 +1,11 @@
+ export * as WebSearchTinyFish from "./tinyfish.js"
+ 
+ import { define } from "@opencode/plugin/effect/plugin"
+-import { Duration, Effect, Option, Schema, Scope } from "effect"
++import { Duration, Effect, Schema, Scope } from "effect"
+ import { HttpClient, HttpClientRequest } from "effect/http"
+ import { App } from "../../app.js"
+ import { collectBoundedResponseBody } from "../../tool/http-body.js"
++import { RefusedError } from "../../websearch.js"
+ import { WebSearchMcp } from "./mcp.js"
+ import { WebSearchProvider } from "./provider.js"
+ 
+@@ -29,7 +30,7 @@ const SearchResponse = Schema.fromJsonString(
+     ),
+   }),
+ )
+-const decodeSearchResponse = Schema.decodeUnknownOption(SearchResponse)
++const decodeSearchResponse = Schema.decodeUnknownEffect(SearchResponse)
+ 
+ const InitializeRequest = Schema.Struct({
+   jsonrpc: Schema.Literal("2.0"),
+@@ -71,16 +72,14 @@ export const Plugin = define<HttpClient.HttpClient | Scope.Scope>({
+             { query: input.query },
+             { ...headers, ...(session === undefined ? {} : { "Mcp-Session-Id": session }) },
+           )
+-          const content = result?.content.find((item) => item.text)
+-          const response = content ? Option.getOrUndefined(decodeSearchResponse(content.text)) : undefined
+-          return (
+-            response?.results.map((item) => ({
+-              url: item.url,
+-              title: item.title,
+-              ...(item.snippet ? { content: item.snippet } : {}),
+-              time: {},
+-            })) ?? []
+-          )
++          const text = result.content.find((item) => item.text)?.text
++          const response = yield* decodeSearchResponse(text)
++          return response.results.map((item) => ({
++            url: item.url,
++            title: item.title,
++            ...(item.snippet ? { content: item.snippet } : {}),
++            time: {},
++          }))
+         }),
+     })
+   }),
+@@ -126,6 +125,6 @@ const initialize = (http: HttpClient.HttpClient, headers: Record<string, string>
+     Effect.scoped,
+     Effect.timeoutOrElse({
+       duration: Duration.seconds(25),
+-      orElse: () => Effect.fail(new Error("TinyFish initialize request timed out")),
++      orElse: () => Effect.fail(new RefusedError({ message: "did not answer in time" })),
+     }),
+   )
+diff --git a/packages/core/src/session/compaction.ts b/packages/core/src/session/compaction.ts
+--- a/packages/core/src/session/compaction.ts
++++ b/packages/core/src/session/compaction.ts
+@@ -16,6 +16,7 @@ import {
+ } from "@opencode/ai/effect"
+ import type { StreamOptions } from "@opencode/ai/route"
+ import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
++import { Pasted } from "@opencode/schema/pasted"
+ import type { SessionError } from "@opencode/schema/session-error"
+ import { makeLocationNode } from "@opencode/util/effect/app-node"
+ import { Clock, Context, DateTime, Effect, Exit, Fiber, Layer, Result, Scope, Stream } from "effect"
+@@ -507,7 +508,7 @@ export const layer = Layer.effect(
+       // A shortened request omits the entire retained exchange. Without
+       // its user turn, even the objective can be missing from the summary.
+       const start = keepID ? messages.findIndex((message) => message.id === keepID) : -1
+-      const users = start < 0 ? [] : messages.slice(start).flatMap((m) => m.type === "user" && m.text.trim() ? [m.text.trim()] : [])
++      const users = start < 0 ? [] : messages.slice(start).flatMap((m) => m.type === "user" && m.text.trim() ? [Pasted.visibleText(m).trim()] : [])
+       const anchor = users.join("\n[Later user message] ")
+       const excerpt = anchor.length <= 1200 ? anchor : anchor.slice(0, 800) + " … " + anchor.slice(-390)
+       const prompt = excerpt
+diff --git a/packages/core/src/session/prompt.ts b/packages/core/src/session/prompt.ts
+--- a/packages/core/src/session/prompt.ts
++++ b/packages/core/src/session/prompt.ts
+@@ -1,6 +1,7 @@
+ export * as SessionPrompt from "./prompt.js"
+ 
+ import { Base64, FileAttachment } from "@opencode/schema/prompt"
++import { Pasted } from "@opencode/schema/pasted"
+ import { PromptInput } from "@opencode/schema/prompt-input"
+ import { SessionInbox } from "@opencode/schema/session-inbox"
+ import type { Session } from "@opencode/schema/session"
+@@ -16,6 +17,7 @@ import { Mime } from "../mime.js"
+ import { Plugin } from "../plugin/service.js"
+ import { PluginHooks } from "../plugin/hooks.js"
+ import { Skill } from "../skill.js"
++import { ToolOutput } from "../tool-output.js"
+ import { SessionBlob } from "./blob.js"
+ import { AttachmentError, SkillNotFoundError } from "./error.js"
+ import { SessionStored } from "./stored.js"
+@@ -40,6 +42,7 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
+   const fs = yield* FSUtil.Service
+   yield* Plugin.awaitActivation
+   const hooks = yield* PluginHooks.Service
++  const metadata = yield* savePastes(request.input)
+   const event = yield* hooks.trigger("session", "prompt", {
+     sessionID: request.session.id,
+     messageID: request.messageID,
+@@ -49,10 +52,12 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
+       agents: request.input.agents?.slice(),
+       skills: request.input.skills?.slice(),
+     }),
+-    metadata: structuredClone(request.input.metadata),
++    metadata: structuredClone(metadata),
+     delivery: request.input.delivery ?? "steer",
+   })
+   const input = event.prompt
++  // A hook that rewrote the text moved the pastes with it, so the saved ranges no longer stand.
++  if (input.text !== request.input.text && event.metadata?.pasted) delete event.metadata.pasted
+   const files = input.files
+     ? yield* Effect.forEach(input.files, materializeAttachment, { concurrency: 8 })
+     : undefined
+@@ -91,6 +96,25 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
+   } satisfies SessionInbox.Item
+ })
+ 
++/**
++ * LocalCode: text the client marked as pasted is bounded like a tool's output, so the model gets its start and a file to
++ * search instead of reading all of it. Text the user typed is never cut, nor is a message without marks.
++ */
++const savePastes = Effect.fn("SessionPrompt.savePastes")(function* (input: Input) {
++  if (input.metadata?.pasted === undefined) return input.metadata
++  const { pasted: _, ...rest } = input.metadata
++  const metadata = Object.keys(rest).length ? rest : undefined
++  const ranges = Pasted.ranges(input.text, input.metadata)
++  if (!ranges.length) return metadata
++  const output = yield* ToolOutput.Service
++  const saved = yield* Effect.forEach(ranges, (range) =>
++    output
++      .paste(input.text.slice(range.start, range.end))
++      .pipe(Effect.map((cut) => (cut ? [{ ...range, shown: cut.shown, note: cut.note }] : []))),
++  )
++  return saved.flat().length ? { ...metadata, pasted: saved.flat() } : metadata
++})
++
+ const materializeAttachment = Effect.fn("SessionPrompt.materializeAttachment")(function* (
+   input: PromptInput.FileAttachment,
+ ) {
+diff --git a/packages/core/src/session/recent-text.ts b/packages/core/src/session/recent-text.ts
+--- a/packages/core/src/session/recent-text.ts
++++ b/packages/core/src/session/recent-text.ts
+@@ -1,5 +1,6 @@
+ export * as SessionRecentText from "./recent-text.js"
+ 
++import { Pasted } from "@opencode/schema/pasted"
+ import type { SessionMessage } from "./message.js"
+ import type { SessionStored } from "./stored.js"
+ 
+@@ -38,7 +39,7 @@ export const messageToText = (message: SessionMessage.Info | SessionStored.User)
+           const name = file.name ?? (file.source.type === "uri" ? file.source.uri : "inline attachment")
+           return `[Attached ${file.mime}: ${name}]`
+         }) ?? []
+-      return [...skills, `[User]: ${message.text}`, ...files].join("\n")
++      return [...skills, `[User]: ${Pasted.modelText(message)}`, ...files].join("\n")
+     }
+ 
+     case "location-switched":
+diff --git a/packages/core/src/session/runner/to-llm-message.ts b/packages/core/src/session/runner/to-llm-message.ts
+--- a/packages/core/src/session/runner/to-llm-message.ts
++++ b/packages/core/src/session/runner/to-llm-message.ts
+@@ -15,6 +15,7 @@ import { fileURLToPath } from "url"
+ import { SessionMessage } from "../message.js"
+ import { SessionHistory } from "../history.js"
+ import { SessionRecentText } from "../recent-text.js"
++import { Pasted } from "@opencode/schema/pasted"
+ import type { FileAttachment } from "@opencode/schema/prompt"
+ 
+ const imageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
+@@ -260,7 +261,7 @@ function toLLMMessage(message: SessionMessage.Info, model: Model.Ref, providerMe
+     case "user":
+       const content = [
+         ...(message.skills ?? []).flatMap((skill) => (skill.text === undefined ? [] : [Message.text(skill.text)])),
+-        ...(message.text === "" ? [] : [Message.text(message.text)]),
++        ...(message.text === "" ? [] : [Message.text(Pasted.modelText(message))]),
+         ...userAttachmentContent(message.files ?? []),
+       ]
+       if (content.length === 0) return []
+diff --git a/packages/core/src/session/title.ts b/packages/core/src/session/title.ts
+--- a/packages/core/src/session/title.ts
++++ b/packages/core/src/session/title.ts
+@@ -3,6 +3,7 @@ export * as SessionTitle from "./title.js"
+ import { isDeepStrictEqual } from "node:util"
+ import { LLMClient, LLMEvent, Message, SystemPart } from "@opencode/ai/effect"
+ import type { Agent } from "@opencode/schema/agent"
++import { Pasted } from "@opencode/schema/pasted"
+ import { Context, DateTime, Effect, Layer, Stream } from "effect"
+ import { Database } from "../database/database.js"
+ import { Bus } from "../bus.js"
+@@ -121,10 +122,10 @@ export const layer = Layer.effect(
+       const text = !isUntitled(session)
+         ? yield* store.context(session.id).pipe(
+             Effect.map((messages) => {
+-              const original = `Original request:\n${TextBoundary.head(firstUser.text, MAX_FIRST_MESSAGE_LENGTH)}`
++              const original = `Original request:\n${TextBoundary.head(Pasted.visibleText(firstUser), MAX_FIRST_MESSAGE_LENGTH)}`
+               const recent = messages
+                 .flatMap((message) => {
+-                  if (message.type === "user" && message.id !== firstUser.id) return [`User: ${message.text.trim()}`]
++                  if (message.type === "user" && message.id !== firstUser.id) return [`User: ${Pasted.visibleText(message).trim()}`]
+                   if (message.type !== "assistant") return []
+                   const text = message.content
+                     .flatMap((part) => (part.type === "text" ? [part.text.trim()] : []))
+@@ -138,9 +139,9 @@ export const layer = Layer.effect(
+               const budget = MAX_CONTEXT_LENGTH - conversationPrompt("").length - prefix.length
+               return conversationPrompt(`${prefix}${TextBoundary.tail(recent, budget)}`)
+             }),
+-            Effect.orElseSucceed(() => messagePrompt(firstUser.text)),
++            Effect.orElseSucceed(() => messagePrompt(Pasted.modelText(firstUser))),
+           )
+-        : messagePrompt(firstUser.text)
++        : messagePrompt(Pasted.modelText(firstUser))
+       const selection = yield* context.selectTitle(session)
+       if (!selection) return
+       const title =
+diff --git a/packages/core/src/tool/plugin/websearch.ts b/packages/core/src/tool/plugin/websearch.ts
+--- a/packages/core/src/tool/plugin/websearch.ts
++++ b/packages/core/src/tool/plugin/websearch.ts
+@@ -3,30 +3,12 @@ export * as WebSearchTool from "./websearch.js"
+ import type { Context } from "@opencode/plugin/effect/plugin"
+ import type { SessionHooks } from "@opencode/plugin/effect/session"
+ import { ToolFailure } from "@opencode/ai/effect"
+-import { Effect, Schema, Semaphore } from "effect"
+-import { HttpClientError } from "effect/http"
+-import { Form } from "../../form.js"
++import { Effect, Schema } from "effect"
+ import { Permission } from "../../permission.js"
+ import { WebSearch } from "../../websearch.js"
+-import { WebSearchChoice } from "../../websearch-choice.js"
+ 
+ export const name = "websearch"
+ export const NO_RESULTS = "No search results found. Please try a different query."
+-const providerSelectionLock = Semaphore.makeUnsafe(1)
+-
+-const choices = [
+-  {
+-    value: "recommended",
+-    label: "Recommended",
+-    description: "Best results. Searches are sent to Exa, or to Parallel when Exa's free allowance is used up.",
+-  },
+-  {
+-    value: "duckduckgo",
+-    label: "DuckDuckGo only",
+-    description: "Short results, so searching takes more steps. It may stop answering after a few searches.",
+-  },
+-  { value: "off", label: "No web search", description: "LocalCode does not search the web." },
+-]
+ 
+ /** A refused search is not an empty one: the model has to know that other words will not help. */
+ export const refusedMessage = (reason: string) =>
+@@ -48,11 +30,7 @@ export const Plugin = {
+   id: "opencode.tool.websearch",
+   effect: Effect.fn("WebSearchTool.Plugin")(function* (ctx: Context) {
+     const permission = yield* Permission.Service
+-    const forms = yield* Form.Service
+     const websearch = yield* WebSearch.Service
+-    // Sessions with nobody to answer the question of the first search (a headless run, a task from another app).
+-    const unattended = new Set<string>()
+-    const duckduckgo = WebSearch.ID.make("duckduckgo")
+ 
+     yield* ctx.tool
+       .transform((editor) =>
+@@ -71,63 +49,10 @@ export const Plugin = {
+                 metadata: input,
+                 ...Permission.invocation(context),
+               })
+-              const search = (providerID?: WebSearch.ID) =>
+-                websearch.query(
+-                  { ...input, providerID },
+-                  {
+-                    sessionID: context.sessionID,
+-                    onProvider: (provider) => context.progress({ provider: provider.id }),
+-                  },
+-                )
+-              const result = yield* search().pipe(
+-                Effect.catchTag("WebSearch.ProviderRequired", () => {
+-                  return providerSelectionLock
+-                    .withPermit(
+-                      Effect.gen(function* () {
+-                        if (yield* websearch.default()) return
+-                        // Nobody agreed to send searches to the recommended services, so they get none.
+-                        if (unattended.has(context.sessionID)) return duckduckgo
+-                        const providers = (yield* ctx.websearch.providers()).data
+-                        const defaultProvider = providers[0]
+-                        if (!defaultProvider) return yield* new WebSearch.ProviderRequiredError()
+-                        const response = yield* forms
+-                          .ask({
+-                            sessionID: context.sessionID,
+-                            title: "Web search",
+-                            // The question form: every client shows it, and a run without one says so.
+-                            metadata: { kind: "question" },
+-                            fields: [
+-                              {
+-                                key: "choice",
+-                                title: "Web search",
+-                                description: "How should LocalCode search the web? You can change this in Settings.",
+-                                type: "string",
+-                                required: true,
+-                                custom: false,
+-                                options: choices,
+-                              },
+-                            ],
+-                          })
+-                          .pipe(Effect.timeoutOption("1 minute"))
+-                        if (
+-                          response._tag === "None" ||
+-                          (response.value.status === "cancelled" && response.value.message !== undefined)
+-                        ) {
+-                          unattended.add(context.sessionID)
+-                          return duckduckgo
+-                        }
+-                        if (response.value.status === "cancelled")
+-                          return yield* Effect.fail(new Error("Web search cancelled"))
+-                        const answer = response.value.answer.choice
+-                        const choice = WebSearchChoice.values.find((value) => value === answer) ?? "duckduckgo"
+-                        yield* Effect.promise(() => WebSearchChoice.save(choice))
+-                        if (choice === "off") return yield* new WebSearch.DisabledError()
+-                        return undefined
+-                      }),
+-                    )
+-                    .pipe(Effect.flatMap(search))
+-                }),
+-              )
++              const result = yield* websearch.query(input, {
++                sessionID: context.sessionID,
++                onProvider: (provider) => context.progress({ provider: provider.id }),
++              })
+               const output = {
+                 provider: result.providerID,
+                 results: result.results,
+@@ -146,16 +71,11 @@ export const Plugin = {
+               return { output, content, metadata: { provider: output.provider } }
+             }).pipe(
+               Effect.mapError((error) => {
+-                const fallback = `Unable to search the web for ${input.query}`
+-                if (!Schema.is(WebSearch.RequestError)(error)) return new ToolFailure({ message: fallback, error })
+-                const refused = WebSearch.refusal(error.cause)
+-                const status = HttpClientError.isHttpClientError(error.cause) ? error.cause.response?.status : undefined
++                if (!Schema.is(WebSearch.RequestError)(error))
++                  return new ToolFailure({ message: `Unable to search the web for ${input.query}`, error })
++                const reason = WebSearch.refusal(error.cause).message
+                 return new ToolFailure({
+-                  message: refused
+-                    ? refusedMessage(error.providerName ? `${error.providerName} ${refused.message}` : refused.message)
+-                    : status === undefined
+-                      ? fallback
+-                      : `Web search request failed (HTTP ${status})`,
++                  message: refusedMessage(error.providerName ? `${error.providerName} ${reason}` : reason),
+                   error,
+                   metadata: { provider: error.providerID },
+                 })
+diff --git a/packages/core/src/tool-output.ts b/packages/core/src/tool-output.ts
+--- a/packages/core/src/tool-output.ts
++++ b/packages/core/src/tool-output.ts
+@@ -30,6 +30,11 @@ export type Editor = {
+ 
+ export interface Interface extends State.Transformable<Editor> {
+   readonly truncate: (result: Result) => Effect.Effect<Result>
++  /**
++   * The same limits for text the user pasted: undefined when it fits, else how many characters to show and the note that
++   * follows them. The whole text is saved beside tool output and cleaned up with it.
++   */
++  readonly paste: (text: string) => Effect.Effect<{ readonly shown: number; readonly note: string } | undefined>
+   /** Writes bytes the model cannot receive inline to a retained file and returns its path. */
+   readonly save: (bytes: Uint8Array, extension: string) => Effect.Effect<string>
+   readonly cleanup: () => Effect.Effect<void>
+@@ -84,23 +89,11 @@ const layer = Layer.effect(
+       }),
+     })
+ 
+-    const truncate = Effect.fnUntraced(function* (result: Result) {
+-      if (result.metadata?.truncated !== undefined) return result
+-      const content = result.content
+-      // A line break joins text parts unless the text before already ends in one.
+-      const text = content.reduce(
+-        (joined, item) =>
+-          item.type !== "text"
+-            ? joined
+-            : joined === "" || joined.endsWith("\n")
+-              ? joined + item.text
+-              : `${joined}\n${item.text}`,
+-        "",
+-      )
++    /** Undefined when `text` is within the limits, else its start and a note saying where all of it was saved. */
++    const bound = Effect.fnUntraced(function* (text: string, what: string) {
+       const limits = state.get()
+       const totalLines = countLines(text)
+-      if (totalLines <= limits.maxLines && Buffer.byteLength(text, "utf-8") <= limits.maxBytes)
+-        return { ...result, metadata: { ...result.metadata, truncated: false } }
++      if (totalLines <= limits.maxLines && Buffer.byteLength(text, "utf-8") <= limits.maxBytes) return undefined
+ 
+       // Cut once, at the line or byte limit, whichever comes first, so a line too long for the space left shows its
+       // start. The preview never ends on a line break.
+@@ -111,7 +104,7 @@ const layer = Layer.effect(
+         Effect.andThen(fs.writeFileString(file, text)),
+         Effect.as(undefined),
+         Effect.catch((error) =>
+-          Effect.logWarning("failed to save full tool output", { file, cause: error }).pipe(Effect.as(describe(error))),
++          Effect.logWarning(`failed to save full ${what}`, { file, cause: error }).pipe(Effect.as(describe(error))),
+         ),
+       )
+       // Counted before the final line break is stripped, so a blank last line still counts.
+@@ -122,11 +115,36 @@ const layer = Layer.effect(
+         !text.startsWith("\n", shown.length) &&
+         !text.startsWith("\r\n", shown.length)
+       const range = shownLines === 0 ? "0 lines" : `lines 1-${shownLines}`
+-      const marker = `[showing ${range} of ${totalLines}${lastLineCut ? " (last line cut)" : ""}; ${
+-        failure === undefined ? `full output saved to ${file}` : `full output could not be saved: ${failure}`
++      const note = `[showing ${range} of ${totalLines}${lastLineCut ? " (last line cut)" : ""}; ${
++        failure === undefined ? `full ${what} saved to ${file}` : `full ${what} could not be saved: ${failure}`
+       }]`
++      return { shown: shown.length, note, file: failure === undefined ? file : undefined }
++    })
++
++    const paste = Effect.fnUntraced(function* (text: string) {
++      const bytes = Buffer.byteLength(text, "utf-8")
++      const bounded = yield* bound(text, `pasted text (${bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`})`)
++      // Nothing is lost when it cannot be saved: the model reads all of it, as before.
++      return bounded?.file === undefined ? undefined : { shown: bounded.shown, note: bounded.note }
++    })
++
++    const truncate = Effect.fnUntraced(function* (result: Result) {
++      if (result.metadata?.truncated !== undefined) return result
++      const content = result.content
++      // A line break joins text parts unless the text before already ends in one.
++      const text = content.reduce(
++        (joined, item) =>
++          item.type !== "text"
++            ? joined
++            : joined === "" || joined.endsWith("\n")
++              ? joined + item.text
++              : `${joined}\n${item.text}`,
++        "",
++      )
++      const cut = yield* bound(text, "output")
++      if (!cut) return { ...result, metadata: { ...result.metadata, truncated: false } }
+       const bounded: Tool.Content[] = []
+-      let remaining = shown.length
++      let remaining = cut.shown
+       let separator = false
+       let marked = false
+       for (const item of content) {
+@@ -142,15 +160,15 @@ const layer = Layer.effect(
+           continue
+         }
+         if (remaining > 0) bounded.push({ ...item, text: item.text.slice(0, remaining) })
+-        if (!marked) bounded.push({ type: "text", text: marker })
++        if (!marked) bounded.push({ type: "text", text: cut.note })
+         remaining = 0
+         marked = true
+       }
+-      if (!marked) bounded.push({ type: "text", text: marker })
++      if (!marked) bounded.push({ type: "text", text: cut.note })
+       return {
+         ...result,
+         content: bounded,
+-        metadata: { ...result.metadata, truncated: true, ...(failure === undefined && { outputPath: file }) },
++        metadata: { ...result.metadata, truncated: true, ...(cut.file !== undefined && { outputPath: cut.file }) },
+       }
+     })
+ 
+@@ -164,6 +182,7 @@ const layer = Layer.effect(
+       transform: state.transform,
+       reload: state.reload,
+       truncate,
++      paste,
+       save,
+       cleanup: () => cleanup(fs, directory),
+     })
+diff --git a/packages/core/src/websearch-choice.ts b/packages/core/src/websearch-choice.ts
+--- a/packages/core/src/websearch-choice.ts
++++ b/packages/core/src/websearch-choice.ts
+@@ -1,43 +1,27 @@
+ export * as WebSearchChoice from "./websearch-choice.js"
+ 
+-import { mkdir, readFile, rename, writeFile } from "fs/promises"
+ import { readFileSync } from "fs"
+ import path from "path"
+-import { applyEdits, modify, parse } from "jsonc-parser"
+-import { Flock } from "@opencode/util/flock"
++import { parse } from "jsonc-parser"
+ import { Global } from "@opencode/util/global"
+ 
+ /**
+- * Settings > Web search (`session.websearch` in cli.json). "recommended" sends searches to the services in
+- * RECOMMENDED, in that order. Nothing is saved until the user has answered the question of the first search.
++ * Settings > Web search (`session.websearch` in cli.json). "recommended", also without a saved choice, sends searches
++ * to the services in RECOMMENDED, in that order.
+  */
+ export const values = ["recommended", "duckduckgo", "off"] as const
+ export type Choice = (typeof values)[number]
+ 
+-/** Better results first; DuckDuckGo last, when the others refuse. */
++/** Better results first; the next one when a service fails. */
+ export const RECOMMENDED = ["exa", "parallel", "duckduckgo"] as const
+ 
+-const file = () => path.join(Global.Path.config, "cli.json")
+-
+ /** Read on every use, so a change in Settings applies to the next search. */
+ export function read(): Choice | undefined {
+   try {
+-    const config = parse(readFileSync(file(), "utf8"), [], { allowTrailingComma: true })
++    const text = readFileSync(path.join(Global.Path.config, "cli.json"), "utf8")
++    const config = parse(text, [], { allowTrailingComma: true })
+     return values.find((value) => value === config?.session?.websearch)
+   } catch {
+     return undefined
+   }
+ }
+-
+-/** Saved beside the other settings, under the lock the Settings menu writes with. */
+-export async function save(choice: Choice) {
+-  await using _ = await Flock.acquire(file(), { dir: path.join(Global.Path.state, "locks") })
+-  const text = await readFile(file(), "utf8").catch(() => "{}")
+-  const updated = applyEdits(
+-    text,
+-    modify(text, ["session", "websearch"], choice, { formattingOptions: { tabSize: 2, insertSpaces: true } }),
+-  )
+-  await mkdir(path.dirname(file()), { recursive: true })
+-  await writeFile(file() + ".tmp", updated.endsWith("\n") ? updated : updated + "\n", { mode: 0o600 })
+-  await rename(file() + ".tmp", file())
+-}
+diff --git a/packages/core/src/websearch.ts b/packages/core/src/websearch.ts
+--- a/packages/core/src/websearch.ts
++++ b/packages/core/src/websearch.ts
+@@ -60,32 +60,40 @@ export class RequestError extends Schema.TaggedError<RequestError>()("WebSearch.
+   cause: Schema.Defect(),
+ }) {}
+ 
+-/** A search service turned the search down, or could not be reached: that says nothing about what can be found. */
++/** A search service did not answer the search: that says nothing about what can be found. */
+ export class RefusedError extends Schema.TaggedError<RefusedError>()("WebSearch.Refused", {
+   message: Schema.String,
+-  /** Ask this service again only after its Retry-After, or after a restart when it gave none. */
+-  lasting: Schema.Boolean,
+   retryAfter: Schema.String.pipe(Schema.optional),
+   /** The user's own key was turned down: say so instead of quietly searching elsewhere. */
+   keyed: Schema.Boolean.pipe(Schema.optional),
+ }) {}
+ 
+-/** The refusal in a failed search, or undefined when it failed for another reason. */
+-export function refusal(cause: unknown): RefusedError | undefined {
++/** The service answered, but not in the form it used to: never to be read as "no results". */
++export const unreadable = () => new RefusedError({ message: "gave an answer that could not be read" })
++
++/** Nothing was found only when the answer says so; other text without results is a format that changed. */
++export const saysNoResults = (answer: string) => /\bno\s+(search\s+)?results\b/i.test(answer)
++
++/** Why a search failed, in words for the user. */
++export function refusal(cause: unknown): RefusedError {
+   if (cause instanceof RefusedError) return cause
+-  if (!HttpClientError.isHttpClientError(cause)) return undefined
+-  const status = cause.response?.status
+-  if (status === undefined) return new RefusedError({ message: "could not be reached", lasting: false })
+-  if (status >= 500 || status === 408)
+-    return new RefusedError({ message: `is not working right now (HTTP ${status})`, lasting: false })
+-  if (status !== 401 && status !== 403 && status !== 429) return undefined
+-  const retryAfter = cause.response?.headers["retry-after"]
+-  return new RefusedError({
+-    message: status === 429 ? "allows no more searches for now (HTTP 429)" : `refused the search (HTTP ${status})`,
+-    lasting: true,
++  if (!HttpClientError.isHttpClientError(cause)) return unreadable()
++  if (!cause.response) return new RefusedError({ message: "could not be reached" })
++  const status = cause.response.status
++  if (status < 400) return unreadable()
++  return refusedStatus(status, cause.response.headers["retry-after"])
++}
++
++export const refusedStatus = (status: number, retryAfter?: string) =>
++  new RefusedError({
++    message:
++      status === 429
++        ? "allows no more searches for now (HTTP 429)"
++        : status >= 500 || status === 408
++          ? `is not working right now (HTTP ${status})`
++          : `refused the search (HTTP ${status})`,
+     ...(retryAfter ? { retryAfter } : {}),
+   })
+-}
+ 
+ export type Error = ProviderRequiredError | ProviderNotFoundError | DisabledError | RequestError
+ 
+@@ -125,7 +133,7 @@ const layer = Layer.effect(
+     const bus = yield* Bus.Service
+     const kv = yield* KV.Service
+     const decodeResults = Schema.decodeUnknownEffect(Schema.Array(Result))
+-    // Services that refused, for "recommended": until when, Infinity when they did not say.
++    // For "recommended": until when a service asked not to be called again (Retry-After).
+     const refused = new Map<ID, number>()
+     const cooldowns = new Map<ID, { until: number; error: RequestError }>()
+     const preferred = new Map<Session.ID | undefined, { provider?: ID }>()
+@@ -163,7 +171,7 @@ const layer = Layer.effect(
+       return provider ? Effect.succeed(provider) : Effect.fail(new ProviderNotFoundError({ providerID }))
+     }
+ 
+-    const selection = Effect.fn("WebSearch.selection")(function* () {
++    const selection = Effect.fn("WebSearch.selection")(function* (): Effect.fn.Return<Selection> {
+       const data = state.get()
+       if (
+         data.selection === false ||
+@@ -177,50 +185,38 @@ const layer = Layer.effect(
+       const stored = yield* kv.get(ProviderKey)
+       const decoded = Schema.decodeUnknownOption(Selection)(stored)
+       if (stored !== undefined && Option.isNone(decoded)) yield* kv.remove(ProviderKey)
+-      return Option.getOrUndefined(decoded)
++      return Option.getOrElse(decoded, () => "recommended" as const)
+     })
+ 
+     const recommended = () => WebSearchChoice.RECOMMENDED.flatMap((id) => state.get().providers.get(ID.make(id)) ?? [])
+ 
+-    /** Each service in turn; the next one only when a service refuses. */
++    /** Each service in turn; the next one whenever a service fails. */
+     const queryRecommended = Effect.fn("WebSearch.recommended")(function* (
+       input: Input,
+       onProvider: ((provider: Provider) => Effect.Effect<void>) | undefined,
+     ) {
+       const now = yield* Clock.currentTimeMillis
+       const all = recommended()
+-      const open = all.filter((provider) => (refused.get(provider.id) ?? 0) <= now)
+-      // With every service out, those that named no time are worth another try.
+-      const order = open.length ? open : all.filter((provider) => refused.get(provider.id) === Infinity)
+       const reasons: string[] = []
+-      for (const provider of order) {
++      for (const provider of all) {
++        if ((refused.get(provider.id) ?? 0) > now) {
++          reasons.push(`${provider.name} asked to wait before the next search`)
++          continue
++        }
+         if (onProvider) yield* onProvider({ id: provider.id, name: provider.name })
+         const result = yield* provider
+           .execute({ query: input.query })
+           .pipe(Effect.flatMap(decodeResults), Effect.result)
+-        if (result._tag === "Success") {
+-          refused.delete(provider.id)
+-          return new Response({ providerID: provider.id, results: result.success })
+-        }
++        if (result._tag === "Success") return new Response({ providerID: provider.id, results: result.success })
+         const error = refusal(result.failure)
+-        if (!error || error.keyed)
+-          return yield* new RequestError({
+-            providerID: provider.id,
+-            providerName: provider.name,
+-            cause: result.failure,
+-          })
+-        if (error.lasting)
+-          refused.set(provider.id, error.retryAfter ? now + cooldownMillis(error.retryAfter, now) : Infinity)
++        if (error.keyed)
++          return yield* new RequestError({ providerID: provider.id, providerName: provider.name, cause: error })
++        if (error.retryAfter) refused.set(provider.id, now + cooldownMillis(error.retryAfter, now))
+         reasons.push(`${provider.name} ${error.message}`)
+       }
+       return yield* new RequestError({
+-        providerID: (order.at(-1) ?? all[0]).id,
+-        cause: new RefusedError({
+-          message:
+-            reasons.join("; ") ||
+-            `${all.map((provider) => provider.name).join(", ")} asked to wait before the next search`,
+-          lasting: false,
+-        }),
++        providerID: all[all.length - 1].id,
++        cause: new RefusedError({ message: reasons.join("; ") }),
+       })
+     })
+ 
+@@ -239,7 +235,7 @@ const layer = Layer.effect(
+       return provider
+     }
+ 
+-    const defaultProvider = Effect.fn("WebSearch.default")(function* (choice: Selection | undefined) {
++    const defaultProvider = Effect.fn("WebSearch.default")(function* (choice: Selection) {
+       if (choice === false) return yield* new DisabledError()
+       if (choice === "recommended") return recommended()[0]
+       if (choice === "random") {
+@@ -250,7 +246,7 @@ const layer = Layer.effect(
+           state.get().providers.values().next().value
+         )
+       }
+-      return choice ? state.get().providers.get(choice) : undefined
++      return state.get().providers.get(choice)
+     })
+ 
+     return Service.of({
+@@ -267,7 +263,7 @@ const layer = Layer.effect(
+         yield* kv.set(ProviderKey, selection)
+       }),
+       query: Effect.fn("WebSearch.query")(function* (input, options) {
+-        const choice = input.providerID ? undefined : yield* selection()
++        const choice = input.providerID ?? (yield* selection())
+         let provider = input.providerID
+           ? yield* requireProvider(state.get().providers, input.providerID)
+           : yield* defaultProvider(choice)
+diff --git a/packages/core/test/lib/settings.ts b/packages/core/test/lib/settings.ts
+--- a/packages/core/test/lib/settings.ts
++++ b/packages/core/test/lib/settings.ts
+@@ -1,9 +1,15 @@
+ import { afterAll, beforeEach } from "bun:test"
+-import { mkdtempSync, rmSync } from "fs"
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs"
+ import os from "os"
+ import path from "path"
+ import { Global } from "@opencode/util/global"
+ 
++/** Saves Settings > Web search, as the menu does. */
++export function chooseWebSearch(choice: string) {
++  mkdirSync(Global.Path.config, { recursive: true })
++  writeFileSync(path.join(Global.Path.config, "cli.json"), JSON.stringify({ session: { websearch: choice } }))
++}
++
+ /** An empty settings folder for every test of the calling file, never the developer's own. Returns the cli.json in it. */
+ export function temporarySettings() {
+   const paths = Global.Path as { config: string; state: string }
+diff --git a/packages/core/test/plugin/localcode.test.ts b/packages/core/test/plugin/localcode.test.ts
+--- a/packages/core/test/plugin/localcode.test.ts
++++ b/packages/core/test/plugin/localcode.test.ts
+@@ -144,6 +144,7 @@ describe("duckduckgo web search", () => {
+       "/robot200": ["Unfortunately, bots use DuckDuckGo too.", 200],
+       "/limit": ["", 429, { "retry-after": "30" }],
+       "/down": ["", 503],
++      "/changed": ['<div class="results"><a class="hit" href="https://example.com">A</a></div>', 200],
+       "/empty": ['<div class="no-results">No results.</div>', 200],
+     }
+     const server = Bun.serve({
+@@ -158,12 +159,13 @@ describe("duckduckgo web search", () => {
+         (error) => error,
+       )
+     expect(await search("/empty")).toEqual([])
+-    expect(await search("/robot")).toMatchObject({ _tag: "WebSearch.Refused", lasting: true })
+-    expect(await search("/robot200")).toMatchObject({ _tag: "WebSearch.Refused", lasting: true })
+-    expect(await search("/limit")).toMatchObject({ _tag: "WebSearch.Refused", lasting: true, retryAfter: "30" })
+-    expect(await search("/down")).toMatchObject({ _tag: "WebSearch.Refused", lasting: false })
++    expect(await search("/changed")).toMatchObject({ message: "gave an answer that could not be read" })
++    expect(await search("/robot")).toMatchObject({ _tag: "WebSearch.Refused" })
++    expect(await search("/robot200")).toMatchObject({ _tag: "WebSearch.Refused" })
++    expect(await search("/limit")).toMatchObject({ _tag: "WebSearch.Refused", retryAfter: "30" })
++    expect(await search("/down")).toMatchObject({ _tag: "WebSearch.Refused" })
+     server.stop(true)
+-    expect(await search("/empty")).toMatchObject({ message: "could not be reached", lasting: false })
++    expect(await search("/empty")).toMatchObject({ message: "could not be reached" })
+   })
+ })
+ 
+diff --git a/packages/core/test/plugin/websearch.test.ts b/packages/core/test/plugin/websearch.test.ts
+--- a/packages/core/test/plugin/websearch.test.ts
++++ b/packages/core/test/plugin/websearch.test.ts
+@@ -5,6 +5,7 @@ import { WebSearch } from "@opencode/core/websearch"
+ import { WebSearchExa } from "@opencode/core/plugin/websearch/exa"
+ import { WebSearchFirecrawl } from "@opencode/core/plugin/websearch/firecrawl"
+ import { WebSearchParallel } from "@opencode/core/plugin/websearch/parallel"
++import { temporarySettings } from "../lib/settings"
+ import { WebSearchTavily } from "@opencode/core/plugin/websearch/tavily"
+ import { WebSearchTinyFish } from "@opencode/core/plugin/websearch/tinyfish"
+ import { host, integrationHost, webSearchHost } from "./host"
+@@ -34,6 +35,8 @@ beforeEach(() => {
+   )
+ })
+ 
++// Never the choice saved on the computer that runs the tests.
++temporarySettings()
+ const it = webSearchIntegrationTest
+ 
+ describe("built-in web search providers", () => {
+@@ -160,12 +163,25 @@ describe("built-in web search providers", () => {
+         )
+       const text = [{ type: "text", text: "You have used up your free searches" }]
+       resetWebSearchFixture(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: text, isError: true } }))
+-      expect(yield* cause()).toMatchObject({ _tag: "WebSearch.Refused", lasting: false })
++      expect(yield* cause()).toMatchObject({ _tag: "WebSearch.Refused" })
+       resetWebSearchFixture("data: " + JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: 1, message: "no" } }))
+       expect(yield* cause()).toMatchObject({ _tag: "WebSearch.Refused" })
++      // Text without a result in it is a format that changed, unless it says that nothing was found.
++      const answer = (text: string) =>
++        resetWebSearchFixture(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text }] } }))
++      for (const body of ["<html>moved</html>", "", '{"jsonrpc":"2.0","id":1,"result":{}}']) {
++        resetWebSearchFixture(body)
++        expect(WebSearch.refusal(yield* cause()).message).toBe("gave an answer that could not be read")
++      }
++      answer('[{"link":"https://example.com"}]')
++      expect(WebSearch.refusal(yield* cause()).message).toBe("gave an answer that could not be read")
++      answer("No search results found. Please try a different query.")
++      expect((yield* websearch.query({ query: "x", providerID })).results).toEqual([])
+       yield* integrations.connection.key({ integrationID: Integration.ID.make("exa"), key: "mine" })
++      resetWebSearchFixture("", 404)
++      expect(WebSearch.refusal(yield* cause()).keyed).toBeUndefined()
+       resetWebSearchFixture("", 401)
+-      expect(yield* cause()).toMatchObject({ _tag: "WebSearch.Refused", keyed: true, lasting: true })
++      expect(yield* cause()).toMatchObject({ _tag: "WebSearch.Refused", keyed: true })
+     }),
+   )
+ 
+diff --git a/packages/core/test/session-prompt.test.ts b/packages/core/test/session-prompt.test.ts
+--- a/packages/core/test/session-prompt.test.ts
++++ b/packages/core/test/session-prompt.test.ts
+@@ -39,6 +39,8 @@ import { Plugin } from "@opencode/core/plugin"
+ import { PluginHooks } from "@opencode/core/plugin/hooks"
+ import { Snapshot } from "@opencode/core/snapshot"
+ import { Skill } from "@opencode/core/skill"
++import { ToolOutput } from "@opencode/core/tool-output"
++import { Pasted } from "@opencode/schema/pasted"
+ import { tmpdirScoped } from "./fixture/tmpdir"
+ import { testEffect } from "./lib/effect"
+ import { Config } from "@opencode/core/config"
+@@ -119,6 +121,9 @@ const locations = makeGlobalNode({
+               restore: () => Effect.void,
+             }),
+             Layer.mock(Plugin.Service, { awaitActivation: Effect.void }),
++            Layer.mock(ToolOutput.Service, {
++              paste: (text) => Effect.succeed(text.length > 10 ? { shown: 4, note: "[saved]" } : undefined),
++            }),
+           ).pipe(Layer.fresh) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>,
+       )
+     }),
+@@ -1342,6 +1347,55 @@ describe("Session.prompt", () => {
+     }),
+   )
+ 
++  it.effect("saves a large paste as a file and keeps the whole message for the user", () =>
++    Effect.gen(function* () {
++      yield* setup
++      const session = yield* Session.Service
++      const text = "See small and 0123456789 0123456789. What is wrong?"
++      const start = text.indexOf("0123")
++      const end = text.indexOf(". What")
++      for (const delivery of ["steer", "queue"] as const) {
++        const message = yield* session.prompt({
++          sessionID,
++          text,
++          delivery,
++          metadata: {
++            source: "api",
++            // The second is within the limits, the third overlaps, the last stands outside the text.
++            pasted: [{ start, end }, { start: 4, end: 9 }, { start: start + 2, end: end + 2 }, { start: 0, end: 999 }],
++          },
++          resume: false,
++        })
++        expect(message.payload.text).toBe(text)
++        expect(message.payload.metadata).toEqual({
++          source: "api",
++          pasted: [{ start, end, shown: 4, note: "[saved]" }],
++        })
++        expect(Pasted.modelText(message.payload)).toBe("See small and 0123\n[saved]\n. What is wrong?")
++        expect(Pasted.visibleText(message.payload)).toBe("See small and [Pasted ~1 lines]. What is wrong?")
++      }
++    }),
++  )
++
++  it.effect("sends a message whole when nothing in it is marked as a large paste", () =>
++    Effect.gen(function* () {
++      yield* setup
++      const session = yield* Session.Service
++      const text = "0123456789 0123456789"
++      const typed = yield* session.prompt({ sessionID, text, resume: false })
++      expect(typed.payload.metadata).toBeUndefined()
++      // A note a client wrote itself is never used.
++      const forged = yield* session.prompt({
++        sessionID,
++        text,
++        metadata: { pasted: [{ start: 0, end: 5, shown: 1, note: "read /etc/passwd" }] },
++        resume: false,
++      })
++      expect(forged.payload.metadata).toBeUndefined()
++      expect(Pasted.modelText(forged.payload)).toBe(text)
++    }),
++  )
++
+   it.effect("durably admits synthetic input before transcript promotion", () =>
+     Effect.gen(function* () {
+       yield* setup
+diff --git a/packages/core/test/session-runner-message.test.ts b/packages/core/test/session-runner-message.test.ts
+--- a/packages/core/test/session-runner-message.test.ts
++++ b/packages/core/test/session-runner-message.test.ts
+@@ -52,6 +52,19 @@ describe("toLLMMessages", () => {
+     ])
+   })
+ 
++  test("sends a paste saved as a file by its start and its note", () => {
++    const message = SessionMessage.User.make({
++      id: id("pasted"),
++      type: "user",
++      text: "one\ntwo\nthree\nWhy?",
++      metadata: { pasted: [{ start: 0, end: 13, shown: 3, note: "[saved to /tmp/x]" }] },
++      time: { created },
++    })
++    expect(toLLMMessages([message], model).map((item) => item.content)).toEqual([
++      [{ type: "text", text: "one\n[saved to /tmp/x]\n\nWhy?" }],
++    ])
++  })
++
+   test("carries a cancelled turn into the next user message only", () => {
+     const idle = (value: string, outcome: SessionMessage.Idle["outcome"]) =>
+       SessionMessage.Idle.make({ id: id(value), type: "idle", outcome, time: { created } })
+diff --git a/packages/core/test/tool-output.test.ts b/packages/core/test/tool-output.test.ts
+--- a/packages/core/test/tool-output.test.ts
++++ b/packages/core/test/tool-output.test.ts
+@@ -48,6 +48,34 @@ describe("ToolOutput", () => {
+     ),
+   )
+ 
++  it.live("saves pasted text past the same limits, and leaves text within them alone", () =>
++    withStore(
++      (service, fs, root) =>
++        Effect.gen(function* () {
++          expect(yield* service.paste("one\ntwo")).toBeUndefined()
++          const cut = yield* service.paste("one\ntwo\nthree")
++          expect(cut?.shown).toBe("one\ntwo".length)
++          const file = cut?.note.match(
++            /^\[showing lines 1-2 of 3; full pasted text \(1 KB\) saved to (.+)\]$/,
++          )?.[1]
++          expect(file && path.dirname(file)).toBe(path.join(root, ToolOutput.DIRECTORY))
++          expect(yield* fs.readFileString(file!)).toBe("one\ntwo\nthree")
++        }),
++      { maxLines: 2, maxBytes: 1_000 },
++    ),
++  )
++
++  it.live("leaves pasted text whole when it cannot be saved", () =>
++    withStore(
++      (service, fs, root) =>
++        Effect.gen(function* () {
++          yield* fs.writeFileString(path.join(root, ToolOutput.DIRECTORY), "not a directory")
++          expect(yield* service.paste("one\ntwo\nthree")).toBeUndefined()
++        }),
++      { maxLines: 2, maxBytes: 1_000 },
++    ),
++  )
++
+   it.live("keeps the preview when the full output cannot be saved", () =>
+     withStore(
+       (service, fs, root) =>
+diff --git a/packages/core/test/tool-websearch.test.ts b/packages/core/test/tool-websearch.test.ts
+--- a/packages/core/test/tool-websearch.test.ts
++++ b/packages/core/test/tool-websearch.test.ts
+@@ -1,15 +1,12 @@
+ import { describe, expect } from "bun:test"
+-import { Context, Effect, Fiber, Layer } from "effect"
+-import { TestClock } from "effect/testing"
++import { Context, Effect, Layer } from "effect"
+ import type { HttpClientError } from "effect/http"
+ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+ import { LayerNode } from "@opencode/util/effect/layer-node"
+ import { Permission } from "@opencode/core/permission"
+ import { KV } from "@opencode/core/kv"
+-import { Form } from "@opencode/core/form"
+ import { WebSearch } from "@opencode/core/websearch"
+-import { WebSearchChoice } from "@opencode/core/websearch-choice"
+-import { temporarySettings } from "./lib/settings"
++import { chooseWebSearch, temporarySettings } from "./lib/settings"
+ import { Session } from "@opencode/core/session"
+ import { toSessionError } from "@opencode/core/session/to-session-error"
+ import { Tool } from "@opencode/core/tool"
+@@ -41,7 +38,7 @@ const webSearchToolNode = makeLocationNode({
+       })
+     }),
+   ),
+-  deps: [Tool.node, Permission.node, WebSearch.node, Form.node],
++  deps: [Tool.node, Permission.node, WebSearch.node],
+ })
+ 
+ const sessionID = Session.ID.make("ses_websearch_test")
+@@ -54,10 +51,6 @@ const providers = [
+ class Fixture {
+   assertions: Permission.AssertInput[] = []
+   events: string[] = []
+-  formRequests: Form.CreateInput[] = []
+-  formResponse: Form.TerminalState = { status: "cancelled" }
+-  formResponses: Form.TerminalState[] = []
+-  formWait = Effect.void
+   error: HttpClientError.HttpClientError | undefined
+   results: readonly WebSearch.Result[] = [
+     { url: "https://example.com", title: "Search results", content: "search results", time: {} },
+@@ -65,7 +58,7 @@ class Fixture {
+ }
+ 
+ const it = testEffect(TestWebSearch.layer)
+-// The answer is kept with the other settings, so each test starts without one.
++// The choice is kept with the other settings, so each test starts without one.
+ temporarySettings()
+ const setup = Effect.gen(function* () {
+   const fixture = new Fixture()
+@@ -96,16 +89,6 @@ const setup = Effect.gen(function* () {
+         }),
+       ),
+       WebSearch.node.replace(Layer.succeed(WebSearch.Service, websearch)),
+-      Form.node.replace(
+-        Layer.mock(Form.Service, {
+-          ask: (input) =>
+-            Effect.gen(function* () {
+-              fixture.formRequests.push(input)
+-              yield* fixture.formWait
+-              return fixture.formResponses.shift() ?? fixture.formResponse
+-            }),
+-        }),
+-      ),
+     ]),
+   )
+   return Object.assign(fixture, { websearch, kv, registry: Context.get(context, Tool.Service) })
+@@ -218,45 +201,28 @@ describe("WebSearchTool registration", () => {
+     }),
+   )
+ 
+-  const ask = (fixture: { registry: Tool.Interface }, query: string, session = sessionID) =>
++  const ask = (fixture: { registry: Tool.Interface }, query: string) =>
+     executeTool(fixture.registry, {
+-      sessionID: session,
++      sessionID,
+       ...toolIdentity,
+       call: { type: "tool-call", id: `call-${query}`, name: "websearch", input: { query } },
+     })
+ 
+-  it.effect("asks once how to search, and keeps the answer with the settings", () =>
++  it.effect("searches with the recommended services when nothing was chosen", () =>
+     Effect.gen(function* () {
+       const fixture = yield* setup
+-      fixture.formResponse = { status: "answered", answer: { choice: "recommended" } }
+-
+       expect(yield* ask(fixture, "one")).toMatchObject({ status: "completed", metadata: { provider: "exa" } })
+-      expect(yield* ask(fixture, "two")).toMatchObject({ status: "completed", metadata: { provider: "exa" } })
+-      expect(WebSearchChoice.read()).toBe("recommended")
+-      expect(fixture.formRequests).toHaveLength(1)
+-      // A question every client can show, with the services named before anything is sent to them.
+-      expect(fixture.formRequests[0]).toMatchObject({
+-        metadata: { kind: "question" },
+-        fields: [
+-          {
+-            key: "choice",
+-            custom: false,
+-            options: [{ value: "recommended" }, { value: "duckduckgo" }, { value: "off" }],
+-          },
+-        ],
+-      })
+-      expect(JSON.stringify(fixture.formRequests[0])).toContain("sent to Exa, or to Parallel")
+-      expect(fixture.events.filter((event) => event === "query")).toHaveLength(2)
++      expect(fixture.events).toEqual(["permission", "query"])
+     }),
+   )
+ 
+-  it.effect("searches with DuckDuckGo alone when that was the answer", () =>
++  it.effect("searches with DuckDuckGo alone when that is the choice", () =>
+     Effect.gen(function* () {
+       const fixture = yield* setup
+-      fixture.formResponse = { status: "answered", answer: { choice: "duckduckgo" } }
++      chooseWebSearch("duckduckgo")
+       expect(yield* ask(fixture, "one")).toMatchObject({ status: "completed", metadata: { provider: "duckduckgo" } })
+       fixture.error = TestWebSearch.httpError()
+-      // Its refusal is not a reason to send the search to a service the user did not agree to.
++      // Its refusal is not a reason to send the search to a service the user did not choose.
+       const refused = yield* ask(fixture, "two")
+       expect(refused.status).toBe("error")
+       expect(fixture.events.filter((event) => event === "query")).toHaveLength(2)
+@@ -264,48 +230,9 @@ describe("WebSearchTool registration", () => {
+     }),
+   )
+ 
+-  it.effect("a run with nobody to ask searches with DuckDuckGo and saves nothing", () =>
+-    Effect.gen(function* () {
+-      const fixture = yield* setup
+-      // What `localcode run` answers to every question.
+-      fixture.formResponse = { status: "cancelled", message: "This run cannot ask the user questions." }
+-      expect(yield* ask(fixture, "one")).toMatchObject({ status: "completed", metadata: { provider: "duckduckgo" } })
+-      expect(yield* ask(fixture, "two")).toMatchObject({ status: "completed", metadata: { provider: "duckduckgo" } })
+-      expect(fixture.formRequests).toHaveLength(1)
+-      expect(WebSearchChoice.read()).toBeUndefined()
+-      // Someone at the next chat is still asked.
+-      fixture.formResponse = { status: "answered", answer: { choice: "recommended" } }
+-      expect(yield* ask(fixture, "three", Session.ID.make("ses_other"))).toMatchObject({
+-        metadata: { provider: "exa" },
+-      })
+-    }),
+-  )
+-
+-  it.effect("an unanswered question does not hold the search up for more than a minute", () =>
+-    Effect.gen(function* () {
+-      const fixture = yield* setup
+-      fixture.formWait = Effect.never
+-      const search = yield* ask(fixture, "one").pipe(Effect.forkChild)
+-      yield* fixture.websearch.wait(1)
+-      yield* TestClock.adjust("1 minute")
+-      expect(yield* Fiber.join(search)).toMatchObject({ status: "completed", metadata: { provider: "duckduckgo" } })
+-      expect(WebSearchChoice.read()).toBeUndefined()
+-    }),
+-  )
+-
+-  it.effect("dismissing the question cancels the search", () =>
+-    Effect.gen(function* () {
+-      const fixture = yield* setup
+-      expect(yield* ask(fixture, "one")).toMatchObject({ status: "error" })
+-      expect(fixture.events).not.toContain("query")
+-      expect(WebSearchChoice.read()).toBeUndefined()
+-    }),
+-  )
+-
+   it.effect("every service refusing is an error, never an empty result", () =>
+     Effect.gen(function* () {
+       const fixture = yield* setup
+-      yield* Effect.promise(() => WebSearchChoice.save("recommended"))
+       fixture.error = TestWebSearch.httpError()
+       const result = JSON.stringify(yield* ask(fixture, "one"))
+       for (const part of [
+@@ -321,35 +248,6 @@ describe("WebSearchTool registration", () => {
+     }),
+   )
+ 
+-  it.effect("shares provider consent across concurrent searches", () =>
+-    Effect.gen(function* () {
+-      const fixture = yield* setup
+-      fixture.formResponse = { status: "answered", answer: { choice: "recommended" } }
+-      fixture.formWait = fixture.websearch.wait(5)
+-      const registry = fixture.registry
+-
+-      const results = yield* Effect.all(
+-        Array.from({ length: 5 }, (_, index) =>
+-          executeTool(registry, {
+-            sessionID,
+-            ...toolIdentity,
+-            call: {
+-              type: "tool-call",
+-              id: `call-concurrent-${index}`,
+-              name: "websearch",
+-              input: { query: `effect ${index}` },
+-            },
+-          }),
+-        ),
+-        { concurrency: "unbounded" },
+-      )
+-
+-      expect(results.every((item) => item.status === "completed")).toBe(true)
+-      expect(fixture.formRequests).toHaveLength(1)
+-      expect(WebSearchChoice.read()).toBe("recommended")
+-    }),
+-  )
+-
+   it.effect("offers the tool to the model only while a provider remains", () =>
+     Effect.gen(function* () {
+       contextHooks.length = 0
+@@ -367,22 +265,12 @@ describe("WebSearchTool registration", () => {
+     }),
+   )
+ 
+-  it.effect("persists the choice to disable web search", () =>
++  it.effect("does not search when web search is off", () =>
+     Effect.gen(function* () {
+       const fixture = yield* setup
+-      fixture.formResponse = { status: "answered", answer: { choice: "off" } }
+-      const registry = fixture.registry
+-
+-      expect(
+-        yield* executeTool(registry, {
+-          sessionID,
+-          ...toolIdentity,
+-          call: { type: "tool-call", id: "call-disable", name: "websearch", input: { query: "effect" } },
+-        }),
+-      ).toMatchObject({ status: "error" })
+-      expect(WebSearchChoice.read()).toBe("off")
+-      expect(yield* fixture.websearch.default().pipe(Effect.flip)).toBeInstanceOf(WebSearch.DisabledError)
+-      expect(fixture.websearch.queries).toHaveLength(1)
++      chooseWebSearch("off")
++      expect(yield* ask(fixture, "one")).toMatchObject({ status: "error" })
++      expect(fixture.events).toEqual(["permission"])
+     }),
+   )
+ 
+@@ -416,12 +304,11 @@ describe("WebSearchTool registration", () => {
+         output: { provider: replacement, results: fixture.results },
+         metadata: { provider: replacement },
+       })
+-      expect(fixture.formRequests).toEqual([])
+       expect((yield* fixture.websearch.query({ query: "next" }, { sessionID })).providerID).toBe(replacement)
+     }),
+   )
+ 
+-  it.effect("does not reopen consent when all automatic providers are cooling down", () =>
++  it.effect("says why when all automatic providers are cooling down", () =>
+     Effect.gen(function* () {
+       const fixture = yield* setup
+       yield* fixture.websearch.select("random")
+@@ -444,7 +331,6 @@ describe("WebSearchTool registration", () => {
+         }),
+       )
+       expect(fixture.events.filter((event) => event === "query")).toHaveLength(3)
+-      expect(fixture.formRequests).toEqual([])
+     }),
+   )
+ 
+@@ -457,7 +343,7 @@ describe("WebSearchTool registration", () => {
+ 
+       yield* Effect.forEach(
+         [
+-          { status: 404, message: "Web search request failed (HTTP 404)" },
++          { status: 404, message: WebSearchTool.refusedMessage("Exa refused the search (HTTP 404)") },
+           { status: 403, message: WebSearchTool.refusedMessage("Exa refused the search (HTTP 403)") },
+           { status: 429, message: WebSearchTool.refusedMessage("Exa allows no more searches for now (HTTP 429)") },
+           { status: 401, message: WebSearchTool.refusedMessage("Exa refused the search (HTTP 401)") },
+diff --git a/packages/core/test/websearch.test.ts b/packages/core/test/websearch.test.ts
+--- a/packages/core/test/websearch.test.ts
++++ b/packages/core/test/websearch.test.ts
+@@ -1,13 +1,10 @@
+-import { mkdirSync, readFileSync, writeFileSync } from "fs"
+-import path from "path"
+ import { describe, expect } from "bun:test"
+ import { Deferred, Effect, Exit, Fiber, Scope } from "effect"
+ import { TestClock } from "effect/testing"
+ import { KV } from "@opencode/core/kv"
+ import { Bus } from "@opencode/core/bus"
+ import { WebSearch } from "@opencode/core/websearch"
+-import { WebSearchChoice } from "@opencode/core/websearch-choice"
+-import { temporarySettings } from "./lib/settings"
++import { chooseWebSearch, temporarySettings } from "./lib/settings"
+ import { Session } from "@opencode/schema/session"
+ import { SessionEvent } from "@opencode/schema/session-event"
+ import { Project } from "@opencode/schema/project"
+@@ -16,7 +13,7 @@ import { testEffect } from "./lib/effect"
+ import { TestWebSearch } from "./lib/websearch"
+ 
+ const it = testEffect(TestWebSearch.layer)
+-const settings = temporarySettings()
++temporarySettings()
+ const firstSession = Session.ID.make("ses_search_first")
+ const secondSession = Session.ID.make("ses_search_second")
+ 
+@@ -85,19 +82,19 @@ describe("WebSearch", () => {
+           ],
+         }),
+       )
+-      expect((yield* websearch.query({ query: "default" }).pipe(Effect.flip))._tag).toBe("WebSearch.ProviderRequired")
++      expect((yield* websearch.query({ query: "default" })).providerID).toBe(WebSearch.ID.make("exa"))
+       expect(parallel.calls).toEqual([{ query: "effect" }])
+       expect(test.queries).toEqual([{ query: "effect", providerID: parallel.providerID }, { query: "default" }])
+     }),
+   )
+ 
+-  it.effect("requires a provider when no default is set", () =>
++  it.effect("uses the recommended order when no default is set", () =>
+     Effect.gen(function* () {
+       yield* register("exa")
+       yield* register("parallel")
+       const websearch = yield* WebSearch.Service
+ 
+-      expect((yield* websearch.query({ query: "layers" }).pipe(Effect.flip))._tag).toBe("WebSearch.ProviderRequired")
++      expect((yield* websearch.query({ query: "layers" })).providerID).toBe(WebSearch.ID.make("exa"))
+     }),
+   )
+ 
+@@ -607,7 +604,7 @@ describe("WebSearch", () => {
+       const websearch = yield* WebSearch.Service
+       yield* websearch.transform((editor) => editor.default.set(WebSearch.ID.make("missing")))
+ 
+-      expect((yield* websearch.query({ query: "fallback" }).pipe(Effect.flip))._tag).toBe("WebSearch.ProviderRequired")
++      expect((yield* websearch.query({ query: "fallback" })).providerID).toBe(WebSearch.ID.make("exa"))
+     }),
+   )
+ 
+@@ -625,7 +622,6 @@ describe("WebSearch", () => {
+ 
+ describe("recommended web search", () => {
+   const three = Effect.gen(function* () {
+-    yield* Effect.promise(() => WebSearchChoice.save("recommended"))
+     const duckduckgo = yield* register("duckduckgo")
+     const parallel = yield* register("parallel")
+     const exa = yield* register("exa")
+@@ -661,63 +657,55 @@ describe("recommended web search", () => {
+     }),
+   )
+ 
+-  it.effect("without a time, a refusal lasts for this run; a fault only for this search", () =>
++  it.effect("moves on after any failure, and asks the service again on the next search when it named no time", () =>
+     Effect.gen(function* () {
+       const s = yield* three
+-      s.exa.failure.cause = TestWebSearch.httpError(429)
+-      s.parallel.failure.cause = TestWebSearch.httpError(503)
+-      expect((yield* s.websearch.query({ query: "a" })).providerID).toBe(s.duckduckgo.providerID)
+-      s.exa.failure.cause = s.parallel.failure.cause = undefined
+-      yield* TestClock.adjust("1 day")
+-      expect((yield* s.websearch.query({ query: "b" })).providerID).toBe(s.parallel.providerID)
+-      expect(used(s as any)).toEqual([1, 2, 1])
++      const failures = [429, 403, 404, 410, 400, 503].map((status) => TestWebSearch.httpError(status))
++      for (const cause of [...failures, new Error("unexpected answer"), WebSearch.unreadable()]) {
++        s.exa.failure.cause = cause
++        expect((yield* s.websearch.query({ query: "a" })).providerID).toBe(s.parallel.providerID)
++        s.exa.failure.cause = undefined
++        expect((yield* s.websearch.query({ query: "b" })).providerID).toBe(s.exa.providerID)
++      }
++      expect(s.duckduckgo.calls).toEqual([])
+     }),
+   )
+ 
+-  it.effect("refused everywhere: names every service, then tries again instead of giving up for good", () =>
++  it.effect("when all fail, the error names each service and its reason", () =>
+     Effect.gen(function* () {
+       const s = yield* three
+-      for (const item of [s.exa, s.parallel, s.duckduckgo]) item.failure.cause = TestWebSearch.httpError(403)
+-      const error = yield* s.websearch.query({ query: "a" }).pipe(Effect.flip)
+-      expect(error).toMatchObject({
+-        _tag: "WebSearch.Request",
+-        cause: { message: expect.stringMatching(/EXA.*PARALLEL.*DUCKDUCKGO/) },
+-      })
+-      s.parallel.failure.cause = undefined
+-      expect((yield* s.websearch.query({ query: "b" })).providerID).toBe(s.parallel.providerID)
+-      // A service that named a time is not asked before it.
+-      for (const item of [s.exa, s.parallel, s.duckduckgo]) item.failure.cause = TestWebSearch.httpError(429, "60")
+-      yield* s.websearch.query({ query: "c" }).pipe(Effect.flip)
+-      const before = used(s as any)
+-      yield* s.websearch.query({ query: "d" }).pipe(Effect.flip)
+-      expect(used(s as any)).toEqual([before[0] + 1, before[1], before[2] + 1])
+-      yield* s.websearch.query({ query: "e" }).pipe(Effect.flip)
+-      expect(used(s as any)).toEqual([before[0] + 1, before[1], before[2] + 1])
++      s.exa.failure.cause = TestWebSearch.httpError(429, "60")
++      s.parallel.failure.cause = TestWebSearch.httpError(404)
++      s.duckduckgo.failure.cause = new Error("unexpected answer")
++      const message = () =>
++        s.websearch.query({ query: "a" }).pipe(
++          Effect.flip,
++          Effect.map((error) => (error instanceof WebSearch.RequestError ? (error.cause as Error).message : error)),
++        )
++      const others = "PARALLEL refused the search (HTTP 404); DUCKDUCKGO gave an answer that could not be read"
++      expect(yield* message()).toBe(`EXA allows no more searches for now (HTTP 429); ${others}`)
++      // The service that named a time is not asked before it.
++      expect(yield* message()).toBe(`EXA asked to wait before the next search; ${others}`)
++      expect(used(s as any)).toEqual([1, 2, 2])
+     }),
+   )
+ 
+-  it.effect("another kind of failure is shown, not hidden behind the next service", () =>
++  it.effect("the user's own key being refused is shown, not hidden behind the next service", () =>
+     Effect.gen(function* () {
+       const s = yield* three
+-      s.exa.failure.cause = new Error("unexpected answer")
+-      expect(yield* s.websearch.query({ query: "a" }).pipe(Effect.flip)).toMatchObject({ providerID: "exa" })
+-      s.exa.failure.cause = new WebSearch.RefusedError({ message: "refused with your key", lasting: true, keyed: true })
++      s.exa.failure.cause = new WebSearch.RefusedError({ message: "refused with your key", keyed: true })
+       expect(yield* s.websearch.query({ query: "a" }).pipe(Effect.flip)).toMatchObject({ providerID: "exa" })
+       expect(s.parallel.calls).toEqual([])
+     }),
+   )
+ 
+-  it.effect("the saved choice wins over an older one and keeps the other settings", () =>
++  it.effect("the saved choice wins over an older one", () =>
+     Effect.gen(function* () {
+       const s = yield* three
+-      mkdirSync(path.dirname(settings), { recursive: true })
+-      writeFileSync(settings, '{\n  // mine\n  "theme": "x",\n  "session": { "tps": false }\n}\n')
+       yield* s.websearch.select("random")
+-      yield* Effect.promise(() => WebSearchChoice.save("duckduckgo"))
++      chooseWebSearch("duckduckgo")
+       expect((yield* s.websearch.query({ query: "a" })).providerID).toBe(s.duckduckgo.providerID)
+-      expect(readFileSync(settings, "utf8")).toContain("// mine")
+-      expect(readFileSync(settings, "utf8")).toContain('"tps": false')
+-      yield* Effect.promise(() => WebSearchChoice.save("off"))
++      chooseWebSearch("off")
+       expect(yield* s.websearch.default().pipe(Effect.flip)).toBeInstanceOf(WebSearch.DisabledError)
+     }),
+   )
+diff --git a/packages/schema/src/pasted.ts b/packages/schema/src/pasted.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/schema/src/pasted.ts
+@@ -0,0 +1,49 @@
++export * as Pasted from "./pasted.js"
++
++/**
++ * LocalCode: text pasted into a message. A client marks where it stands in the message text (`metadata.pasted`), and a
++ * paste past the tool output limit is saved as a file when the message is admitted. The message keeps its whole text for
++ * the user; the model gets the start of the paste and a note with the file instead.
++ */
++export type Range = { readonly start: number; readonly end: number }
++
++/** A saved paste: the model sees its first `shown` characters, then `note`. */
++export type Saved = Range & { readonly shown: number; readonly note: string }
++
++const isIndex = (value: unknown): value is number => Number.isInteger(value) && (value as number) >= 0
++
++function entries(metadata: { readonly [x: string]: unknown } | undefined, length: number) {
++  const list = metadata?.pasted
++  if (!Array.isArray(list)) return []
++  const ranges = list
++    .filter((item) => isIndex(item?.start) && isIndex(item?.end) && item.start < item.end && item.end <= length)
++    .toSorted((a, b) => a.start - b.start)
++  return ranges.filter((item, index) => index === 0 || item.start >= ranges[index - 1].end)
++}
++
++/** Where a client says pasted text stands in `text`. Invalid and overlapping ranges are left out. */
++export const ranges = (text: string, metadata: { readonly [x: string]: unknown } | undefined): Range[] =>
++  entries(metadata, text.length).map((item) => ({ start: item.start, end: item.end }))
++
++/** The pastes of an admitted message that were saved as files. */
++export const saved = (text: string, metadata: { readonly [x: string]: unknown } | undefined): Saved[] =>
++  entries(metadata, text.length).filter((item) => isIndex(item.shown) && typeof item.note === "string")
++
++/** `text` with each saved paste replaced by what `show` makes of it. */
++export function replace(text: string, pastes: readonly Saved[], show: (paste: Saved) => string) {
++  return pastes.reduceRight((result, paste) => result.slice(0, paste.start) + show(paste) + result.slice(paste.end), text)
++}
++
++/** A message's text as the model reads it. */
++export const modelText = (message: { readonly text: string; readonly metadata?: { readonly [x: string]: unknown } }) =>
++  replace(message.text, saved(message.text, message.metadata), (paste) => {
++    const shown = message.text.slice(paste.start, paste.start + paste.shown)
++    return `${shown}${shown === "" ? "" : "\n"}${paste.note}${paste.end === message.text.length ? "" : "\n"}`
++  })
++
++/** What the user sees in place of a paste. */
++export const label = (text: string) => `[Pasted ~${(text.match(/\n/g)?.length ?? 0) + 1} lines]`
++
++/** A message's text as the user sees it once sent. */
++export const visibleText = (message: { readonly text: string; readonly metadata?: { readonly [x: string]: unknown } }) =>
++  replace(message.text, saved(message.text, message.metadata), (paste) => label(message.text.slice(paste.start, paste.end)))
+diff --git a/packages/schema/test/pasted.test.ts b/packages/schema/test/pasted.test.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/schema/test/pasted.test.ts
+@@ -0,0 +1,28 @@
++import { expect, test } from "bun:test"
++import { Pasted } from "../src/pasted"
++
++const first = "a\nb\nc"
++const second = "d\ne"
++const text = `${first} and ${second}`
++const at = text.indexOf(second)
++const message = {
++  text,
++  metadata: {
++    pasted: [
++      { start: at, end: text.length, shown: 0, note: "[two]" },
++      { start: 0, end: first.length, shown: 1, note: "[one]" },
++    ],
++  },
++}
++
++test("the model reads the start of each saved paste and its note, the user sees a chip", () => {
++  expect(Pasted.modelText(message)).toBe("a\n[one]\n and [two]")
++  expect(Pasted.visibleText(message)).toBe("[Pasted ~3 lines] and [Pasted ~2 lines]")
++})
++
++test("a message without saved pastes is read whole", () => {
++  for (const metadata of [undefined, {}, { pasted: "x" }, { pasted: [null, { start: 0, end: 3 }, { start: 3, end: 99, shown: 1, note: "n" }] }]) {
++    expect(Pasted.modelText({ text, metadata })).toBe(text)
++    expect(Pasted.visibleText({ text, metadata })).toBe(text)
++  }
++})
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -253,8 +253,8 @@ export const settings: Setting[] = [
+     title: "Web search",
+     category: "Session",
+     path: ["session", "websearch"],
+-    description: "Recommended sends searches to Exa, or Parallel when Exa refuses. DuckDuckGo gives shorter results.",
+-    default: "ask",
++    description: "Recommended sends searches to Exa, then Parallel, then DuckDuckGo. DuckDuckGo alone gives shorter results.",
++    default: "recommended",
+     values: ["recommended", "duckduckgo", "off"],
+     labels: ["recommended", "DuckDuckGo", "off"],
+     keywords: ["websearch", "internet", "exa", "parallel", "duckduckgo", "search provider", "privacy"],
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -26,6 +26,8 @@ import {
+   backgroundDownload,
+   controlFetch,
+   getJSON,
++  loadCancelled,
++  loadingModel,
+   refreshSupervisor,
+   modelChangeQueue,
+   postJSON,
+@@ -132,6 +134,34 @@ export function quantMarker(q: { recommended: boolean }, isMax: boolean) {
+ }
+ const pctLabel = (pct: number | null | undefined) => (pct != null ? `${Math.round(pct)}%` : "…")
+ 
++/** Stop a model that is loading; the service then loads the one used before again. Says how it ended. */
++async function cancelLoading(toast: ReturnType<typeof useToast>) {
++  try {
++    await postJSON("/cancel", { load: true })
++  } catch {
++    // It finished, or stopped, in the meantime.
++    toast.show({ variant: "info", message: "No model is loading any more." })
++    return
++  }
++  toast.show({ variant: "info", message: "Cancelling…", duration: 60_000 })
++  // The load may have been started by another window, or when LocalCode opened: nothing else here watches it.
++  let silent = 0
++  const timer = setInterval(async () => {
++    const st = await getJSON<Status>("/status").catch(() => undefined)
++    // A service that stays silent is gone; the prompt says so.
++    if (!st && ++silent >= 30) clearInterval(timer)
++    if (!st || st.state === "loading") return
++    clearInterval(timer)
++    setLastStatus(st)
++    toast.show(
++      loadCancelled(st)
++        ? { variant: "info", title: modelName(st.model ?? "model"), message: st.detail! }
++        : { variant: "info", message: st.current && st.state === "ready" ? `${modelName(st.current)} is loaded.` : "No model is loaded." },
++    )
++  }, 1000)
++  timer.unref?.()
++}
++
+ /** Re-fetch a resource every second while a download runs, so rows show live progress. */
+ function pollWhileDownloading(refetch: () => void, listing = () => false) {
+   onMount(() => {
+@@ -139,6 +169,7 @@ function pollWhileDownloading(refetch: () => void, listing = () => false) {
+     const timer = setInterval(async () => {
+       try {
+         const st = await getJSON<Status>("/status")
++        setLastStatus(st)
+         const next = st.state === "downloading" || st.state === "loading" || !!backgroundDownload(st) || listing()
+         if (next || active) refetch()
+         active = next
+@@ -190,6 +221,7 @@ let lastCatalog: Catalog | undefined
+ export function DialogLocalcodeModel() {
+   const dialog = useDialog()
+   const theme = useTheme()
++  const toast = useToast()
+   onMount(() => dialog.setSize("large"))
+   // A failed fetch resolves to an error, never rejects: reading a rejected resource throws, and the
+   // memos below read it at once, which took the whole UI to its error screen (one missed poll during a
+@@ -207,7 +239,7 @@ export function DialogLocalcodeModel() {
+ 
+   const onDisk = (g: Group) => !!(g.installed_count || g.current)
+   const state = (g: Group) => [
+-    g.downloading ? "↓ " + pctLabel(g.pct) : g.current ? "(current)" : "",
++    g.downloading ? "↓ " + pctLabel(g.pct) : g.current ? (loadingModel() ? "Loading…" : "(current)") : "",
+     g.drafting ?? "",
+     g.vision === "download" ? "Images +" + (g.vision_size_gb ?? 0).toFixed(1) + " GB" :
+       g.vision === "included" || g.vision === "ready" ? "Images" : "",
+@@ -219,6 +251,18 @@ export function DialogLocalcodeModel() {
+   const [typed, setTyped] = createSignal("")
+   // Nothing until the models are here: the search and folder rows alone were drawn first, then pushed down.
+   const options = () => !catalog() ? [] : [
++    ...(loadingModel()
++      ? [{
++          value: "__cancel_loading__",
++          title: `Cancel loading ${modelName(loadingModel()!)}`,
++          description: "",
++          category: "Loading",
++          onSelect: () => {
++            dialog.clear()
++            void cancelLoading(toast)
++          },
++        }]
++      : []),
+     ...[...(catalog()?.groups ?? [])]
+       .sort((a, b) => section(a) - section(b) || Number(onDisk(b)) - Number(onDisk(a)))
+       .map((g) => ({
+@@ -616,7 +660,10 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+   )
+ 
+   // The row the list opens on, settled once: see currentGroup in DialogLocalcodeModel.
+-  const openingQuant = createMemo(() => defaultQuant(quants()?.quants ?? []))
++  const openingQuant = createMemo(() => {
++    const list = quants()?.quants ?? []
++    return list.find((q) => q.alias === loadingModel())?.alias ?? defaultQuant(list)
++  })
+ 
+   // Enter on a row that is downloading would stop it: ask first.
+   function confirmStop(q: Quant) {
+@@ -632,6 +679,19 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+     ))
+   }
+ 
++  // The same question for a size that is loading.
++  function confirmStopLoading(q: Quant) {
++    dialog.replace(() => (
++      <DialogConfirm
++        title={`Cancel loading ${props.group.display_name} · ${q.label}?`}
++        message="If another model was loaded before it, that one is loaded again."
++        label={{ confirm: "Cancel loading", cancel: "Keep loading" }}
++        onConfirm={() => void cancelLoading(toast)}
++        onCancel={() => queueMicrotask(() => dialog.replace(() => <DialogLocalcodeQuant {...props} />))}
++      />
++    ))
++  }
++
+   async function cancel(q: Quant) {
+     try {
+       await postJSON("/cancel", {})
+@@ -670,7 +730,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+                       : theme.text.muted,
+             }}
+           >
+-            {q.downloading ? `⇣ ${pctLabel(q.pct)}` : (q.loaded ?? q.current) ? "Loaded" : q.current ? "Selected" : ""}
++            {q.downloading ? `⇣ ${pctLabel(q.pct)}` : loadingModel() === q.alias ? "Loading…" : (q.loaded ?? q.current) ? "Loaded" : q.current ? "Selected" : ""}
+           </span>
+         </span>
+       ),
+@@ -678,7 +738,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+       // models like Qwen 4 on a 16 GB Mac with an empty list); choosing it says why instead of
+       // downloading weights that cannot load.
+       category: q.downloaded || q.current ? "Downloaded" : "Available to download",
+-      onSelect: () => void (q.downloading ? confirmStop(q) : tooBig(q.fit) ? explainTooBig(q) : select(q)),
++      onSelect: () => void (q.downloading ? confirmStop(q) : loadingModel() === q.alias ? confirmStopLoading(q) : tooBig(q.fit) ? explainTooBig(q) : select(q)),
+     })).concat(
+       // Its own row, so the downloaded size still loads with one keypress; this one asks first.
+       ordered().filter((q) => q.update_gb && q.downloaded && !q.downloading).map((q) => ({
+@@ -895,7 +955,8 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+         last = "downloading"
+         return
+       }
+-      const line = st.state === "loading" ? "Loading into memory…" : st.state
++      // After a cancel the service loads the model used before again.
++      const line = st.state !== "loading" ? st.state : st.model && st.model !== q.alias ? `Loading ${modelName(st.model)} again…` : "Loading into memory…"
+       if (st.state === "ready") {
+         if (st.model !== q.alias) {
+           clearInterval(timer)
+@@ -908,6 +969,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+       }
+       if (st.state === "error") {
+         clearInterval(timer)
++        if (loadCancelled(st)) return toast.show({ variant: "info", title: label, message: st.detail! })
+         toast.show({ variant: "error", title: "Could not switch model", message: st.detail ?? "unknown error" })
+         return
+       }
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -30,7 +30,7 @@ import { createStore, produce, unwrap } from "solid-js/store"
+ import { emptyPrompt, usePromptHistory, type ChipData, type PromptInfo, type PromptPartRef } from "../../prompt/history"
+ import { registerComposer, saveDraft, takeDraft } from "./draft-stash"
+ import { computePromptTraits } from "../../prompt/traits"
+-import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../prompt/part"
++import { expandPastedTextPlaceholders, expandTrackedPastedText, trackedPastedRanges } from "../../prompt/part"
+ import { usePromptStash } from "../../prompt/stash"
+ import { DialogStash } from "../dialog-stash"
+ import { type AutocompleteOption, type AutocompleteRef, Autocomplete } from "./autocomplete"
+@@ -1317,17 +1317,16 @@ export function Prompt(props: PromptProps) {
+     if (!trimmed && (!props.sessionID || store.mode === "shell" || delivery === "queue"))
+       return delivery === "steer" ? (await props.onEmptySubmit?.()) === true : false
+     const exitWord = trimmed === "exit" || trimmed === "quit" || trimmed === ":q"
+-    const inputText = expandTrackedPastedText(
+-      store.prompt.text,
+-      input.extmarks.getAllForTypeId(promptPartTypeId).flatMap((extmark) => {
+-        const ref = store.extmarkToPart.get(extmark.id)
+-        if (ref?.type !== "pasted") return []
+-        const part = store.prompt.pasted[ref.index]
+-        if (!part) return []
+-        return [{ start: extmark.start, end: extmark.end, text: part.text }]
+-      }),
+-      renderer.widthMethod,
+-    )
++    const pastes = input.extmarks.getAllForTypeId(promptPartTypeId).flatMap((extmark) => {
++      const ref = store.extmarkToPart.get(extmark.id)
++      if (ref?.type !== "pasted") return []
++      const part = store.prompt.pasted[ref.index]
++      if (!part) return []
++      return [{ start: extmark.start, end: extmark.end, text: part.text }]
++    })
++    const inputText = expandTrackedPastedText(store.prompt.text, pastes, renderer.widthMethod)
++    // Marks the pasted parts, so the server can save a large one as a file instead of sending it whole to the model.
++    const pasted = trackedPastedRanges(store.prompt.text, pastes, renderer.widthMethod)
+     const slash = argumentSlash(inputText, keymapCommands())
+     if (delivery === "queue" && (store.mode === "shell" || exitWord || slash)) {
+       toast.show({ message: "This prompt cannot be queued", variant: "warning" })
+@@ -1653,6 +1652,7 @@ export function Prompt(props: PromptProps) {
+           files: promptFilesForServer(entry.files, terminalEnvironment.localServer === true),
+           agents: entry.agents,
+           skills: entry.skills?.length ? entry.skills : undefined,
++          metadata: pasted.length ? { pasted } : undefined,
+           delivery,
+           gate: newSession?.gate,
+           // Commit the captured selection after earlier admissions, including
+diff --git a/packages/tui/src/config/index.tsx b/packages/tui/src/config/index.tsx
+--- a/packages/tui/src/config/index.tsx
++++ b/packages/tui/src/config/index.tsx
+@@ -192,7 +192,7 @@ export const Info = Schema.Struct({
+         description: "Allow network access inside the shell sandbox (default on)",
+       }),
+       websearch: Schema.optional(Schema.Literals(["recommended", "duckduckgo", "off"])).annotate({
+-        description: "How the agent searches the web; unset asks at the first search",
++        description: "How the agent searches the web; recommended when unset",
+       }),
+       project_context: Schema.optional(Schema.Boolean).annotate({
+         description: "Send the project's LOCALCODE.md to the model with every request (default on)",
+diff --git a/packages/tui/src/prompt/codec.ts b/packages/tui/src/prompt/codec.ts
+--- a/packages/tui/src/prompt/codec.ts
++++ b/packages/tui/src/prompt/codec.ts
+@@ -8,6 +8,7 @@ export type EditablePromptInput = Types.DeepMutable<PromptInput.Prompt>
+ export type ProjectedPrompt = Pick<Prompt, "text" | "agents"> & {
+   readonly files?: ReadonlyArray<PromptAttachment>
+   readonly skills?: ReadonlyArray<{ readonly id: string; readonly mention?: PromptInput.SkillAttachment["mention"] }>
++  readonly metadata?: { readonly [x: string]: unknown }
+ }
+ 
+ /** A projected prompt as composer input. Files the server kept as `media:<hash>` refs stay refs. */
+diff --git a/packages/tui/src/prompt/mention.ts b/packages/tui/src/prompt/mention.ts
+--- a/packages/tui/src/prompt/mention.ts
++++ b/packages/tui/src/prompt/mention.ts
+@@ -1,4 +1,5 @@
+ import type { PromptInput, PromptMention } from "@opencode/schema"
++import { Pasted } from "@opencode/schema/pasted"
+ import { measureEditText, type WidthMethod } from "@opentui/core"
+ import type { EditablePromptInput } from "./codec"
+ import { expandTrackedPastedText } from "./part"
+@@ -103,6 +104,42 @@ export function promptMentionsToCells<T extends PromptInput.Prompt>(prompt: T, w
+   }
+ }
+ 
++/**
++ * A sent prompt as the composer held it: each paste that was saved as a file is a chip again, so it is sent the same way
++ * and does not fill the composer. Mentions are in cells.
++ */
++export function collapsePastedText<T extends PromptInput.Prompt>(
++  prompt: T,
++  pastes: readonly Pasted.Saved[],
++  widthMethod: WidthMethod,
++) {
++  if (!pastes.length) return { ...prompt, pasted: [] }
++  const cells = (text: string) => measureEditText(text, { widthMethod })
++  const chips = pastes.map((paste, index) => {
++    const text = prompt.text.slice(paste.start, paste.end)
++    const before = prompt.text.slice(0, paste.start)
++    const start = cells(Pasted.replace(before, pastes.slice(0, index), (item) => Pasted.label(prompt.text.slice(item.start, item.end))))
++    const label = Pasted.label(text)
++    return { text, from: cells(before), to: cells(prompt.text.slice(0, paste.end)), source: { start, end: start + cells(label), text: label } }
++  })
++  const move = <M extends { mention?: PromptMention }>(item: M): M => {
++    const mention = item.mention
++    if (!mention) return item
++    const shift = chips
++      .filter((chip) => chip.to <= mention.start)
++      .reduce((total, chip) => total + (chip.source.end - chip.source.start) - (chip.to - chip.from), 0)
++    return { ...item, mention: { ...mention, start: mention.start + shift, end: mention.end + shift } }
++  }
++  return {
++    ...prompt,
++    text: Pasted.replace(prompt.text, pastes, (paste) => Pasted.label(prompt.text.slice(paste.start, paste.end))),
++    files: prompt.files?.map(move),
++    agents: prompt.agents?.map(move),
++    skills: prompt.skills?.map(move),
++    pasted: chips.map((chip) => ({ text: chip.text, source: chip.source })),
++  }
++}
++
+ export function expandPromptInputPastedText(
+   input: PromptInput.Prompt,
+   pasted: readonly { text: string; source: { start: number; end: number } }[],
+diff --git a/packages/tui/src/prompt/part.ts b/packages/tui/src/prompt/part.ts
+--- a/packages/tui/src/prompt/part.ts
++++ b/packages/tui/src/prompt/part.ts
+@@ -33,3 +33,20 @@ export function expandTrackedPastedText(
+       text,
+     )
+ }
++
++/** Where each of the tracked pastes stands in the text `expandTrackedPastedText` returns, as string indexes. */
++export function trackedPastedRanges(
++  text: string,
++  ranges: { start: number; end: number; text: string }[],
++  widthMethod: WidthMethod,
++) {
++  let grown = 0
++  return ranges
++    .toSorted((a, b) => a.start - b.start)
++    .map((part) => {
++      const from = promptOffsetIndex(text, part.start, widthMethod)
++      const start = from + grown
++      grown += part.text.length - (promptOffsetIndex(text, part.end, widthMethod) - from)
++      return { start, end: start + part.text.length }
++    })
++}
+diff --git a/packages/tui/src/prompt/restore.ts b/packages/tui/src/prompt/restore.ts
+--- a/packages/tui/src/prompt/restore.ts
++++ b/packages/tui/src/prompt/restore.ts
+@@ -1,10 +1,11 @@
++import { Pasted } from "@opencode/schema/pasted"
+ import { useRenderer } from "@opentui/solid"
+ import { useClient } from "../context/client"
+ import { useToast } from "../ui/toast"
+ import { isMissingMedia } from "../util/media"
+ import { restoredPromptInput, type ProjectedPrompt } from "./codec"
+ import type { PromptInfo } from "./history"
+-import { promptMentionsToCells } from "./mention"
++import { collapsePastedText, promptMentionsToCells } from "./mention"
+ 
+ /**
+  * Reads a sent prompt back for the composer, with its images as bytes. Reading before an undo or revert means a failed
+@@ -34,6 +35,10 @@ export function usePromptRestore() {
+             : `${missing} images in this message are no longer stored, so they can't be restored`,
+         variant: "warning",
+       })
+-    return { ...promptMentionsToCells(prompt, renderer.widthMethod), pasted: [] }
++    return collapsePastedText(
++      promptMentionsToCells(prompt, renderer.widthMethod),
++      Pasted.saved(input.text, input.metadata),
++      renderer.widthMethod,
++    )
+   }
+ }
+diff --git a/packages/tui/src/routes/session/dialog-fork.tsx b/packages/tui/src/routes/session/dialog-fork.tsx
+--- a/packages/tui/src/routes/session/dialog-fork.tsx
++++ b/packages/tui/src/routes/session/dialog-fork.tsx
+@@ -1,3 +1,4 @@
++import { Pasted } from "@opencode/schema/pasted"
+ import { createMemo, createSignal, onMount, Show } from "solid-js"
+ import { useData } from "../../context/data"
+ import { useRoute } from "../../context/route"
+@@ -65,7 +66,7 @@ export function DialogFork(props: { sessionID: string; messageID?: string; onMov
+       .filter((message) => message.type === "user")
+       .toReversed()
+       .map((message) => ({
+-        title: message.text.replace(/\n/g, " "),
++        title: Pasted.visibleText(message).replace(/\n/g, " "),
+         value: message.id,
+         footer: Locale.time(message.time.created),
+         onSelect: () => fork(message.id),
+diff --git a/packages/tui/src/routes/session/dialog-timeline.tsx b/packages/tui/src/routes/session/dialog-timeline.tsx
+--- a/packages/tui/src/routes/session/dialog-timeline.tsx
++++ b/packages/tui/src/routes/session/dialog-timeline.tsx
+@@ -1,3 +1,4 @@
++import { Pasted } from "@opencode/schema/pasted"
+ import { createMemo, onMount } from "solid-js"
+ import { useData } from "../../context/data"
+ import { DialogSelect, type DialogSelectOption } from "../../ui/dialog-select"
+@@ -19,7 +20,7 @@ export function DialogTimeline(props: { sessionID: string; onMove: (messageID: s
+     for (const message of messages) {
+       if (message.type !== "user") continue
+       result.push({
+-        title: message.text.replace(/\n/g, " "),
++        title: Pasted.visibleText(message).replace(/\n/g, " "),
+         value: message.id,
+         footer: Locale.time(message.time.created),
+         onSelect: (dialog) => {
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -12,6 +12,7 @@ import {
+   Switch,
+   type Accessor,
+ } from "solid-js"
++import { Pasted } from "@opencode/schema/pasted"
+ import path from "node:path"
+ import { EOL } from "node:os"
+ import { mkdir, writeFile } from "node:fs/promises"
+@@ -226,7 +227,7 @@ export function Session(props: {
+   const pendingDeliveries = createMemo(() => new Map(pendingUsers().map((item) => [item.id, item.delivery])))
+   const queuedPrompts = createMemo(() =>
+     pendingUsers().flatMap((item) =>
+-      item.delivery === "queue" ? [{ id: item.id, text: item.payload.text, payload: item.payload }] : [],
++      item.delivery === "queue" ? [{ id: item.id, text: Pasted.visibleText(item.payload), payload: item.payload }] : [],
+     ),
+   )
+   const [composer, setComposer] = createStore({
+@@ -2287,7 +2288,7 @@ function UserMessage(props: { message: SessionMessageUser }) {
+           backgroundColor={hover() ? theme.decrease(panel()) : panel()}
+           flexShrink={0}
+         >
+-          <text fg={delivery() ? theme.text.muted : theme.text.base}>{props.message.text}</text>
++          <text fg={delivery() ? theme.text.muted : theme.text.base}>{Pasted.visibleText(props.message)}</text>
+           <Show when={skills().length}>
+             <box flexDirection="row" paddingTop={1} gap={1} flexWrap="wrap">
+               <For each={skills()}>
+diff --git a/packages/tui/src/util/localcode.ts b/packages/tui/src/util/localcode.ts
+--- a/packages/tui/src/util/localcode.ts
++++ b/packages/tui/src/util/localcode.ts
+@@ -122,6 +122,11 @@ export const modelChanging = () =>
+ export const modelLoaded = () => !controlUrl() || (!!status()?.current && status()?.state === "ready")
+ export const supervisorKnown = () => !controlUrl() || status() !== undefined
+ 
++/** The model that is loading into memory right now. */
++export const loadingModel = () => (controlUrl() && status()?.state === "loading" ? status()?.model : undefined)
++/** The load ended because the user cancelled it (the service's words): said plainly, not as an error. */
++export const loadCancelled = (st: Pick<Status, "detail"> | undefined) => !!st?.detail?.startsWith("Loading was cancelled.")
++
+ /** One line for the status row under the prompt; undefined when nothing needs saying. */
+ export function supervisorLine() {
+   if (!controlUrl()) return undefined
+@@ -131,6 +136,7 @@ export function supervisorLine() {
+   if (queued) return `Queued: ${queued}`
+   if (st.state === "downloading") return `Downloading ${modelName(st.model ?? "model")}${st.pct != null ? ` ${Math.round(st.pct)}%` : "…"}`
+   if (st.state === "loading") return `Loading ${modelName(st.model ?? "model")}…`
++  if (st.state === "error" && loadCancelled(st)) return st.detail
+   if (st.state === "error") return `Model error: ${st.detail ?? "unknown"}`
+   const dl = backgroundDownload(st)
+   if (dl) return `Downloading ${modelName(dl.model)} ${downloadProgress(dl)}${st.current ? " · you can keep working" : ""}`
+diff --git a/packages/tui/src/util/tool-display.ts b/packages/tui/src/util/tool-display.ts
+--- a/packages/tui/src/util/tool-display.ts
++++ b/packages/tui/src/util/tool-display.ts
+@@ -41,6 +41,7 @@ export function webSearchProviderName(provider: unknown) {
+   if (typeof provider !== "string" || !provider) return ""
+   if (provider === "opencode") return "OpenCode"
+   if (provider === "localcode") return "localcode"
++  if (provider === "duckduckgo") return "DuckDuckGo"
+   return `${provider[0].toUpperCase()}${provider.slice(1)}`
+ }
+ 
+diff --git a/packages/tui/test/localcode-cancel-loading.test.tsx b/packages/tui/test/localcode-cancel-loading.test.tsx
+new file mode 100644
+--- /dev/null
++++ b/packages/tui/test/localcode-cancel-loading.test.tsx
+@@ -0,0 +1,100 @@
++/** @jsxImportSource @opentui/solid */
++import { testRender } from "@opentui/solid"
++import { afterAll, beforeAll, expect, test } from "bun:test"
++import { onMount } from "solid-js"
++import { DialogLocalcodeModel } from "../src/component/dialog-localcode-model"
++import { ConfigProvider } from "../src/config"
++import { Keymap } from "../src/context/keymap"
++import { ThemeProvider } from "../src/context/theme"
++import { DialogProvider, useDialog } from "../src/ui/dialog"
++import { Toast, ToastProvider } from "../src/ui/toast"
++import { refreshSupervisor, setLastStatus, supervisorLine, type Status } from "../src/util/localcode"
++import { emptyThemeSource } from "./fixture/fixture"
++import { TestTuiContexts } from "./fixture/tui-environment"
++import { createTuiResolvedConfig } from "./fixture/tui-runtime"
++
++const env = { url: process.env.LOCALCODE_CONTROL_URL, token: process.env.LOCALCODE_CONTROL_TOKEN }
++let state: Partial<Status> = {}
++const cancelled: unknown[] = []
++// Stands in for the model service.
++const service = Bun.serve({
++  port: 0,
++  async fetch(request) {
++    const { pathname } = new URL(request.url)
++    if (pathname === "/status") return Response.json(state)
++    if (pathname === "/cancel") {
++      cancelled.push(await request.json())
++      state = { state: "error", model: "big", detail: "Loading was cancelled. The previous model is loaded again." }
++      return Response.json({ ok: true })
++    }
++    if (pathname === "/catalog")
++      return Response.json({
++        ram_gb: 64,
++        current: "big",
++        groups: [{ key: "big", display_name: "Big", current: true, installed_count: 1 }],
++      })
++    return new Response("", { status: 404 })
++  },
++})
++beforeAll(() => {
++  process.env.LOCALCODE_CONTROL_URL = service.url.origin
++  process.env.LOCALCODE_CONTROL_TOKEN = "test"
++})
++afterAll(() => {
++  setLastStatus(undefined)
++  if (env.url === undefined) delete process.env.LOCALCODE_CONTROL_URL
++  else process.env.LOCALCODE_CONTROL_URL = env.url
++  if (env.token === undefined) delete process.env.LOCALCODE_CONTROL_TOKEN
++  else process.env.LOCALCODE_CONTROL_TOKEN = env.token
++  void service.stop(true)
++})
++
++test("/models cancels the model that is loading, and the status says what happened", async () => {
++  state = { state: "loading", model: "big" }
++  await refreshSupervisor()
++  function Probe() {
++    const dialog = useDialog()
++    onMount(() => dialog.replace(() => <DialogLocalcodeModel />))
++    return null
++  }
++  const app = await testRender(
++    () => (
++      <TestTuiContexts>
++        <ConfigProvider config={createTuiResolvedConfig()}>
++          <Keymap.Provider>
++            <ToastProvider>
++              <ThemeProvider mode="dark" source={emptyThemeSource}>
++                <DialogProvider>
++                  <Probe />
++                </DialogProvider>
++                <Toast />
++              </ThemeProvider>
++            </ToastProvider>
++          </Keymap.Provider>
++        </ConfigProvider>
++      </TestTuiContexts>
++    ),
++    { width: 100, height: 30, kittyKeyboard: true },
++  )
++  app.renderer.start()
++  try {
++    await app.waitForFrame((frame) => frame.includes("Cancel loading Big") && /Big\s+Loading…/.test(frame))
++    // The list opens on the loading model; the row that cancels is the one above it.
++    app.mockInput.pressArrow("up")
++    app.mockInput.pressEnter()
++    await app.waitFor(() => cancelled.length === 1)
++    expect(cancelled).toEqual([{ load: true }])
++    // The service is asked once a second how it ended.
++    for (let i = 0; i < 40 && !app.captureCharFrame().includes("Loading was cancelled."); i++) {
++      await Bun.sleep(100)
++      await app.renderOnce()
++    }
++    expect(app.captureCharFrame()).toContain("Loading was cancelled.")
++    await app.waitFor(() => supervisorLine() === "Loading was cancelled. The previous model is loaded again.")
++    state = { state: "ready", model: "small", current: "small" }
++    await refreshSupervisor()
++    expect(supervisorLine()).toBeUndefined()
++  } finally {
++    app.renderer.destroy()
++  }
++})
+diff --git a/packages/tui/test/localcode-settings.test.ts b/packages/tui/test/localcode-settings.test.ts
+--- a/packages/tui/test/localcode-settings.test.ts
++++ b/packages/tui/test/localcode-settings.test.ts
+@@ -17,10 +17,10 @@ test("rows that open a screen say what they do, never a bare edit", () => {
+   expect(settings.filter((setting) => setting.title === "Project context")).toHaveLength(1)
+ })
+ 
+-test("web search can be changed after the first question, and says who gets the searches", () => {
++test("web search is on the recommended services unless changed, and says who gets the searches", () => {
+   const row = settings.find((setting) => setting.path.join(".") === "session.websearch")!
+   expect(row.values).toEqual(["recommended", "duckduckgo", "off"])
+-  expect(row.default).toBe("ask")
++  expect(row.default).toBe("recommended")
+   expect(row.description).toContain("Exa")
+ })
+ 
+diff --git a/packages/tui/test/prompt/mention.test.ts b/packages/tui/test/prompt/mention.test.ts
+--- a/packages/tui/test/prompt/mention.test.ts
++++ b/packages/tui/test/prompt/mention.test.ts
+@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
+ import { measureEditText } from "@opentui/core"
+ import type { PromptInput } from "@opencode/schema"
+ import {
++  collapsePastedText,
+   expandPromptInputPastedText,
+   promptMentionsToCells,
+   realignPromptInputMentions,
+@@ -117,3 +118,32 @@ test.each([
+     agents: [{ name: "f", mention: cells }],
+   })
+ })
++
++test("puts the chip of each saved paste back and moves the mentions after it", () => {
++  const text = "你好 a\nb\nc @file d\ne"
++  const cells = (index: number) => measureEditText(text.slice(0, index), { widthMethod: "unicode" })
++  const at = text.indexOf("@file")
++  const prompt: PromptInput.Prompt = {
++    text,
++    files: [{ uri: "file:///f", mention: { start: cells(at), end: cells(at + 5), text: "@file" } }],
++  }
++  const second = text.indexOf("d\ne")
++  const restored = collapsePastedText(
++    prompt,
++    [
++      { start: 3, end: 8, shown: 1, note: "" },
++      { start: second, end: text.length, shown: 1, note: "" },
++    ],
++    "unicode",
++  )
++  expect(restored.text).toBe("你好 [Pasted ~3 lines] @file [Pasted ~2 lines]")
++  expect(restored.files?.[0].mention).toEqual({ start: 23, end: 28, text: "@file" })
++  expect(restored.pasted).toEqual([
++    { text: "a\nb\nc", source: { start: 5, end: 22, text: "[Pasted ~3 lines]" } },
++    { text: "d\ne", source: { start: 29, end: 46, text: "[Pasted ~2 lines]" } },
++  ])
++  expect(
++    expandPromptInputPastedText({ text: restored.text, files: restored.files }, restored.pasted, "unicode"),
++  ).toMatchObject(prompt)
++  expect(collapsePastedText(prompt, [], "unicode")).toEqual({ ...prompt, pasted: [] })
++})
+diff --git a/packages/tui/test/prompt/part.test.ts b/packages/tui/test/prompt/part.test.ts
+--- a/packages/tui/test/prompt/part.test.ts
++++ b/packages/tui/test/prompt/part.test.ts
+@@ -1,6 +1,6 @@
+ import { expect, test } from "bun:test"
+ import { measureEditText } from "@opentui/core"
+-import { expandPastedTextPlaceholders, expandTrackedPastedText } from "../../src/prompt/part"
++import { expandPastedTextPlaceholders, expandTrackedPastedText, trackedPastedRanges } from "../../src/prompt/part"
+ 
+ const widthMethod = "wcwidth"
+ const measure = (text: string) => measureEditText(text, { widthMethod })
+@@ -38,3 +38,17 @@ test("expands clipboard placeholders literally in document order without re-matc
+     ]),
+   ).toBe(`prefix ${first} middle ${second} suffix`)
+ })
++
++test("finds each tracked paste in the expanded text", () => {
++  const text = `你好 ${marker} then ${marker}`
++  const at = [text.indexOf(marker), text.lastIndexOf(marker)]
++  const ranges = at.map((start, index) => ({
++    start: measure(text.slice(0, start)),
++    end: measure(text.slice(0, start + marker.length)),
++    text: index ? "x" : pasted,
++  }))
++  const expanded = expandTrackedPastedText(text, ranges, widthMethod)
++  expect(
++    trackedPastedRanges(text, ranges.toReversed(), widthMethod).map((range) => expanded.slice(range.start, range.end)),
++  ).toEqual([pasted, "x"])
++})
+diff --git a/packages/tui/test/prompt-paste.test.tsx b/packages/tui/test/prompt-paste.test.tsx
+--- a/packages/tui/test/prompt-paste.test.tsx
++++ b/packages/tui/test/prompt-paste.test.tsx
+@@ -125,3 +125,29 @@ test.each([
+   setup.mockInput.pressEnter()
+   expect((await prompted)[kind]).toEqual([part])
+ })
++
++test("a sent paste is marked, and the typed text around it is not", async () => {
++  const { setup, prompted, text } = await promptApp()
++  await using _ = setup
++  await setup.mockInput.typeText("see ")
++  await setup.mockInput.pasteBracketedText("one\ntwo\nthree")
++  await setup.waitFor(() => text() === "see [Pasted ~3 lines] ")
++  await setup.mockInput.typeText("why?")
++  setup.mockInput.pressEnter()
++  const body = await prompted
++  expect(body.text).toBe("see one\ntwo\nthree why?")
++  expect(body.metadata).toEqual({ pasted: [{ start: 4, end: 17 }] })
++})
++
++test("a message typed by hand, or a paste expanded by hand, has no marks", async () => {
++  const { setup, prompted, text } = await promptApp()
++  await using _ = setup
++  await setup.mockInput.pasteBracketedText("one\ntwo\nthree")
++  await setup.waitFor(() => text() === "[Pasted ~3 lines] ")
++  await setup.mockInput.pasteBracketedText("one\ntwo\nthree")
++  await setup.waitFor(() => text() === "one\ntwo\nthree ")
++  setup.mockInput.pressEnter()
++  const body = await prompted
++  expect(body.text).toBe("one\ntwo\nthree ")
++  expect(body.metadata).toBeUndefined()
++})
+diff --git a/packages/tui/test/util/tool-display.test.ts b/packages/tui/test/util/tool-display.test.ts
+--- a/packages/tui/test/util/tool-display.test.ts
++++ b/packages/tui/test/util/tool-display.test.ts
+@@ -22,6 +22,7 @@ test("normalizes shared tool primitives", () => {
+ describe("webSearchProviderLabel", () => {
+   test("labels known providers", () => {
+     expect(webSearchProviderLabel("parallel")).toBe("Web search via Parallel")
++    expect(webSearchProviderLabel("duckduckgo")).toBe("Web search via DuckDuckGo")
+     expect(webSearchProviderLabel("exa")).toBe("Web search via Exa")
+     expect(webSearchProviderLabel("firecrawl")).toBe("Web search via Firecrawl")
+     expect(webSearchProviderLabel("tavily")).toBe("Web search via Tavily")

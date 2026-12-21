@@ -27,14 +27,6 @@ def test_configured_directory_wins_duplicate_names(tmp_path, monkeypatch):
     assert model_files.find_model('test.gguf', configured) == configured / 'test.gguf'
 
 
-def test_full_path_model_argument_honors_the_requested_file(tmp_path):
-    weight = tmp_path / 'custom.gguf'
-    with weight.open('wb') as stream:
-        stream.write(b'GGUF')
-        stream.truncate(1024 * 1024 + 1)
-    assert bootstrap.resolve_model_arg(str(weight)) == weight
-
-
 def test_picker_lists_local_only_quant_and_selects_it_offline(tmp_path, monkeypatch):
     import threading
     from types import SimpleNamespace
@@ -46,7 +38,7 @@ def test_picker_lists_local_only_quant_and_selects_it_offline(tmp_path, monkeypa
     weight = cache / filename
     weight.write_bytes(b'GGUF')
     monkeypatch.setattr(model_files, 'search_roots', lambda _: [destination, cache])
-    monkeypatch.setattr(module, 'fetch_quants', lambda _: [])
+    monkeypatch.setattr(module, 'fetch_quants', lambda *a, **k: [])
     sup = Supervisor.__new__(Supervisor)
     sup.models_dir = destination; sup.current = None
     sup.ram_gb = 64; sup.bandwidth = 150

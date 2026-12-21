@@ -161,7 +161,8 @@ def _alias(filename: str) -> str:
 # fetched, and whether it loads when done. A restarted supervisor resumes those (never a new download), and the
 # pickers list them, so a download interrupted by a restart neither disappears nor has to be found again.
 INTENT_SUFFIX = ".intent.json"
-OFFLINE_DETAIL = "Download paused: no internet. It resumes when the Mac is back online."
+# Also when only Hugging Face is out of reach (a firewall): that is all the check below can tell.
+OFFLINE_DETAIL = "Download paused: Hugging Face cannot be reached. It resumes when it can."
 OFFLINE_RETRY_S = 20.0
 NETWORK_RETRIES = 3   # tries while online but the download keeps losing its connection
 
@@ -195,6 +196,9 @@ def _network_failure(message: str) -> bool:
 
 def _plain_reason(message: str) -> str:
     """A short plain reason for a failed extra download, to put after "could not be downloaded: "."""
+    short = bootstrap.short_reason(message)
+    if short:
+        return short
     m = (message or "").lower()
     if _network_failure(m):
         return "no connection"
@@ -206,6 +210,9 @@ def _plain_reason(message: str) -> str:
 # GET /status is polled by every open window. Its two costly parts, the server.log read behind the
 # context budget and the HTTP /health probe, are reused for this long unless the state changes.
 STATUS_CACHE_S = 1.0
+
+ALREADY_RUNNING = 75   # exit code: another supervisor holds this user's lock
+LOAD_CANCELLED = "Loading was cancelled."
 
 
 class Supervisor:
@@ -235,8 +242,6 @@ class Supervisor:
     def __init__(self, server_bin: str, port: int, models_dir: Path, ctx: int) -> None:
         self.server_bin, self.port, self.models_dir, self.ctx = server_bin, port, models_dir, ctx
         self.proc: subprocess.Popen | None = None
-        from localcode.ui.turbo import Turbo
-        self.turbo = Turbo(self)
         from localcode.addons import Manager
         self.plugins = Manager()
         from localcode.ui.control_queue import ControlQueue
@@ -267,15 +272,12 @@ class Supervisor:
         # really loaded, and how much of it this machine can use at speed.
         self.ctx_total = ctx
         self.slots = 1
-        self.pp_prior: float | None = None     # prefill tokens/s from the warm-up replay
         self._bench: dict = {}
         self._bench_lock = threading.Lock()
         self._bench_token = None
         self._bench_intervals = set()
         self._timing = None                    # context_budget.TimingTable for the loaded model
         self._log_offset = 0                   # server.log bytes already fed to it
-        self._budget: int | None = None
-        self._budget_info: dict = {}
         self._budget_lock = threading.Lock()
         self._warm_stop = threading.Event()
         self._warm_status = "idle"
@@ -310,6 +312,11 @@ class Supervisor:
                 name = signal.Signals(-code).name
             except ValueError:
                 name = f"signal {-code}"
+        if name == "SIGKILL":
+            # Nothing of ours kills a serving model this way: macOS does when memory runs out.
+            return {"exit_code": code, "exit_signal": name, "process_id": getattr(process, "pid", None),
+                    "detail": "macOS stopped the model, most likely because memory ran out. Close other apps or pick a "
+                              "smaller version in /models, or start it again in /server."}
         reason = name or f"exit code {code}"
         verb = "crashed" if code < 0 else "exited unexpectedly"
         return {"exit_code": code, "exit_signal": name,
@@ -426,7 +433,8 @@ class Supervisor:
                 else:
                     self.stop()   # no half-loaded server left running behind an error
                     self.state = {"state": "error", "model": alias, "pct": None,
-                                  "detail": "Could not restart the model with image support. Pick it again in /models."}
+                                  "detail": getattr(self, "load_failure", "")
+                                  or "Could not restart the model with image support. Pick it again in /models."}
             except Exception as exc:  # noqa: BLE001
                 log(f"supervisor: vision install failed: {type(exc).__name__}: {exc}")
                 try:
@@ -677,7 +685,7 @@ class Supervisor:
         """File to load for an alias: ``<alias>.gguf``, or a split quant's first shard.
 
         The loaded model keeps the absolute path it was loaded from, so a restart,
-        turbo, vision or warm-up still finds it after the models folder changes."""
+        vision or warm-up still finds it after the models folder changes."""
         loaded = getattr(self, "_current_path", None)
         if loaded is not None and alias == getattr(self, "current", None) and loaded.is_file():
             return loaded
@@ -775,9 +783,6 @@ class Supervisor:
                 self._timing = TimingTable()
                 self._log_offset = self.log.tell()
                 self._sleep = "awake"
-                self.pp_prior = None
-                self._budget = None
-                self._budget_info = {}
             from localcode.ui.process_guard import spawn_owned
             self.load_s = None
             t_launch = time.monotonic()
@@ -787,6 +792,13 @@ class Supervisor:
         watch = LoadWatch(self.port, self.log, _size_bytes(gguf))
         while True:
             if self._closing.is_set():
+                return False
+            if self.cancel.is_set():
+                log(f"supervisor: loading {alias} was cancelled")
+                with self._process_lock:
+                    if self.proc is process:
+                        self.stop()
+                self.load_failure = LOAD_CANCELLED
                 return False
             if process.poll() is not None:
                 self.load_failure = self._explain_load_failure(alias, gguf, launch_offset, stalled=False)
@@ -930,12 +942,6 @@ class Supervisor:
                         self._context_ready = True
                     log(f"warmup: replayed {len(toks)} tokens for {alias} in {time.time() - t0:.1f}s "
                         f"(server prompt_ms={tm.get('prompt_ms')}, cache_n={tm.get('cache_n')})")
-                    try:
-                        ms = float(tm.get("prompt_ms") or 0)
-                        if ms > 0 and len(toks) >= 512:
-                            self.pp_prior = len(toks) / (ms / 1000.0)
-                    except (TypeError, ValueError):
-                        pass
                     # Keep the prefix-only state for the next load of this model.
                     if signature and not stop.is_set() and not rp.cancelled:
                         try:
@@ -1003,8 +1009,6 @@ class Supervisor:
     def shutdown(self) -> None:
         """Permanently forbid new model workers before stopping the current one."""
         self._closing.set()
-        if hasattr(self, "turbo"):
-            self.turbo.cancel.set()
         self.cancel.set()
         if getattr(self, "download_cancel", None) is not None:
             self.download_cancel.set()
@@ -1026,10 +1030,6 @@ class Supervisor:
             if owner_pipe is not None:
                 owner_pipe.close()
             self.proc = None
-            if hasattr(self, "turbo"):
-                self.turbo.enabled = False
-                if not self.turbo.operation[0]:
-                    self.turbo.operation = ("", "")
 
     def _probe_props(self, alias: str | None = None) -> None:
         """The context the server really gives each request. With --parallel N the
@@ -1130,35 +1130,10 @@ class Supervisor:
             # No context yet (no model loaded): there is no budget to speak of (it would read as "1 tokens").
             return {"ctx": self.ctx, "ctx_total": self.ctx_total, "slots": self.slots}
         with self._budget_lock:
-            table = self._timing
             self._read_timings()
-            samples = table.samples if table is not None else []
             reserve = cb.step_reserve(self.ctx, cb.reply_reserve(self.ctx), cb.TOOL_RESULT_MAX_BYTES)
-            # LOCALCODE_CONTEXT_BUDGET=off publishes no budget (the runtime then
-            # compacts at ctx - output as before); LOCALCODE_REREAD_MAX_S tunes
-            # the one latency constant. Both are escape hatches, not settings.
-            if os.environ.get("LOCALCODE_CONTEXT_BUDGET", "").strip().lower() in {"0", "off", "false", "no"}:
-                return {"ctx": self.ctx, "ctx_total": self.ctx_total, "slots": self.slots}
-            try:
-                reread_s = float(os.environ.get("LOCALCODE_REREAD_MAX_S") or cb.REREAD_MAX_S)
-            except ValueError:
-                reread_s = cb.REREAD_MAX_S
-            # budget() walks every sample; recompute only when its inputs changed.
-            key = (id(table), getattr(table, "generation", 0), len(samples), self.ctx, reserve, self.pp_prior, reread_s)
-            cached = self.__dict__.get("_budget_cache")
-            if cached is not None and cached[0] == key:
-                new, info = cached[1], cached[2]
-            else:
-                new, info = cb.budget(self.ctx, reserve, samples, self.pp_prior, reread_max_s=reread_s)
-                self._budget_cache = (key, new, info)
-            step = max(1, self.ctx // cb.GRID)
-            if self._budget is None or abs(new - self._budget) >= step:
-                if self._budget is not None:
-                    log(f"supervisor: context budget {self._budget} -> {new} ({info.get('basis')}, {info.get('limit', 'no limit hit')})")
-                self._budget = new
-            self._budget_info = info
             return {"ctx": self.ctx, "ctx_total": self.ctx_total, "slots": self.slots,
-                    "budget": self._budget, "budget_info": info}
+                    "budget": cb.budget(self.ctx, reserve)}
 
     def healthy(self) -> bool:
         try:
@@ -1175,7 +1150,11 @@ class Supervisor:
         if process is None or process.poll() is not None:
             return False
         p = self.progress()
-        return p.get("phase") in ("reading", "generating") and not p.get("warmup")
+        if p.get("phase") == "unknown":
+            # It answers between batches, so a long read can be late: what it was doing goes on.
+            return getattr(self, "_was_working", False)
+        self._was_working = p.get("phase") in ("reading", "generating") and not p.get("warmup")
+        return self._was_working
 
     def keep_awake_loop(self) -> None:
         """Hold the Mac awake while working() (ui/keep_awake.py); never while idle."""
@@ -1204,13 +1183,13 @@ class Supervisor:
             alias = getattr(self, "current", None)
             if not failure or not alias:
                 continue
-            if time.monotonic() - last_restart < cooldown:
-                # Crashed again soon after the automatic restart: stay stopped and say so, instead
-                # of restarting again every cooldown while reporting "ready".
+            if failure.get("exit_signal") == "SIGKILL" or time.monotonic() - last_restart < cooldown:
+                # Out of memory, where the same launch would end the same way, or crashed again soon after the
+                # automatic restart: stay stopped and say so, instead of restarting while reporting "ready".
                 if self.lock.acquire(blocking=False):
                     try:
                         if self._server_failure():
-                            log(f"supervisor: {failure['detail'].split('. ')[0]} again within {int(cooldown)} s; not restarting")
+                            log(f"supervisor: {failure['detail'].split('. ')[0]}; not restarting")
                             self.state = {"state": "error", "model": alias, "pct": None, "detail": failure["detail"]}
                     finally:
                         self.lock.release()
@@ -1221,6 +1200,7 @@ class Supervisor:
                 if not self._server_failure():
                     continue
                 last_restart = time.monotonic()
+                self.cancel.clear()
                 log(f"supervisor: {failure['detail'].split('. ')[0]}; restarting {alias} once")
                 self.state = {"state": "loading", "model": alias, "detail": "restarting after a crash", "pct": None}
                 if self.start(alias):
@@ -1229,7 +1209,8 @@ class Supervisor:
                 else:
                     self.stop()   # state says error, so no half-loaded process may keep running
                     self.state = {"state": "error", "model": alias, "pct": None,
-                                  "detail": "Model server crashed and could not restart. Open /server to retry or choose another model."}
+                                  "detail": LOAD_CANCELLED if getattr(self, "load_failure", "") == LOAD_CANCELLED else
+                                  "Model server crashed and could not restart. Open /server to retry or choose another model."}
             except Exception as exc:  # noqa: BLE001
                 # The watchdog must outlive any failure: a dead thread would leave the
                 # state at "loading" forever, and /server refuses to act while loading.
@@ -1253,7 +1234,7 @@ class Supervisor:
         if failure:
             state.update(state="error", **failure)
         elif state["state"] == "ready" and not ready:
-            state.update(state="error", detail="Model server is unavailable")
+            state.update(state="error", detail="Model server is unavailable. If it stays that way, stop and start it in /server.")
         elif ready and state.get("notice") and time.monotonic() < getattr(self, "_notice_until", 0.0):
             state.update(state="error", **state["notice"])
         sleep = self.sleep_state() if running else "awake"
@@ -1290,7 +1271,8 @@ class Supervisor:
                 if not self.current:
                     return {"error": "No previous model. Pick a model in /models first."}
                 if not _safe_filename(self.current + ".gguf") or not self._model_path(self.current).is_file():
-                    return {"error": "The previous model file is missing. Select an installed model using /model."}
+                    return {"error": "The previous model file is missing. Pick another in /models."}
+                self.cancel.clear()
                 self.state = {"state": "loading", "model": self.current, "detail": "Reloading model…", "pct": None}
             threading.Thread(target=self._server_action_worker, args=(action, force), daemon=True).start()
             queued = True
@@ -1507,7 +1489,9 @@ class Supervisor:
         rows, fetched = memory.get(g.hf_repo, cached or ([], 0))
         if cached and cached[1] > fetched:
             rows, fetched = cached
-        if refresh and time.time() - fetched >= 86400:
+        # Opening the picker re-checks the repo (one small request, at most once a minute): a listing
+        # is reused while the repo's commit is unchanged, so sizes uploaded since show at once.
+        if refresh:
             lock = self.__dict__.setdefault("_quant_lock", threading.Lock())
             with lock:
                 pending = self.__dict__.setdefault("_quant_pending", set())
@@ -1519,7 +1503,7 @@ class Supervisor:
                     self.__dict__.setdefault("_quant_done", {})[g.hf_repo] = done
                     def fetch():
                         try:
-                            listed = fetch_quants(g.hf_repo)
+                            listed = fetch_quants(g.hf_repo, revalidate=True)
                             # Stamp with the time the listing was really fetched. A failed
                             # fetch returns the stale cache or [] and writes nothing, so it
                             # must not look fresh (that hid variants for a day).
@@ -1704,6 +1688,29 @@ class Supervisor:
                 "vision_size_gb": round(float(getattr(g, "mmproj_size_gb", 0.0) or 0.0), 2) if getattr(g, "mmproj_filename", None) else 0.0,
                 **({"local": True, "architecture": local.architecture, "context_length": local.context_length,
                     "tools": local.tools} if local is not None else {})}
+
+    def model_facts(self, filename: str, key: str) -> dict:
+        """What a downloaded model takes on this Mac, by the plan that would load it. Empty when it cannot be told."""
+        from localcode import local_models
+        from localcode.hf_quants import Quant, _parse_label
+        from localcode.models_catalog import group_for_filename
+        try:
+            q = Quant(filename, total_bytes(self._installed_models()[filename]) / 1e9, _parse_label(filename) or "GGUF", False)
+            group = self._group(key) if local_models.is_key(key) else group_for_filename(filename)
+            placed = self._row_plan(q, group)
+            return {"memory_gb": round(self._row_loaded_gb(q, group, placed)),
+                    "fit": "split" if placed.where == "split" else placed.fit}
+        except Exception as exc:  # noqa: BLE001 - one odd file must not hide the others
+            log(f"No memory facts for a model: {type(exc).__name__}")
+            return {}
+
+    def measured_speed(self) -> dict | None:
+        """Tokens per second of the loaded model's own replies since it loaded."""
+        if self._timing is None:
+            return None
+        with self._budget_lock:
+            self._read_timings()
+            return self._timing.speed()
 
     def _row_layout(self, q):
         """Where a quant row's bytes can live (localcode.placement): exact once downloaded."""
@@ -2436,6 +2443,7 @@ class Supervisor:
         previous_process = getattr(self, "proc", None)
         previous_alias = self.current if previous_process is not None and previous_process.poll() is None else None
         load_started = False
+        missing: list[str] = []   # what could not be downloaded; the model runs without it, and says so
         combined = _CombinedProgress({"": 1.0})
         try:
             quant = self._quant_for(g, filename) if is_shard(filename) else None
@@ -2491,6 +2499,7 @@ class Supervisor:
                         # Loaded already, and nothing new to load it with.
                         self._operation_failed(alias, f"The drafter could not be downloaded: {_plain_reason(res)}.", previous_process)
                         return
+                    missing.append(f"The drafter could not be downloaded: {_plain_reason(res)}.")
                 else:
                     self._drop_retired_sidecars()
             if download_requested or (vision and self._vision_missing(g, alias)):
@@ -2505,6 +2514,8 @@ class Supervisor:
                     # The user asked for image support on a model already here: say it failed, do not load as if it worked.
                     self._operation_failed(alias, f"Could not add image support: {problem}.", previous_process)
                     return
+                if problem:
+                    missing.append(f"Image support could not be downloaded: {problem}.")
             # Downloads may take minutes; another client can start a request
             # before the switch gets here. Never terminate that active reply.
             process = getattr(self, "proc", None)
@@ -2515,7 +2526,7 @@ class Supervisor:
             self.state = {"state": "loading", "model": alias, "detail": "loading model…", "pct": None}
             load_started = True
             if self.start(alias):
-                self.state = {"state": "ready", "model": alias, "detail": "", "pct": None}
+                self.state = {"state": "ready", "model": alias, "detail": " ".join(missing), "pct": None}
             else:
                 detail = getattr(self, "load_failure", "") or "The model could not load. Try again, or pick another model or a smaller version."
                 if getattr(self, "proc", None) is not previous_process:
@@ -2540,7 +2551,8 @@ class Supervisor:
         if process is not None:   # nothing was stopped
             return self._operation_failed(alias, detail, process)
         closing = getattr(self, "_closing", None)
-        if previous and previous != alias and not self.cancel.is_set() and not (closing and closing.is_set()):
+        self.cancel.clear()   # cancelling this load asks for the model that was there before
+        if previous and previous != alias and not (closing and closing.is_set()):
             self.state = {"state": "loading", "model": previous, "detail": "loading the previous model again…", "pct": None}
             try:
                 if self.start(previous):
@@ -2630,7 +2642,12 @@ class Supervisor:
                     subprocess.run([str(venv / "bin" / "pip"), "install", "-q",
                                     "pywhispercpp>=1.2.0", "sounddevice>=0.4.6", "numpy>=1.26.0"], check=True, capture_output=True, timeout=900)
                 except Exception as e:  # noqa: BLE001
-                    self.voice_detail = f"whisper install failed: {e}"
+                    from localcode.support_report import redact
+                    said = (getattr(e, "stderr", None) or b"").decode("utf-8", "replace").strip().splitlines()
+                    log(f"supervisor: voice setup failed: {type(e).__name__}: {redact(' | '.join(said[-5:]))}")
+                    reason = redact(said[-1]).removeprefix("ERROR: ") if said else (
+                        "it took too long" if isinstance(e, subprocess.TimeoutExpired) else "Python could not run it")
+                    self.voice_detail = f"Could not install the voice parts: {reason}"
                     return False, self.voice_detail
             if not self._voice_model_ready():
                 from localcode.voice import VoiceState, ensure_stt_model
@@ -2819,15 +2836,21 @@ class Supervisor:
         self.speech_proc = subprocess.Popen(["say", "--", text[:4000]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return {"ok": True, "speaking": True}
 
-    def cancel_download(self, filename: str | None = None, remove: bool = False) -> dict:
+    def cancel_download(self, filename: str | None = None, remove: bool = False, load: bool = False) -> dict:
         if remove:
             return self.remove_download(filename or "")
+        if load:
+            # A model loading into memory, which a download may be running beside.
+            if self.state["state"] != "loading":
+                return {"error": "no model is loading"}
+            self.cancel.set()
+            return {"ok": True}
         if self.downloading():
             # Stopped by the user: what is downloaded is kept and listed as paused, but it never resumes by itself.
             self._update_intent(self.download.get("filename", ""), paused=True, error="")
             self.download_cancel.set()
             return {"ok": True}
-        if self.state["state"] != "downloading":
+        if self.state["state"] not in ("downloading", "loading"):
             return {"error": "no download in progress"}
         self.cancel.set()
         return {"ok": True}
@@ -2942,16 +2965,7 @@ class LoadWatch:
         return now - self.started < self.cap_s and now - self.last < self.stall_s
 
 
-def _pid_alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
+from localcode.ui.control_queue import pid_alive as _pid_alive  # noqa: E402
 
 
 class WindowLeases:
@@ -3053,10 +3067,17 @@ def make_handler(sup: Supervisor):
             u = urlparse(self.path)
             if u.path == "/control/next":
                 # A window waits here; short enough that a closed window's thread ends soon.
-                return self._json(sup.control_queue.next(5.0) or {})
+                window = parse_qs(u.query).get("window", [""])[0]
+                return self._json(sup.control_queue.next(5.0, int(window) if window.isdigit() else 0) or {})
             if u.path == "/control/models":
                 from localcode.installed_models import installed
-                return self._json({"current": sup.current, "models": installed(list(sup._installed_models().values()))})
+                from localcode.ui.ports import loaded_model
+                current = loaded_model(dict(sup.server_status(), current=sup.current))
+                models = installed(list(sup._installed_models().values()))
+                if parse_qs(u.query).get("facts"):
+                    for row in models:
+                        row.update(sup.model_facts(row["filename"], row["group"]))
+                return self._json({"current": current, "models": models, "speed": sup.measured_speed() if current else None})
             if u.path == "/catalog":
                 return self._json(sup.catalog())
             if u.path == "/quants":
@@ -3078,8 +3099,6 @@ def make_handler(sup: Supervisor):
                                        import_hint=sup.import_hint() if "hint=1" in u.query else None,
                                        bench_running=sup.bench_status().get("state") == "running",
                                        **sup.context_info(), **sup.vision_info(), **sup.thinking_info()))
-            if u.path == "/turbo":
-                return self._json(sup.turbo.status())
             if u.path == "/plugins":
                 from localcode.hf_community import enabled as experimental_enabled
                 return self._json(sup.plugins.listing() if experimental_enabled() else {"plugins": []})
@@ -3129,9 +3148,6 @@ def make_handler(sup: Supervisor):
                 body = json.loads(self.rfile.read(n) or b"{}")
             except json.JSONDecodeError:
                 return self._json({"error": "bad json"}, 400)
-            if u.path == "/turbo":
-                result = sup.turbo.change(body)
-                return self._json(result, 409 if "error" in result else 200)
             if u.path in ("/plugins/install", "/plugins/permissions", "/plugins/enable"):
                 from localcode.hf_community import enabled as experimental_enabled
                 if not experimental_enabled() and not (u.path == "/plugins/enable" and isinstance(body, dict) and body.get("on") is False):
@@ -3153,11 +3169,6 @@ def make_handler(sup: Supervisor):
             if u.path == "/plugins/cancel":
                 sup.plugins.cancel.set()
                 return self._json({"ok": True})
-            if u.path == "/turbo/cancel":
-                if sup.turbo.operation[0] == "download" and isinstance(body, dict) and body.get("model") == sup.current:
-                    sup.turbo.cancel.set()
-                    return self._json({"ok": True})
-                return self._json({"error": "No matching Turbo download."}, 409)
             if u.path in ("/server/start", "/server/stop"):
                 if not isinstance(body, dict):
                     return self._json({"error": "Expected a JSON object"}, 400)
@@ -3185,13 +3196,22 @@ def make_handler(sup: Supervisor):
             if u.path == "/control":
                 if not isinstance(body, dict) or not isinstance(body.get("action"), str):
                     return self._json({"error": "action required"}, 400)
-                request = {k: body[k] for k in ("action", "name", "value") if isinstance(body.get(k), str)}
-                return self._json(sup.control_queue.submit(request))
+                request = {k: body[k] for k in ("action", "name", "value", "confirm", "confirmed", "resume") if isinstance(body.get(k), str)}
+                # A task is answered when it is done; everything else when the person has decided.
+                token = str(body.get("token") or "")
+                if request["action"] == "task_cancel":
+                    return self._json({"ok": sup.control_queue.cancel(token)})
+                if request["action"] == "task_progress":
+                    return self._json({"progress": sup.control_queue.progress(token)})
+                wait = {"answer": None, "token": token} if request["action"] == "task" else {}
+                return self._json(sup.control_queue.submit(request, **wait))
             if u.path in ("/control/pending", "/control/result"):
                 key = str(body.get("id", "")) if isinstance(body, dict) else ""
                 if u.path == "/control/pending":
-                    return self._json({"pending": sup.control_queue.pending(key)})
-                return self._json({"ok": sup.control_queue.finish(key, body.get("ok") is True, str(body.get("message", "")))
+                    return self._json({"pending": sup.control_queue.pending(key, body.get("progress") if isinstance(body, dict) else None)})
+                return self._json({"ok": sup.control_queue.finish(key, body.get("ok") is True, str(body.get("message", "")),
+                                                                     str(body.get("confirm") or ""),
+                                                                     task=str(body.get("task") or ""), details=str(body.get("details") or ""))
                                    if key else False})
             if u.path == "/windows/attach":
                 pid = _request_pid(body)
@@ -3224,8 +3244,10 @@ def make_handler(sup: Supervisor):
                 return self._json(sup.cancel_warmup())
             if u.path == "/cancel":
                 # {"filename", "remove": true}: delete an unfinished download (the pickers' Remove).
+                # {"load": true}: stop the model that is loading, not a download.
                 remove = isinstance(body, dict) and body.get("remove") is True
-                res = sup.cancel_download(str(body.get("filename", "")) if remove else None, remove=remove)
+                res = sup.cancel_download(str(body.get("filename", "")) if remove else None, remove=remove,
+                                          load=isinstance(body, dict) and body.get("load") is True)
                 return self._json(res, 200 if "error" not in res else 409)
             if u.path == "/models_dir":
                 res = sup.set_models_dir(str(body.get("path", "")))
@@ -3304,6 +3326,8 @@ def main() -> int:
     ap.add_argument("--parent-pid", type=int, default=0, help="launcher PID; exit if it disappears")
     a = ap.parse_args()
 
+    from localcode.system_trust import use_system_certificates
+    use_system_certificates()   # downloads and Hugging Face lookups, before anything opens a connection
     HERE.mkdir(parents=True, exist_ok=True)
     # A per-user lock, shared across checkouts, closes the concurrent-launch race.
     # The model inherits it so a killed supervisor cannot allow a second model.
@@ -3315,7 +3339,7 @@ def main() -> int:
         fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         log("localcode is already running; refusing a second model supervisor")
-        return 1
+        return ALREADY_RUNNING
     from localcode.ui.gateway import ModelGateway
     import socket
     # The model and every LocalCode window use this stable private endpoint.

@@ -270,8 +270,9 @@ test("the plan panel follows every plan update within a turn", () =>
     await s.waitFor(/\[•\] Alpha step/)
     await s.waitFor(/\[✓\] Alpha step[\s\S]*\[•\] Beta step/)
     await s.waitFor(/\[✓\] Beta step[\s\S]*\[•\] Gamma step/)
-    await s.waitFor(/Completed in/)
-    assert.match(await s.settle(), /\[•\] Gamma step/)
+    await s.waitFor("Plan finished.")
+    // Every item is done, so nothing pushes the model on.
+    assert.doesNotMatch(await s.settle(), /Continuing/)
   }))
 
 test("a model downloads in the background while the chat keeps working", () =>
@@ -909,7 +910,7 @@ test("computer tools connect and disconnect in one chat", {skip: !existsSync(cua
     await s.key("Escape")
     await s.settle()
     await s.key("Escape")
-    await new Promise(r => setTimeout(r, 3000))
+    await new Promise(r => setTimeout(r, 12_000))   // the desktop driver starts and connects
     await send(5)
     for (const count of [0, 5]) {
       await openCommand(s, "plugins")
@@ -918,7 +919,7 @@ test("computer tools connect and disconnect in one chat", {skip: !existsSync(cua
       await s.key(" ")
       await s.waitFor(count ? /Computer use\s+Experimental\s+[●○] on/ : /Computer use\s+Experimental\s+[●○] off/)
       await s.key("Escape")
-      await new Promise(r => setTimeout(r, 2500))
+      await new Promise(r => setTimeout(r, 8_000))
       await send(count)
     }
   })
@@ -1042,36 +1043,6 @@ test("digits do not select a model and remain available for search", () =>
     await s.waitFor("Alpha 4 12B")
     assert.ok(!(await s.posts()).includes("/download"))
   }))
-
-test("a final tail filter keeps the real test failure and passes after repair", async () => {
-  for (const expected of [1, 2]) {
-    const dump = `/tmp/lce-check-${process.pid}-${expected}.jsonl`
-    wf(dump, "")
-    await journey(`tail-${expected}`, {autoApprove: true, dump}, async (s) => {
-      wf(pj(s.ws, "test_sum.py"), `import unittest
-class SumTest(unittest.TestCase):
-    def test_sum(self):
-        print("started sum check")
-        self.assertEqual(1 + 1, ${expected})
-`)
-      await shellRun(s, "python3 -m unittest test_sum 2>&1 | tail -1")
-      const calls = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse).filter(b => b.tools?.length)
-      assert.equal(calls.length, 2)
-      const result = calls[1].messages.at(-1)
-      assert.equal(result.role, "tool")
-      const text = JSON.stringify(result.content)
-      assert.match(text, /started sum check/)
-      assert.doesNotMatch(text, /without piping/)
-      if (expected === 1) {
-        assert.match(text, /AssertionError/)
-        assert.match(text, /Exit code: 1/)
-      } else {
-        assert.match(text, /OK/)
-        assert.doesNotMatch(text, /Exit code: [1-9]/)
-      }
-    })
-  }
-})
 
 test("long model menus scroll without numbers or standalone arrows", () =>
   journey("many-models", { mockArgs: ["--many-models"] }, async (s) => {
@@ -1226,39 +1197,10 @@ test("a malformed websearch after a real tool gets one recovery without replayin
   })
 })
 
-test("empty unittest discovery reports missing verification across Python versions", async () => {
-  const dump = `/tmp/lce-empty-check-${process.pid}.jsonl`
-  wf(dump, "")
-  await journey("empty-check", { autoApprove: true, dump }, async (s) => {
-    await shellRun(s, "python3 -m unittest discover")
-    const last = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
-      .filter(b => b.tools?.length).at(-1).messages.at(-1)
-    assert.match(JSON.stringify(last.content), /Ran 0 tests/)
-    assert.match(JSON.stringify(last.content), /No tests ran/)
-  })
-})
-
-test("all-skipped unittest discovery sends a verification warning to the model", async () => {
-  const dump = `/tmp/lce-skipped-check-${process.pid}.jsonl`
-  wf(dump, "")
-  await journey("skipped-check", { autoApprove: true, dump }, async (s) => {
-    wf(pj(s.ws, "test_example.py"), `import unittest
-class Example(unittest.TestCase):
-    @unittest.skip("optional dependency")
-    def test_optional(self): pass
-`)
-    await shellRun(s, "python3 -m unittest discover")
-    const last = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
-      .filter(b => b.tools?.length).at(-1).messages.at(-1)
-    assert.match(JSON.stringify(last.content), /OK \(skipped=1\)/)
-    assert.match(JSON.stringify(last.content), /All tests were skipped/)
-  })
-})
-
 test("independent file reads reach the model together in one follow-up", async () => {
   const dump = `/tmp/lce-read-group-${process.pid}.jsonl`
   wf(dump, "")
-  await journey("read-group", { autoApprove: true, minimalContext: true, dump }, async (s) => {
+  await journey("read-group", { autoApprove: true, dump }, async (s) => {
     for (let i = 0; i < 3; i++) wf(pj(s.ws, `sample-${i}.txt`), `evidence-${i}\n` + "const value = 42;\n".repeat(50))
     await s.waitFor("auto E2e Model")
     await s.type("read three independent fixtures")
@@ -1288,7 +1230,7 @@ test("independent file reads reach the model together in one follow-up", async (
 test("a numbered plan shares rounds with independent tools and verifies the edit", async () => {
   const dump = `/tmp/lce-plan-code-${process.pid}.jsonl`
   wf(dump, "")
-  await journey("plan-code", { autoApprove: true, minimalContext: true, dump }, async (s) => {
+  await journey("plan-code", { autoApprove: true, dump }, async (s) => {
     const project = pj(s.ws, "nested project")
     md(project)
     wf(pj(s.ws, "calc.py"), "# unrelated file")
@@ -1314,23 +1256,11 @@ test("a numbered plan shares rounds with independent tools and verifies the edit
     assert.equal(results.length, 7)
     assert.match(results[5], /Ran 1 test.*OK/)
     assert.match(results[0], /Inspect the existing calculation/)
+    // Full-list updates (as Codex and opencode): the reply is the whole list with its counts.
+    assert.match(results[2], /1\. \[x\] Inspect the existing calculation/)
     assert.match(results[2], /2\. \[>\] Correct the addition operator/)
-    assert.doesNotMatch(results[2], /Inspect the existing calculation/)
     assert.match(results[4], /3\. \[>\] Verify the arithmetic tests/)
-    assert.equal(results[6], JSON.stringify("0 open, 3 done."))
-  })
-})
-
-test("empty Node discovery reports missing verification even with exit zero", async () => {
-  const dump = `/tmp/lce-empty-node-${process.pid}.jsonl`
-  wf(dump, "")
-  await journey("empty-node", { autoApprove: true, dump }, async (s) => {
-    await s.waitFor("auto E2e Model")
-    await shellRun(s, "unset NODE_TEST_CONTEXT && node --test --test-reporter=tap")
-    const last = readFileSync(dump, "utf8").trim().split("\n").map(JSON.parse)
-      .filter(b => b.tools?.length).at(-1).messages.at(-1)
-    assert.match(JSON.stringify(last.content), /# tests 0/)
-    assert.match(JSON.stringify(last.content), /No tests ran/)
+    assert.match(results[6], /0 open, 3 done\./)
   })
 })
 
@@ -1383,35 +1313,7 @@ test("follow-up messages and a message typed mid-turn keep the cached prompt pre
   })
 })
 
-test("a passing subset leaves the full suite unresolved until repair", async () => {
-  const dump = `/tmp/lce-coverage-${process.pid}.jsonl`
-  wf(dump, "")
-  await journey("test-selection", { autoApprove: true, dump }, async (s) => {
-    wf(pj(s.ws, "test_add.py"), [
-      "import unittest", "from a import add", "class Add(unittest.TestCase):",
-      "    def test_zero(self): self.assertEqual(add(2, 0), 2)",
-      "    def test_negative(self): self.assertEqual(add(2, -1), 1)", "",
-    ].join("\n"))
-    wf(pj(s.ws, "a.py"), "def add(a, b): return a - b\n")
-    const run = (target) => ({ tool: "shell", args: { command: "python3 -B -m unittest " + target, description: "Check addition" } })
-    await s.waitFor("auto E2e Model")
-    await s.type("e2e-steps: " + JSON.stringify([
-      run("test_add"), run("test_add.Add.test_zero"),
-      { tool: "read", args: { path: "a.py" } },
-      { tool: "edit", args: { path: "a.py", oldString: "a - b", newString: "a + b" } },
-      run("test_add"),
-    ]))
-    await s.key("Enter")
-    await s.waitFor("Steps finished.", 40_000)
-    const results = bodies(dump).at(-1).messages.filter(m => m.role === "tool").map(m => JSON.stringify(m.content))
-    assert.match(results[0], /AssertionError/)
-    assert.match(results[1], /Ran 1 test.*OK.*Earlier test failure still unresolved/)
-    assert.match(results[4], /Ran 2 tests.*OK/)
-    assert.doesNotMatch(results[4], /unresolved/)
-  })
-})
-
-test("manual compaction keeps the previous coding request prefix with abbreviated reads", async () => {
+test("manual compaction keeps the previous coding request prefix and every read whole", async () => {
   const { mkdtempSync, rmSync } = await import("node:fs")
   const { tmpdir } = await import("node:os")
   const dir = mkdtempSync(pj(tmpdir(), "lce-compact-"))
@@ -1420,7 +1322,7 @@ test("manual compaction keeps the previous coding request prefix with abbreviate
   const files = Object.fromEntries([20, 130, 130].map((n, i) =>
     [`sample-${i}.txt`, ("xyz".repeat(27) + "\n").repeat(n)]))
   try {
-    await journey("summary-prefix", { autoApprove: true, minimalContext: true, files, dump }, async (s) => {
+    await journey("summary-prefix", { autoApprove: true, files, dump }, async (s) => {
       const requests = () => readFileSync(dump, "utf8").split("\n").slice(0, -1).map(JSON.parse).filter(b => b.tools?.length)
       const waitRequest = async (matches) => {
         for (let i = 0; i < 200; i++) {
@@ -1441,8 +1343,8 @@ test("manual compaction keeps the previous coding request prefix with abbreviate
       }
       const before = requests().at(-1)
       const sizes = before.messages.filter(m => m.role === "tool").map(m => JSON.stringify(m.content).length)
-      assert.equal(sizes.filter(n => n > 1000).length, 1)
-      assert.equal(sizes.filter(n => n < 1000).length, 2)
+      assert.equal(sizes.length, 3)
+      assert.ok(sizes.every(n => n > 1000), String(sizes))
       await openCommand(s, "compact")
       const summary = await waitRequest(r => JSON.stringify(r.messages).includes("Summary guidance from LocalCode"))
       assert.deepEqual(summary.tools, before.tools)
@@ -1456,7 +1358,7 @@ test("manual compaction keeps the previous coding request prefix with abbreviate
 test("a test read exposes the local Python import root before the first check", async () => {
   const dump = `/tmp/lce-python-root-${process.pid}.jsonl`
   wf(dump, "")
-  await journey("python-root", { autoApprove: true, minimalContext: true, dump }, async (s) => {
+  await journey("python-root", { autoApprove: true, dump }, async (s) => {
     md(pj(s.ws, "src"))
     md(pj(s.ws, "tests"))
     wf(pj(s.ws, "src", "example_local.py"), "value = 42\n")

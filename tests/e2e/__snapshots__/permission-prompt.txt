@@ -1,10 +1,10 @@
- ! please read outside the proje +
 
 
      please read outside the project
 
 
      <spin> Read /tmp/lce-outside/notes.txt
+
 
 
 

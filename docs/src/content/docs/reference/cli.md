@@ -26,14 +26,13 @@ Run `localcode` by itself to open the interface. Setup, the model picker, and se
 | `--model TAG` | Start with an already-downloaded model alias, or a full path to a `.gguf` file, instead of the picker |
 | `--trust-project` | Enable reviewed project configuration, plugins and MCP startup commands for this launch |
 | `--resume SESSION_ID` | Resume that session. If no directory is given, LocalCode opens the project saved with the session. Use `--resume last` for the latest session in the current project |
-| `--context minimal\|full` | Minimal context is the default. `full` also sends project instructions, skills and complete tool history |
 | `--version` | Print the version and exit |
 
 A second `localcode` opens another interface session attached to the running model server. The windows share that model; closing the second window leaves the first session running. Use `/models` to switch the shared model.
 
 `localcode api` reports the running model's loopback endpoint. The API key is only printed with `--show-key`; see [Local API](/localcode/guides/local-api).
 
-`localcode doctor` diagnoses the installation: the selected context mode, detected model files, model processes and the running service state, without printing API keys or prompts.
+`localcode doctor` diagnoses the installation: detected model files, model processes and the running service state, without printing API keys or prompts.
 
 `localcode mcp add|remove|list|auth|debug|logout|import` manages MCP servers; see [MCP](/localcode/guides/mcp).
 

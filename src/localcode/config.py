@@ -6,7 +6,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from .paths import chmod_quiet, write_private
+from .paths import chmod_quiet, own_state_dir, write_private
 try:
     import tomllib
 except ModuleNotFoundError:  # Python < 3.11
@@ -631,9 +631,10 @@ def _apply_project_config(config: AppConfig, project_root: Path | None = None,
     if trusted is None:
         trusted = project_trusted()
 
-    project_config_path = project_root / ".localcode" / "config.toml"
-    if not project_config_path.is_file():
+    state = own_state_dir(project_root)
+    if state is None or not (state / "config.toml").is_file():
         return config
+    project_config_path = state / "config.toml"
 
     source = str(project_config_path)
     try:

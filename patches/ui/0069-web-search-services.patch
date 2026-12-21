@@ -1,0 +1,1173 @@
+diff --git a/packages/core/src/plugin/websearch/duckduckgo.ts b/packages/core/src/plugin/websearch/duckduckgo.ts
+--- a/packages/core/src/plugin/websearch/duckduckgo.ts
++++ b/packages/core/src/plugin/websearch/duckduckgo.ts
+@@ -2,10 +2,19 @@ export * as WebSearchDuckDuckGo from "./duckduckgo.js"
+ 
+ import { define } from "@opencode/plugin/effect/plugin"
+ import { Effect } from "effect"
++import { RefusedError } from "../../websearch.js"
+ 
+ export const endpoint = "https://html.duckduckgo.com/html/"
+ 
+-const entities: Record<string, string> = { "&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#x27;": "'", "&#39;": "'" }
++const entities: Record<string, string> = {
++  "&nbsp;": " ",
++  "&amp;": "&",
++  "&lt;": "<",
++  "&gt;": ">",
++  "&quot;": '"',
++  "&#x27;": "'",
++  "&#39;": "'",
++}
+ 
+ export function text(html: string) {
+   return html
+@@ -36,6 +45,39 @@ export function parse(html: string, limit = 8) {
+     .filter((item) => item.url.startsWith("http"))
+ }
+ 
++/**
++ * DuckDuckGo answers a connection that searched too often with a puzzle for humans, as a normal page with no results
++ * in it. Read as "no results", it made models reword a search that could not work.
++ */
++export function blocked(status: number, html: string) {
++  return status === 202 || /bots use DuckDuckGo too|anomaly-modal/i.test(html)
++}
++
++export async function search(url: string, signal: AbortSignal) {
++  const response = await fetch(url, {
++    headers: { "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" },
++    signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
++  }).catch((cause: unknown) => {
++    const late = cause instanceof Error && cause.name === "TimeoutError"
++    throw new RefusedError({ message: late ? "did not answer in time" : "could not be reached", lasting: false })
++  })
++  const html = await response.text()
++  const retryAfter = response.headers.get("retry-after")
++  if (blocked(response.status, html))
++    throw new RefusedError({
++      message: "takes no more searches from this connection for now",
++      lasting: true,
++      ...(retryAfter ? { retryAfter } : {}),
++    })
++  if (!response.ok)
++    throw new RefusedError({
++      message: `refused the search (HTTP ${response.status})`,
++      lasting: response.status < 500,
++      ...(retryAfter ? { retryAfter } : {}),
++    })
++  return parse(html)
++}
++
+ // Keyless search: no account, no API key, and nothing is sent until the model calls the web search tool.
+ export const Plugin = define({
+   id: "localcode.websearch.duckduckgo",
+@@ -46,19 +88,10 @@ export const Plugin = define({
+         name: "DuckDuckGo",
+         execute: (input) =>
+           Effect.tryPromise({
+-            try: async (signal) => {
+-              const response = await fetch(`${endpoint}?q=${encodeURIComponent(input.query)}`, {
+-                headers: { "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)" },
+-                signal: AbortSignal.any([signal, AbortSignal.timeout(25_000)]),
+-              })
+-              if (!response.ok) throw new Error(`DuckDuckGo search failed: HTTP ${response.status}`)
+-              return parse(await response.text())
+-            },
++            try: (signal) => search(`${endpoint}?q=${encodeURIComponent(input.query)}`, signal),
+             catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+           }),
+       })
+-      // The keyless default: the model can search without a consent form that offers cloud search APIs.
+-      if (editor.default.get() === undefined) editor.default.set("duckduckgo")
+     })
+   }),
+ })
+diff --git a/packages/core/src/plugin/websearch/exa.ts b/packages/core/src/plugin/websearch/exa.ts
+--- a/packages/core/src/plugin/websearch/exa.ts
++++ b/packages/core/src/plugin/websearch/exa.ts
+@@ -33,14 +33,13 @@ export const Plugin = define<HttpClient.HttpClient | Scope.Scope>({
+       env: "EXA_API_KEY",
+       execute: (input, credential) =>
+         Effect.gen(function* () {
+-          const url = new URL(endpoint)
+-          if (credential?.type === "key") url.searchParams.set("exaApiKey", credential.key)
+           const result = yield* WebSearchMcp.call(
+             http,
+-            url.toString(),
++            endpoint,
+             "web_search_exa",
+             { input: McpInput, output: McpOutput },
+             { query: input.query, numResults: 8 },
++            credential?.type === "key" ? { "x-api-key": credential.key } : {},
+           )
+           const content = result?.content.find((item) => item.text)
+           return content ? parseResults(content.text) : []
+diff --git a/packages/core/src/plugin/websearch/mcp.ts b/packages/core/src/plugin/websearch/mcp.ts
+--- a/packages/core/src/plugin/websearch/mcp.ts
++++ b/packages/core/src/plugin/websearch/mcp.ts
+@@ -2,15 +2,30 @@ export * as WebSearchMcp from "./mcp.js"
+ 
+ import { Duration, Effect, Schema } from "effect"
+ import { HttpClient, HttpClientRequest } from "effect/http"
++import { RefusedError } from "../../websearch.js"
+ import { collectBoundedResponseBody } from "../../tool/http-body.js"
+ 
+ export const MAX_RESPONSE_BYTES = 256 * 1024
+ 
++function failed(payload: string) {
++  let message: { error?: { message?: unknown }; result?: { isError?: unknown } } | null
++  try {
++    message = JSON.parse(payload)
++  } catch {
++    return undefined
++  }
++  if (!message?.error && message?.result?.isError !== true) return undefined
++  return new RefusedError({ message: "answered with an error instead of results", lasting: false })
++}
++
+ export const parseResponse = <F extends Schema.Struct.Fields>(body: string, result: Schema.Struct<F>) => {
+   const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Struct({ result })))
+   const parse = (payload: string) => {
+     const trimmed = payload.trim()
+     if (!trimmed.startsWith("{")) return Effect.undefined
++    // A tool error arrives with HTTP 200, and reads like an empty result to a schema that expects results.
++    const failure = failed(trimmed)
++    if (failure) return Effect.fail(failure)
+     return decode(trimmed).pipe(Effect.map((response) => response.result))
+   }
+   return Effect.gen(function* () {
+@@ -63,7 +78,7 @@ export const call = <F extends Schema.Struct.Fields, R extends Schema.Struct.Fie
+       Effect.scoped,
+       Effect.timeoutOrElse({
+         duration: Duration.seconds(25),
+-        orElse: () => Effect.fail(new Error(`${tool} request timed out`)),
++        orElse: () => Effect.fail(new RefusedError({ message: "did not answer in time", lasting: false })),
+       }),
+     )
+   })
+diff --git a/packages/core/src/plugin/websearch/provider.ts b/packages/core/src/plugin/websearch/provider.ts
+--- a/packages/core/src/plugin/websearch/provider.ts
++++ b/packages/core/src/plugin/websearch/provider.ts
+@@ -4,6 +4,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
+ import type { Credential } from "@opencode/schema/credential"
+ import type { WebSearch } from "@opencode/schema/websearch"
+ import { Effect } from "effect"
++import { refusal, RefusedError } from "../../websearch.js"
+ 
+ /** Registers a web search provider backed by an API key integration with the same ID and name. */
+ export const register = Effect.fn("WebSearchProvider.register")(function* (
+@@ -37,7 +38,15 @@ export const register = Effect.fn("WebSearchProvider.register")(function* (
+         Effect.gen(function* () {
+           const connection = yield* ctx.integration.connection.active(provider.id)
+           const credential = connection ? yield* ctx.integration.connection.resolve(connection) : undefined
+-          return yield* provider.execute(input, credential)
++          if (!credential) return yield* provider.execute(input, credential)
++          return yield* provider.execute(input, credential).pipe(
++            Effect.mapError((cause) => {
++              const refused = refusal(cause)
++              return refused?.lasting
++                ? new RefusedError({ ...refused, message: `${refused.message} with your key`, keyed: true })
++                : cause
++            }),
++          )
+         }),
+     })
+   })
+diff --git a/packages/core/src/tool/plugin/websearch.ts b/packages/core/src/tool/plugin/websearch.ts
+--- a/packages/core/src/tool/plugin/websearch.ts
++++ b/packages/core/src/tool/plugin/websearch.ts
+@@ -8,16 +8,31 @@ import { HttpClientError } from "effect/http"
+ import { Form } from "../../form.js"
+ import { Permission } from "../../permission.js"
+ import { WebSearch } from "../../websearch.js"
++import { WebSearchChoice } from "../../websearch-choice.js"
+ 
+ export const name = "websearch"
+ export const NO_RESULTS = "No search results found. Please try a different query."
+ const providerSelectionLock = Semaphore.makeUnsafe(1)
+-const httpErrors = new Map([
+-  [429, "Web search rate limited (HTTP 429)"],
+-  [401, "Web search authentication failed (HTTP 401)"],
+-])
+ 
+-export const description = `Search the web using the user's selected search integration. Use this for current information beyond knowledge cutoff.
++const choices = [
++  {
++    value: "recommended",
++    label: "Recommended",
++    description: "Best results. Searches are sent to Exa, or to Parallel when Exa's free allowance is used up.",
++  },
++  {
++    value: "duckduckgo",
++    label: "DuckDuckGo only",
++    description: "Short results, so searching takes more steps. It may stop answering after a few searches.",
++  },
++  { value: "off", label: "No web search", description: "LocalCode does not search the web." },
++]
++
++/** A refused search is not an empty one: the model has to know that other words will not help. */
++export const refusedMessage = (reason: string) =>
++  `Web search is not available right now: ${reason}. This says nothing about the query, so do not reword it. Open a page you know with webfetch, or tell the user that the search did not work.`
++
++export const description = `Search the web. Use this for current information beyond knowledge cutoff.
+ 
+ The current year is ${new Date().getFullYear()}. Use this year when searching for recent information or current events.`
+ 
+@@ -35,6 +50,9 @@ export const Plugin = {
+     const permission = yield* Permission.Service
+     const forms = yield* Form.Service
+     const websearch = yield* WebSearch.Service
++    // Sessions with nobody to answer the question of the first search (a headless run, a task from another app).
++    const unattended = new Set<string>()
++    const duckduckgo = WebSearch.ID.make("duckduckgo")
+ 
+     yield* ctx.tool
+       .transform((editor) =>
+@@ -67,81 +85,47 @@ export const Plugin = {
+                     .withPermit(
+                       Effect.gen(function* () {
+                         if (yield* websearch.default()) return
++                        // Nobody agreed to send searches to the recommended services, so they get none.
++                        if (unattended.has(context.sessionID)) return duckduckgo
+                         const providers = (yield* ctx.websearch.providers()).data
+                         const defaultProvider = providers[0]
+                         if (!defaultProvider) return yield* new WebSearch.ProviderRequiredError()
+-                        const response = yield* forms.ask({
+-                          sessionID: context.sessionID,
+-                          title: "Web Search",
+-                          metadata: { kind: "websearch.provider" },
+-                          fields: [
+-                            {
+-                              key: "choice",
+-                              description: "Allow localcode to search the web for up-to-date information?",
+-                              type: "string",
+-                              required: true,
+-                              custom: false,
+-                              options: [
+-                                {
+-                                  value: "allow",
+-                                  label: `Allow search via ${providers.map((provider) => provider.name).join(", ")}`,
+-                                },
+-                                {
+-                                  value: "choose",
+-                                  label: "Choose another provider",
+-                                },
+-                                { value: "disable", label: "Disable web search" },
+-                              ],
+-                            },
+-                          ],
+-                        })
+-                        if (response.status === "cancelled")
+-                          return yield* Effect.fail(new Error("Web search cancelled"))
+-                        if (response.answer.choice === "disable") {
+-                          yield* websearch.select(false)
+-                          return yield* new WebSearch.DisabledError()
++                        const response = yield* forms
++                          .ask({
++                            sessionID: context.sessionID,
++                            title: "Web search",
++                            // The question form: every client shows it, and a run without one says so.
++                            metadata: { kind: "question" },
++                            fields: [
++                              {
++                                key: "choice",
++                                title: "Web search",
++                                description: "How should LocalCode search the web? You can change this in Settings.",
++                                type: "string",
++                                required: true,
++                                custom: false,
++                                options: choices,
++                              },
++                            ],
++                          })
++                          .pipe(Effect.timeoutOption("1 minute"))
++                        if (
++                          response._tag === "None" ||
++                          (response.value.status === "cancelled" && response.value.message !== undefined)
++                        ) {
++                          unattended.add(context.sessionID)
++                          return duckduckgo
+                         }
+-                        const selection =
+-                          response.answer.choice === "choose"
+-                            ? yield* forms.ask({
+-                                sessionID: context.sessionID,
+-                                title: "Choose a web search provider",
+-                                metadata: { kind: "websearch.provider" },
+-                                fields: [
+-                                  {
+-                                    key: "provider",
+-                                    description: "Choose a provider for web search.",
+-                                    type: "string",
+-                                    required: true,
+-                                    custom: false,
+-                                    options: providers.map((provider) => ({
+-                                      value: provider.id,
+-                                      label: provider.name,
+-                                    })),
+-                                  },
+-                                ],
+-                              })
+-                            : undefined
+-                        if (selection?.status === "cancelled")
++                        if (response.value.status === "cancelled")
+                           return yield* Effect.fail(new Error("Web search cancelled"))
+-                        const providerID = selection?.answer.provider ?? "random"
+-                        if (providerID === "random") {
+-                          yield* websearch.select("random")
+-                          return
+-                        }
+-                        const provider = providers.find((provider) => provider.id === providerID)
+-                        if (!provider) return yield* new WebSearch.ProviderRequiredError()
+-                        yield* websearch.select(provider.id)
+-                        return provider.id
+-                      }),
+-                    )
+-                    .pipe(
+-                      Effect.timeoutOrElse({
+-                        duration: "1 minute",
+-                        orElse: () => Effect.fail(new Error("Web search cancelled")),
++                        const answer = response.value.answer.choice
++                        const choice = WebSearchChoice.values.find((value) => value === answer) ?? "duckduckgo"
++                        yield* Effect.promise(() => WebSearchChoice.save(choice))
++                        if (choice === "off") return yield* new WebSearch.DisabledError()
++                        return undefined
+                       }),
+-                      Effect.flatMap(search),
+                     )
++                    .pipe(Effect.flatMap(search))
+                 }),
+               )
+               const output = {
+@@ -164,12 +148,14 @@ export const Plugin = {
+               Effect.mapError((error) => {
+                 const fallback = `Unable to search the web for ${input.query}`
+                 if (!Schema.is(WebSearch.RequestError)(error)) return new ToolFailure({ message: fallback, error })
++                const refused = WebSearch.refusal(error.cause)
+                 const status = HttpClientError.isHttpClientError(error.cause) ? error.cause.response?.status : undefined
+                 return new ToolFailure({
+-                  message:
+-                    status === undefined
++                  message: refused
++                    ? refusedMessage(error.providerName ? `${error.providerName} ${refused.message}` : refused.message)
++                    : status === undefined
+                       ? fallback
+-                      : (httpErrors.get(status) ?? `Web search request failed (HTTP ${status})`),
++                      : `Web search request failed (HTTP ${status})`,
+                   error,
+                   metadata: { provider: error.providerID },
+                 })
+diff --git a/packages/core/src/websearch-choice.ts b/packages/core/src/websearch-choice.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/core/src/websearch-choice.ts
+@@ -0,0 +1,43 @@
++export * as WebSearchChoice from "./websearch-choice.js"
++
++import { mkdir, readFile, rename, writeFile } from "fs/promises"
++import { readFileSync } from "fs"
++import path from "path"
++import { applyEdits, modify, parse } from "jsonc-parser"
++import { Flock } from "@opencode/util/flock"
++import { Global } from "@opencode/util/global"
++
++/**
++ * Settings > Web search (`session.websearch` in cli.json). "recommended" sends searches to the services in
++ * RECOMMENDED, in that order. Nothing is saved until the user has answered the question of the first search.
++ */
++export const values = ["recommended", "duckduckgo", "off"] as const
++export type Choice = (typeof values)[number]
++
++/** Better results first; DuckDuckGo last, when the others refuse. */
++export const RECOMMENDED = ["exa", "parallel", "duckduckgo"] as const
++
++const file = () => path.join(Global.Path.config, "cli.json")
++
++/** Read on every use, so a change in Settings applies to the next search. */
++export function read(): Choice | undefined {
++  try {
++    const config = parse(readFileSync(file(), "utf8"), [], { allowTrailingComma: true })
++    return values.find((value) => value === config?.session?.websearch)
++  } catch {
++    return undefined
++  }
++}
++
++/** Saved beside the other settings, under the lock the Settings menu writes with. */
++export async function save(choice: Choice) {
++  await using _ = await Flock.acquire(file(), { dir: path.join(Global.Path.state, "locks") })
++  const text = await readFile(file(), "utf8").catch(() => "{}")
++  const updated = applyEdits(
++    text,
++    modify(text, ["session", "websearch"], choice, { formattingOptions: { tabSize: 2, insertSpaces: true } }),
++  )
++  await mkdir(path.dirname(file()), { recursive: true })
++  await writeFile(file() + ".tmp", updated.endsWith("\n") ? updated : updated + "\n", { mode: 0o600 })
++  await rename(file() + ".tmp", file())
++}
+diff --git a/packages/core/src/websearch.ts b/packages/core/src/websearch.ts
+--- a/packages/core/src/websearch.ts
++++ b/packages/core/src/websearch.ts
+@@ -9,6 +9,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
+ import { Bus } from "./bus.js"
+ import { KV } from "./kv.js"
+ import { State } from "./state.js"
++import { WebSearchChoice } from "./websearch-choice.js"
+ 
+ export const ID = WebSearch.ID
+ export type ID = WebSearch.ID
+@@ -29,7 +30,12 @@ export const Response = WebSearch.Response
+ export type Response = WebSearch.Response
+ 
+ export const ProviderKey = "websearch:provider"
+-export const Selection = Schema.Union([ID, Schema.Literal("random"), Schema.Literal(false)])
++export const Selection = Schema.Union([
++  ID,
++  Schema.Literal("random"),
++  Schema.Literal("recommended"),
++  Schema.Literal(false),
++])
+ export type Selection = typeof Selection.Type
+ 
+ export interface ProviderImplementation extends Provider {
+@@ -49,9 +55,38 @@ export class DisabledError extends Schema.TaggedError<DisabledError>()("WebSearc
+ 
+ export class RequestError extends Schema.TaggedError<RequestError>()("WebSearch.Request", {
+   providerID: ID,
++  /** What the user calls the service, or undefined when the cause names every service that was tried. */
++  providerName: Schema.String.pipe(Schema.optional),
+   cause: Schema.Defect(),
+ }) {}
+ 
++/** A search service turned the search down, or could not be reached: that says nothing about what can be found. */
++export class RefusedError extends Schema.TaggedError<RefusedError>()("WebSearch.Refused", {
++  message: Schema.String,
++  /** Ask this service again only after its Retry-After, or after a restart when it gave none. */
++  lasting: Schema.Boolean,
++  retryAfter: Schema.String.pipe(Schema.optional),
++  /** The user's own key was turned down: say so instead of quietly searching elsewhere. */
++  keyed: Schema.Boolean.pipe(Schema.optional),
++}) {}
++
++/** The refusal in a failed search, or undefined when it failed for another reason. */
++export function refusal(cause: unknown): RefusedError | undefined {
++  if (cause instanceof RefusedError) return cause
++  if (!HttpClientError.isHttpClientError(cause)) return undefined
++  const status = cause.response?.status
++  if (status === undefined) return new RefusedError({ message: "could not be reached", lasting: false })
++  if (status >= 500 || status === 408)
++    return new RefusedError({ message: `is not working right now (HTTP ${status})`, lasting: false })
++  if (status !== 401 && status !== 403 && status !== 429) return undefined
++  const retryAfter = cause.response?.headers["retry-after"]
++  return new RefusedError({
++    message: status === 429 ? "allows no more searches for now (HTTP 429)" : `refused the search (HTTP ${status})`,
++    lasting: true,
++    ...(retryAfter ? { retryAfter } : {}),
++  })
++}
++
+ export type Error = ProviderRequiredError | ProviderNotFoundError | DisabledError | RequestError
+ 
+ export interface Interface extends State.Transformable<Editor> {
+@@ -90,6 +125,8 @@ const layer = Layer.effect(
+     const bus = yield* Bus.Service
+     const kv = yield* KV.Service
+     const decodeResults = Schema.decodeUnknownEffect(Schema.Array(Result))
++    // Services that refused, for "recommended": until when, Infinity when they did not say.
++    const refused = new Map<ID, number>()
+     const cooldowns = new Map<ID, { until: number; error: RequestError }>()
+     const preferred = new Map<Session.ID | undefined, { provider?: ID }>()
+     yield* Effect.addFinalizer(() => Effect.sync(() => preferred.clear()))
+@@ -131,15 +168,62 @@ const layer = Layer.effect(
+       if (
+         data.selection === false ||
+         data.selection === "random" ||
++        data.selection === "recommended" ||
+         (data.selection && data.providers.has(data.selection))
+       )
+         return data.selection
++      const choice = WebSearchChoice.read()
++      if (choice) return choice === "off" ? false : choice === "recommended" ? choice : ID.make(choice)
+       const stored = yield* kv.get(ProviderKey)
+       const decoded = Schema.decodeUnknownOption(Selection)(stored)
+       if (stored !== undefined && Option.isNone(decoded)) yield* kv.remove(ProviderKey)
+       return Option.getOrUndefined(decoded)
+     })
+ 
++    const recommended = () => WebSearchChoice.RECOMMENDED.flatMap((id) => state.get().providers.get(ID.make(id)) ?? [])
++
++    /** Each service in turn; the next one only when a service refuses. */
++    const queryRecommended = Effect.fn("WebSearch.recommended")(function* (
++      input: Input,
++      onProvider: ((provider: Provider) => Effect.Effect<void>) | undefined,
++    ) {
++      const now = yield* Clock.currentTimeMillis
++      const all = recommended()
++      const open = all.filter((provider) => (refused.get(provider.id) ?? 0) <= now)
++      // With every service out, those that named no time are worth another try.
++      const order = open.length ? open : all.filter((provider) => refused.get(provider.id) === Infinity)
++      const reasons: string[] = []
++      for (const provider of order) {
++        if (onProvider) yield* onProvider({ id: provider.id, name: provider.name })
++        const result = yield* provider
++          .execute({ query: input.query })
++          .pipe(Effect.flatMap(decodeResults), Effect.result)
++        if (result._tag === "Success") {
++          refused.delete(provider.id)
++          return new Response({ providerID: provider.id, results: result.success })
++        }
++        const error = refusal(result.failure)
++        if (!error || error.keyed)
++          return yield* new RequestError({
++            providerID: provider.id,
++            providerName: provider.name,
++            cause: result.failure,
++          })
++        if (error.lasting)
++          refused.set(provider.id, error.retryAfter ? now + cooldownMillis(error.retryAfter, now) : Infinity)
++        reasons.push(`${provider.name} ${error.message}`)
++      }
++      return yield* new RequestError({
++        providerID: (order.at(-1) ?? all[0]).id,
++        cause: new RefusedError({
++          message:
++            reasons.join("; ") ||
++            `${all.map((provider) => provider.name).join(", ")} asked to wait before the next search`,
++          lasting: false,
++        }),
++      })
++    })
++
+     const randomProvider = (now: number, affinity: { provider?: ID }, attempted?: Set<ID>) => {
+       const providers = state.get().providers
+       cooldowns.forEach((cooldown, id) => {
+@@ -157,6 +241,7 @@ const layer = Layer.effect(
+ 
+     const defaultProvider = Effect.fn("WebSearch.default")(function* (choice: Selection | undefined) {
+       if (choice === false) return yield* new DisabledError()
++      if (choice === "recommended") return recommended()[0]
+       if (choice === "random") {
+         // Inspection must not select a provider or reopen consent when every provider is cooling down.
+         const active = preferred.get(undefined)?.provider
+@@ -187,6 +272,7 @@ const layer = Layer.effect(
+           ? yield* requireProvider(state.get().providers, input.providerID)
+           : yield* defaultProvider(choice)
+         if (!provider) return yield* new ProviderRequiredError()
++        if (choice === "recommended") return yield* queryRecommended(input, options?.onProvider)
+         // Keep the cell for this query so deletion/movement cannot reinsert an in-flight session's entry.
+         const affinity = preferred.get(options?.sessionID) ?? { provider: undefined }
+         if (choice === "random") {
+@@ -204,7 +290,7 @@ const layer = Layer.effect(
+               .pipe(Effect.flatMap(decodeResults), Effect.result)
+             if (result._tag === "Success") return new Response({ providerID: provider.id, results: result.success })
+             const cause = result.failure
+-            const error = new RequestError({ providerID: provider.id, cause })
++            const error = new RequestError({ providerID: provider.id, providerName: provider.name, cause })
+             if (choice !== "random" || !HttpClientError.isHttpClientError(cause) || cause.response?.status !== 429)
+               return yield* error
+             const now = yield* Clock.currentTimeMillis
+diff --git a/packages/core/test/lib/settings.ts b/packages/core/test/lib/settings.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/core/test/lib/settings.ts
+@@ -0,0 +1,22 @@
++import { afterAll, beforeEach } from "bun:test"
++import { mkdtempSync, rmSync } from "fs"
++import os from "os"
++import path from "path"
++import { Global } from "@opencode/util/global"
++
++/** An empty settings folder for every test of the calling file, never the developer's own. Returns the cli.json in it. */
++export function temporarySettings() {
++  const paths = Global.Path as { config: string; state: string }
++  const original = { config: paths.config, state: paths.state }
++  const root = mkdtempSync(path.join(os.tmpdir(), "settings-"))
++  beforeEach(() => {
++    paths.config = path.join(root, "config")
++    paths.state = path.join(root, "state")
++    rmSync(paths.config, { recursive: true, force: true })
++  })
++  afterAll(() => {
++    Object.assign(paths, original)
++    rmSync(root, { recursive: true, force: true })
++  })
++  return path.join(root, "config", "cli.json")
++}
+diff --git a/packages/core/test/plugin/localcode.test.ts b/packages/core/test/plugin/localcode.test.ts
+--- a/packages/core/test/plugin/localcode.test.ts
++++ b/packages/core/test/plugin/localcode.test.ts
+@@ -137,6 +137,34 @@ describe("duckduckgo web search", () => {
+     ])
+     expect(WebSearchDuckDuckGo.parse(html, 1)).toHaveLength(1)
+   })
++
++  test("the page for robots is a refusal, an empty page is not", async () => {
++    const pages: Record<string, [string, number, Record<string, string>?]> = {
++      "/robot": ['<div class="anomaly-modal__title">Unfortunately, bots use DuckDuckGo too.</div>', 202],
++      "/robot200": ["Unfortunately, bots use DuckDuckGo too.", 200],
++      "/limit": ["", 429, { "retry-after": "30" }],
++      "/down": ["", 503],
++      "/empty": ['<div class="no-results">No results.</div>', 200],
++    }
++    const server = Bun.serve({
++      port: 0,
++      fetch: (request) => {
++        const [body, status, headers] = pages[new URL(request.url).pathname]
++        return new Response(body, { status, headers })
++      },
++    })
++    const search = (page: string) =>
++      WebSearchDuckDuckGo.search(`http://127.0.0.1:${server.port}${page}`, new AbortController().signal).catch(
++        (error) => error,
++      )
++    expect(await search("/empty")).toEqual([])
++    expect(await search("/robot")).toMatchObject({ _tag: "WebSearch.Refused", lasting: true })
++    expect(await search("/robot200")).toMatchObject({ _tag: "WebSearch.Refused", lasting: true })
++    expect(await search("/limit")).toMatchObject({ _tag: "WebSearch.Refused", lasting: true, retryAfter: "30" })
++    expect(await search("/down")).toMatchObject({ _tag: "WebSearch.Refused", lasting: false })
++    server.stop(true)
++    expect(await search("/empty")).toMatchObject({ message: "could not be reached", lasting: false })
++  })
+ })
+ 
+ describe("LocalCodeTools.lean", () => {
+diff --git a/packages/core/test/plugin/websearch.test.ts b/packages/core/test/plugin/websearch.test.ts
+--- a/packages/core/test/plugin/websearch.test.ts
++++ b/packages/core/test/plugin/websearch.test.ts
+@@ -129,8 +129,8 @@ describe("built-in web search providers", () => {
+       )
+       expect(requests).toEqual([
+         {
+-          url: `${WebSearchExa.endpoint}?exaApiKey=exa+secret`,
+-          headers: expect.any(Object),
++          url: WebSearchExa.endpoint,
++          headers: expect.objectContaining({ "x-api-key": "exa secret" }),
+           body: {
+             jsonrpc: "2.0",
+             id: 1,
+@@ -145,6 +145,30 @@ describe("built-in web search providers", () => {
+     }),
+   )
+ 
++  it.effect("an error inside a normal answer is a refusal, and a refused key is said to be the user's", () =>
++    Effect.gen(function* () {
++      const integrations = yield* Integration.Service
++      const websearch = yield* WebSearch.Service
++      yield* WebSearchExa.Plugin.effect(
++        host({ integration: integrationHost(integrations), websearch: webSearchHost(websearch) }),
++      )
++      const providerID = WebSearch.ID.make("exa")
++      const cause = () =>
++        websearch.query({ query: "x", providerID }).pipe(
++          Effect.flip,
++          Effect.map((error) => (error instanceof WebSearch.RequestError ? error.cause : undefined)),
++        )
++      const text = [{ type: "text", text: "You have used up your free searches" }]
++      resetWebSearchFixture(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: text, isError: true } }))
++      expect(yield* cause()).toMatchObject({ _tag: "WebSearch.Refused", lasting: false })
++      resetWebSearchFixture("data: " + JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: 1, message: "no" } }))
++      expect(yield* cause()).toMatchObject({ _tag: "WebSearch.Refused" })
++      yield* integrations.connection.key({ integrationID: Integration.ID.make("exa"), key: "mine" })
++      resetWebSearchFixture("", 401)
++      expect(yield* cause()).toMatchObject({ _tag: "WebSearch.Refused", keyed: true, lasting: true })
++    }),
++  )
++
+   it.effect("registers Parallel and keeps its credential in the authorization header", () =>
+     Effect.gen(function* () {
+       resetWebSearchFixture(
+diff --git a/packages/core/test/tool-websearch.test.ts b/packages/core/test/tool-websearch.test.ts
+--- a/packages/core/test/tool-websearch.test.ts
++++ b/packages/core/test/tool-websearch.test.ts
+@@ -1,5 +1,6 @@
+ import { describe, expect } from "bun:test"
+-import { Context, Effect, Layer } from "effect"
++import { Context, Effect, Fiber, Layer } from "effect"
++import { TestClock } from "effect/testing"
+ import type { HttpClientError } from "effect/http"
+ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+ import { LayerNode } from "@opencode/util/effect/layer-node"
+@@ -7,6 +8,8 @@ import { Permission } from "@opencode/core/permission"
+ import { KV } from "@opencode/core/kv"
+ import { Form } from "@opencode/core/form"
+ import { WebSearch } from "@opencode/core/websearch"
++import { WebSearchChoice } from "@opencode/core/websearch-choice"
++import { temporarySettings } from "./lib/settings"
+ import { Session } from "@opencode/core/session"
+ import { toSessionError } from "@opencode/core/session/to-session-error"
+ import { Tool } from "@opencode/core/tool"
+@@ -45,6 +48,7 @@ const sessionID = Session.ID.make("ses_websearch_test")
+ const providers = [
+   { id: WebSearch.ID.make("exa"), name: "Exa" },
+   { id: WebSearch.ID.make("parallel"), name: "Parallel" },
++  { id: WebSearch.ID.make("duckduckgo"), name: "DuckDuckGo" },
+ ]
+ 
+ class Fixture {
+@@ -61,6 +65,8 @@ class Fixture {
+ }
+ 
+ const it = testEffect(TestWebSearch.layer)
++// The answer is kept with the other settings, so each test starts without one.
++temporarySettings()
+ const setup = Effect.gen(function* () {
+   const fixture = new Fixture()
+   const websearch = yield* TestWebSearch.Service
+@@ -212,126 +218,113 @@ describe("WebSearchTool registration", () => {
+     }),
+   )
+ 
+-  it.effect("asks once and uses the default provider when web search is first enabled", () =>
++  const ask = (fixture: { registry: Tool.Interface }, query: string, session = sessionID) =>
++    executeTool(fixture.registry, {
++      sessionID: session,
++      ...toolIdentity,
++      call: { type: "tool-call", id: `call-${query}`, name: "websearch", input: { query } },
++    })
++
++  it.effect("asks once how to search, and keeps the answer with the settings", () =>
+     Effect.gen(function* () {
+       const fixture = yield* setup
+-      fixture.formResponse = { status: "answered", answer: { choice: "allow" } }
+-      const registry = fixture.registry
++      fixture.formResponse = { status: "answered", answer: { choice: "recommended" } }
+ 
+-      const first = yield* executeTool(registry, {
+-        sessionID,
+-        ...toolIdentity,
+-        call: { type: "tool-call", id: "call-enable", name: "websearch", input: { query: "effect" } },
++      expect(yield* ask(fixture, "one")).toMatchObject({ status: "completed", metadata: { provider: "exa" } })
++      expect(yield* ask(fixture, "two")).toMatchObject({ status: "completed", metadata: { provider: "exa" } })
++      expect(WebSearchChoice.read()).toBe("recommended")
++      expect(fixture.formRequests).toHaveLength(1)
++      // A question every client can show, with the services named before anything is sent to them.
++      expect(fixture.formRequests[0]).toMatchObject({
++        metadata: { kind: "question" },
++        fields: [
++          {
++            key: "choice",
++            custom: false,
++            options: [{ value: "recommended" }, { value: "duckduckgo" }, { value: "off" }],
++          },
++        ],
+       })
+-      expect(first.status).toBe("completed")
+-      expect(["exa", "parallel"]).toContain(first.metadata?.provider)
+-      expect(fixture.websearch.sessionIDs).toEqual([sessionID, sessionID])
+-      expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBe("random")
+-      expect(fixture.websearch.queries).toHaveLength(2)
+-      expect(fixture.formRequests).toEqual([
+-        {
+-          sessionID,
+-          title: "Web Search",
+-          metadata: { kind: "websearch.provider" },
+-          fields: [
+-            {
+-              key: "choice",
+-              description: "Allow localcode to search the web for up-to-date information?",
+-              type: "string",
+-              required: true,
+-              custom: false,
+-              options: [
+-                {
+-                  value: "allow",
+-                  label: "Allow search via Exa, Parallel",
+-                },
+-                {
+-                  value: "choose",
+-                  label: "Choose another provider",
+-                },
+-                { value: "disable", label: "Disable web search" },
+-              ],
+-            },
+-          ],
+-        },
+-      ])
++      expect(JSON.stringify(fixture.formRequests[0])).toContain("sent to Exa, or to Parallel")
++      expect(fixture.events.filter((event) => event === "query")).toHaveLength(2)
++    }),
++  )
+ 
+-      const second = yield* executeTool(registry, {
+-        sessionID,
+-        ...toolIdentity,
+-        call: { type: "tool-call", id: "call-enabled", name: "websearch", input: { query: "effect schema" } },
+-      })
+-      expect(second.status).toBe("completed")
+-      expect(["exa", "parallel"]).toContain(second.metadata?.provider)
+-      expect(second.metadata?.provider).toBe(first.metadata?.provider)
+-      expect(fixture.formRequests).toHaveLength(1)
+-      expect(fixture.websearch.queries).toHaveLength(3)
++  it.effect("searches with DuckDuckGo alone when that was the answer", () =>
++    Effect.gen(function* () {
++      const fixture = yield* setup
++      fixture.formResponse = { status: "answered", answer: { choice: "duckduckgo" } }
++      expect(yield* ask(fixture, "one")).toMatchObject({ status: "completed", metadata: { provider: "duckduckgo" } })
++      fixture.error = TestWebSearch.httpError()
++      // Its refusal is not a reason to send the search to a service the user did not agree to.
++      const refused = yield* ask(fixture, "two")
++      expect(refused.status).toBe("error")
++      expect(fixture.events.filter((event) => event === "query")).toHaveLength(2)
++      expect(JSON.stringify(refused)).toContain("DuckDuckGo allows no more searches")
+     }),
+   )
+ 
+-  it.effect("honors automatic consent when the configured provider is unavailable", () =>
++  it.effect("a run with nobody to ask searches with DuckDuckGo and saves nothing", () =>
+     Effect.gen(function* () {
+       const fixture = yield* setup
+-      yield* fixture.websearch.transform((editor) => editor.default.set(WebSearch.ID.make("missing")))
+-      fixture.formResponse = { status: "answered", answer: { choice: "allow" } }
+-      const result = yield* executeTool(fixture.registry, {
+-        sessionID,
+-        ...toolIdentity,
+-        call: { type: "tool-call", id: "call-missing", name: "websearch", input: { query: "effect" } },
+-      })
+-      expect(result.status).toBe("completed")
+-      expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBe("random")
+-      expect(result.metadata?.provider).toBe(
+-        (yield* fixture.websearch.query({ query: "next" }, { sessionID })).providerID,
+-      )
++      // What `localcode run` answers to every question.
++      fixture.formResponse = { status: "cancelled", message: "This run cannot ask the user questions." }
++      expect(yield* ask(fixture, "one")).toMatchObject({ status: "completed", metadata: { provider: "duckduckgo" } })
++      expect(yield* ask(fixture, "two")).toMatchObject({ status: "completed", metadata: { provider: "duckduckgo" } })
+       expect(fixture.formRequests).toHaveLength(1)
++      expect(WebSearchChoice.read()).toBeUndefined()
++      // Someone at the next chat is still asked.
++      fixture.formResponse = { status: "answered", answer: { choice: "recommended" } }
++      expect(yield* ask(fixture, "three", Session.ID.make("ses_other"))).toMatchObject({
++        metadata: { provider: "exa" },
++      })
+     }),
+   )
+ 
+-  it.effect("asks a second form when choosing another provider", () =>
++  it.effect("an unanswered question does not hold the search up for more than a minute", () =>
+     Effect.gen(function* () {
+       const fixture = yield* setup
+-      fixture.formResponses.push(
+-        { status: "answered", answer: { choice: "choose" } },
+-        { status: "answered", answer: { provider: "parallel" } },
+-      )
+-      const registry = fixture.registry
++      fixture.formWait = Effect.never
++      const search = yield* ask(fixture, "one").pipe(Effect.forkChild)
++      yield* fixture.websearch.wait(1)
++      yield* TestClock.adjust("1 minute")
++      expect(yield* Fiber.join(search)).toMatchObject({ status: "completed", metadata: { provider: "duckduckgo" } })
++      expect(WebSearchChoice.read()).toBeUndefined()
++    }),
++  )
+ 
+-      expect(
+-        yield* executeTool(registry, {
+-          sessionID,
+-          ...toolIdentity,
+-          call: { type: "tool-call", id: "call-choose", name: "websearch", input: { query: "effect" } },
+-        }),
+-      ).toMatchObject({ status: "completed", metadata: { provider: "parallel" } })
+-      expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBe(WebSearch.ID.make("parallel"))
+-      expect(fixture.websearch.queries).toHaveLength(2)
+-      expect(fixture.websearch.queries[1]?.providerID).toBe(WebSearch.ID.make("parallel"))
+-      expect(fixture.formRequests[1]).toEqual({
+-        sessionID,
+-        title: "Choose a web search provider",
+-        metadata: { kind: "websearch.provider" },
+-        fields: [
+-          {
+-            key: "provider",
+-            description: "Choose a provider for web search.",
+-            type: "string",
+-            required: true,
+-            custom: false,
+-            options: [
+-              { value: "exa", label: "Exa" },
+-              { value: "parallel", label: "Parallel" },
+-            ],
+-          },
+-        ],
+-      })
++  it.effect("dismissing the question cancels the search", () =>
++    Effect.gen(function* () {
++      const fixture = yield* setup
++      expect(yield* ask(fixture, "one")).toMatchObject({ status: "error" })
++      expect(fixture.events).not.toContain("query")
++      expect(WebSearchChoice.read()).toBeUndefined()
++    }),
++  )
++
++  it.effect("every service refusing is an error, never an empty result", () =>
++    Effect.gen(function* () {
++      const fixture = yield* setup
++      yield* Effect.promise(() => WebSearchChoice.save("recommended"))
++      fixture.error = TestWebSearch.httpError()
++      const result = JSON.stringify(yield* ask(fixture, "one"))
++      for (const part of [
++        "Exa allows no more",
++        "Parallel allows no more",
++        "DuckDuckGo allows no more",
++        "do not reword it",
++        "webfetch",
++        "tell the user",
++      ])
++        expect(result).toContain(part)
++      expect(result).not.toContain(WebSearchTool.NO_RESULTS)
+     }),
+   )
+ 
+   it.effect("shares provider consent across concurrent searches", () =>
+     Effect.gen(function* () {
+       const fixture = yield* setup
+-      fixture.formResponse = { status: "answered", answer: { choice: "allow" } }
++      fixture.formResponse = { status: "answered", answer: { choice: "recommended" } }
+       fixture.formWait = fixture.websearch.wait(5)
+       const registry = fixture.registry
+ 
+@@ -353,7 +346,7 @@ describe("WebSearchTool registration", () => {
+ 
+       expect(results.every((item) => item.status === "completed")).toBe(true)
+       expect(fixture.formRequests).toHaveLength(1)
+-      expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBe("random")
++      expect(WebSearchChoice.read()).toBe("recommended")
+     }),
+   )
+ 
+@@ -377,7 +370,7 @@ describe("WebSearchTool registration", () => {
+   it.effect("persists the choice to disable web search", () =>
+     Effect.gen(function* () {
+       const fixture = yield* setup
+-      fixture.formResponse = { status: "answered", answer: { choice: "disable" } }
++      fixture.formResponse = { status: "answered", answer: { choice: "off" } }
+       const registry = fixture.registry
+ 
+       expect(
+@@ -387,7 +380,7 @@ describe("WebSearchTool registration", () => {
+           call: { type: "tool-call", id: "call-disable", name: "websearch", input: { query: "effect" } },
+         }),
+       ).toMatchObject({ status: "error" })
+-      expect(yield* fixture.kv.get(WebSearch.ProviderKey)).toBe(false)
++      expect(WebSearchChoice.read()).toBe("off")
+       expect(yield* fixture.websearch.default().pipe(Effect.flip)).toBeInstanceOf(WebSearch.DisabledError)
+       expect(fixture.websearch.queries).toHaveLength(1)
+     }),
+@@ -416,7 +409,8 @@ describe("WebSearchTool registration", () => {
+             progress.push(metadata)
+           }),
+       })
+-      const replacement = WebSearch.ID.make(first === "exa" ? "parallel" : "exa")
++      const replacement = result.metadata?.provider as WebSearch.ID
++      expect(replacement).not.toBe(first)
+       expect(progress).toEqual([{ provider: first }, { provider: replacement }])
+       expect(result).toMatchObject({
+         output: { provider: replacement, results: fixture.results },
+@@ -444,12 +438,12 @@ describe("WebSearchTool registration", () => {
+             .pipe(Effect.flip)
+           expect(toSessionError(error)).toEqual({
+             type: "tool.execution",
+-            message: "Web search rate limited (HTTP 429)",
++            message: expect.stringContaining("allows no more searches for now (HTTP 429)"),
+           })
+-          expect(error.metadata).toMatchObject({ provider: expect.stringMatching(/^(exa|parallel)$/) })
++          expect(error.metadata).toMatchObject({ provider: expect.stringMatching(/^(exa|parallel|duckduckgo)$/) })
+         }),
+       )
+-      expect(fixture.events.filter((event) => event === "query")).toHaveLength(2)
++      expect(fixture.events.filter((event) => event === "query")).toHaveLength(3)
+       expect(fixture.formRequests).toEqual([])
+     }),
+   )
+@@ -463,9 +457,10 @@ describe("WebSearchTool registration", () => {
+ 
+       yield* Effect.forEach(
+         [
+-          { status: 403, message: "Web search request failed (HTTP 403)" },
+-          { status: 429, message: "Web search rate limited (HTTP 429)" },
+-          { status: 401, message: "Web search authentication failed (HTTP 401)" },
++          { status: 404, message: "Web search request failed (HTTP 404)" },
++          { status: 403, message: WebSearchTool.refusedMessage("Exa refused the search (HTTP 403)") },
++          { status: 429, message: WebSearchTool.refusedMessage("Exa allows no more searches for now (HTTP 429)") },
++          { status: 401, message: WebSearchTool.refusedMessage("Exa refused the search (HTTP 401)") },
+         ],
+         ({ status, message }, index) =>
+           Effect.gen(function* () {
+diff --git a/packages/core/test/websearch.test.ts b/packages/core/test/websearch.test.ts
+--- a/packages/core/test/websearch.test.ts
++++ b/packages/core/test/websearch.test.ts
+@@ -1,9 +1,13 @@
++import { mkdirSync, readFileSync, writeFileSync } from "fs"
++import path from "path"
+ import { describe, expect } from "bun:test"
+ import { Deferred, Effect, Exit, Fiber, Scope } from "effect"
+ import { TestClock } from "effect/testing"
+ import { KV } from "@opencode/core/kv"
+ import { Bus } from "@opencode/core/bus"
+ import { WebSearch } from "@opencode/core/websearch"
++import { WebSearchChoice } from "@opencode/core/websearch-choice"
++import { temporarySettings } from "./lib/settings"
+ import { Session } from "@opencode/schema/session"
+ import { SessionEvent } from "@opencode/schema/session-event"
+ import { Project } from "@opencode/schema/project"
+@@ -12,6 +16,7 @@ import { testEffect } from "./lib/effect"
+ import { TestWebSearch } from "./lib/websearch"
+ 
+ const it = testEffect(TestWebSearch.layer)
++const settings = temporarySettings()
+ const firstSession = Session.ID.make("ses_search_first")
+ const secondSession = Session.ID.make("ses_search_second")
+ 
+@@ -617,3 +622,103 @@ describe("WebSearch", () => {
+     }),
+   )
+ })
++
++describe("recommended web search", () => {
++  const three = Effect.gen(function* () {
++    yield* Effect.promise(() => WebSearchChoice.save("recommended"))
++    const duckduckgo = yield* register("duckduckgo")
++    const parallel = yield* register("parallel")
++    const exa = yield* register("exa")
++    return { exa, parallel, duckduckgo, websearch: yield* WebSearch.Service }
++  })
++  const used = (services: Record<string, { calls: readonly unknown[] }>) => [
++    services.exa.calls.length,
++    services.parallel.calls.length,
++    services.duckduckgo.calls.length,
++  ]
++
++  it.effect("uses the first service, and an empty answer is an answer", () =>
++    Effect.gen(function* () {
++      const s = yield* three
++      yield* s.websearch.transform((editor) =>
++        editor.add({ id: s.exa.providerID, name: "Exa", execute: () => Effect.succeed([]) }),
++      )
++      expect(yield* s.websearch.query({ query: "nothing" })).toMatchObject({ providerID: "exa", results: [] })
++      expect(s.parallel.calls).toEqual([])
++    }),
++  )
++
++  it.effect("moves on when a service refuses, and leaves it alone for as long as it asked", () =>
++    Effect.gen(function* () {
++      const s = yield* three
++      s.exa.failure.cause = TestWebSearch.httpError(429, "120")
++      expect((yield* s.websearch.query({ query: "a" })).providerID).toBe(s.parallel.providerID)
++      s.exa.failure.cause = undefined
++      expect((yield* s.websearch.query({ query: "b" })).providerID).toBe(s.parallel.providerID)
++      expect(used(s as any)).toEqual([1, 2, 0])
++      yield* TestClock.adjust("2 minutes")
++      expect((yield* s.websearch.query({ query: "c" })).providerID).toBe(s.exa.providerID)
++    }),
++  )
++
++  it.effect("without a time, a refusal lasts for this run; a fault only for this search", () =>
++    Effect.gen(function* () {
++      const s = yield* three
++      s.exa.failure.cause = TestWebSearch.httpError(429)
++      s.parallel.failure.cause = TestWebSearch.httpError(503)
++      expect((yield* s.websearch.query({ query: "a" })).providerID).toBe(s.duckduckgo.providerID)
++      s.exa.failure.cause = s.parallel.failure.cause = undefined
++      yield* TestClock.adjust("1 day")
++      expect((yield* s.websearch.query({ query: "b" })).providerID).toBe(s.parallel.providerID)
++      expect(used(s as any)).toEqual([1, 2, 1])
++    }),
++  )
++
++  it.effect("refused everywhere: names every service, then tries again instead of giving up for good", () =>
++    Effect.gen(function* () {
++      const s = yield* three
++      for (const item of [s.exa, s.parallel, s.duckduckgo]) item.failure.cause = TestWebSearch.httpError(403)
++      const error = yield* s.websearch.query({ query: "a" }).pipe(Effect.flip)
++      expect(error).toMatchObject({
++        _tag: "WebSearch.Request",
++        cause: { message: expect.stringMatching(/EXA.*PARALLEL.*DUCKDUCKGO/) },
++      })
++      s.parallel.failure.cause = undefined
++      expect((yield* s.websearch.query({ query: "b" })).providerID).toBe(s.parallel.providerID)
++      // A service that named a time is not asked before it.
++      for (const item of [s.exa, s.parallel, s.duckduckgo]) item.failure.cause = TestWebSearch.httpError(429, "60")
++      yield* s.websearch.query({ query: "c" }).pipe(Effect.flip)
++      const before = used(s as any)
++      yield* s.websearch.query({ query: "d" }).pipe(Effect.flip)
++      expect(used(s as any)).toEqual([before[0] + 1, before[1], before[2] + 1])
++      yield* s.websearch.query({ query: "e" }).pipe(Effect.flip)
++      expect(used(s as any)).toEqual([before[0] + 1, before[1], before[2] + 1])
++    }),
++  )
++
++  it.effect("another kind of failure is shown, not hidden behind the next service", () =>
++    Effect.gen(function* () {
++      const s = yield* three
++      s.exa.failure.cause = new Error("unexpected answer")
++      expect(yield* s.websearch.query({ query: "a" }).pipe(Effect.flip)).toMatchObject({ providerID: "exa" })
++      s.exa.failure.cause = new WebSearch.RefusedError({ message: "refused with your key", lasting: true, keyed: true })
++      expect(yield* s.websearch.query({ query: "a" }).pipe(Effect.flip)).toMatchObject({ providerID: "exa" })
++      expect(s.parallel.calls).toEqual([])
++    }),
++  )
++
++  it.effect("the saved choice wins over an older one and keeps the other settings", () =>
++    Effect.gen(function* () {
++      const s = yield* three
++      mkdirSync(path.dirname(settings), { recursive: true })
++      writeFileSync(settings, '{\n  // mine\n  "theme": "x",\n  "session": { "tps": false }\n}\n')
++      yield* s.websearch.select("random")
++      yield* Effect.promise(() => WebSearchChoice.save("duckduckgo"))
++      expect((yield* s.websearch.query({ query: "a" })).providerID).toBe(s.duckduckgo.providerID)
++      expect(readFileSync(settings, "utf8")).toContain("// mine")
++      expect(readFileSync(settings, "utf8")).toContain('"tps": false')
++      yield* Effect.promise(() => WebSearchChoice.save("off"))
++      expect(yield* s.websearch.default().pipe(Effect.flip)).toBeInstanceOf(WebSearch.DisabledError)
++    }),
++  )
++})
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -249,6 +249,16 @@ export const settings: Setting[] = [
+     labels: ["off", "on"],
+     keywords: ["what's new", "changelog", "release notes"],
+   },
++  {
++    title: "Web search",
++    category: "Session",
++    path: ["session", "websearch"],
++    description: "Recommended sends searches to Exa, or Parallel when Exa refuses. DuckDuckGo gives shorter results.",
++    default: "ask",
++    values: ["recommended", "duckduckgo", "off"],
++    labels: ["recommended", "DuckDuckGo", "off"],
++    keywords: ["websearch", "internet", "exa", "parallel", "duckduckgo", "search provider", "privacy"],
++  },
+   {
+     title: "Project context",
+     category: "Session",
+diff --git a/packages/tui/src/config/index.tsx b/packages/tui/src/config/index.tsx
+--- a/packages/tui/src/config/index.tsx
++++ b/packages/tui/src/config/index.tsx
+@@ -191,6 +191,9 @@ export const Info = Schema.Struct({
+       sandbox_network: Schema.optional(Schema.Boolean).annotate({
+         description: "Allow network access inside the shell sandbox (default on)",
+       }),
++      websearch: Schema.optional(Schema.Literals(["recommended", "duckduckgo", "off"])).annotate({
++        description: "How the agent searches the web; unset asks at the first search",
++      }),
+       project_context: Schema.optional(Schema.Boolean).annotate({
+         description: "Send the project's LOCALCODE.md to the model with every request (default on)",
+       }),
+diff --git a/packages/tui/test/localcode-settings.test.ts b/packages/tui/test/localcode-settings.test.ts
+--- a/packages/tui/test/localcode-settings.test.ts
++++ b/packages/tui/test/localcode-settings.test.ts
+@@ -17,6 +17,13 @@ test("rows that open a screen say what they do, never a bare edit", () => {
+   expect(settings.filter((setting) => setting.title === "Project context")).toHaveLength(1)
+ })
+ 
++test("web search can be changed after the first question, and says who gets the searches", () => {
++  const row = settings.find((setting) => setting.path.join(".") === "session.websearch")!
++  expect(row.values).toEqual(["recommended", "duckduckgo", "off"])
++  expect(row.default).toBe("ask")
++  expect(row.description).toContain("Exa")
++})
++
+ test("rarely used settings sit last under their own heading", () => {
+   const more = settings.map((setting, index) => ({ setting, index })).filter((item) => item.setting.category === "More")
+   expect(more.length).toBeGreaterThan(0)

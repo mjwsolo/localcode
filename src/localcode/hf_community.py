@@ -496,7 +496,7 @@ def remember(g, filename: str, repo_path: str | None = None) -> None:
     meta = repo_meta(repo) or {}
     gguf = meta.get("gguf") or {}
     # The template passed the tool-calling check; keep the verdict, not the template.
-    keep = {"sha": g.revision, "cardData": {"license": g.license},
+    keep = {"sha": g.revision, "cardData": {"license": g.license, "base_model": (meta.get("cardData") or {}).get("base_model")},
             "gguf": {"architecture": g.architecture, "context_length": gguf.get("context_length"),
                      "total": gguf.get("total"), "tools": True}}
     mm = ({"path": g.mmproj_hf_filename, "size": int(round(g.mmproj_size_gb * 1e9)),
@@ -621,6 +621,16 @@ def other_mmprojs(g, keep: str) -> tuple[str, ...]:
                              if is_mmproj(p)) if n != keep)
 
 
+def _derived_drafter(meta: dict):
+    """Another model's drafter measured on this one (models_catalog.DERIVED_DRAFTERS), or None."""
+    from .models_catalog import DERIVED_DRAFTERS
+    base = (meta.get("cardData") or {}).get("base_model")
+    bases = base if isinstance(base, list) else [base]
+    if len(bases) != 1 or (meta.get("gguf") or {}).get("architecture") != "qwen4exp":
+        return None
+    return DERIVED_DRAFTERS.get(str(bases[0]).lower())
+
+
 def draft_head_gb(g) -> float:
     """Size (GB) of the largest draft head the repo ships that this architecture can use, else 0."""
     sizes = [n for p, n, sha in getattr(g, "sidecars", ()) if sha and (spec := _head_kind(p))
@@ -734,6 +744,7 @@ def _build_group(repo: str, meta: dict, mm: dict | None | bool = False, sidecars
         mmproj_sha256=entry_sha256(mm) or None,
         revision=revision,
         community=True,
+        drafter=_derived_drafter(meta),
         sidecars=tuple((str(p), int(n), str(h)) for p, n, h in sidecars or ()),
     )
     with _groups_lock:
@@ -851,9 +862,11 @@ def judge_header(h) -> dict:
     if unknown:
         return {"ok": False, "reason": f"Its weight format is not supported yet (type {', '.join(map(str, unknown))})",
                 "cpu_types": [], "arch": arch}
-    # Only weight matrices need a matmul kernel; 1-D norms and biases stay F32 anyway.
+    # Only weight matrices need a matmul kernel; 1-D norms and biases stay F32 anyway, and
+    # per_layer_token_embd (n-gram tables) is only looked up row by row, never multiplied.
     cpu = sorted({s["types"][t.type_id] for t in h.tensors
-                  if len(t.dims) >= 2 and s["types"][t.type_id] not in s["metal"]})
+                  if len(t.dims) >= 2 and "per_layer_token_embd" not in t.name
+                  and s["types"][t.type_id] not in s["metal"]})
     reason = f"Some weights ({', '.join(cpu)}) run on the CPU, which is much slower" if cpu else ""
     return {"ok": True, "reason": reason, "cpu_types": cpu, "arch": arch}
 

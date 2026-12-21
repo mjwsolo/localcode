@@ -18,7 +18,7 @@ test("newline paths are rejected before a file tool can create an invisible file
   }
 })
 
-test("a miscopied project path is corrected, a real outside path is left alone, and garbage gets a retryable error", async () => {
+test("a miscopied project path is answered with the likely project file, never redirected; a real outside path is left alone", async () => {
   // a long random directory name, the kind a small model drops a character from
   const parent = await fs.mkdtemp(path.join(os.tmpdir(), "localcode-path-"))
   const directory = path.join(parent, "cd6dvv2519l0ts64fdxrrq180000gn", "T", "project")
@@ -36,20 +36,18 @@ test("a miscopied project path is corrected, a real outside path is left alone, 
       await hooks["tool.execute.before"]!({ tool } as any, output)
       return output.args.filePath
     }
-    const real = await fs.realpath(directory)
-    const expected = (rel: string) => [path.join(directory, rel), path.join(real, rel)]
 
     // the three shapes seen in real runs: a changed character, a truncated name, dropped directories
     for (const garbled of ["cd6dvv2519-l0ts64fdxrrq180000gn/T/project", "cd6dvv2519/T/project", "cd6dvv2519-ljne6t9f"]) {
-      expect(expected("tests/test_calc.py")).toContain(await before("read", path.join(parent, garbled, "tests", "test_calc.py")))
-      expect(expected("README.md")).toContain(await before("edit", path.join(parent, garbled, "README.md")))
+      await expect(before("read", path.join(parent, garbled, "tests", "test_calc.py"))).rejects.toThrow('retry with "tests/test_calc.py"')
+      await expect(before("edit", path.join(parent, garbled, "README.md"))).rejects.toThrow('retry with "README.md"')
     }
-    // a new file in an existing project directory is placed there
-    expect(expected("app/new.py")).toContain(await before("write", path.join(parent, "cd6dvv2519-x", "T", "project", "app", "new.py")))
+    // a new file in an existing project directory is named there
+    await expect(before("write", path.join(parent, "cd6dvv2519-x", "T", "project", "app", "new.py"))).rejects.toThrow('retry with "app/new.py"')
 
     // a new file at the project root through the project's path with one character dropped (North, 0.5.44 gate)
-    expect(expected("STATUS.txt")).toContain(await before("write", path.join(parent, "cd6dv2519l0ts64fdxrrq180000gn", "T", "project", "STATUS.txt")))
-    expect(expected("app/b.py")).toContain(await before("write", path.join(parent, "cd6dvv2519l0ts64fdxrrq18000gn", "T", "project", "app", "b.py")))
+    await expect(before("write", path.join(parent, "cd6dv2519l0ts64fdxrrq180000gn", "T", "project", "STATUS.txt"))).rejects.toThrow('retry with "STATUS.txt"')
+    await expect(before("write", path.join(parent, "cd6dvv2519l0ts64fdxrrq18000gn", "T", "project", "app", "b.py"))).rejects.toThrow('retry with "app/b.py"')
     // same shape but a different project folder name, or a name changed by more than two characters: left alone
     expect(await before("write", path.join(parent, "cd6dv2519l0ts64fdxrrq180000gn", "T", "other", "STATUS.txt"))).toBe(path.join(parent, "cd6dv2519l0ts64fdxrrq180000gn", "T", "other", "STATUS.txt"))
     expect(await before("write", path.join(parent, "zzzzz2519l0ts64fdxrrq180000gn", "T", "project", "STATUS.txt"))).toBe(path.join(parent, "zzzzz2519l0ts64fdxrrq180000gn", "T", "project", "STATUS.txt"))
@@ -63,7 +61,7 @@ test("a miscopied project path is corrected, a real outside path is left alone, 
     expect(await before("read", path.join(outside, "ghost", "tests", "test_calc.py"))).toBe(path.join(outside, "ghost", "tests", "test_calc.py"))
 
     // an invented root (models often write /home/user/project/...) cannot exist, and the rest names a project file
-    expect(expected("tests/test_calc.py")).toContain(await before("read", "/nonexistent-root-dir/project/tests/test_calc.py"))
+    await expect(before("read", "/nonexistent-root-dir/project/tests/test_calc.py")).rejects.toThrow('retry with "tests/test_calc.py"')
 
     // nothing in the project matches: the model is told the root and can retry, instead of a permission prompt
     await expect(before("read", path.join(parent, "cd6dvv2519-x", "T", "project", "nope.py"))).rejects.toThrow("relative to the project root")

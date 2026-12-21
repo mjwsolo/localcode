@@ -17,6 +17,7 @@ LaunchAgent (survives logout, reboot and crashes); --uninstall removes it,
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fcntl
 import json
 import os
@@ -348,7 +349,7 @@ class Server:
         self.log("stopped")
 
 
-def _serve_lock(log: Log):
+def _serve_lock(log: Log, stopping: threading.Event):
     """One `localcode serve` per user. In a terminal a second one exits; under
     launchd it waits for the first to stop."""
     rd = run_dir()
@@ -362,8 +363,12 @@ def _serve_lock(log: Log):
             handle.close()
             return None
         log("another `localcode serve` is running; waiting for it to stop")
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        return handle
+        while not stopping.wait(1.0):   # a blocking flock would not see the stop signal
+            with contextlib.suppress(BlockingIOError):
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return handle
+        handle.close()
+        return None
 
 
 def workspace_path() -> Path:
@@ -386,27 +391,31 @@ def serve(workspace: Path) -> int:
     log = Log(log_path())
     ui_bin = ui_binary_path()
     if ui_bin is None:
-        log("the UI binary is missing from this install; reinstall with `pip install -U localcode`")
+        log("the UI binary is missing from this install; reinstall with `uv tool install --reinstall localcode`")
         return 1
     llama_server = _llama_server()
     if llama_server is None:
-        log("the bundled llama-server is missing (broken install); reinstall with `pip install -U localcode`")
+        log("the bundled llama-server is missing (broken install); reinstall with `uv tool install --reinstall localcode`")
         return 1
     if not workspace.is_dir():
         log(f"workspace folder not found: {workspace}")
         return 1
-    lock = _serve_lock(log)
+    stopping = threading.Event()
+
+    def on_signal(signum, _frame):
+        stopping.set()
+
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, on_signal)
+    lock = _serve_lock(log, stopping)
+    if lock is None and stopping.is_set():
+        return 0
     if lock is None:
         print("localcode: LocalCode is already serving on this Mac. See `localcode serve --status`.",
               file=sys.stderr)
         return 1
     server = Server(workspace, log, ui_bin=ui_bin, llama_server=llama_server, models_dir=_models_dir())
-
-    def on_signal(signum, _frame):
-        server.stopping.set()
-
-    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(s, on_signal)
+    server.stopping = stopping
     log(f"serving LocalCode (pid {os.getpid()}, log {log.path})")
     try:
         return server.run()
@@ -545,7 +554,7 @@ def _install_cron(workspace: Path | None, log: Path) -> bool:
 def install(workspace: Path | None) -> int:
     if not _importable_without_path():
         print(f"localcode: {sys.executable} cannot import LocalCode on its own (a development checkout?). "
-              "Install LocalCode with `pip install -U localcode` and run this again.", file=sys.stderr)
+              "Install LocalCode with `uv tool install --reinstall localcode` and run this again.", file=sys.stderr)
         return 1
     path = plist_path()
     path.parent.mkdir(parents=True, exist_ok=True)

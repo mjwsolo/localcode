@@ -631,7 +631,7 @@ class LocalCodeRuntimeGateway:
             cmd.extend(["--model-draft", str(path), "--spec-type", drafter.spec_type + copy])
             if drafter.spec_type == "draft-mtp":
                 # NemoChonk's separate MTP GGUF keeps its own measured length (above).
-                n_max = _MTP_DRAFT_N_MAX.get(architecture, self.config.llama_cpp_mtp_draft)
+                n_max = drafter.n_max or _MTP_DRAFT_N_MAX.get(architecture, self.config.llama_cpp_mtp_draft)
                 cmd.extend(["--spec-draft-n-max", str(n_max)])
             elif drafter.spec_type == "draft-dspark":
                 # Keep Inkling's tested width independent of the MTP setting.
@@ -727,24 +727,6 @@ class LocalCodeRuntimeGateway:
         # that pushed the server into the memory killer on long tasks. 32 is
         # only worth it at small contexts where each snapshot is tiny; at big
         # windows a handful still gives the multi-turn prefix-reuse speedup.
-        #
-        # ── -9 CRASH MITIGATION (UNVERIFIED CANDIDATE) ──────────────────────
-        # At 262144 ctx we now DISABLE checkpoints entirely (0). Field report:
-        # server SIGKILL'd (-9) with ~68 GB of 128 GB free, pressure_kill=false,
-        # server-log tail "created context checkpoint N", flags
-        # `--ctx-size 262144 --cache-type-v turbo4 --ctx-checkpoints 4`. Likely
-        # cause: creating a 256K context checkpoint serializes the full KV/
-        # recurrent state into a fresh multi-GB Metal buffer; that allocation
-        # path is NOT covered by GGML_METAL_NO_RESIDENCY (which only marks the
-        # primary weight/KV/compute buffers evictable), so the creation spike
-        # crosses Metal's wired working-set ceiling (recommendedMaxWorkingSetSize,
-        # ~75% of RAM — independent of free system RAM) and the kernel kills the
-        # process mid-serialization. Lowering the COUNT (4→2→1) doesn't help: the
-        # crash is during a single checkpoint's CREATION, so only disabling all
-        # creation removes the spike. Trade-off: at 256K (96 GB+ Macs only) turn-2
-        # prompt eval loses the checkpoint prefix-reuse speedup — a slowdown, not
-        # a crash. Reversible/tunable via LOCALCODE_CTX_CHECKPOINTS (a positive
-        # int forces that count at every tier; "0" force-disables).
         self._apply_checkpoints(cmd, model_path)
         # Host prompt cache (--cache-ram): when a request diverges from what a
         # slot holds, the server parks the slot's state so a return to that
@@ -1127,8 +1109,6 @@ class LocalCodeRuntimeGateway:
         _ckpt_override = os.environ.get("LOCALCODE_CTX_CHECKPOINTS")
         if _ckpt_override is not None and _ckpt_override.strip().lstrip("-").isdigit():
             _ckpts = str(max(0, int(_ckpt_override)))
-        elif _ckpt_ctx >= 262144:
-            _ckpts = "0"   # disabled — see -9 crash mitigation above
         elif self._checkpoint_bytes(model_path):
             # Sliding-window and hybrid models: as many as the memory share allows.
             _ckpts = str(self._checkpoint_copies(model_path))
@@ -1402,30 +1382,60 @@ class LocalCodeRuntimeGateway:
 
     _offloaded_bytes = 0
 
-    def _target_num_ctx(
-        self,
-        num_ctx_override: int | None = None,
-        model_path: str | None = None,
-    ) -> int:
-        raw = self._target_num_ctx_uncapped(num_ctx_override, model_path)
-        if num_ctx_override is not None:
-            return raw  # explicit, deliberate value — respect it as-is
-        # Universal RAM-aware KV cap on EVERY computed path: no model, present
-        # or future, gets a `--ctx-size` whose KV cache can't fit (the OOM
-        # never-again guard). No-op when KV size isn't confidently computable
-        # unknown formats — the independent RAM ceiling still applies.
-        ram_gb = self._system_ram_gb()
-        return min(
-            raw, self._ram_ctx_ceiling(ram_gb),
-            self._kv_aware_ctx_ceiling(model_path, ram_gb),
-            self._measured_ctx_ceiling(model_path, ram_gb),
-        )
+    def _target_num_ctx(self, num_ctx_override: int | None = None, model_path: str | None = None) -> int:
+        """The context window to load: all the model was trained for, as far as this Mac's memory goes.
 
-    def _measured_ctx_ceiling(self, model_path: str | None, ram_gb: int) -> int:
-        """Largest window this model's own fit-params measurement (localcode.mem_profile) says fits
-        the GPU beside its image projector and drafter. It only ever lowers the window: the RAM
-        tiers stay the ceiling, since a larger small-Mac window needs a footprint measurement,
-        not an estimate. No clamp when the model was never measured."""
+        Memory is counted from this model's own header, or its measurement (localcode.mem_profile) once there is
+        one, against what Metal lets the GPU use. The Mac's base window is taken even when memory is tight; past
+        it the window grows only while the Mac keeps free memory for other apps (localcode.fit.comfortable)."""
+        if num_ctx_override is not None:
+            return min(max(2048, num_ctx_override), self._model_max_ctx(model_path))
+        from .fit import HEADROOM_FRACTION, HEADROOM_MIN_GB, ram_in_gb
+        from .model_config import CTX_NO_CLAMP_SENTINEL, SMALL_MAC_MAX_RAM_GB
+        ram_gb = self._system_ram_gb()
+        base = self._cohere_ctx_ceiling(ram_gb) if self._is_cohere_gguf(model_path) else self._ram_ctx_ceiling(ram_gb)
+        trained = self._model_max_ctx(model_path)
+        most = min(self._fitting_ctx(model_path, ram_gb), self._measured_ctx_ceiling(model_path, ram_gb))
+        # A larger window on a small Mac needs a measured footprint of a nearly full one first; an unreadable file
+        # or an unknown cache size says nothing about what would fit.
+        if ram_gb <= SMALL_MAC_MAX_RAM_GB or CTX_NO_CLAMP_SENTINEL in (trained, self._fitting_ctx(model_path, ram_gb)):
+            return min(trained, most, base)
+        headroom = max(HEADROOM_MIN_GB, HEADROOM_FRACTION * ram_in_gb(ram_gb))
+        roomy = min(self._fitting_ctx(model_path, ram_gb, free_gb=headroom),
+                    self._measured_ctx_ceiling(model_path, ram_gb, free_gb=headroom))
+        return min(trained, most, max(base, roomy))
+
+    def _fitting_ctx(self, model_path: str | None, ram_gb: int, *, free_gb: float = 0.0) -> int:
+        """Largest window whose cache fits beside the files, from the model's header; with ``free_gb`` also
+        leaving that much of the Mac's memory free. No clamp when the cache size cannot be computed."""
+        from .fit import FIT_MARGIN_GB, SIDECAR_RUNTIME_GB, gpu_budget_gb, ram_in_gb
+        from .model_config import CTX_NO_CLAMP_SENTINEL, KV_FIT_CTX_MULTIPLE
+        plain = self._kv_aware_ctx_ceiling(model_path, ram_gb)
+        per_token = self._kv_bytes_per_token(model_path)
+        if not per_token or per_token <= 0:
+            return CTX_NO_CLAMP_SENTINEL
+        if not free_gb:
+            return plain
+        files = self._model_file_bytes(model_path) - self._offloaded_bytes + self._sidecar_bytes(model_path)
+        budget = min(gpu_budget_gb(ram_gb) - FIT_MARGIN_GB, ram_in_gb(ram_gb) - free_gb) - SIDECAR_RUNTIME_GB
+        room = budget * 1e9 - files - self._kv_fixed_bytes(model_path)
+        return max(0, int(room / per_token) // KV_FIT_CTX_MULTIPLE * KV_FIT_CTX_MULTIPLE)
+
+    @staticmethod
+    def _sidecar_bytes(model_path: str | None) -> int:
+        """The image projector and the drafter that load beside this model."""
+        if not model_path:
+            return 0
+        try:
+            from .ui.server_cmd import _drafter_file, mmproj_for
+            return sum(p.stat().st_size for p in (mmproj_for(model_path), _drafter_file(model_path)) if p and p.is_file())
+        except Exception:  # noqa: BLE001 - never block a launch on the estimate
+            return 0
+
+    def _measured_ctx_ceiling(self, model_path: str | None, ram_gb: int, *, free_gb: float = 0.0) -> int:
+        """Largest window this model's own fit-params measurement (localcode.mem_profile) says fits the GPU beside
+        its image projector and drafter; with ``free_gb`` also leaving that much of the Mac's memory free. No clamp
+        when the model was never measured."""
         from .model_config import CTX_NO_CLAMP_SENTINEL, KV_FIT_CTX_MULTIPLE, MIN_USABLE_CTX
         # Experts on the CPU or streamed (localcode.placement) are counted by fit-params as GPU
         # weights; the measurement does not describe such a launch.
@@ -1433,7 +1443,7 @@ class LocalCodeRuntimeGateway:
             return CTX_NO_CLAMP_SENTINEL
         try:
             from pathlib import Path as _P
-            from .fit import FIT_MARGIN_GB, SIDECAR_RUNTIME_GB, gpu_budget_gb
+            from .fit import FIT_MARGIN_GB, SIDECAR_RUNTIME_GB, gpu_budget_gb, ram_in_gb
             from .mem_profile import latest
             profile = latest(_P(model_path).name)
             if profile is None or profile.per_token <= 0:
@@ -1443,103 +1453,15 @@ class LocalCodeRuntimeGateway:
             lay = layout_for_file(_P(model_path))
             if lay is not None and lay.lazy:
                 return CTX_NO_CLAMP_SENTINEL
-            from .ui.server_cmd import _drafter_file, mmproj_for
-            sidecars = sum(p.stat().st_size for p in (mmproj_for(model_path), _drafter_file(model_path)) if p and p.is_file())
-            room = (gpu_budget_gb(ram_gb) - FIT_MARGIN_GB - SIDECAR_RUNTIME_GB) * 1e9 - sidecars - profile.resident
+            budget = gpu_budget_gb(ram_gb) - FIT_MARGIN_GB
+            if free_gb:
+                budget = min(budget, ram_in_gb(ram_gb) - free_gb)
+            room = (budget - SIDECAR_RUNTIME_GB) * 1e9 - self._sidecar_bytes(model_path) - profile.resident
         except Exception:  # noqa: BLE001 - never block a launch on the estimate
             return CTX_NO_CLAMP_SENTINEL
         ctx = int(room / profile.per_token) // KV_FIT_CTX_MULTIPLE * KV_FIT_CTX_MULTIPLE
         # Below a usable window the load check (validate_model_memory) speaks; do not shrink past it here.
         return max(MIN_USABLE_CTX, ctx)
-
-    def _target_num_ctx_uncapped(
-        self,
-        num_ctx_override: int | None = None,
-        model_path: str | None = None,
-    ) -> int:
-        if num_ctx_override is not None:
-            return max(1024, num_ctx_override)
-
-        # `max_context_chars` is our primary policy knob. Convert it to an
-        # approximate token budget without forcing a large 16k floor that
-        # defeats the small-machine presets.
-        num_ctx = max(2048, self.config.max_context_chars // 4)
-
-        # cohere2moe (North-Mini-Code): its own ceiling, whatever the preset. Smaller Macs keep a
-        # tight window; from 48 GB it is lifted to the RAM ladder like every other model.
-        if self._is_cohere_gguf(model_path):
-            from .model_config import COHERE_FULL_LADDER_MIN_GB
-            ram_gb = self._system_ram_gb()
-            ceiling = self._cohere_ctx_ceiling(ram_gb)
-            if ram_gb >= COHERE_FULL_LADDER_MIN_GB:
-                num_ctx = max(num_ctx, ceiling)
-            return min(num_ctx, ceiling, self._model_max_ctx(model_path))
-
-        if self.config.quant_preset == "smallest":
-            return min(num_ctx, 2048)
-        if self.config.quant_preset == "fastest":
-            turbo = self.config.kv_cache_type_v.startswith("turbo")
-            if self.config.laptop_26b_runtime_mode in ("context", "turbo", "turbo-think") and turbo:
-                # Scale context based on system RAM (via the shared helper so
-                # tests can mock it — an inline sysctl call here read the real
-                # machine's RAM regardless and produced 128K on big Macs).
-                ram_gb = self._system_ram_gb()
-                # Tier ladder MUST be monotonic — more RAM can only hold
-                # more KV, never less. Pre-2026-04 the 16 GB branch was
-                # 32K and the ladder (32K / 48K / 64K / 128K) made sense.
-                # Then the multi-region mmap fix (llama-cpp-turboquant
-                # 3d66675b8) freed ~3 GB of Metal wired budget on 16 GB
-                # M4 and we bumped 16 GB to 64K — but forgot to update
-                # the rest. Result was 24 GB = 48K, LESS than 16 GB.
-                #
-                # Conservative fix: floor every tier at the 16 GB value
-                # (64K), since 16 GB is the only case we've actually
-                # measured (peak wired ≈ 13.9 GB of 14.3 GB cap). Leave
-                # the 64 GB upper bound at 128K since that was validated
-                # earlier. The 24 GB / 32 GB tiers collapse to the
-                # same 64K until someone runs the mmap-patched server
-                # on real 24 / 32 GB hardware and measures their safe
-                # ceiling — then bump explicitly, not by extrapolation.
-                if self._is_large_local_gguf(model_path) and ram_gb <= 18:
-                    # Validated path on 16 GB Apple Silicon: q8_0-K +
-                    # turbo4-V at 64K ≈ 2.8 GB KV, fits the 14336 MB
-                    # Metal wired budget. We always pick 64K here,
-                    # regardless of whatever `max_context_chars` is in
-                    # the user's config — a stale `performance.py`
-                    # preset (max_context_chars=10000 → num_ctx=2500)
-                    # was leaving users below the floor needed for
-                    # system prompt + tool schemas + a single user
-                    # message, producing E3103 ("Conversation is too
-                    # long for this model") on the FIRST turn of an
-                    # otherwise-empty session. Users who genuinely want
-                    # less context should switch off turbo KV (set
-                    # `kv_cache_type_v` to a non-turbo type) or change
-                    # `laptop_26b_runtime_mode` away from "turbo" /
-                    # "context" — those branches respect num_ctx as
-                    # before. Inside the validated turbo branch, 64K
-                    # is the floor.
-                    return 65536
-                return min(
-                    self._ram_ctx_ceiling(ram_gb),
-                    self._model_max_ctx(model_path),
-                )
-            return min(num_ctx, 16384 if turbo else 3072)
-        # RAM-aware lift for the balanced/default path. Without this, ctx was
-        # a flat `max_context_chars // 4` (~50K) on EVERY machine — a 128 GB
-        # Mac got the same window as a 16 GB one. On a capable machine that
-        # starved long agentic sessions: once the window filled, the model
-        # lost earlier turns and re-read files it had already read (the
-        # observed "re-reading App.tsx forever" loop). A big machine can hold
-        # a big KV cache, so give it one. Small machines keep their sizing.
-        # Lift only on >=32 GB machines (lots of headroom regardless of KV
-        # type). Below that we keep the chars-based value to avoid an OOM on
-        # an unvalidated small-RAM × KV-type combination.
-        from .model_config import BALANCED_RAM_LIFT_MIN_GB
-        ram_gb = self._system_ram_gb()
-        if ram_gb >= BALANCED_RAM_LIFT_MIN_GB:
-            num_ctx = max(num_ctx, self._ram_ctx_ceiling(ram_gb))
-        # Never exceed the model's trained context length (degrades past it).
-        return min(num_ctx, self._model_max_ctx(model_path))
 
     def _options(self, num_ctx_override: int | None = None, num_predict_override: int | None = None) -> dict[str, Any]:
         # Temperature + num_predict only. The FULL sampler (top_p/top_k/min_p/

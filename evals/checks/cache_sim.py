@@ -134,7 +134,7 @@ def run(ctx: int, pp: float, shape: str, steps: int, ui: Path, budget: int | Non
     from localcode.ui import context_budget as cb
     if budget is None:
         reserve = cb.step_reserve(ctx, cb.reply_reserve(ctx), cb.TOOL_RESULT_MAX_BYTES)
-        budget, _ = cb.budget(ctx, reserve, [], pp)
+        budget = cb.budget(ctx, reserve)
     turns = 1 if shape == "agent" else max(1, steps // 6)
     sim = Sim(ctx, budget, steps if shape == "agent" else 6)
     root = Path(tempfile.mkdtemp(prefix="lcsim-")).resolve()

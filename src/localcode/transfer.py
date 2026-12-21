@@ -88,7 +88,8 @@ def download(url: str, dest: Path, *, workers=16, progress=None, cancel=None, ex
     from .bootstrap import DownloadCancelled
     import fcntl
     import certifi
-    ctx = ssl.create_default_context(cafile=certifi.where())
+    ctx = ssl.create_default_context()   # with the system's certificates (localcode.system_trust)
+    ctx.load_verify_locations(certifi.where())
     dest = Path(dest)
     part = dest.with_name(dest.name + '.part')
     state = dest.with_name(dest.name + '.resume.json')

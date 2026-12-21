@@ -6,6 +6,7 @@ Env:  LOCALCODE_CHECK_REPO (default: this repo), a checkout with src/localcode/b
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import os
@@ -29,9 +30,9 @@ SYSTEM_CHARS = 12_000                     # today: 8,882 (planning rules include
 TOOL_SCHEMA_BYTES = 9_800                 # today: 9,491 for 13 tools (the localcode tool is about 116 tokens of it)
 
 
-def _run(slots: int, plugin: str | None = None, force_compaction: bool = False, context: str = "minimal") -> dict:
+def _run(slots: int, plugin: str | None = None, force_compaction: bool = False) -> dict:
     out = Path(tempfile.mkdtemp(prefix=f"lc-checks-{slots}-"))
-    cmd = [sys.executable, str(DRIVER), str(REPO), str(out), "--slots", str(slots), "--context", context] + (["--plugin", plugin] if plugin else [])
+    cmd = [sys.executable, str(DRIVER), str(REPO), str(out), "--slots", str(slots)] + (["--plugin", plugin] if plugin else [])
     if os.environ.get("LOCALCODE_CHECK_INSTALLED") == "1": cmd.append("--installed")
     if force_compaction: cmd.append("--force-compaction")
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
@@ -137,31 +138,6 @@ def test_compaction_request_reuses_the_conversation_prefix():
     assert all(t["rc"] == 0 for t in run["summary"]["turns"])
 
 
-# ── Both context modes a user can launch with ────────────────────────
-
-def _user_texts(run) -> list[str]:
-    return [json.dumps(m["content"]) for r in _agent_requests(run) for m in r["body"]["messages"] if m["role"] == "user"]
-
-
-def test_runs_in_the_users_default_context_mode(four):
-    assert four["summary"]["context"] == "minimal"
-    assert not any("WORKSPACE SNAPSHOT AT SESSION START" in t for t in _user_texts(four))
-
-
-@pytest.fixture(scope="module")
-def full():
-    return _run(4, context="full")
-
-
-def test_full_context_mode_sends_the_snapshot_and_keeps_the_prefix(full):
-    assert full["summary"]["context"] == "full"
-    assert [t["rc"] for t in full["summary"]["turns"]] == [0, 0]
-    assert any("WORKSPACE SNAPSHOT AT SESSION START" in t for t in _user_texts(full))
-    agent = _agent_requests(full)
-    assert len({r["sys_sha"] for r in agent}) == 1, [r["sys_sha"] for r in agent]
-    assert len({r["tools_sha"] for r in agent}) == 1
-
-
 # ── Fidelity: the model is told the truth about itself ───────────────
 
 def test_model_name_in_system_prompt(four):
@@ -207,3 +183,35 @@ def test_forced_compaction_receives_constraints_and_checklist():
     assert compact, "the runtime never invoked the compaction hook"
     assert any("do not edit a.py" in r for r in compact)
     assert all(t["rc"] == 0 for t in run["summary"]["turns"])
+
+
+GOOD = "## Objective\n- Explain the calculator project.\n\n## Findings\n- It exports add().\n"
+NO_SUMMARY = "could not be summarized"
+
+
+@pytest.mark.parametrize("ctx", [None, 131072], ids=["small context", "large context"])
+@pytest.mark.parametrize(("summary", "kept", "asked"), [
+    ({"text": GOOD + "- half a li", "finish": "length"}, "It exports add()", 1),
+    ({"text": GOOD + "- The same line again and again.\n" * 900}, "It exports add()", 1),
+    ({"error": 400}, NO_SUMMARY, 1),
+    ({"text": ""}, NO_SUMMARY, 2),
+    ({"text": "", "reasoning": "hm " * 50, "finish": "length"}, NO_SUMMARY, 2),
+], ids=["limit", "repetition", "model error", "empty", "only thinking"])
+def test_the_chat_goes_on_after_a_summary_that_went_wrong(summary, kept, asked, ctx):
+    from scenario_runner import run_scenario
+    from scenarios import SCENARIOS
+    sc = SCENARIOS["compaction"]
+    if ctx:   # the same share of the context is full
+        turns = [dataclasses.replace(t, responses=[{**r, **({"prompt_tokens": int(r["prompt_tokens"] * ctx / sc.ctx)} if "prompt_tokens" in r else {})}
+                                                   for r in t.responses]) for t in sc.turns]
+        sc = dataclasses.replace(sc, ctx=ctx, turns=turns)
+    run = run_scenario(dataclasses.replace(sc, summary=summary), REPO)
+    assert [t["rc"] for t in run["turns"]] == [0, 0], run["turns"]
+    summaries = [r for r in run["requests"] if r["kind"] == "compaction"]
+    assert len(summaries) == asked
+    assert all(r["body"]["max_completion_tokens"] <= min(8192, sc.ctx // 4) for r in summaries)   # the room of one reply
+    after = [r for r in run["requests"] if r["kind"].startswith("scripted") and r["n"] > summaries[-1]["n"]]
+    said = json.dumps(after[0]["body"]["messages"])
+    assert kept in said and "half a li" not in said and said.count("The same line again and again.") <= 1
+    assert "do not edit calc.py" in said   # what the user wrote is there either way
+    assert run["requests"][-1]["kind"].startswith("scripted")   # and the last question got its answer

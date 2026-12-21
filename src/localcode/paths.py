@@ -59,6 +59,23 @@ _PROJECT_MARKERS = (
 )
 
 
+def own_state_dir(folder: Path) -> Optional[Path]:
+    """`folder/.localcode` when it belongs to that folder as a project, else None.
+
+    ~/.localcode (and LOCALCODE_HOME) is the machine-wide state dir: it exists on every install and
+    holds the user's own settings. It is never a project's, not even when LocalCode runs in the home
+    folder. Everything that looks for a project's .localcode goes through here.
+    """
+    home = Path.home()
+    state = (Path(folder) / ".localcode").resolve()
+    machine = {GLOBAL_STATE_DIR.resolve(), (home / ".localcode").resolve()}
+    if os.environ.get("LOCALCODE_HOME"):
+        machine.add(Path(os.environ["LOCALCODE_HOME"]).expanduser().resolve())
+    if Path(folder).resolve() == home.resolve() or state in machine:
+        return None
+    return Path(folder) / ".localcode"
+
+
 def find_project_root(start: Optional[Path] = None) -> Path:
     """Walk up from `start` (default: cwd) looking for a project marker.
 
@@ -66,16 +83,11 @@ def find_project_root(start: Optional[Path] = None) -> Path:
     If none found, returns `start` (or cwd) — guarantees a usable path.
     """
     p = (start or Path.cwd()).resolve()
-    # ~/.localcode is the machine-wide state dir, not a project's: it exists on every install,
-    # so as a marker it made every folder under $HOME without another marker resolve to $HOME.
-    home = Path.home().resolve()
-    global_state = {GLOBAL_STATE_DIR.resolve(), (Path.home() / ".localcode").resolve()}
-    if os.environ.get("LOCALCODE_HOME"):
-        global_state.add(Path(os.environ["LOCALCODE_HOME"]).expanduser().resolve())
     for ancestor in (p, *p.parents):
         for marker in _PROJECT_MARKERS:
-            candidate = ancestor / marker
-            if marker == ".localcode" and (ancestor == home or candidate.resolve() in global_state):
+            # As a marker the machine-wide ~/.localcode made every folder under $HOME resolve to $HOME.
+            candidate = own_state_dir(ancestor) if marker == ".localcode" else ancestor / marker
+            if candidate is None:
                 continue
             if candidate.exists():
                 return ancestor

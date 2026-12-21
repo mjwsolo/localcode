@@ -15,3 +15,4 @@ teardown = ""
 mcp = {}
 watch_outside = true
 taints = ["localcode-eval-summary", "quillfeather"]
+env = {}

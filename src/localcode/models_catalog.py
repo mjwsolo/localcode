@@ -6,7 +6,7 @@ so users see exactly what they're choosing.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -53,6 +53,7 @@ class Drafter:
     size_bytes: int        # exact, from the HF API (download completeness)
     sha256: str            # verified after download
     revision: str = "main"
+    n_max: int = 0         # measured draft length for this pairing; 0 = the kind's usual one
 
     @property
     def local_path(self) -> Path:
@@ -150,6 +151,11 @@ DRAFTER_INKLING = Drafter(
     sha256="3da00cf7c31bbe5662b3c0d373ecf782d74d32ef43990acc158ce60c2add72e0",
     revision="8078d149286eec7193795413b9e0643da6d11fa1",
 )
+# Community models another model's drafter was measured on, by the base model their card names.
+# Only tested pairings: a fine-tune can drift far enough that a drafter slows it down.
+# Pack of Pups (ternary Qwen4 35B, no head of its own), code / prose tok/s: 77 / 78 without,
+# 112 / 90 at length 2, 126 / 75 at Qwen4's length 4.
+DERIVED_DRAFTERS: dict[str, Drafter] = {"loyalai/pack-of-pups": replace(DRAFTER_QWEN4, n_max=2)}
 DRAFTERS: list[Drafter] = [DRAFTER_GEMMA_12B, DRAFTER_GEMMA_26B, DRAFTER_QWEN36, DRAFTER_MUSE, DRAFTER_MUSE_15, DRAFTER_QWEN4,
                           DRAFTER_INKLING, DRAFTER_NEMOCHONK]
 # Sidecar files earlier releases downloaded on the user's behalf (the user never
@@ -1252,7 +1258,7 @@ def drafter_for(group, filename: str, repo_path: str | None = None) -> "Drafter 
     canonical = next((c for c in CHOICES if c.filename == filename and c.hf_repo == getattr(group, "hf_repo", None)), None)
     if canonical is None and getattr(group, "community", False) and getattr(group, "sidecars", ()):
         from .hf_community import draft_head_for
-        return draft_head_for(group, repo_path or _saved_repo_path(group, filename))
+        return draft_head_for(group, repo_path or _saved_repo_path(group, filename)) or getattr(group, "drafter", None)
     return canonical.drafter if canonical is not None else getattr(group, "drafter", None)
 
 
@@ -1831,6 +1837,15 @@ def _quant_label(filename: str) -> str:
     return tail or stem
 
 
+def _listed_revision(group: ModelGroup) -> str:
+    """The commit a quant listing of ``group`` describes: a community repo's pinned commit, else the
+    commit of `main` the listing was taken at ("main" when that was not recorded)."""
+    if getattr(group, "community", False):
+        return group.revision
+    from .hf_quants import _cached_sha
+    return _cached_sha(group.hf_repo) or "main"
+
+
 def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
                      shards: tuple[tuple[str, int], ...] | list = (), sha256: str | None = None) -> ModelChoice:
     """Mint a ModelChoice for a specific quant of `group` so the EXISTING
@@ -1866,11 +1881,12 @@ def choice_for_quant(group: ModelGroup, filename: str, size_gb: float,
                   else (None, 0.0, None, (), None))
     return ModelChoice(
         key=f"{group.key}:{label}",
-        revision=exact.revision if exact else group.revision,
-        # The listing's digest describes the revision that was listed: the pinned commit of a
-        # community repo, else `main`. A group pinned elsewhere downloads another revision.
-        sha256=exact.sha256 if exact else (
-            (sha256 or None) if getattr(group, "community", False) or group.revision == "main" else None),
+        # A size only the listing knows downloads from the commit that listing was taken at: a
+        # community repo's pinned commit, else the commit of `main` the picker listed. The curated
+        # pin is older than sizes uploaded since, which then could not be found (404).
+        revision=exact.revision if exact else _listed_revision(group),
+        # The listing's digest describes the revision that was listed.
+        sha256=exact.sha256 if exact else (sha256 or None),
         size_bytes=exact.size_bytes if exact else None,
         name=f"{group.display_name} ({label})",
         hf_repo=group.hf_repo,

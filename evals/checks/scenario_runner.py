@@ -30,6 +30,13 @@ DEFAULT_REPO = HERE.parents[1]
 TURN_TIMEOUT = 120
 
 
+def noon_zone() -> str:
+    """A time zone where it is about noon now. The runtime tells the model when the date changes,
+    so a run that crossed midnight got one more message than its snapshot."""
+    offset = time.gmtime().tm_hour - 12
+    return f"Etc/GMT{offset:+d}" if offset else "Etc/GMT"
+
+
 def _python(repo: Path) -> Path:
     """The interpreter that can import localcode (same order as run_checks.py)."""
     if os.environ.get("LOCALCODE_PY"):
@@ -96,7 +103,7 @@ def run_scenario(sc: Scenario, repo: Path = DEFAULT_REPO, out: Path | None = Non
 
     mport, cport, alias = _free_port(), _free_port(), "canned-model"
     # SHELL is pinned: the shell tool's description names it, so the snapshot must not depend on the machine.
-    base_env = {**os.environ, "HOME": str(home), "ZDOTDIR": str(home), "TMPDIR": str(tmp) + "/", "SHELL": "/bin/zsh", "SCENARIO_CTX": str(sc.ctx),
+    base_env = {**os.environ, "HOME": str(home), "ZDOTDIR": str(home), "TMPDIR": str(tmp) + "/", "SHELL": "/bin/zsh", "TZ": noon_zone(), "SCENARIO_CTX": str(sc.ctx),
                 "CANNED_CTX": str(sc.ctx), "CANNED_VISION": "1" if sc.vision else "0"}
     for k in ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"):
         base_env.pop(k, None)
@@ -128,6 +135,8 @@ def run_scenario(sc: Scenario, repo: Path = DEFAULT_REPO, out: Path | None = Non
         turns = []
         for i, turn in enumerate(sc.turns, 1):
             before = _count(out)
+            for rel, text in turn.edits.items():
+                (ws / rel).write_text(text)
             args = [str(ui), "run", "--format", "json", "-m", f"localcode/{alias}"]
             if i > 1 and not turn.new_session:
                 args.append("--continue")

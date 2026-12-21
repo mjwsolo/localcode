@@ -70,6 +70,7 @@ def _bare(tmp_path) -> Supervisor:
     s.lock = threading.Lock()
     s._process_lock = threading.RLock()
     s._closing = threading.Event()
+    s.cancel = threading.Event()
     s._warm_stop = threading.Event()
     s._warm_replay = None
     s._budget_lock = threading.Lock()
@@ -381,7 +382,7 @@ def test_loaded_model_keeps_its_path_after_the_models_folder_changes(tmp_path, m
         monkeypatch.setenv("LOCALCODE_MODEL_DIR", str(s.models_dir))
         assert s.set_models_dir(str(tmp_path / "elsewhere")).get("ok") is True
         assert s.models_dir == (tmp_path / "elsewhere").resolve()
-        assert s._model_path("m") == model.absolute()       # restart, turbo, vision, warm-up
+        assert s._model_path("m") == model.absolute()       # restart, vision, warm-up
         assert s._model_path("other") == s.models_dir / "other.gguf"
     finally:
         for p in spawned:

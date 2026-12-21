@@ -24,6 +24,7 @@ class Turn:
     files: list[str] = field(default_factory=list)   # attached with `run -f`
     new_session: bool = False                         # a fresh session in the same workspace
     interrupt: bool = False                           # SIGINT once the scripted stream stalls
+    edits: dict[str, str] = field(default_factory=dict)  # files someone else rewrites before this turn
 
 
 @dataclass
@@ -53,7 +54,7 @@ BASE = {
     "calc.py": "def add(a, b):\n    return a + b\n",
     "test_calc.py": "import unittest\n\nfrom calc import add\n\n\nclass AddTest(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n",
 }
-# A long, plain text file: its read result is long enough to be abbreviated in later turns.
+# A long, plain text file: a read result worth keeping whole in later turns.
 NOTES = "".join(f"Note {i:03d}: the calculator keeps every intermediate value as an integer.\n" for i in range(1, 61))
 
 
@@ -65,6 +66,14 @@ def W(path: str) -> str:
     """A workspace-relative path; the runner passes absolute paths, as models do."""
     return "{WS}/" + path
 
+
+SERVER_PY = (
+    "import time\n\nDEFAULT_PORT = 8080\n\nREQUEST_TIMEOUT_S = 30\n\n\n"
+    "def handle(request, started):\n"
+    "    if time.monotonic() - started > REQUEST_TIMEOUT_S:\n"
+    "        raise TimeoutError(\"request exceeded the timeout\")\n"
+    "    return request.upper()\n"
+)
 
 SCENARIOS_LIST = [
     Scenario(
@@ -99,8 +108,7 @@ SCENARIOS_LIST = [
         "todo_flow",
         "todowrite plans three steps; the user limits the first turn to step 1, so the plugin's "
         "open-todo nudge fires once, carrying the open todos (never in the system prompt). The model "
-        "keeps the user's limit, so after the verification nudge's check the open-todo nudge stays quiet "
-        "for the rest of the turn. The next turn is a new process (`run --continue`): the open todos are "
+        "keeps the user's limit and the turn ends. The next turn is a new process (`run --continue`): the open todos are "
         "restored from the session's state on disk and ride on its user message, and the turn finishes the plan.",
         [
             Turn("Add a docstring to add() in calc.py, add a sub(a, b) function, then run the tests. Do only the first step for now.", [
@@ -116,10 +124,6 @@ SCENARIOS_LIST = [
                 {"text": "Step 1 is done: add() has a docstring."},
                 # The open-todo nudge: the user limited the work, so stop.
                 {"text": "You asked for step 1 only. Still open: add sub(a, b), run the tests."},
-                # The verification nudge: run the smallest relevant check.
-                {"tool_calls": [call("shell", command="python3 -m unittest -q")]},
-                # The model already kept the user's limit: no second open-todo nudge this turn.
-                {"text": "The tests pass. Step 1 is done; as you asked, add sub(a, b) and run the tests are still open."},
             ]),
             Turn("Now do the rest.", [
                 {"tool_calls": [call("edit", path=W("calc.py"), oldString="    return a + b\n", newString="    return a + b\n\n\ndef sub(a, b):\n    return a - b\n")]},
@@ -202,9 +206,9 @@ SCENARIOS_LIST = [
         summary="## Objective\n- Answer questions about the calculator project.\n\n## Next Move\n1. Answer the next question.",
     ),
     Scenario(
-        "lean_history",
-        "Lean steps: earlier turns are only abbreviated when that reclaims enough context, so a "
-        "short follow-up resends the previous turn unchanged and the cached prefix holds.",
+        "whole_history",
+        "A long read stays whole in every later request, its reasoning too: the history only grows at its "
+        "end, so the cached prefix holds and the model never loses what it read.",
         [
             Turn("Read NOTES.md and tell me how values are stored.", [
                 {"tool_calls": [call("read", path=W("NOTES.md"))]},
@@ -241,30 +245,26 @@ SCENARIOS_LIST = [
         BASE,
     ),
     Scenario(
-        "reopen_retrieval",
-        "A session is reopened (the next turn is a new process, as `--continue` gives): the project's "
-        "current source matching the question rides on the reopened user message, after the question, "
-        "and is sent the same way in every later request, so the cached prefix holds. A question that "
-        "names nothing in the project gets none.",
+        "changed_source",
+        "A chat goes on in a new process per turn (as `run --continue` gives). While nothing changed on disk, "
+        "the turns add only the question. After someone edits a file the chat read, its current lines ride on "
+        "the next user message, once, and are sent the same way in every later request, so the cached prefix holds.",
         [
-            Turn("Read server.py and tell me the default port.", [
+            Turn("Read server.py and tell me the request timeout.", [
                 {"tool_calls": [call("read", path=W("server.py"))]},
-                {"text": "The default port is 8080 (DEFAULT_PORT in server.py)."},
+                {"text": "The request timeout is 30 seconds (REQUEST_TIMEOUT_S in server.py)."},
             ]),
-            Turn("How long is the request timeout, and what happens when a request exceeds it?", [
-                {"text": "REQUEST_TIMEOUT_S is 30 seconds; handle() raises TimeoutError past it (server.py lines 5-10)."},
+            Turn("What happens when a request exceeds the timeout?", [
+                {"text": "handle() raises TimeoutError."},
             ]),
-            Turn("Thanks, that is all.", [
-                {"text": "You're welcome."},
+            Turn("How long is the request timeout now?", [
+                {"text": "REQUEST_TIMEOUT_S is 45 seconds."},
+            ], edits={"server.py": SERVER_PY.replace("= 30", "= 45")}),
+            Turn("What happens when a request exceeds the timeout?", [
+                {"text": "handle() raises TimeoutError."},
             ]),
         ],
-        {**BASE, "server.py": (
-            "import time\n\nDEFAULT_PORT = 8080\n\nREQUEST_TIMEOUT_S = 30\n\n\n"
-            "def handle(request, started):\n"
-            "    if time.monotonic() - started > REQUEST_TIMEOUT_S:\n"
-            "        raise TimeoutError(\"request exceeded the timeout\")\n"
-            "    return request.upper()\n"
-        )},
+        {**BASE, "server.py": SERVER_PY},
     ),
     Scenario(
         "long_output_truncated",

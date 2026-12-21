@@ -36,6 +36,10 @@ VARIANTS = {
     "base":   {"lang": 0, "std": "metal3.1", "min": "14.0",
                "macros": {"GGML_METAL_EMBED_LIBRARY": "1", "GGML_METAL_HAS_BF16": "1", "TURBO_USE_4MAG": "1", "TURBO_SPARSE_V": "1"}},
 }
+# Apple's compiler changes with Xcode and with the CI image. 32023.883 (2026-12) built libraries from unchanged
+# sources that made Gemma 4 and Qwen 3.6 answer nonsense on tensor GPUs. A version goes in here only after real
+# models answered correctly with the libraries it built (scripts/verify_models.py).
+GOOD_COMPILERS = {"32023.864"}
 FNV_OFFSET, FNV_PRIME, MASK = 1469598103934665603, 1099511628211, (1 << 64) - 1
 
 
@@ -43,6 +47,17 @@ def fnv(data: bytes, h: int = FNV_OFFSET) -> int:
     for b in data:
         h = ((h ^ b) * FNV_PRIME) & MASK
     return h
+
+
+def compiler() -> str:
+    text = subprocess.run(["xcrun", "-sdk", "macosx", "metal", "--version"], capture_output=True, text=True).stdout
+    found = re.search(r"metal version ([0-9.]+)", text)
+    return found[1] if found else "unknown"
+
+
+def built_with(raw: bytes) -> set[str]:
+    """The compiler versions recorded in an unpacked bundle."""
+    return {m.decode() for m in re.findall(rb"Apple metal version ([0-9.]+)", raw)}
 
 
 def kinds() -> list[str]:
@@ -112,9 +127,13 @@ def main(build: Path, out: Path, check: bool = False) -> int:
             sys.exit(f"shipped Metal libraries do not match the sources: need {sorted(want)}, have {sorted(have)}. "
                      "Download the 'metallibs' artifact of the TurboQuant workflow into src/localcode/bin.")
         for name in want:
-            unpack_bundle((out / name).read_bytes())
+            bad = built_with(unpack_bundle((out / name).read_bytes())) - GOOD_COMPILERS
+            if bad:
+                sys.exit(f"{name} was built with Metal compiler {', '.join(sorted(bad))}, which is not verified.")
         print("shipped Metal libraries match the sources and decompress correctly")
         return 0
+    if compiler() not in GOOD_COMPILERS:
+        sys.exit(f"Metal compiler {compiler()} is not verified (good: {', '.join(sorted(GOOD_COMPILERS))}).")
     out.mkdir(parents=True, exist_ok=True)
     for name, v in VARIANTS.items():
         k = key(sources, v)

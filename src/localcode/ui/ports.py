@@ -84,8 +84,17 @@ def _status(port: int) -> dict:
     auth = read_auth_file(run_dir())
     req = urllib.request.Request(f"http://127.0.0.1:{port}/status",
                                  headers=control_headers(auth[0] if auth else ""))
-    with local_urlopen(req, timeout=1.5) as response:
+    # It is LocalCode, so wait for it: a busy Mac answering late read as "not running" and a second one was started.
+    with local_urlopen(req, timeout=15) as response:
         return json.load(response)
+
+
+def loaded_model(status: dict) -> str | None:
+    """The model that can answer now. /status keeps naming the last model after a failed switch, a crash
+    or a stop (so it can be started again), and during a switch it still names the old one."""
+    if not status.get("current") or not status.get("server_running", True):
+        return None
+    return None if status.get("state") in ("loading", "stopping") else status["current"]
 
 
 _bind_errors: list[OSError] = []

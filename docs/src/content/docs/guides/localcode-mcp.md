@@ -31,6 +31,21 @@ In LocalCode, `/connect` copies any of these.
 | `ask_local_model` | Asks the loaded model a question. Needs LocalCode open |
 | `localcode_control` | Changes LocalCode itself |
 
+The app you connect stays in charge. LocalCode tells it what it is, what it can do and which model is
+loaded, and the app's own model decides what to hand over. You can also say "use localcode for this".
+Tasks run one at a time.
+
+A task's result has the answer, the model that gave it, and what the work did: files changed, commands run,
+pages opened and steps that failed. If a task fails or is stopped, what it wrote until then comes back too.
+Each result also has a task id. The app can send it back to go on in the same chat, which remembers the
+earlier work. Apps that show progress see the current step, whether LocalCode waits for your approval, and
+how much of the context is used.
+
+Notes that every task in a project should follow, such as build commands, go in a `LOCALCODE.md` in its folder.
+
+Ask for the status to see how much memory each downloaded model takes on your Mac, and the measured speed
+of the loaded one.
+
 ## What it can control
 
 Ask in plain words, for example "use localcode to turn off my Outlook MCP" or "switch localcode to Qwen".
@@ -49,6 +64,11 @@ It switches between downloaded models only and never starts a download.
 
 ## You stay in control
 
-Adding, removing or turning something on, and auto-accepting permissions, asks you first: in the open
-LocalCode window, or in a macOS dialog while it is closed. Adding a server shows its full command. The
+A task sent while LocalCode is open runs as a chat in its window: you see it work, answer its permission
+questions there, and can stop it with Esc. If a reply is already running, it starts in a new chat that you open with `/resume`. With no
+window open, the task runs by itself, and steps that need a permission are refused.
+
+Adding, removing or turning something on, and auto-accepting permissions, asks you first, in the app you
+are using: Claude Code and Codex show the question with Accept and Decline. For an app that cannot show
+it, LocalCode asks in its open window, or in a macOS dialog while it is closed. Adding a server shows its full command. The
 shell sandbox cannot be changed this way, only in its menu.

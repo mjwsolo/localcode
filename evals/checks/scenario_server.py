@@ -5,7 +5,7 @@ No model. Every /v1/chat/completions body is written to <outdir>/req-NN.json and
 answered from <script.json>, in order, the way Codex's tests mount scripted SSE
 responses on a mock server:
 
-  {"responses": [<response>, ...], "summary": "<text for compaction requests>"}
+  {"responses": [<response>, ...], "summary": "<text for compaction requests>" or <response>}
 
   <response> = {
     "text": "...",                         optional answer text
@@ -13,6 +13,7 @@ responses on a mock server:
     "tool_calls": [{"name": "read", "args": {...}}],
     "prompt_tokens": 120,                  usage the server reports (drives compaction)
     "finish": "stop" | "tool_calls" | "length",   default from the content
+    "error": 500,                          answer with this HTTP status instead
     "stall": true                          stream the text, then hold the stream open
   }
 
@@ -34,7 +35,7 @@ CTX = int(os.environ.get("SCENARIO_CTX", "32768"))
 LOCK = threading.Lock()
 STATE = {"n": 0, "next": 0, "calls": 0}
 COMPACTION_MARKERS = ("[Summary guidance from LocalCode", "summarize the conversation", "Summarize the conversation",
-                      "Update the existing checkpoint")
+                      "Update the existing checkpoint", "did not fill in the required summary template")
 
 
 def is_compaction(body):
@@ -49,7 +50,8 @@ def plan(body):
         STATE["n"] += 1
         n = STATE["n"]
         if is_compaction(body):
-            return n, "compaction", {"text": SCRIPT.get("summary", "## Summary\n- (none)"), "prompt_tokens": 400}
+            summary = SCRIPT.get("summary", "## Summary\n- (none)")
+            return n, "compaction", {"prompt_tokens": 400, **(summary if isinstance(summary, dict) else {"text": summary})}
         responses = SCRIPT.get("responses", [])
         if STATE["next"] < len(responses):
             r = responses[STATE["next"]]; STATE["next"] += 1
@@ -107,6 +109,8 @@ class H(http.server.BaseHTTPRequestHandler):
         n, kind, r = plan(body)
         with open(os.path.join(OUT, f"req-{n:02d}.json"), "wb") as f: f.write(raw)
         with open(os.path.join(OUT, f"req-{n:02d}.meta.json"), "w") as f: json.dump({"kind": kind, "stall": bool(r.get("stall"))}, f)
+        if r.get("error"):
+            return self._json({"error": {"message": "the model failed", "code": r["error"]}}, r["error"])
         ids = call_ids(r); model = body.get("model", "canned-model")
         self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.send_header("Cache-Control", "no-cache"); self.send_header("Connection", "close"); self.end_headers()
         try:

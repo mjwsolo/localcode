@@ -1,0 +1,648 @@
+diff --git a/packages/core/src/app.ts b/packages/core/src/app.ts
+index 7bb655c..7d34511 100644
+--- a/packages/core/src/app.ts
++++ b/packages/core/src/app.ts
+@@ -23,6 +23,9 @@ export function useragent(app: Info) {
+   return `localcode/${app.channel}/${app.version}/${app.name}`
+ }
+ 
++/** Who opens a page for the user. Plain: sites refuse a program that half claims to be a browser ("Mozilla/5.0 ..."). */
++export const pageAgent = (app: Pick<Info, "version">) => `localcode/${app.version}`
++
+ export const layer = (input?: Partial<Info>) => Layer.succeed(Service, make(input))
+ 
+ export const configured = (input?: Partial<Info>) =>
+diff --git a/packages/core/src/plugin/websearch/duckduckgo.ts b/packages/core/src/plugin/websearch/duckduckgo.ts
+index 26edc21..29c8a6e 100644
+--- a/packages/core/src/plugin/websearch/duckduckgo.ts
++++ b/packages/core/src/plugin/websearch/duckduckgo.ts
+@@ -2,7 +2,9 @@ export * as WebSearchDuckDuckGo from "./duckduckgo.js"
+ 
+ import { define } from "@opencode/plugin/effect/plugin"
+ import { Effect } from "effect"
++import { App } from "../../app.js"
+ import { refusedStatus, RefusedError, saysNoResults, unreadable } from "../../websearch.js"
++import { read } from "./passages.js"
+ 
+ export const endpoint = "https://html.duckduckgo.com/html/"
+ 
+@@ -82,7 +84,9 @@ export const Plugin = define({
+         name: "DuckDuckGo",
+         execute: (input) =>
+           Effect.tryPromise({
+-            try: (signal) => search(`${endpoint}?q=${encodeURIComponent(input.query)}`, signal),
++            // DuckDuckGo gives a line or two per page; the passages that answer the query come from the pages themselves.
++            try: async (signal) =>
++              read(await search(`${endpoint}?q=${encodeURIComponent(input.query)}`, signal), input.query, signal, App.pageAgent(ctx.app)),
+             catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+           }),
+       })
+diff --git a/packages/core/src/plugin/websearch/index.ts b/packages/core/src/plugin/websearch/index.ts
+index 9a4bf8d..b34ae28 100644
+--- a/packages/core/src/plugin/websearch/index.ts
++++ b/packages/core/src/plugin/websearch/index.ts
+@@ -1,5 +1,4 @@
+ import { WebSearchDuckDuckGo } from "./duckduckgo.js"
+-import { WebSearchExa } from "./exa.js"
+ import { WebSearchFirecrawl } from "./firecrawl.js"
+ import { WebSearchParallel } from "./parallel.js"
+ import { WebSearchTavily } from "./tavily.js"
+@@ -7,7 +6,6 @@ import { WebSearchTinyFish } from "./tinyfish.js"
+ 
+ export const WebSearchPlugins = [
+   WebSearchDuckDuckGo.Plugin,
+-  WebSearchExa.Plugin,
+   WebSearchFirecrawl.Plugin,
+   WebSearchParallel.Plugin,
+   WebSearchTavily.Plugin,
+diff --git a/packages/core/src/plugin/websearch/parallel.ts b/packages/core/src/plugin/websearch/parallel.ts
+index 968c417..c405557 100644
+--- a/packages/core/src/plugin/websearch/parallel.ts
++++ b/packages/core/src/plugin/websearch/parallel.ts
+@@ -7,11 +7,12 @@ import { App } from "../../app.js"
+ import { WebSearchMcp } from "./mcp.js"
+ import { WebSearchProvider } from "./provider.js"
+ 
+-export const endpoint = "https://mcp.parallel.ai/mcp"
++export const endpoint = "https://search.parallel.ai/mcp"
+ 
+ const McpInput = Schema.Struct({
+   objective: Schema.String,
+   search_queries: Schema.Array(Schema.String),
++  session_id: Schema.String.pipe(Schema.optional),
+   model_name: Schema.String.check(Schema.isMaxLength(100)).pipe(Schema.optional),
+ })
+ 
+@@ -53,6 +54,13 @@ export const Plugin = define<HttpClient.HttpClient | Scope.Scope>({
+   id: "opencode.websearch.parallel",
+   effect: Effect.fn("WebSearchParallel.Plugin")(function* (ctx) {
+     const http = yield* HttpClient.HttpClient
++    // Parallel counts free searches per conversation and asks for a stable id of it. It gets a random one, not LocalCode's.
++    const conversations = new Map<string, string>()
++    const conversation = (sessionID = "") => {
++      const id = conversations.get(sessionID) ?? crypto.randomUUID()
++      conversations.set(sessionID, id)
++      return id
++    }
+     yield* WebSearchProvider.register(ctx, {
+       id: "parallel",
+       name: "Parallel",
+@@ -67,6 +75,7 @@ export const Plugin = define<HttpClient.HttpClient | Scope.Scope>({
+             {
+               objective: input.query,
+               search_queries: [input.query],
++              session_id: conversation((input as { sessionID?: string }).sessionID),
+             },
+             {
+               "User-Agent": App.useragent(ctx.app),
+diff --git b/packages/core/src/plugin/websearch/passages.ts b/packages/core/src/plugin/websearch/passages.ts
+new file mode 100644
+index 0000000..8d19e1f
+--- /dev/null
++++ b/packages/core/src/plugin/websearch/passages.ts
+@@ -0,0 +1,150 @@
++import { convertHTMLToMarkdown, MAX_MARKDOWN_BYTES } from "../../tool/html-markdown.js"
++import { pageContent } from "../../tool/page-content.js"
++
++/** How many results are opened, how long that may take together, and how much of each page comes back. */
++export const PAGES = 5
++export const TIMEOUT_MS = 6_000
++export const PASSAGE_CHARS = 1_800
++const MAX_REDIRECTS = 5
++const PIECE_CHARS = 600
++
++const words = (text: string) => (text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).map((word) => word.replace(/(?<=\p{L}{3})s$/u, ""))
++
++/** Markdown as it reads: the words of a link without its address, no pictures, no escapes. */
++const plain = (markdown: string) =>
++  markdown
++    .replace(/!\[[^\]]*\]\((?:[^()]|\([^()]*\))*\)/g, "")
++    .replace(/\[((?:[^\[\]]|\[[^\]]*\])*)\]\((?:[^()]|\([^()]*\))*\)/g, "$1")
++    .replace(/\\([^\w\s])/g, "$1")
++
++/**
++ * The page cut at blank lines; a long block (a list, a table, a wall of text) at its lines or sentences. A heading
++ * goes with the text under it, since alone it says nothing, and text that comes twice is kept once.
++ */
++function pieces(text: string) {
++  const result: string[] = []
++  let heading = ""
++  for (const raw of plain(text).split(/\n\s*\n/)) {
++    const block = raw.trim()
++    if (!block) continue
++    if (/^#{1,6}\s/.test(block) && !block.includes("\n")) {
++      heading = block
++      continue
++    }
++    let current = heading ? `${heading}\n` : ""
++    heading = ""
++    for (const part of block.length <= PIECE_CHARS ? [block] : block.split(/(?<=\n)|(?<=[.!?]\s)/)) {
++      if (current && current.length + part.length > PIECE_CHARS && block.length > PIECE_CHARS) {
++        result.push(current.trim())
++        current = ""
++      }
++      current += part.slice(0, PIECE_CHARS)
++    }
++    if (current.trim()) result.push(current.trim())
++  }
++  return [...new Set(result)]
++}
++
++/**
++ * The parts of a page that say most about the query, in the page's order (BM25 over its pieces, the usual ranking of
++ * search engines). "" when no part has a word of it.
++ */
++export function passages(text: string, query: string, limit = PASSAGE_CHARS) {
++  const all = pieces(text).map((piece, index) => ({ index, piece, words: words(piece) }))
++  if (!all.length) return ""
++  const wanted = [...new Set(words(query))]
++  const average = all.reduce((sum, item) => sum + item.words.length, 0) / all.length || 1
++  const rarity = new Map(
++    wanted.map((word) => {
++      const having = all.filter((item) => item.words.includes(word)).length
++      return [word, Math.log(1 + (all.length - having + 0.5) / (having + 0.5))]
++    }),
++  )
++  const ranked = all
++    .map((item) => ({
++      ...item,
++      score: wanted.reduce((sum, word) => {
++        const count = item.words.filter((value) => value === word).length
++        return sum + (rarity.get(word)! * count * 2.2) / (count + 1.2 * (0.25 + (0.75 * item.words.length) / average))
++      }, 0),
++    }))
++    .filter((item) => item.score > 0)
++    .sort((a, b) => b.score - a.score)
++  const chosen = new Map<number, string>()
++  let room = limit
++  const take = (index: number) => {
++    const piece = all[index]?.piece
++    if (piece === undefined || chosen.has(index) || piece.length > room) return
++    chosen.set(index, piece)
++    room -= piece.length
++  }
++  for (const item of ranked) {
++    take(item.index)
++    // The answer often follows the line that names it: a heading's text, a list under its introduction.
++    if (chosen.has(item.index)) take(item.index + 1)
++  }
++  return [...chosen]
++    .sort(([a], [b]) => a - b)
++    .map(([index, piece], at, list) => (at && list[at - 1][0] !== index - 1 ? "...\n\n" : "") + piece)
++    .join("\n\n")
++}
++
++/** A search result is a page on the internet: never a server on this Mac or its network. */
++export function isPublic(url: URL) {
++  const host = url.hostname.toLowerCase().replace(/\.$/, "")
++  if (url.protocol !== "http:" && url.protocol !== "https:") return false
++  return host.includes(".") && !/^[\d.]+$/.test(host) && !host.startsWith("[") && !/\.(local|localhost|internal|lan|home|arpa)$/.test(host)
++}
++
++export type Open = (url: string, init: RequestInit) => Promise<Response>
++
++async function page(address: string, signal: AbortSignal, userAgent: string, open: Open): Promise<string> {
++  let url = new URL(address)
++  for (let hop = 0; hop <= MAX_REDIRECTS && isPublic(url); hop++) {
++    const response = await open(url.href, {
++      redirect: "manual",
++      signal,
++      headers: { "User-Agent": userAgent, Accept: "text/html,text/markdown;q=0.9,text/plain;q=0.8", "Accept-Language": "en-US,en;q=0.9" },
++    })
++    const location = response.headers.get("location")
++    if (response.status >= 300 && response.status < 400 && location) {
++      url = new URL(location, url)
++      continue
++    }
++    const type = response.headers.get("content-type") ?? ""
++    if (!response.ok || !/^text\/(html|plain|markdown)/i.test(type)) return ""
++    const chunks: Uint8Array[] = []
++    let size = 0
++    for await (const chunk of response.body ?? []) {
++      size += chunk.length
++      if (size > MAX_MARKDOWN_BYTES) return ""
++      chunks.push(chunk)
++    }
++    const text = new TextDecoder().decode(Buffer.concat(chunks))
++    return /^text\/html/i.test(type) ? convertHTMLToMarkdown(pageContent(text).html) : text
++  }
++  return ""
++}
++
++/**
++ * Opens the first results and puts the parts that match the query under each, after DuckDuckGo's own snippet. A page
++ * that does not open in time, or has nothing on the query, keeps the snippet.
++ */
++export async function read<Item extends { url: string; content: string }>(
++  results: readonly Item[],
++  query: string,
++  signal: AbortSignal,
++  userAgent: string,
++  open: Open = fetch,
++): Promise<Item[]> {
++  const limit = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)])
++  return Promise.all(
++    results.map(async (item, index) => {
++      if (index >= PAGES) return item
++      const found = await page(item.url, limit, userAgent, open)
++        .then((text) => passages(text, query))
++        .catch(() => "")
++      return found ? { ...item, content: [item.content, found].filter(Boolean).join("\n\n") } : item
++    }),
++  )
++}
+diff --git a/packages/core/src/tool/plugin/webfetch.ts b/packages/core/src/tool/plugin/webfetch.ts
+index f11ba54..f0bfda5 100644
+--- a/packages/core/src/tool/plugin/webfetch.ts
++++ b/packages/core/src/tool/plugin/webfetch.ts
+@@ -5,6 +5,7 @@ import { ToolFailure } from "@opencode/ai/effect"
+ import { Duration, Effect, Schema } from "effect"
+ import { FetchHttpClient, HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http"
+ import { Parser } from "htmlparser2"
++import { App } from "../../app.js"
+ import { Mime } from "../../mime.js"
+ import { Permission } from "../../permission.js"
+ import { convertHTMLToMarkdown, MAX_MARKDOWN_BYTES } from "../html-markdown.js"
+@@ -58,16 +59,7 @@ const headers = (format: Format, userAgent: string) => ({
+   "Accept-Language": "en-US,en;q=0.9",
+ })
+ 
+-const openCodeUserAgent =
+-  "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; localcode-User/1.0"
+-
+-const isCloudflareChallenge = (error: unknown) => {
+-  if (!HttpClientError.isHttpClientError(error) || error.reason._tag !== "StatusCodeError") return false
+-  const response = error.reason.response
+-  return response.status === 403 && response.headers["cf-mitigated"] === "challenge"
+-}
+-
+-const request = (url: string, format: Format, userAgent = openCodeUserAgent) =>
++const request = (url: string, format: Format, userAgent: string) =>
+   HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders(headers(format, userAgent)))
+ 
+ const assertHttpUrl = (url: URL) => {
+@@ -85,7 +77,7 @@ const execute = (
+   check: (url: string) => Effect.Effect<void, Error>,
+   url: string,
+   format: Format,
+-  userAgent = openCodeUserAgent,
++  userAgent: string,
+   redirects = 0,
+ ): Effect.Effect<HttpClientResponse.HttpClientResponse, Error> =>
+   http.execute(request(url, format, userAgent)).pipe(
+@@ -311,8 +303,7 @@ export const Plugin = {
+                     metadata: { ...input, url: next },
+                     ...Permission.invocation(context),
+                   })
+-                const response = yield* execute(http, check, url, input.format).pipe(
+-                  Effect.catchIf(isCloudflareChallenge, () => execute(http, check, url, input.format, "opencode")),
++                const response = yield* execute(http, check, url, input.format, App.pageAgent(ctx.app)).pipe(
+                   Effect.mapError((error) => statusMessage(error, url) ?? error),
+                 )
+                 const contentType = response.headers["content-type"] || ""
+diff --git a/packages/core/src/websearch-choice.ts b/packages/core/src/websearch-choice.ts
+index 2b1fb88..1b87cde 100644
+--- a/packages/core/src/websearch-choice.ts
++++ b/packages/core/src/websearch-choice.ts
+@@ -13,7 +13,7 @@ export const values = ["recommended", "duckduckgo", "off"] as const
+ export type Choice = (typeof values)[number]
+ 
+ /** Better results first; the next one when a service fails. */
+-export const RECOMMENDED = ["exa", "parallel", "duckduckgo"] as const
++export const RECOMMENDED = ["parallel", "duckduckgo"] as const
+ 
+ /** Read on every use, so a change in Settings applies to the next search. */
+ export function read(): Choice | undefined {
+diff --git a/packages/core/src/websearch.ts b/packages/core/src/websearch.ts
+index 5a635f6..a71cbae 100644
+--- a/packages/core/src/websearch.ts
++++ b/packages/core/src/websearch.ts
+@@ -39,7 +39,7 @@ export const Selection = Schema.Union([
+ export type Selection = typeof Selection.Type
+ 
+ export interface ProviderImplementation extends Provider {
+-  readonly execute: (input: ProviderInput) => Effect.Effect<readonly Result[], unknown>
++  readonly execute: (input: ProviderInput & { readonly sessionID?: string }) => Effect.Effect<readonly Result[], unknown>
+ }
+ 
+ export class ProviderRequiredError extends Schema.TaggedError<ProviderRequiredError>()(
+@@ -194,6 +194,7 @@ const layer = Layer.effect(
+     const queryRecommended = Effect.fn("WebSearch.recommended")(function* (
+       input: Input,
+       onProvider: ((provider: Provider) => Effect.Effect<void>) | undefined,
++      sessionID: Session.ID | undefined,
+     ) {
+       const now = yield* Clock.currentTimeMillis
+       const all = recommended()
+@@ -205,7 +206,7 @@ const layer = Layer.effect(
+         }
+         if (onProvider) yield* onProvider({ id: provider.id, name: provider.name })
+         const result = yield* provider
+-          .execute({ query: input.query })
++          .execute({ query: input.query, sessionID })
+           .pipe(Effect.flatMap(decodeResults), Effect.result)
+         if (result._tag === "Success") return new Response({ providerID: provider.id, results: result.success })
+         const error = refusal(result.failure)
+@@ -268,7 +269,7 @@ const layer = Layer.effect(
+           ? yield* requireProvider(state.get().providers, input.providerID)
+           : yield* defaultProvider(choice)
+         if (!provider) return yield* new ProviderRequiredError()
+-        if (choice === "recommended") return yield* queryRecommended(input, options?.onProvider)
++        if (choice === "recommended") return yield* queryRecommended(input, options?.onProvider, options?.sessionID)
+         // Keep the cell for this query so deletion/movement cannot reinsert an in-flight session's entry.
+         const affinity = preferred.get(options?.sessionID) ?? { provider: undefined }
+         if (choice === "random") {
+diff --git a/packages/core/test/plugin/localcode.test.ts b/packages/core/test/plugin/localcode.test.ts
+index 21b2a02..6cec5e0 100644
+--- a/packages/core/test/plugin/localcode.test.ts
++++ b/packages/core/test/plugin/localcode.test.ts
+@@ -1,5 +1,6 @@
+ import { describe, expect, test } from "bun:test"
+ import { WebSearchDuckDuckGo } from "../../src/plugin/websearch/duckduckgo"
++import * as WebSearchPassages from "@opencode/core/plugin/websearch/passages"
+ import { inputs, liftThoughtBanForImages, loaded, localTitle, localToolSchema, pinSideRequest, stepReserve, variants } from "../../src/plugin/provider/localcode"
+ import { LocalContext } from "../../src/session/local-context"
+ import { LocalCodeTools } from "../../src/plugin/provider/localcode-tools"
+@@ -138,6 +139,44 @@ describe("duckduckgo web search", () => {
+     expect(WebSearchDuckDuckGo.parse(html, 1)).toHaveLength(1)
+   })
+ 
++  const reader = (pages: Record<string, string | { to: string } | "hang">) => {
++    const opened: string[] = []
++    const open: WebSearchPassages.Open = async (url, init) => {
++      opened.push(url)
++      expect(new Headers(init.headers).get("user-agent")).toBe("localcode/1")
++      const page = pages[url]
++      if (page === "hang") return new Promise((_, reject) => init.signal!.addEventListener("abort", () => reject(new Error("late"))))
++      if (typeof page === "object") return new Response("", { status: 301, headers: { location: page.to } })
++      return page === undefined ? new Response("no", { status: 403 }) : new Response(page, { headers: { "content-type": "text/html" } })
++    }
++    const read = (urls: string[], query: string, signal = new AbortController().signal) =>
++      WebSearchPassages.read(urls.map((url) => ({ url, content: "snippet" })), query, signal, "localcode/1", open)
++    return { read, opened }
++  }
++
++  test("the parts of the page that answer the query come with a result", async () => {
++    const filler = Array.from({ length: 40 }, (_, i) => `<p>Paragraph ${i} about the weather and the sea.</p>`).join("")
++    const { read } = reader({
++      "https://a.com/1": { to: "https://a.com/2" },
++      "https://a.com/2": `<nav>most read story menu</nav>${filler}<h2>Records</h2><p>The <a href="https://x.com">most read story</a> had 43 million page views.</p>${filler}`,
++    })
++    const [first, refused] = await read(["https://a.com/1", "https://b.com/"], "most read story page views")
++    expect(first.content).toBe("snippet\n\n## Records\nThe most read story had 43 million page views.")
++    expect(refused.content).toBe("snippet")
++  })
++
++  test("only the first results are opened, and never a server on this Mac or its network", async () => {
++    const { read, opened } = reader({ "https://a.com/": { to: "http://127.0.0.1:8123/status" }, "https://b.com/": { to: "http://router.local/" } })
++    const urls = ["https://a.com/", "https://b.com/", "http://localhost:1/", "http://192.168.0.1/", "http://[::1]/", "https://c.com/6"]
++    expect((await read(urls, "status")).map((item) => item.content)).toEqual(urls.map(() => "snippet"))
++    expect(opened).toEqual(["https://a.com/", "https://b.com/"])
++  })
++
++  test("a page that does not answer keeps its snippet", async () => {
++    const { read } = reader({ "https://a.com/": "hang", "https://b.com/": "<p>status is green</p>" })
++    expect((await read(["https://a.com/", "https://b.com/"], "status", AbortSignal.timeout(50))).map((item) => item.content)).toEqual(["snippet", "snippet\n\nstatus is green"])
++  })
++
+   test("the page for robots is a refusal, an empty page is not", async () => {
+     const pages: Record<string, [string, number, Record<string, string>?]> = {
+       "/robot": ['<div class="anomaly-modal__title">Unfortunately, bots use DuckDuckGo too.</div>', 202],
+diff --git a/packages/core/test/tool-webfetch.test.ts b/packages/core/test/tool-webfetch.test.ts
+index f878d43..a00ea4b 100644
+--- a/packages/core/test/tool-webfetch.test.ts
++++ b/packages/core/test/tool-webfetch.test.ts
+@@ -21,8 +21,8 @@ const webFetchToolNode = makeLocationNode({
+ })
+ 
+ const sessionID = Session.ID.make("ses_webfetch_test")
+-const webFetchUserAgent =
+-  "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; localcode-User/1.0"
++// Not "Mozilla/5.0 ...": sites refuse a program that half claims to be a browser.
++const webFetchUserAgent = "localcode/test"
+ const requests: Array<{ readonly url: string; readonly headers: Record<string, string> }> = []
+ const assertions: Permission.AssertInput[] = []
+ const checks: Permission.AssertInput[] = []
+@@ -876,28 +876,6 @@ describe("WebFetchTool registration", () => {
+     }),
+   )
+ 
+-  it.effect("retries Cloudflare challenges with an honest user agent", () =>
+-    Effect.gen(function* () {
+-      reset()
+-      let count = 0
+-      respond = () =>
+-        Effect.succeed(
+-          ++count === 1
+-            ? new Response("challenge", { status: 403, headers: { "cf-mitigated": "challenge" } })
+-            : new Response("ok", { headers: { "content-type": "text/plain" } }),
+-        )
+-      const registry = yield* Tool.Service
+-
+-      expect(yield* executeTool(registry, call({ url: "https://1.1.1.1", format: "text" }))).toMatchObject({
+-        status: "completed",
+-        content: [{ type: "text", text: "ok" }],
+-      })
+-      expect(requests).toHaveLength(2)
+-      expect(requests[0]?.headers["user-agent"]).toBe(webFetchUserAgent)
+-      expect(requests[1]?.headers["user-agent"]).toBe("opencode")
+-    }),
+-  )
+-
+   it.effect("does not retry ordinary 403 responses", () =>
+     Effect.gen(function* () {
+       reset()
+diff --git a/packages/core/test/tool-websearch.test.ts b/packages/core/test/tool-websearch.test.ts
+index 454e49f..86ef5e0 100644
+--- a/packages/core/test/tool-websearch.test.ts
++++ b/packages/core/test/tool-websearch.test.ts
+@@ -211,7 +211,7 @@ describe("WebSearchTool registration", () => {
+   it.effect("searches with the recommended services when nothing was chosen", () =>
+     Effect.gen(function* () {
+       const fixture = yield* setup
+-      expect(yield* ask(fixture, "one")).toMatchObject({ status: "completed", metadata: { provider: "exa" } })
++      expect(yield* ask(fixture, "one")).toMatchObject({ status: "completed", metadata: { provider: "parallel" } })
+       expect(fixture.events).toEqual(["permission", "query"])
+     }),
+   )
+@@ -236,7 +236,6 @@ describe("WebSearchTool registration", () => {
+       fixture.error = TestWebSearch.httpError()
+       const result = JSON.stringify(yield* ask(fixture, "one"))
+       for (const part of [
+-        "Exa allows no more",
+         "Parallel allows no more",
+         "DuckDuckGo allows no more",
+         "do not reword it",
+diff --git a/packages/core/test/websearch.test.ts b/packages/core/test/websearch.test.ts
+index c6a5eb9..7636c1c 100644
+--- a/packages/core/test/websearch.test.ts
++++ b/packages/core/test/websearch.test.ts
+@@ -82,8 +82,8 @@ describe("WebSearch", () => {
+           ],
+         }),
+       )
+-      expect((yield* websearch.query({ query: "default" })).providerID).toBe(WebSearch.ID.make("exa"))
+-      expect(parallel.calls).toEqual([{ query: "effect" }])
++      expect((yield* websearch.query({ query: "default" })).providerID).toBe(parallel.providerID)
++      expect(parallel.calls).toEqual([{ query: "effect" }, { query: "default" }])
+       expect(test.queries).toEqual([{ query: "effect", providerID: parallel.providerID }, { query: "default" }])
+     }),
+   )
+@@ -94,7 +94,7 @@ describe("WebSearch", () => {
+       yield* register("parallel")
+       const websearch = yield* WebSearch.Service
+ 
+-      expect((yield* websearch.query({ query: "layers" })).providerID).toBe(WebSearch.ID.make("exa"))
++      expect((yield* websearch.query({ query: "layers" })).providerID).toBe(WebSearch.ID.make("parallel"))
+     }),
+   )
+ 
+@@ -600,11 +600,11 @@ describe("WebSearch", () => {
+ 
+   it.effect("falls back when the configured default is unavailable", () =>
+     Effect.gen(function* () {
+-      yield* register("exa")
++      yield* register("parallel")
+       const websearch = yield* WebSearch.Service
+       yield* websearch.transform((editor) => editor.default.set(WebSearch.ID.make("missing")))
+ 
+-      expect((yield* websearch.query({ query: "fallback" })).providerID).toBe(WebSearch.ID.make("exa"))
++      expect((yield* websearch.query({ query: "fallback" })).providerID).toBe(WebSearch.ID.make("parallel"))
+     }),
+   )
+ 
+@@ -621,87 +621,83 @@ describe("WebSearch", () => {
+ })
+ 
+ describe("recommended web search", () => {
+-  const three = Effect.gen(function* () {
++  const both = Effect.gen(function* () {
+     const duckduckgo = yield* register("duckduckgo")
+     const parallel = yield* register("parallel")
+-    const exa = yield* register("exa")
+-    return { exa, parallel, duckduckgo, websearch: yield* WebSearch.Service }
++    return { parallel, duckduckgo, websearch: yield* WebSearch.Service }
+   })
+   const used = (services: Record<string, { calls: readonly unknown[] }>) => [
+-    services.exa.calls.length,
+     services.parallel.calls.length,
+     services.duckduckgo.calls.length,
+   ]
+ 
+   it.effect("uses the first service, and an empty answer is an answer", () =>
+     Effect.gen(function* () {
+-      const s = yield* three
++      const s = yield* both
+       yield* s.websearch.transform((editor) =>
+-        editor.add({ id: s.exa.providerID, name: "Exa", execute: () => Effect.succeed([]) }),
++        editor.add({ id: s.parallel.providerID, name: "Parallel", execute: () => Effect.succeed([]) }),
+       )
+-      expect(yield* s.websearch.query({ query: "nothing" })).toMatchObject({ providerID: "exa", results: [] })
+-      expect(s.parallel.calls).toEqual([])
++      expect(yield* s.websearch.query({ query: "nothing" })).toMatchObject({ providerID: "parallel", results: [] })
++      expect(s.duckduckgo.calls).toEqual([])
+     }),
+   )
+ 
+   it.effect("moves on when a service refuses, and leaves it alone for as long as it asked", () =>
+     Effect.gen(function* () {
+-      const s = yield* three
+-      s.exa.failure.cause = TestWebSearch.httpError(429, "120")
+-      expect((yield* s.websearch.query({ query: "a" })).providerID).toBe(s.parallel.providerID)
+-      s.exa.failure.cause = undefined
+-      expect((yield* s.websearch.query({ query: "b" })).providerID).toBe(s.parallel.providerID)
+-      expect(used(s as any)).toEqual([1, 2, 0])
++      const s = yield* both
++      s.parallel.failure.cause = TestWebSearch.httpError(429, "120")
++      expect((yield* s.websearch.query({ query: "a" })).providerID).toBe(s.duckduckgo.providerID)
++      s.parallel.failure.cause = undefined
++      expect((yield* s.websearch.query({ query: "b" })).providerID).toBe(s.duckduckgo.providerID)
++      expect(used(s as any)).toEqual([1, 2])
+       yield* TestClock.adjust("2 minutes")
+-      expect((yield* s.websearch.query({ query: "c" })).providerID).toBe(s.exa.providerID)
++      expect((yield* s.websearch.query({ query: "c" })).providerID).toBe(s.parallel.providerID)
+     }),
+   )
+ 
+   it.effect("moves on after any failure, and asks the service again on the next search when it named no time", () =>
+     Effect.gen(function* () {
+-      const s = yield* three
++      const s = yield* both
+       const failures = [429, 403, 404, 410, 400, 503].map((status) => TestWebSearch.httpError(status))
+       for (const cause of [...failures, new Error("unexpected answer"), WebSearch.unreadable()]) {
+-        s.exa.failure.cause = cause
+-        expect((yield* s.websearch.query({ query: "a" })).providerID).toBe(s.parallel.providerID)
+-        s.exa.failure.cause = undefined
+-        expect((yield* s.websearch.query({ query: "b" })).providerID).toBe(s.exa.providerID)
++        s.parallel.failure.cause = cause
++        expect((yield* s.websearch.query({ query: "a" })).providerID).toBe(s.duckduckgo.providerID)
++        s.parallel.failure.cause = undefined
++        expect((yield* s.websearch.query({ query: "b" })).providerID).toBe(s.parallel.providerID)
+       }
+-      expect(s.duckduckgo.calls).toEqual([])
+     }),
+   )
+ 
+   it.effect("when all fail, the error names each service and its reason", () =>
+     Effect.gen(function* () {
+-      const s = yield* three
+-      s.exa.failure.cause = TestWebSearch.httpError(429, "60")
+-      s.parallel.failure.cause = TestWebSearch.httpError(404)
++      const s = yield* both
++      s.parallel.failure.cause = TestWebSearch.httpError(429, "60")
+       s.duckduckgo.failure.cause = new Error("unexpected answer")
+       const message = () =>
+         s.websearch.query({ query: "a" }).pipe(
+           Effect.flip,
+           Effect.map((error) => (error instanceof WebSearch.RequestError ? (error.cause as Error).message : error)),
+         )
+-      const others = "PARALLEL refused the search (HTTP 404); DUCKDUCKGO gave an answer that could not be read"
+-      expect(yield* message()).toBe(`EXA allows no more searches for now (HTTP 429); ${others}`)
++      const others = "DUCKDUCKGO gave an answer that could not be read"
++      expect(yield* message()).toBe(`PARALLEL allows no more searches for now (HTTP 429); ${others}`)
+       // The service that named a time is not asked before it.
+-      expect(yield* message()).toBe(`EXA asked to wait before the next search; ${others}`)
+-      expect(used(s as any)).toEqual([1, 2, 2])
++      expect(yield* message()).toBe(`PARALLEL asked to wait before the next search; ${others}`)
++      expect(used(s as any)).toEqual([1, 2])
+     }),
+   )
+ 
+   it.effect("the user's own key being refused is shown, not hidden behind the next service", () =>
+     Effect.gen(function* () {
+-      const s = yield* three
+-      s.exa.failure.cause = new WebSearch.RefusedError({ message: "refused with your key", keyed: true })
+-      expect(yield* s.websearch.query({ query: "a" }).pipe(Effect.flip)).toMatchObject({ providerID: "exa" })
+-      expect(s.parallel.calls).toEqual([])
++      const s = yield* both
++      s.parallel.failure.cause = new WebSearch.RefusedError({ message: "refused with your key", keyed: true })
++      expect(yield* s.websearch.query({ query: "a" }).pipe(Effect.flip)).toMatchObject({ providerID: "parallel" })
++      expect(s.duckduckgo.calls).toEqual([])
+     }),
+   )
+ 
+   it.effect("the saved choice wins over an older one", () =>
+     Effect.gen(function* () {
+-      const s = yield* three
++      const s = yield* both
+       yield* s.websearch.select("random")
+       chooseWebSearch("duckduckgo")
+       expect((yield* s.websearch.query({ query: "a" })).providerID).toBe(s.duckduckgo.providerID)
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index 3e26d32..bc80433 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -253,11 +253,11 @@ export const settings: Setting[] = [
+     title: "Web search",
+     category: "Session",
+     path: ["session", "websearch"],
+-    description: "Recommended sends searches to Exa, then Parallel, then DuckDuckGo. DuckDuckGo alone gives shorter results.",
++    description: "Recommended sends searches to Parallel, and to DuckDuckGo when Parallel fails.",
+     default: "recommended",
+     values: ["recommended", "duckduckgo", "off"],
+     labels: ["recommended", "DuckDuckGo", "off"],
+-    keywords: ["websearch", "internet", "exa", "parallel", "duckduckgo", "search provider", "privacy"],
++    keywords: ["websearch", "internet", "parallel", "duckduckgo", "search provider", "privacy"],
+   },
+   {
+     title: "Project context",

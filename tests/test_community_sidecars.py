@@ -157,6 +157,22 @@ def test_no_head_for_an_unsupported_architecture_or_without_a_hash(home, monkeyp
     assert models_catalog.drafter_for(g, "G-Q4_K_M.gguf") is None
 
 
+def test_pack_of_pups_takes_the_qwen4_drafter_it_was_measured_with(home, monkeypatch):
+    meta = {**_meta("qwen4exp"), "cardData": {"license": "apache-2.0", "base_model": "LoyalAI/Pack-of-Pups"}}
+    monkeypatch.setattr(hf_community, "repo_meta", lambda r, refresh=False: meta)
+    monkeypatch.setattr(hf_community, "_tree", lambda r, rev: [_entry("pack-of-pups-PTQ1_S.gguf")])
+    g = hf_community.group("hf:someone/Pups-GGUF")
+    d = models_catalog.drafter_for(g, "pack-of-pups-PTQ1_S.gguf")
+    assert d.n_max == 2 and d.sha256 == models_catalog.DRAFTER_QWEN4.sha256  # one shared file
+    hf_community.remember(g, "pack-of-pups-PTQ1_S.gguf")
+    hf_community._groups.clear()
+    assert models_catalog.by_filename("pack-of-pups-PTQ1_S.gguf").drafter == d  # offline too
+    # An untested Qwen4 fine-tune gets none.
+    hf_community._groups.clear()
+    meta["cardData"]["base_model"] = "someone/Qwen4-Other"
+    assert models_catalog.drafter_for(hf_community.group("hf:someone/Other-GGUF"), "x-Q4_0.gguf") is None
+
+
 def test_head_downloads_only_with_the_model_and_when_it_fits(home, monkeypatch, tmp_path):
     """The supervisor's existing rule applies: the head comes with the download only when model and
     head fit on the GPU together, and the row's size counts it."""

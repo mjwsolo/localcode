@@ -99,22 +99,11 @@ def test_cap_monotonic_in_ram(monkeypatch):
 
 
 def test_target_num_ctx_applies_cap(monkeypatch):
-    # A path that would return 256K gets clamped down to the KV-fit ceiling.
     gw = _gw()
     monkeypatch.setattr(gw, "_system_ram_gb", lambda: 16)
-    monkeypatch.setattr(gw, "_target_num_ctx_uncapped", lambda o=None, mp=None: 262144)
-    monkeypatch.setattr(gw, "_kv_aware_ctx_ceiling", lambda mp, ram: 32768)
-    assert gw._target_num_ctx() == 32768
-
-
-def test_target_num_ctx_turbo_path_not_clamped(monkeypatch):
-    # When KV size isn't computable (turbo), the cap defers and the validated
-    # ceiling (here 128K) is returned unchanged — no regression.
-    gw = _gw()
-    monkeypatch.setattr(gw, "_system_ram_gb", lambda: 64)
-    monkeypatch.setattr(gw, "_target_num_ctx_uncapped", lambda o=None, mp=None: 131072)
-    monkeypatch.setattr(gw, "_kv_aware_ctx_ceiling", lambda mp, ram: 1_000_000)
-    assert gw._target_num_ctx() == 131072
+    monkeypatch.setattr(gw, "_kv_bytes_per_token", lambda mp=None: 1000.0)
+    monkeypatch.setattr(gw, "_kv_aware_ctx_ceiling", lambda mp, ram: 8192)
+    assert gw._target_num_ctx() == 8192
 
 
 def test_explicit_override_bypasses_cap(monkeypatch):

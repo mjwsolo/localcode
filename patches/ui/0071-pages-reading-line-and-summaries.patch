@@ -1,0 +1,1033 @@
+diff --git a/bun.lock b/bun.lock
+--- a/bun.lock
++++ b/bun.lock
+@@ -224,7 +224,6 @@
+         "@modelcontextprotocol/client": "2.4.0",
+         "@modelcontextprotocol/core": "2.4.0",
+         "@modelcontextprotocol/server": "2.4.0",
+-        "@mozilla/readability": "0.6.0",
+         "@opencode/ai": "workspace:*",
+         "@opencode/codemode": "workspace:*",
+         "@opencode/plugin": "workspace:*",
+@@ -248,7 +247,6 @@
+         "immer": "11.1.4",
+         "jose": "6.0.11",
+         "jsonc-parser": "3.3.1",
+-        "linkedom": "0.18.15",
+         "mime-types": "3.0.2",
+         "undici": "8.12.3",
+         "vscode-jsonrpc": "8.2.1",
+@@ -1705,8 +1703,6 @@
+ 
+     "@modelcontextprotocol/server": ["@modelcontextprotocol/server@2.4.0", "", { "dependencies": { "@modelcontextprotocol/core": "2.4.0", "zod": "^4.2.0" } }, "sha512-rgR9yxSaAJ+bcsi/XroT/S2AfPiIWloXAnrdfYSCms9ivVju0ishu/wW0J21Ho6+ZOR1r7RyeRbjiRuF87ix5Q=="],
+ 
+-    "@mozilla/readability": ["@mozilla/readability@0.6.0", "", {}, "sha512-juG5VWh4qAivzTAeMzvY9xs9HY5rAcr2E4I7tiSSCokRFi7XIZCAu92ZkSTsIj1OPceCifL3cpfteP3pDT9/QQ=="],
+-
+     "@napi-rs/lzma-linux-x64-gnu": ["@napi-rs/lzma-linux-x64-gnu@1.5.1", "", { "os": "linux", "cpu": "x64" }, "sha512-oTXEIha4SsuXdTA4Iyskj0kpdx2yVXdhd75c2v3xGrHFfVMsbhTPZU/nMPL4sWKo4pBHm3aucLaqGlF696dTyQ=="],
+ 
+     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.2.5", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1 || ^2.0.0-alpha.4", "@emnapi/runtime": "^1.7.1 || ^2.0.0-alpha.4" } }, "sha512-HshSvXzmBxNzqejd3k/KemgQ3hdREUYFRRrgxOZ+gPljDIsO2SDZrVZMd4Z/HsxudQbE62OVyVFE8z9BCurfjA=="],
+@@ -2681,7 +2677,7 @@
+ 
+     "body-parser": ["body-parser@2.4.0", "", { "dependencies": { "bytes": "^3.1.2", "content-type": "^2.1.0", "debug": "^4.4.3", "http-errors": "^2.0.1", "iconv-lite": "^0.7.3", "on-finished": "^2.4.1", "qs": "^6.16.1", "raw-body": "^3.0.2", "type-is": "^2.1.0" } }, "sha512-Ifk1KcLrxaGt1occQagQNFNNOqRt1LFuehEnHHzB8Z6cRgIxRU1TBaiIsUiCdA+gy5PL7Y1IX31DNKkRmxtXjQ=="],
+ 
+-    "boolbase": ["boolbase@2.0.0", "", {}, "sha512-DkVaaQHymRhpYEYo9x1oo7Q7B0Y6KJUsjm3c9eTyFDby4MHLBTwZ6ZDWBel5zrYxj1WsZgC5oLpiz+93MluXeA=="],
++    "boolbase": ["boolbase@1.0.0", "", {}, "sha512-JZOSA7Mo9sNGB8+UjSgzdLtokWAky1zbztM3WRLCbZ70/3cTANmQmOdR7y2g+J0e2WXywy1yS468tY+IruqEww=="],
+ 
+     "boolean": ["boolean@3.2.0", "", {}, "sha512-d0II/GO9uf9lfUHH2BQsjxzRJZBdsjgsBiW4BvhWk/3qoKwQFjIDVN19PfX8F2D/r9PCMTtLWjYVCFrpeYUzsw=="],
+ 
+@@ -2835,16 +2831,14 @@
+ 
+     "css-gradient-parser": ["css-gradient-parser@0.0.17", "", {}, "sha512-w2Xy9UMMwlKtou0vlRnXvWglPAceXCTtcmVSo8ZBUvqCV5aXEFP/PC6d+I464810I9FT++UACwTD5511bmGPUg=="],
+ 
+-    "css-select": ["css-select@7.0.0", "", { "dependencies": { "boolbase": "^2.0.0", "css-what": "^8.0.0", "domhandler": "^6.0.1", "domutils": "^4.0.2", "nth-check": "^3.0.1" } }, "sha512-snmjEVXy+1LnwXdxhYvTMj1d9tOh4HxkA1YmoayVBeeyR2C14Pum7fcxJIm4SswYspVy866eYNwlH6xC3/VH5g=="],
++    "css-select": ["css-select@5.2.2", "", { "dependencies": { "boolbase": "^1.0.0", "css-what": "^6.1.0", "domhandler": "^5.0.2", "domutils": "^3.0.1", "nth-check": "^2.0.1" } }, "sha512-TizTzUddG/xYLA3NXodFM0fSbNizXjOKhqiQQwvhlspadZokn1KDy0NZFS0wuEubIYAV5/c1/lAr0TaaFXEXzw=="],
+ 
+     "css-to-react-native": ["css-to-react-native@3.2.0", "", { "dependencies": { "camelize": "^1.0.0", "css-color-keywords": "^1.0.0", "postcss-value-parser": "^4.0.2" } }, "sha512-e8RKaLXMOFii+02mOlqwjbD00KSEKqblnpO9e++1aXS1fPQOpS1YoqdVHBqPjHNoxeF2mimzVqawm2KCbEdtHQ=="],
+ 
+-    "css-what": ["css-what@8.1.0", "", {}, "sha512-P7VMq265N8+Qgb8o6dPpyGgq4oPa8kLaLKOadQva5Tk+JwPALXRh9TIqN3U4moxXJIUFrMFbgqg9D54FuWpGgQ=="],
++    "css-what": ["css-what@6.2.2", "", {}, "sha512-u/O3vwbptzhMs3L1fQE82ZSLHQQfto5gyZzwteVIEyeaY5Fc7R4dapF/BvRoSYFeqfBk4m0V1Vafq5Pjv25wvA=="],
+ 
+     "cssesc": ["cssesc@3.0.0", "", { "bin": { "cssesc": "bin/cssesc" } }, "sha512-/Tb/JcjK111nNScGob5MNtsntNM1aCNUDipB/TkwZFhyDrrE47SOx/18wF2bbjgc3ZzCSKW1T5nt5EbFoAz/Vg=="],
+ 
+-    "cssomnom": ["cssomnom@0.1.12", "", {}, "sha512-nlsLjRxRN2RPomw3r+e+oD3KQBbEbKK0+oBUATbodf5N38FlOMg/5nqV0CdClNvpVsjFLikD63H6dgKTgeuuUg=="],
+-
+     "csstype": ["csstype@3.2.3", "", {}, "sha512-z1HGKcYy2xA8AGQfwrn0PAy+PB7X/GSj3UVJW9qKyn43xWa+gl5nXmU4qqLMRzWVLFC8KusUX8T/0kCiOYpAIQ=="],
+ 
+     "d3-array": ["d3-array@3.2.4", "", { "dependencies": { "internmap": "1 - 2" } }, "sha512-tdQAmyA18i4J7wprpYq8ClcxZy3SC31QMeByyCFyRt7BVHdREQZ5lpzoe5mFEYZUWe+oq8HBvk9JjpibyEV4Jg=="],
+@@ -3233,8 +3227,6 @@
+ 
+     "html-entities": ["html-entities@2.3.3", "", {}, "sha512-DV5Ln36z34NNTDgnz0EWGBLZENelNAtkiFA4kyNOG2tDI6Mz1uSWiq1wAKdyjnJwyDiDO7Fa2SO1CTxPXL8VxA=="],
+ 
+-    "html-escaper": ["html-escaper@3.0.3", "", {}, "sha512-RuMffC89BOWQoY0WKGpIhn5gX3iI54O6nRA0yC124NYVtzjmFWBIiFd8M0x+ZdX0P9R4lADg1mgP8C7PxGOWuQ=="],
+-
+     "html-to-image": ["html-to-image@1.11.13", "", {}, "sha512-cuOPoI7WApyhBElTTb9oqsawRvZ0rHhaHwghRLlTuffoD1B2aDemlCruLeZrUIIdvG7gs9xeELEPm6PhuASqrg=="],
+ 
+     "html-void-elements": ["html-void-elements@3.0.0", "", {}, "sha512-bEqo66MRXsUGxWHV5IP0PUiAWwoEjba4VCzg0LjFJBpchPaTfyfCKTG6bc5F8ucKec3q5y6qOdGyYTSBEvhCrg=="],
+@@ -3491,8 +3483,6 @@
+ 
+     "linebreak": ["linebreak@1.1.0", "", { "dependencies": { "base64-js": "0.0.8", "unicode-trie": "^2.0.0" } }, "sha512-MHp03UImeVhB7XZtjd0E4n6+3xr5Dq/9xI/5FptGk5FrbDR3zagPa2DS6U8ks/3HjbKWG9Q1M2ufOzxV2qLYSQ=="],
+ 
+-    "linkedom": ["linkedom@0.18.15", "", { "dependencies": { "css-select": "^7.0.0", "cssomnom": "^0.1.11", "html-escaper": "^3.0.3", "htmlparser2": "^10.1.0", "uhyphen": "^0.2.0" }, "peerDependencies": { "canvas": ">= 2" }, "optionalPeers": ["canvas"] }, "sha512-o0w7eD/SvoCao+pUi6dzocCLuMR11g4Tv/et0W2OUzwWmUcewntSzyl+Ua/K+0yKym0Y/Mav3nFAaI5Av5jvZg=="],
+-
+     "locate-path": ["locate-path@6.0.0", "", { "dependencies": { "p-locate": "^5.0.0" } }, "sha512-iPZK6eYjbxRu3uB4/WZ3EsEIMJFMqAoopl3R+zuq0UjcAm/MO6KCweDgPfP3elTztoKP3KtnVHxTn2NHBSDVUw=="],
+ 
+     "lodash": ["lodash@4.18.1", "", {}, "sha512-dMInicTPVE8d1e5otfwmmjlxkZoUpiVLwyeTdUsi/Caj/gfzzblBcCE5sRHV/AsjuCmxWrte2TNGSYuCeCq+0Q=="],
+@@ -3743,7 +3733,7 @@
+ 
+     "npm-registry-fetch": ["npm-registry-fetch@19.1.1", "", { "dependencies": { "@npmcli/redact": "^4.0.0", "jsonparse": "^1.3.1", "make-fetch-happen": "^15.0.0", "minipass": "^7.0.2", "minipass-fetch": "^5.0.0", "minizlib": "^3.0.1", "npm-package-arg": "^13.0.0", "proc-log": "^6.0.0" } }, "sha512-TakBap6OM1w0H73VZVDf44iFXsOS3h+L4wVMXmbWOQroZgFhMch0juN6XSzBNlD965yIKvWg2dfu7NSiaYLxtw=="],
+ 
+-    "nth-check": ["nth-check@3.0.1", "", { "dependencies": { "boolbase": "^2.0.0" } }, "sha512-GX0gsdbGVCgnRgbeGaubfjpBXyYRWOOCVeYh08bSQvDZqxz5ndXs1OTfAt/h36G1xvI94YIspsI0sVFqAV9+RQ=="],
++    "nth-check": ["nth-check@2.1.1", "", { "dependencies": { "boolbase": "^1.0.0" } }, "sha512-lqjrjmaOoAnWfMmBPL+XNnynZh2+swxiX3WUE0s4yEHI6m+AwrK2UZOimIRl3X/4QctVqS8AiZjFqyOGrMXb/w=="],
+ 
+     "object-assign": ["object-assign@4.1.1", "", {}, "sha512-rJgTQnkUnH1sFw8yT6VSU3zD3sWmu6sZhIseY8VX+GRu3P6F7Fu+JNDoXfklElbLJSnc3FUQHVe4cU5hj+BcUg=="],
+ 
+@@ -4271,8 +4261,6 @@
+ 
+     "typescript": ["@typescript/typescript6@6.0.2", "", { "dependencies": { "@typescript/old": "npm:typescript@^6" }, "bin": { "tsc6": "bin/tsc6" } }, "sha512-mbCddXd+jm7hfx7w2YU64/Av4/NqqeG3GoRZgxPcgoTxYjhrcfJRw9ULch71SS4G+Q3bOXFhRvPqjguN0Hyp5w=="],
+ 
+-    "uhyphen": ["uhyphen@0.2.0", "", {}, "sha512-qz3o9CHXmJJPGBdqzab7qAYuW8kQGKNEuoHFYrBwV6hWIMcpAmxDLXojcHfFr9US1Pe6zUswEIJIbLI610fuqA=="],
+-
+     "unbox-primitive": ["unbox-primitive@1.1.0", "", { "dependencies": { "call-bound": "^1.0.3", "has-bigints": "^1.0.2", "has-symbols": "^1.1.0", "which-boxed-primitive": "^1.1.1" } }, "sha512-nWJ91DjeOkej/TA8pXQ3myruKpKEYgqvpw9lz4OPHj/NWFNluYrjbz9j01CJ8yKQd2g4jFoOkINCTW2I5LEEyw=="],
+ 
+     "undici": ["undici@8.12.3", "", {}, "sha512-+fdndUTwBP86cVjihTp21hZHo7d6oj1c/47XPA3lL8mM0XHs+C4EkcjmgRsFnFk2f/UONGDy9ItBItmXsLOQHw=="],
+@@ -4705,10 +4693,6 @@
+ 
+     "cross-spawn/which": ["which@2.0.2", "", { "dependencies": { "isexe": "^2.0.0" }, "bin": { "node-which": "./bin/node-which" } }, "sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA=="],
+ 
+-    "css-select/domhandler": ["domhandler@6.0.1", "", { "dependencies": { "domelementtype": "^3.0.0" } }, "sha512-gYzvtM72ZtxQO0T048kd6HWSbbGCNOUwcnfQ01cqIJ4X2IYKFFHZ5mKvrQETcFXxsRObZulDaKmy//R7TPtsBg=="],
+-
+-    "css-select/domutils": ["domutils@4.1.2", "", { "dependencies": { "dom-serializer": "^3.2.0", "domelementtype": "^3.0.0", "domhandler": "^6.0.0" } }, "sha512-oSgrKh9KaGyxAsJSThQksmgAExC1H+pns6jiR63KYshmOIO96L5mt77RwcjsVT9SyRH/AyjLOVqORK49HQ+XAg=="],
+-
+     "dir-compare/minimatch": ["minimatch@3.1.5", "", { "dependencies": { "brace-expansion": "^1.1.7" } }, "sha512-VgjWUsnnT6n+NUk6eZq77zeFdpW2LWDzP6zFGrCbHXiYNul5Dzqk2HHQ5uFH2DNW5Xbp8+jVzaeNt94ssEEl4w=="],
+ 
+     "dmg-builder/js-yaml": ["js-yaml@4.3.2", "", { "dependencies": { "argparse": "^2.0.1" }, "bin": { "js-yaml": "bin/js-yaml.js" } }, "sha512-SFNOvSJ+Dgf/9An904Yx+CgSlIPCkIpao4qo51lpee25TIRejdH3rhR4EZMGoNx3/TP3O+wzWuiTFl4sqbltzA=="],
+@@ -4777,8 +4761,6 @@
+ 
+     "linebreak/base64-js": ["base64-js@0.0.8", "", {}, "sha512-3XSA2cR/h/73EzlXXdU6YNycmYI7+kicTxks4eJg2g39biHR84slg2+des+p7iHYhbRg/udIS4TD53WabcOUkw=="],
+ 
+-    "linkedom/htmlparser2": ["htmlparser2@10.1.0", "", { "dependencies": { "domelementtype": "^2.3.0", "domhandler": "^5.0.3", "domutils": "^3.2.2", "entities": "^7.0.1" } }, "sha512-VTZkM9GWRAtEpveh7MSF6SjjrpNVNNVJfFup7xTY3UpFtm67foy9HDVXneLtFVt4pMz5kZtgNcvCniNFb1hlEQ=="],
+-
+     "mdast-util-find-and-replace/escape-string-regexp": ["escape-string-regexp@5.0.0", "", {}, "sha512-/veY75JbMK4j1yjvuUxuVsiS/hr/4iHs9FTT6cgTexxdE0Ly/glccBAkloH/DofkjRbZU3bnoj38mOmhkZ0lHw=="],
+ 
+     "micromark-extension-mdxjs/acorn": ["acorn@8.18.0", "", { "bin": { "acorn": "bin/acorn" } }, "sha512-lGq+9yr1/GuAWaVYIHRjvvySG5/4VfKIvC8EWxStPdcDh/Ka7FG3twP6v4d5BkravUilhIAsG4Qj83t02LWUPQ=="],
+@@ -4801,8 +4783,6 @@
+ 
+     "node-gyp/undici": ["undici@6.29.1", "", {}, "sha512-EvRlUt/QqAEvXdQeRMYUfwOQsfzpDztykrG2owGEE/rBOBoYv9uF39ZzsNDh4lTFHhTr2XOZjKkYgueD12ZmGA=="],
+ 
+-    "node-html-parser/css-select": ["css-select@5.2.2", "", { "dependencies": { "boolbase": "^1.0.0", "css-what": "^6.1.0", "domhandler": "^5.0.2", "domutils": "^3.0.1", "nth-check": "^2.0.1" } }, "sha512-TizTzUddG/xYLA3NXodFM0fSbNizXjOKhqiQQwvhlspadZokn1KDy0NZFS0wuEubIYAV5/c1/lAr0TaaFXEXzw=="],
+-
+     "npm-package-arg/hosted-git-info": ["hosted-git-info@9.0.3", "", { "dependencies": { "lru-cache": "^11.1.0" } }, "sha512-Hc+ghLoSt6QaYZUv0WBiIvmMDZuZZ7oaDvdH8MbfOO4lOsxdXLEvuC6ePoGs9H1X9oCLyq6+NVN0MKqD+ydxyg=="],
+ 
+     "oxc-parser/@oxc-project/types": ["@oxc-project/types@0.141.0", "", {}, "sha512-S4as7z0j0xQkXcJlyY5ehntwK8/wRkQb9Cyqw+J/N2rkWGQGK0SxD6X6DhQTc7qsxVTBxXbxZtBJh3mr3PtIzQ=="],
+@@ -5031,12 +5011,6 @@
+ 
+     "cross-spawn/which/isexe": ["isexe@2.0.0", "", {}, "sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw=="],
+ 
+-    "css-select/domhandler/domelementtype": ["domelementtype@3.0.0", "", {}, "sha512-umCQid3jKbDmVjx8jGaW7uUykm4DEUeyV21hPxNMo2nV955DhUThwqyOIDtreepP31hl84X7G5U9ZfsWvIB3Pg=="],
+-
+-    "css-select/domutils/dom-serializer": ["dom-serializer@3.2.0", "", { "dependencies": { "domelementtype": "^3.0.0", "domhandler": "^6.0.0", "entities": "^9.0.0" } }, "sha512-qSwy2wBIDAEcElArdIvo2TIarfWJuyKrtmNFPQ43l3ADeEdvXxTcmjFKb+Xw+1ryolATMQLCsecVnypTnFeHKg=="],
+-
+-    "css-select/domutils/domelementtype": ["domelementtype@3.0.0", "", {}, "sha512-umCQid3jKbDmVjx8jGaW7uUykm4DEUeyV21hPxNMo2nV955DhUThwqyOIDtreepP31hl84X7G5U9ZfsWvIB3Pg=="],
+-
+     "dir-compare/minimatch/brace-expansion": ["brace-expansion@1.1.21", "", { "dependencies": { "balanced-match": "^1.0.0", "concat-map": "0.0.1" } }, "sha512-9zeA+KLZNNzglF2TPKRQEDyx6Yby7daAkuy8MiPzpXPsYDWi/DRM8jmwUDxokQjYqBpv5DgPiwD4h4ZZSy1Ujw=="],
+ 
+     "electron-winstaller/fs-extra/jsonfile": ["jsonfile@4.0.0", "", { "optionalDependencies": { "graceful-fs": "^4.1.6" } }, "sha512-m6F1R3z8jjlf2imQHS2Qez5sjKWQzbuuhuJ/FKYFRZvPE3PuHcSMVZzfsLhGVOkfd20obL5SWEBew5ShlquNxg=="],
+@@ -5147,12 +5121,6 @@
+ 
+     "nitro/rolldown/@rolldown/binding-win32-x64-msvc": ["@rolldown/binding-win32-x64-msvc@1.2.14", "", { "os": "win32", "cpu": "x64" }, "sha512-9mE94bf2GZUaR/fUSXCMpBoWkctu421Mi0ORpm4zqfbkjKep7RxzPFa5etcGs5h+2KApoWBOA/hAJa/7saGgEQ=="],
+ 
+-    "node-html-parser/css-select/boolbase": ["boolbase@1.0.0", "", {}, "sha512-JZOSA7Mo9sNGB8+UjSgzdLtokWAky1zbztM3WRLCbZ70/3cTANmQmOdR7y2g+J0e2WXywy1yS468tY+IruqEww=="],
+-
+-    "node-html-parser/css-select/css-what": ["css-what@6.2.2", "", {}, "sha512-u/O3vwbptzhMs3L1fQE82ZSLHQQfto5gyZzwteVIEyeaY5Fc7R4dapF/BvRoSYFeqfBk4m0V1Vafq5Pjv25wvA=="],
+-
+-    "node-html-parser/css-select/nth-check": ["nth-check@2.1.1", "", { "dependencies": { "boolbase": "^1.0.0" } }, "sha512-lqjrjmaOoAnWfMmBPL+XNnynZh2+swxiX3WUE0s4yEHI6m+AwrK2UZOimIRl3X/4QctVqS8AiZjFqyOGrMXb/w=="],
+-
+     "rimraf/glob/jackspeak": ["jackspeak@3.4.3", "", { "dependencies": { "@isaacs/cliui": "^8.0.2" }, "optionalDependencies": { "@pkgjs/parseargs": "^0.11.0" } }, "sha512-OGlZQpz2yfahA/Rd1Y8Cd9SIEsqvXkLVoSw/cgwhnhFMDbsQFeZYoJJ7bIZBS9BcamUW96asq/npPWugM+RQBw=="],
+ 
+     "rimraf/glob/minimatch": ["minimatch@9.0.9", "", { "dependencies": { "brace-expansion": "^2.0.2" } }, "sha512-OBwBN9AL4dqmETlpS2zasx+vTeWclWzkblfZk7KTA5j3jeOONz/tRCnZomUyvNg83wL5Zv9Ss6HMJXAgL8R2Yg=="],
+@@ -5379,8 +5347,6 @@
+ 
+     "@textjs/app/vite/postcss/nanoid": ["nanoid@3.3.20", "", { "bin": { "nanoid": "bin/nanoid.cjs" } }, "sha512-uKdg2G3GNCKQn9byYOpxbGqrT2fGO5KRt5J/8b3pok8rT6qxGWF6hxMyJiEYtAf+FVyYuD9hRaDqX5uPFYJ4ZQ=="],
+ 
+-    "css-select/domutils/dom-serializer/entities": ["entities@9.0.0", "", {}, "sha512-oJFNDJg3kTPwAD1cNn2+WmUq4wFoo09npc3Ydf1D7ED4smRiWrsKnaLxykrTWgyGEcusc87P5dxlAleol9kpkg=="],
+-
+     "dir-compare/minimatch/brace-expansion/balanced-match": ["balanced-match@1.0.2", "", {}, "sha512-3oSeUO0TMV67hN1AmbXsK4yaqU7tjiHlbxRDZOpH0KW9+CeX4bRAaX0Anxt0tx2MrpRpWwQaPwIlISEJhYU5Pw=="],
+ 
+     "filelist/minimatch/brace-expansion/balanced-match": ["balanced-match@1.0.2", "", {}, "sha512-3oSeUO0TMV67hN1AmbXsK4yaqU7tjiHlbxRDZOpH0KW9+CeX4bRAaX0Anxt0tx2MrpRpWwQaPwIlISEJhYU5Pw=="],
+diff --git a/packages/core/package.json b/packages/core/package.json
+--- a/packages/core/package.json
++++ b/packages/core/package.json
+@@ -110,7 +110,6 @@
+     "@modelcontextprotocol/client": "2.4.0",
+     "@modelcontextprotocol/core": "2.4.0",
+     "@modelcontextprotocol/server": "2.4.0",
+-    "@mozilla/readability": "0.6.0",
+     "@opencode/pty": "0.5.2",
+     "@opencode/ai": "workspace:*",
+     "@opencode/codemode": "workspace:*",
+@@ -134,7 +133,6 @@
+     "immer": "11.1.4",
+     "jose": "6.0.11",
+     "jsonc-parser": "3.3.1",
+-    "linkedom": "0.18.15",
+     "mime-types": "3.0.2",
+     "vscode-jsonrpc": "8.2.1",
+     "vscode-languageserver-types": "3.17.5",
+diff --git a/packages/core/src/session/compaction.ts b/packages/core/src/session/compaction.ts
+--- a/packages/core/src/session/compaction.ts
++++ b/packages/core/src/session/compaction.ts
+@@ -34,6 +34,7 @@ import { SessionHistory } from "./history.js"
+ import type { SessionMessage } from "./message.js"
+ import { SessionModelRequest } from "./model-request.js"
+ import { SessionRunnerModel } from "./runner/model.js"
++import { Repetition } from "./runner/repetition.js"
+ import { SessionRunnerRetry } from "./runner/retry.js"
+ import { toLLMMessages } from "./runner/to-llm-message.js"
+ import { SessionRecentText } from "./recent-text.js"
+@@ -101,6 +102,8 @@ type Prepared = Effect.Success<ReturnType<SessionModelRequest.Interface["compact
+ 
+ type Streamed = {
+   readonly text: string
++  /** The reply reached the output limit, or only repeated itself and was stopped. */
++  readonly cut?: boolean
+ }
+ 
+ /** A summary run off the critical path: it covers only `messages`, streams no deltas, and bills into `usage`. */
+@@ -209,7 +212,7 @@ Break the objective into smaller goals and report which are completed, which are
+ - [anything blocking progress, and why; otherwise "(none)"]
+ 
+ ## Findings
+-- [what has been found so far that the final answer or the remaining work needs: the actual figures, names, dates, quotes, results and the link or file each came from, copied exactly; or "(none)"]
++- [what has been found so far that the final answer or the remaining work needs: the actual figures, names, dates, short quotes, results and the link or file each came from, copied exactly; or "(none)"]
+ 
+ ## Next Move
+ 1. [ordered list of next actions, or "(none)"]
+@@ -225,7 +228,7 @@ List the files and directories, other than the current working directory, that a
+ const SUMMARY_RULES = `Rules:
+ - Keep each section concise. Use terse, single-line bullets, not prose paragraphs or nested lists.
+ - Prefer short references over detailed restatement. It is fine to leave out information the next agent can recover from the code or the files listed above.
+-- What came from the web, a command or a tool cannot be recovered from files. Write the findings the answer depends on out in full under Findings; never only say that they were found.
++- What came from the web, a command or a tool cannot be recovered from files. Write the facts the answer depends on under Findings, one short line each; never only say that they were found. Leave out everything the answer does not need: never copy whole pages, tables, lists or command output.
+ - That never applies to what the user stated or asked you to remember, even when a file also holds it: write each such fact and rule out in full, word for word, under Requirements. The next agent may be asked for it without opening any file.
+ - Preserve exact file paths, symbols, commands, error strings, URLs, and identifiers.
+ - Carry forward only user questions or requests that remain unanswered or require further action. Do not repeat ones that newer history has answered or resolved. Preserve exact wording when carrying one forward.
+@@ -258,7 +261,7 @@ export const buildPrompt = (update: boolean, legacy = false) => {
+           "The existing checkpoint was written with an earlier format that recorded far more detail than this one asks for. Rewrite it at the level of detail described below rather than carrying its detail forward. Keep its requirements, decisions, and open questions; they came from earlier conversation with the user.",
+         ]
+       : []),
+-    "Newer history always takes precedence over the existing checkpoint. Preserve previous information unless newer history clearly contradicts, supersedes, resolves, or makes it stale. If something is no longer relevant to continuing the work, you may remove it, except facts and rules the user stated or asked you to remember: keep those word for word unless the user changed them. Keep what is under Findings in full until the answer that needs it has been given.",
++    "Newer history always takes precedence over the existing checkpoint. Preserve previous information unless newer history clearly contradicts, supersedes, resolves, or makes it stale. If something is no longer relevant to continuing the work, you may remove it, except facts and rules the user stated or asked you to remember: keep those word for word unless the user changed them. Keep each fact under Findings until the answer that needs it has been given.",
+     "Incorporate newer requirements, decisions, findings, progress, and context. Reconcile Work State and Next Move: move completed work out of Active, remove resolved blockers and answered questions, and preserve unresolved or pending work.",
+     "Return only the updated Markdown sections. Do not reproduce the `<conversation-checkpoint>`, `<summary>`, or `<recent-context>` wrapper tags from the previous checkpoint.",
+     ...shared,
+@@ -354,7 +357,10 @@ export const layer = Layer.effect(
+       return yield* compaction.pipe(
+         Effect.matchEffect({
+           onSuccess: (result) => publish(selected, result),
+-          onFailure: (failure) => publish(selected, failure),
++          // A chat never stops because its summary failed: it goes on with what is there. `/compact` says what failed
++          // and changes nothing.
++          onFailure: (failure) =>
++            publish(selected, (trigger.reason !== "manual" && !native && goOn(selected, budget, failure)) || failure),
+         }),
+       )
+     })
+@@ -516,7 +522,11 @@ export const layer = Layer.effect(
+           JSON.stringify(excerpt) + "\nAccount for the latest task and corrections in the objective. The transcript continues separately. Do not infer completion or authorization from this excerpt."
+         : basePrompt
+       const headings = SUMMARY_TEMPLATE.split("\n").filter((line) => line.startsWith("##"))
+-      const filled = (text: string) => text.split("\n").some((line) => headings.includes(line.trim()))
++      // A heading with something under it: one cut off right after its first heading says nothing.
++      const filled = (text: string) => {
++        const lines = text.split("\n").map((line) => line.trim())
++        return lines.some((line) => headings.includes(line)) && lines.some((line) => line && !line.startsWith("#"))
++      }
+       const prepared = yield* prepare(context, messages, budget)
+       // Size the unchanged request with the number that decided to compact: the last response's count plus an
+       // estimate of what came after it. Characters overstate a conversation whose old reasoning the provider drops.
+@@ -531,19 +541,19 @@ export const layer = Layer.effect(
+           const instruction = request === prepared.request ? basePrompt : prompt
+           const prompted = fitOutput(
+             { ...request, messages: [...request.messages, Message.user(instruction)] },
+-            context.model.limit,
++            context.model,
+             size && { ...size, estimated: size.estimated + Token.estimate(prompt) },
+           )
+           const reply = yield* stream(context, prompted, prepared.options, background)
+-          if (filled(reply.text)) return { ...reply, text: untemplated(reply.text) }
++          if (filled(reply.text)) return { text: untemplated(reply.text) }
+ 
+           const nudged = fitOutput(
+             { ...prompted, messages: [...prompted.messages, Message.user(NUDGE)] },
+-            context.model.limit,
++            context.model,
+             size && { ...size, estimated: size.estimated + Token.estimate(prompt) + Token.estimate(NUDGE) },
+           )
+           const retry = yield* stream(context, nudged, prepared.options, background)
+-          if (filled(retry.text)) return { ...retry, text: untemplated(retry.text) }
++          if (filled(retry.text)) return { text: untemplated(retry.text) }
+           return yield* Effect.fail<Failure>({
+             error: {
+               type: "compaction.failed",
+@@ -830,9 +840,9 @@ export const layer = Layer.effect(
+       background?: Background,
+     ) => {
+       const sessionID = context.session.id
+-      const unusable = (error: SessionError.Error) => Effect.fail<Failure>({ error })
+ 
+       return llm.stream(request, options).pipe(
++        Repetition.stop,
+         Stream.runFoldEffect(
+           (): Streamed => ({ text: "" }),
+           (streamed, event): Effect.Effect<Streamed, AIError | Failure> => {
+@@ -844,7 +854,7 @@ export const layer = Layer.effect(
+ 
+             if (LLMEvent.is.stepFinish(event)) {
+               return spend(sessionID, SessionUsage.record(event.usage, context.model.cost), background?.usage).pipe(
+-                Effect.as(streamed),
++                Effect.as({ ...streamed, cut: event.reason.raw === Repetition.STOP_REASON }),
+               )
+             }
+ 
+@@ -864,17 +874,22 @@ export const layer = Layer.effect(
+                   new AIError({ reason: new UnknownProviderError({ message: "Compaction generation failed" }) }),
+                 )
+               case "length":
+-                return unusable({
+-                  type: "compaction.failed",
+-                  message: "Compaction summary reached the output token limit",
+-                })
++                return Effect.succeed({ ...streamed, cut: true })
+               case "content-filter":
+-                return unusable(contentFilterError("Compaction summary was blocked by the provider", event.reason))
++                return Effect.fail<Failure>({
++                  error: contentFilterError("Compaction summary was blocked by the provider", event.reason),
++                })
+               default:
+                 return Effect.succeed(streamed)
+             }
+           },
+         ),
++        // What was written of a summary that ran into the limit is used, up to its last whole line.
++        Effect.map(({ text, cut }) => {
++          if (!cut) return { text }
++          const written = Repetition.withoutRepeats(text)
++          return { text: written.slice(0, written.lastIndexOf("\n") + 1).trimEnd() }
++        }),
+       )
+     }
+ 
+@@ -1011,6 +1026,41 @@ const heldIndex = (held: Precomputed, context: SessionContext.Loaded) => {
+   return context.messages.findIndex((message) => message.id === held.keepID)
+ }
+ 
++/** Starts the checkpoint of a compaction without a summary. The user reads it in the chat, the model in its context. */
++const NO_SUMMARY = "**The earlier part of this chat could not be summarized.**"
++const LATEST_MESSAGE = "## Latest user message"
++
++/**
++ * The checkpoint when no summary could be made: the previous summary if there is one, and the newest messages that fit
++ * beside it, word for word. What the user wrote before them is added by LocalCode's plugin, as beside every summary.
++ * Undefined when there is nothing to keep.
++ */
++const goOn = (trigger: Trigger, budget: number, failure: Failure): Result | undefined => {
++  const { messages } = trigger.context
++  const entries = messages.flatMap((message) => {
++    const text = SessionRecentText.messageToText(message)
++    return text ? [{ message, size: Token.estimate(text) }] : []
++  })
++  if (entries.length === 0) return undefined
++  const before = previousCompaction(messages)?.summary.split(`\n\n${LATEST_MESSAGE}`)[0] ?? ""
++  const previous = before.startsWith(NO_SUMMARY) ? before.split("\n\n").slice(1).join("\n\n") : before
++  const base = transcript(trigger.context, [])
++  const fixed =
++    estimateRequest({ system: base.system, tools: trigger.context.tools.definitions, messages: [] }) +
++    Token.estimate(previous)
++  const kept = oldestToDrop(entries, (entry) => entry.size, Math.min(tailLimit(budget), budget - fixed))
++  const latest = entries.findLastIndex((entry) => entry.message.type === "user")
++  const user = entries[latest]?.message
++  return {
++    text: [
++      `${NO_SUMMARY} ${failure.error.message.replace(/\.$/, "")}. The chat goes on with what you wrote, the previous summary if there is one, and the latest messages. Other details from before are no longer in view.`,
++      ...(previous ? [previous] : []),
++      ...(user?.type === "user" && latest < kept ? [`${LATEST_MESSAGE}\n${clip(Pasted.modelText(user))}`] : []),
++    ].join("\n\n"),
++    metadata: entries[kept] && { keepID: entries[kept].message.id },
++  }
++}
++
+ /** Estimated text a swapped-in summary keeps verbatim: every message from `index` on. */
+ const tailTokens = (context: SessionContext.Loaded, index: number) =>
+   Token.estimate(context.messages.slice(index).map(SessionRecentText.messageToText).filter(Boolean).join("\n\n"))
+@@ -1225,7 +1275,11 @@ const summaryRoom = (limit: SessionContext.Loaded["model"]["limit"], output = RE
+ 
+ /** The largest summary request a local server takes: its whole window less room to write the summary. */
+ const localSummaryRoom = (limit: SessionContext.Loaded["model"]["limit"]) =>
+-  Math.max(0, limit.context - Math.min(8_192, Math.floor(limit.context / 4)))
++  Math.max(0, limit.context - localReserve(limit))
++
++/** Room the launcher keeps free for one reply (`reply_reserve` in context_budget.py), and the most a summary may take. */
++const localReserve = (limit: SessionContext.Loaded["model"]["limit"]) =>
++  limit.context > 0 ? Math.min(8_192, Math.floor(limit.context / 4)) : 8_192
+ 
+ /**
+  * The largest prompt the model takes, or 0 when unknown. Unknown limits are reported as 0, and an unknown input limit
+@@ -1268,8 +1322,12 @@ const measuredPrompt = (context: SessionContext.Loaded) => {
+  * window, so that margin alone would cut a summary near its target to the minimum; there it still gets up to
+  * `SUMMARY_OUTPUT_FLOOR` of the room left without the margin.
+  */
+-const fitOutput = (request: LLMRequest, limit: SessionContext.Loaded["model"]["limit"], size?: Estimate) => {
+-  const current = request.maxTokens
++const fitOutput = (request: LLMRequest, { limit, ref }: SessionContext.Loaded["model"], size?: Estimate) => {
++  // A local model that does not stop would write until its context is full.
++  const current =
++    ref.providerID === LOCAL_PROVIDER
++      ? Math.min(request.maxTokens ?? Number.POSITIVE_INFINITY, localReserve(limit))
++      : request.maxTokens
+   if (current === undefined) return request
+   const input = size ?? { measured: 0, estimated: estimateRequest(request) }
+   const maxTokens = Math.min(
+@@ -1279,7 +1337,7 @@ const fitOutput = (request: LLMRequest, limit: SessionContext.Loaded["model"]["l
+       Math.min(SUMMARY_OUTPUT_FLOOR, SessionModelRequest.outputLimit(limit, { measured: total(input), estimated: 0 })),
+     ),
+   )
+-  if (maxTokens === current) return request
++  if (maxTokens === request.maxTokens) return request
+   return { ...request, maxTokens }
+ }
+ 
+diff --git a/packages/core/src/session/runner/llm.ts b/packages/core/src/session/runner/llm.ts
+--- a/packages/core/src/session/runner/llm.ts
++++ b/packages/core/src/session/runner/llm.ts
+@@ -252,7 +252,6 @@ const layer = Layer.effect(
+         initial = undefined
+         const estimate = SessionCompaction.estimatePrompt(loaded)
+         const compacted = yield* compaction.compact({ reason: "auto", context: loaded, estimate })
+-        if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
+         if (compacted.status === "completed") {
+           assistantMessageID = SessionMessage.ID.create()
+           continue
+diff --git a/packages/core/src/session/runner/repetition.ts b/packages/core/src/session/runner/repetition.ts
+--- a/packages/core/src/session/runner/repetition.ts
++++ b/packages/core/src/session/runner/repetition.ts
+@@ -1,5 +1,8 @@
+ export * as Repetition from "./repetition.js"
+ 
++import type { LLMEvent } from "@opencode/ai/effect"
++import { Stream } from "effect"
++
+ /**
+  * LocalCode: a reply may use all the room left in the context, so a local model that falls into a loop (the same
+  * block over and over) would otherwise run until the context is full. The guard watches the streamed text, thinking
+@@ -62,3 +65,38 @@ export const make = () => {
+     tripped: () => tripped,
+   }
+ }
++
++/**
++ * Ends a model's stream once it only repeats itself, as if it reached the output limit, with `STOP_REASON` as the raw
++ * reason. Closing the stream makes the server stop decoding.
++ */
++export const stop = <E, R>(stream: Stream.Stream<LLMEvent, E, R>) => {
++  const guard = make()
++  let index = 0
++  return stream.pipe(
++    Stream.mapArray((events) =>
++      events.flatMap((event): LLMEvent[] => {
++        if (event.type === "step-start") index = event.index
++        if (event.type === "text-start" || event.type === "reasoning-start" || event.type === "tool-input-start")
++          guard.reset()
++        const delta =
++          event.type === "text-delta" || event.type === "reasoning-delta" || event.type === "tool-input-delta"
++            ? event.text
++            : ""
++        if (!guard.feed(delta)) return [event]
++        return [event, { type: "step-finish", index, reason: { normalized: "length", raw: STOP_REASON } }]
++      }) as unknown as typeof events,
++    ),
++    Stream.takeUntil((event) => event.type === "step-finish" && event.reason.raw === STOP_REASON),
++  )
++}
++
++/** `text` with one copy of the block its end repeats, up to the end of that line, or unchanged when it does not repeat. */
++export const withoutRepeats = (text: string) => {
++  const block = period(text)
++  if (!block) return text
++  let start = text.length - block
++  while (start > 0 && text[start - 1] === text[start - 1 + block]) start--
++  const line = text.indexOf("\n", start + block - 1) + 1
++  return text.slice(0, line > 0 && line <= start + 2 * block ? line : start + block)
++}
+diff --git a/packages/core/src/session/runner/step.ts b/packages/core/src/session/runner/step.ts
+--- a/packages/core/src/session/runner/step.ts
++++ b/packages/core/src/session/runner/step.ts
+@@ -10,7 +10,6 @@ import {
+ import type { Agent } from "@opencode/schema/agent"
+ import { Cause, Clock, Data, Deferred, Effect, Exit, Fiber, Option, Stream } from "effect"
+ import { SessionError } from "@opencode/schema/session-error"
+-import type { LLMEvent } from "@opencode/ai/effect"
+ import { Bus } from "../../bus.js"
+ import { Permission } from "../../permission.js"
+ import { Snapshot } from "../../snapshot.js"
+@@ -136,25 +135,8 @@ export const make = Effect.gen(function* () {
+     // The span covers only the provider stream, so model time separates from tools, which run in this consumer.
+     // LocalCode: a reply that only repeats itself ends as if it reached the output limit, and the stream is closed so
+     // the server stops decoding. The step then settles like any length stop, with the repetition named.
+-    const repetition = Repetition.make()
+-    let stepIndex = 0
+-    const repetitionStop = (event: LLMEvent): LLMEvent[] => {
+-      if (event.type === "step-start") stepIndex = event.index
+-      if (event.type === "text-start" || event.type === "reasoning-start" || event.type === "tool-input-start")
+-        repetition.reset()
+-      const delta =
+-        event.type === "text-delta" || event.type === "reasoning-delta" || event.type === "tool-input-delta"
+-          ? event.text
+-          : ""
+-      if (!repetition.feed(delta)) return [event]
+-      return [
+-        event,
+-        { type: "step-finish", index: stepIndex, reason: { normalized: "length", raw: Repetition.STOP_REASON } },
+-      ]
+-    }
+     const providerStream = llm.stream(input.prepared.request, input.prepared.options).pipe(
+-      Stream.mapArray((events) => events.flatMap(repetitionStop) as unknown as typeof events),
+-      Stream.takeUntil((event) => event.type === "step-finish" && event.reason.raw === Repetition.STOP_REASON),
++      Repetition.stop,
+       Stream.withSpan("LLM.stream", { attributes: modelAttributes }),
+       Stream.runForEach((event) =>
+         Effect.gen(function* () {
+diff --git a/packages/core/src/tool/page-content.ts b/packages/core/src/tool/page-content.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/core/src/tool/page-content.ts
+@@ -0,0 +1,67 @@
++import { Parser } from "htmlparser2"
++
++const MENU_ROLES = new Set(["navigation", "banner", "contentinfo", "complementary"])
++
++type Range = { start: number; end: number }
++
++/**
++ * The content of an HTML page as the page itself marks it: its main element when it has one, without navigation, asides
++ * and the page's own header and footer. Nothing is judged by how it reads, so a page that marks nothing stays whole.
++ * The title is separate, since the header that shows it may be left out.
++ */
++export function pageContent(html: string) {
++  const stack: { name: string; kind?: "main" | "left out"; start: number }[] = []
++  // How many elements of each name and kind are open.
++  const open: Record<string, number> = {}
++  const count = (item: (typeof stack)[number], by: number) => {
++    open[item.name] = (open[item.name] ?? 0) + by
++    if (item.kind && item.kind !== item.name) open[item.kind] = (open[item.kind] ?? 0) + by
++  }
++  const mains: Range[] = []
++  const leftOut: Range[] = []
++  let title = ""
++  let ended = false
++  const menu = (name: string, role = "") =>
++    name === "nav" ||
++    name === "aside" ||
++    MENU_ROLES.has(role) ||
++    (name === "title" && !open.svg) ||
++    // A part's header and footer belong to it; the body's belong to the site.
++    ((name === "header" || name === "footer") && !open.main && !open.article && !(name === "header" && open.section))
++  const parser = new Parser({
++    onopentag(name, attributes) {
++      const role = attributes.role?.trim().toLowerCase().split(/\s+/)[0]
++      const main = (name === "main" || role === "main") && !("hidden" in attributes)
++      const kind = open["left out"] ? undefined : main ? "main" : menu(name, role) ? "left out" : undefined
++      const item = { name, kind, start: parser.startIndex } as const
++      stack.push(item)
++      count(item, 1)
++    },
++    ontext(value) {
++      if (open.title && !open.svg) title += value
++    },
++    onclosetag(_, implied) {
++      const item = stack.pop()
++      if (!item) return
++      count(item, -1)
++      // An element the page never closed ends where the tag that closes it starts.
++      const range = { start: item.start, end: ended ? html.length : implied ? parser.startIndex : parser.endIndex + 1 }
++      if (item.kind === "left out") leftOut.push(range)
++      if (item.kind === "main" && !open.main) mains.push(range)
++    },
++  })
++  parser.write(html)
++  ended = true
++  parser.end()
++  const parts: string[] = []
++  for (const range of mains.length ? mains : [{ start: 0, end: html.length }]) {
++    let at = range.start
++    for (const item of leftOut) {
++      if (item.start < at || item.end > range.end) continue
++      parts.push(html.slice(at, item.start))
++      at = item.end
++    }
++    parts.push(html.slice(at, range.end))
++  }
++  return { title: title.replace(/\s+/g, " ").trim(), html: parts.join(" ") }
++}
+diff --git a/packages/core/src/tool/plugin/webfetch.ts b/packages/core/src/tool/plugin/webfetch.ts
+--- a/packages/core/src/tool/plugin/webfetch.ts
++++ b/packages/core/src/tool/plugin/webfetch.ts
+@@ -9,7 +9,7 @@ import { Mime } from "../../mime.js"
+ import { Permission } from "../../permission.js"
+ import { convertHTMLToMarkdown, MAX_MARKDOWN_BYTES } from "../html-markdown.js"
+ import { collectBoundedResponseBody } from "../http-body.js"
+-import { readArticle } from "../readable.js"
++import { pageContent } from "../page-content.js"
+ 
+ export const name = "webfetch"
+ export const MAX_RESPONSE_BYTES = MAX_MARKDOWN_BYTES
+@@ -127,16 +127,19 @@ const convert = (content: string, contentType: string, format: Format) => {
+   return content
+ }
+ 
+-/** The article of an HTML page, or the whole page when it has none or `full` asks for it. `note` says what was left out. */
++/** A page's title and its content, or the whole page when `full` asks for it. `note` says when something was left out. */
+ export function readPage(html: string, format: "text" | "markdown", full = false): { text: string; note: string } {
+-  const whole = convert(html, "text/html", format)
+-  const article = full ? undefined : readArticle(html)
+-  const body = article ? convert(article.html, "text/html", format).trim() : ""
+-  if (!article || !body) return { text: whole, note: "" }
+-  const text = article.title ? `${format === "markdown" ? "# " : ""}${article.title}\n\n${body}` : body
++  const whole = convert(html, "text/html", format).trim()
++  if (full) return { text: whole, note: "" }
++  const page = pageContent(html)
++  const content = convert(page.html, "text/html", format).trim()
++  // A page that marks all of its text as menus is read whole; one whose only text is its title shows nothing.
++  const body = content || (whole === page.title ? "" : whole)
++  if (!body) return { text: "", note: "" }
++  const text = page.title ? `${format === "markdown" ? "# " : ""}${page.title}\n\n${body}` : body
+   const note =
+-    whole.length > text.length
+-      ? `\n\n[The article of this page. The whole page, menus included, is ${whole.length} characters; full: true returns it.]`
++    content && whole.length > text.length
++      ? `\n\n[Without the page's menus. The whole page, menus included, is ${whole.length} characters; full: true returns it.]`
+       : ""
+   return { text, note }
+ }
+diff --git a/packages/core/src/tool/readable.ts b/packages/core/src/tool/readable.ts
+deleted file mode 100644
+--- a/packages/core/src/tool/readable.ts
++++ /dev/null
+@@ -1,15 +0,0 @@
+-import { Readability } from "@mozilla/readability"
+-import { parseHTML } from "linkedom"
+-
+-/** The page's article without its menus, as Firefox's Reader View finds it. Undefined when it finds none. */
+-export function readArticle(html: string): { readonly title: string; readonly html: string } | undefined {
+-  try {
+-    const { document } = parseHTML(html)
+-    const article = new Readability(document as unknown as ConstructorParameters<typeof Readability>[0]).parse()
+-    if (!article?.content) return undefined
+-    return { title: (article.title ?? "").replace(/\s+/g, " ").trim(), html: article.content }
+-  } catch {
+-    // A page Readability cannot take (no <html>, broken markup) is read whole.
+-    return undefined
+-  }
+-}
+diff --git a/packages/core/test/session/repetition.test.ts b/packages/core/test/session/repetition.test.ts
+--- a/packages/core/test/session/repetition.test.ts
++++ b/packages/core/test/session/repetition.test.ts
+@@ -54,3 +54,13 @@ describe("repetition guard", () => {
+     expect(Repetition.period(prose(20_000))).toBe(0)
+   })
+ })
++
++test("a text whose end repeats keeps one copy, and any other text stays as it is", () => {
++  const start = "## Objective\n- One\n"
++  const line = "- The same finding again, word for word.\n"
++  expect(Repetition.withoutRepeats(start + line.repeat(400))).toBe(start + line)
++  expect(Repetition.withoutRepeats(start + line.repeat(400) + "- The sam")).toBe(start + line)
++  expect(Repetition.withoutRepeats(start + "ab ".repeat(4_000)).length).toBeLessThan(start.length + 4)
++  const varied = start + Array.from({ length: 900 }, (_, index) => `- Finding ${index}\n`).join("")
++  expect(Repetition.withoutRepeats(varied)).toBe(varied)
++})
+diff --git a/packages/core/test/session-compaction.test.ts b/packages/core/test/session-compaction.test.ts
+--- a/packages/core/test/session-compaction.test.ts
++++ b/packages/core/test/session-compaction.test.ts
+@@ -388,7 +388,12 @@ test("compaction prompt requires the checkpoint headings in order", () => {
+ test("compaction asks for what was found, not only that it was found, and carries it forward", () => {
+   for (const prompt of [SessionCompaction.buildPrompt(false), SessionCompaction.buildPrompt(true)])
+     expect(prompt).toContain("never only say that they were found")
+-  expect(SessionCompaction.buildPrompt(true)).toContain("Keep what is under Findings in full")
++  // Not an invitation to copy pages: a local model once wrote 28,000 tokens.
++  for (const prompt of [SessionCompaction.buildPrompt(false), SessionCompaction.buildPrompt(true)]) {
++    expect(prompt).toContain("never copy whole pages, tables, lists or command output")
++    expect(prompt.match(/findings[^.\n]*in full/i)).toBeNull()
++  }
++  expect(SessionCompaction.buildPrompt(true)).toContain("Keep each fact under Findings until the answer that needs it has been given")
+ })
+ 
+ test("compaction update prompt rewrites legacy checkpoints only when asked", () => {
+diff --git a/packages/core/test/session-runner.test.ts b/packages/core/test/session-runner.test.ts
+--- a/packages/core/test/session-runner.test.ts
++++ b/packages/core/test/session-runner.test.ts
+@@ -3248,7 +3248,27 @@ describe("SessionRunnerLLM", () => {
+     })
+   }
+ 
+-  for (const response of ["length", "content-filter"] as const) {
++  scenario("uses a compaction summary that reached the output limit up to its last whole line", function* (s) {
++    yield* s.llm.push(TestLLM.text("Earlier answer", "history"))
++    yield* s.runPrompt("Earlier question")
++    yield* s.llm.push(
++      TestLLM.complete(
++        { reason: { normalized: "length" } },
++        LLMEvent.textDelta({ id: "truncated", text: "## Objective\n- Whole line\n\n## Findings\n- Half a li" }),
++      ),
++    )
++    const compaction = yield* s.session.compact({ sessionID })
++    yield* s.resume
++    expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({
++      status: "completed",
++      summary: "## Objective\n- Whole line\n\n## Findings",
++    })
++    yield* s.llm.push(TestLLM.text("Continued", "continued"))
++    yield* s.runPrompt("Continue")
++    expect(userTexts(s.requests.at(-1)!)[0]).toContain("- Whole line")
++  })
++
++  for (const response of ["content-filter"] as const) {
+     scenario(`rejects compaction ${response} without retrying or committing its draft`, function* (s) {
+       yield* s.llm.push(TestLLM.text("Earlier answer", "history"))
+       yield* s.runPrompt("Earlier question")
+@@ -3778,29 +3798,120 @@ describe("SessionRunnerLLM", () => {
+     expect(yield* s.context).not.toContainEqual(expect.objectContaining({ type: "compaction" }))
+   })
+ 
+-  scenario("stops after required automatic compaction fails", function* (s) {
+-    yield* s.llm.push(TestLLM.textWithUsage("Earlier answer", "text-before-failed-compaction", 3_950))
+-    yield* s.runPrompt("Earlier question ".repeat(180))
+-
+-    s.currentModel = compactModel
++  // A conversation over its compaction point on a local model, whose next request summarizes first.
++  const overLocalBudget = Effect.fnUntraced(function* (s: Scenario, limit: ModelLimit) {
++    s.currentModel = LanguageModel.make({ id: "local", provider: "localcode", route: OpenAIChat.route })
++    modelLimits.set("local", limit)
++    for (const index of [1, 2, 3]) {
++      yield* s.llm.push(TestLLM.textWithUsage(`Answer ${index}`, `answer-${index}`, index === 3 ? limit.context : 100))
++      yield* s.runPrompt(`Question ${index}`)
++    }
+     s.requests.length = 0
+-    yield* s.llm.push(
+-      TestLLM.failAfter(providerRejected({ message: "Unsupported parameter: max_output_tokens" })),
+-      TestLLM.text("Must not run", "text-after-failed-compaction"),
+-    )
+-    yield* s.admit("Recent exact request ".repeat(180))
+-    expect(yield* Effect.exit(s.resume)).toMatchObject({ _tag: "Failure" })
++  })
++  const compactions = (s: Scenario) =>
++    s.messages.pipe(Effect.map((messages) => messages.filter((message) => message.type === "compaction")))
++  const loop = "- The same finding, word for word, once more.\n"
++  const summary = "## Objective\n- Ship the parser\n\n## Findings\n- It has 12 rules\n"
++
++  for (const limit of [
++    { context: 262_144, input: 253_952, output: 262_144, reserve: 8_192 },
++    { context: 16_384, input: 12_288, output: 16_384, reserve: 4_096 },
++  ]) {
++    const window = `at ${limit.context} tokens`
++    for (const [name, events, expected] of [
++      ["reaches its limit", [LLMEvent.textDelta({ id: "s", text: summary + "- half a li" })], summary.trimEnd()],
++      [
++        "only repeats itself",
++        Array.from({ length: 400 }, (_, index) => LLMEvent.textDelta({ id: "s", text: index ? loop : summary + loop })),
++        (summary + loop).trimEnd(),
++      ],
++    ] as const)
++      scenario(`a local summary that ${name} is used as far as it goes ${window}`, function* (s) {
++        yield* overLocalBudget(s, limit)
++        let sent = 0
++        yield* s.llm.push(
++          Stream.fromIterable(TestLLM.complete({ reason: { normalized: "length" } }, ...events)).pipe(
++            Stream.rechunk(1),
++            Stream.tap(() => Effect.sync(() => sent++)),
++          ),
++          TestLLM.text("Fourth answer", "answer-4"),
++          TestLLM.text("Fifth answer", "answer-5"),
++        )
++        yield* s.runPrompt("Question 4")
++        expect(s.requests[0].maxTokens).toBe(limit.reserve)
++        expect(yield* compactions(s)).toMatchObject([{ status: "completed", reason: "auto", summary: expected }])
++        // A loop is stopped long before the limit, which also ends the decoding.
++        if (events.length > 1) expect(sent).toBeLessThan(250)
++        expect(userTexts(s.requests[1])[0]).toContain("It has 12 rules")
++        yield* s.runPrompt("Question 5")
++        expect((yield* s.context).at(-1)).toMatchObject({ type: "assistant", finish: "stop" })
++        expect(s.requests).toHaveLength(3)
++      })
+ 
+-    expect(s.requests).toHaveLength(1)
+-    expect(s.requests[0]?.maxTokens).toBe(50)
+-    expect(yield* s.context).toContainEqual(
+-      expect.objectContaining({
+-        type: "compaction",
+-        status: "failed",
+-        reason: "auto",
+-        error: expect.objectContaining({ message: "Unsupported parameter: max_output_tokens" }),
+-      }),
+-    )
++    for (const [name, replies, reason] of [
++      ["the model fails", [TestLLM.failAfter(providerRejected({ message: "model crashed" }))], "model crashed"],
++      ["it stays empty", [TestLLM.stop(), TestLLM.stop()], "Compaction produced no summary"],
++      [
++        "it never fits the template",
++        [TestLLM.text("Sure!", "a"), TestLLM.text("Sure!", "b")],
++        "Compaction summary did not match the required template",
++      ],
++      [
++        "only thinking fits the limit",
++        [TestLLM.complete({ reason: { normalized: "length" } }), TestLLM.complete({ reason: { normalized: "length" } })],
++        "Compaction produced no summary",
++      ],
++    ] as const)
++      scenario(`the chat goes on without a summary when ${name} ${window}`, function* (s) {
++        yield* overLocalBudget(s, limit)
++        yield* s.llm.push(...replies, TestLLM.text("Fourth answer", "answer-4"), TestLLM.text("Fifth answer", "answer-5"))
++        yield* s.runPrompt("Question 4")
++        const [compaction] = yield* compactions(s)
++        expect(compaction).toMatchObject({ status: "completed", reason: "auto" })
++        const said = compaction.status === "completed" ? compaction.summary : ""
++        expect(said).toStartWith(`**The earlier part of this chat could not be summarized.** ${reason}. The chat goes on`)
++        // The newest messages that fit are there word for word, the question included.
++        const prompt = userTexts(s.requests[replies.length])[0]
++        for (const text of [said, "[User]: Question 3", "[Assistant]: Answer 3", "[User]: Question 4"])
++          expect(prompt).toContain(text)
++        yield* s.runPrompt("Question 5")
++        expect((yield* s.context).at(-1)).toMatchObject({ type: "assistant", finish: "stop" })
++        expect(s.requests).toHaveLength(replies.length + 2)
++      })
++  }
++
++  scenario("going on without a summary keeps the previous one and the latest message when it does not fit", function* (s) {
++    const limit = { context: 16_384, input: 12_288, output: 16_384 }
++    yield* overLocalBudget(s, limit)
++    yield* s.llm.push(TestLLM.text(summary, "summary"), TestLLM.textWithUsage("Fourth answer", "answer-4", limit.context))
++    yield* s.runPrompt("Question 4")
++    const long = "start of the pasted log " + "x ".repeat(20_000) + " end of it"
++    for (const text of [long, long + "!"]) {
++      yield* s.llm.push(
++        TestLLM.failAfter(providerRejected({ message: "model crashed" })),
++        TestLLM.textWithUsage("Answered", "answered", limit.context),
++      )
++      yield* s.runPrompt(text)
++    }
++    // Newest first.
++    const [last] = yield* compactions(s)
++    const said = last?.status === "completed" ? last.summary : ""
++    // Each part once, however often it fails.
++    for (const part of ["could not be summarized", "It has 12 rules", "## Latest user message", "start of the pasted log"])
++      expect(said.split(part)).toHaveLength(2)
++    expect(said).toContain("end of it!")
++    expect(said.length).toBeLessThan(4_000)
++  })
++
++  scenario("a manual compaction that fails says so and leaves the chat as it was", function* (s) {
++    yield* s.llm.push(TestLLM.text("Earlier answer", "history"))
++    yield* s.runPrompt("Earlier question")
++    yield* s.llm.push(TestLLM.failAfter(providerRejected({ message: "model crashed" })), TestLLM.text("Next", "next"))
++    yield* s.session.compact({ sessionID })
++    yield* s.resume
++    expect(yield* compactions(s)).toMatchObject([{ status: "failed", error: { message: "model crashed" } }])
++    yield* s.runPrompt("Next question")
++    expect(userTexts(s.requests.at(-1)!)).toEqual(["Earlier question", "Next question"])
+   })
+ 
+   scenario("forces one compaction and retries after provider context overflow", function* (s) {
+@@ -4056,30 +4167,21 @@ describe("SessionRunnerLLM", () => {
+     expect(s.requests[1]?.maxTokens).toBe(16_000)
+   })
+ 
+-  scenario("publishes the original overflow when recovery summarization fails", function* (s) {
++  scenario("recovers from an overflow without a summary when summarization fails", function* (s) {
+     yield* setupOverflowRecovery(s)
+     yield* s.llm.push(
+       TestLLM.failAfter(providerRejected({ message: "prompt too long", classification: "context-overflow" })),
+       TestLLM.failAfter(providerRejected({ message: "summary unavailable" })),
++      TestLLM.text("Recovered", "recovered"),
+     )
+-    yield* s.admit("Continue")
+-    expect((yield* s.resume.pipe(Effect.flip)).message).toBe("prompt too long")
++    yield* s.runPrompt("Continue")
+ 
+-    expect(s.requests).toHaveLength(2)
+-    const context = yield* s.context
+-    expect(context).toContainEqual(
+-      expect.objectContaining({
+-        type: "compaction",
+-        status: "failed",
+-        reason: "auto",
+-        error: { type: "provider.invalid-request", message: "summary unavailable" },
+-      }),
+-    )
+-    expect(context.slice(-3)).toMatchObject([
+-      Expected.user("Continue"),
+-      { type: "compaction", status: "failed", reason: "auto" },
+-      { type: "assistant", finish: "error", error: { message: "prompt too long" } },
++    expect(s.requests).toHaveLength(3)
++    expect(yield* s.context).toMatchObject([
++      { type: "compaction", status: "completed", reason: "auto", summary: expect.stringContaining("summary unavailable") },
++      { type: "assistant", finish: "stop" },
+     ])
++    expect(userTexts(s.requests[2])[0]).toContain("[User]: Continue")
+   })
+ 
+   scenario("interrupts overflow recovery while the summary provider is running", function* (s) {
+diff --git a/packages/core/test/tool-webfetch.test.ts b/packages/core/test/tool-webfetch.test.ts
+--- a/packages/core/test/tool-webfetch.test.ts
++++ b/packages/core/test/tool-webfetch.test.ts
+@@ -806,7 +806,57 @@ describe("WebFetchTool registration", () => {
+     }),
+   )
+ 
+-  it.effect("returns the whole page when there is no article to find", () =>
++  it.effect("keeps everything the page does not mark as menus", () =>
++    Effect.gen(function* () {
++      const list = (word: string) => `<ol>${Array.from({ length: 20 }, (_, i) => `<li><a href="/${i}">${word} ${i}</a></li>`).join("")}</ol>`
++      const page = (body: string) => `<html><head><title>Trends</title></head><body>${body}</body></html>`
++      const around = (body: string) =>
++        page(
++          `<header>Site header</header><div role="navigation">Role menu</div>${body}<aside>Promo aside</aside><div role="complementary">Role aside</div><footer>Site footer</footer>`,
++        )
++      for (const format of ["markdown", "text"] as const) {
++        // Lists of links are content; without a main element only the marked parts go.
++        const lists = shown(
++          yield* fetchHtml(around(`<section><header>Last hour</header>${list("Trend")}</section>${list("Other")}`), { format }),
++        )
++        for (const kept of ["Trends", "Last hour", "Trend 0", "Trend 19", "Other 19"]) expect(lists).toContain(kept)
++        for (const left of ["Site header", "Role menu", "Promo aside", "Role aside", "Site footer"])
++          expect(lists).not.toContain(left)
++        // With one, it is the page. The header and footer of its parts stay.
++        for (const open of ["<main>", '<div role="main">']) {
++          const main = shown(
++            yield* fetchHtml(
++              around(
++                `<div>Cookie wall</div>${open}<header>Story head</header><nav>On this page</nav>${list("Trend")}<article><footer>Written by A</footer></article></${open.slice(1, 4) === "mai" ? "main" : "div"}>`,
++              ),
++              { format },
++            ),
++          )
++          for (const kept of ["Trends", "Story head", "Trend 19", "Written by A"]) expect(main).toContain(kept)
++          for (const left of ["Cookie wall", "On this page", "Site header", "Site footer"]) expect(main).not.toContain(left)
++        }
++        // An article outside a main element keeps its own header and footer too.
++        const article = shown(yield* fetchHtml(around("<article><header>By B</header>Body<footer>Tags</footer></article>"), { format }))
++        for (const kept of ["By B", "Body", "Tags"]) expect(article).toContain(kept)
++        // A menu the page forgot to close ends with the element around it.
++        const open = shown(yield* fetchHtml(page("<div><nav>Menu</div><p>After the menu</p>"), { format }))
++        expect(open).toContain("After the menu")
++        expect(open).not.toContain("Menu")
++        // Nothing left, or nothing marked: the whole page, and no line about what was left out.
++        for (const html of [page("<nav>Only a menu</nav>"), page("<nav>Only a menu</nav><main></main>"), page("Only a menu")]) {
++          const result = shown(yield* fetchHtml(html, { format }))
++          expect(result).toContain("Only a menu")
++          expect(result).not.toContain("full: true")
++        }
++        // A title is not content.
++        expect(shown(yield* fetchHtml(page('<main id="root"></main><nav></nav>'), { format }).pipe(Effect.exit))).toContain(
++          "shows no text without JavaScript or a login",
++        )
++      }
++    }),
++  )
++
++  it.effect("returns the whole page when nothing in it is marked", () =>
+     Effect.gen(function* () {
+       for (const html of ["<ul><li><a href='/a'>First</a></li><li><a href='/b'>Second</a></li></ul>", "plain words, no markup", "<html><body><p>Short <b>page"]) {
+         const result = shown(yield* fetchHtml(html))
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -89,7 +89,7 @@ import { useDirectoryRecents } from "../../prompt/directory-recents"
+ import { directoryRecentValue } from "../../prompt/directory-completion"
+ import { PromptMetadataRow } from "./metadata"
+ import { messagePanelStyle } from "../../ui/message-panel"
+-import { firstResponseNote, type ModelProgress } from "../../ui/first-response-note"
++import { activityLine, firstResponseNote, type ModelProgress } from "../../ui/first-response-note"
+ 
+ export type PromptProps = {
+   sessionID?: string
+@@ -368,7 +368,7 @@ export function Prompt(props: PromptProps) {
+   }
+ 
+   // Prompt-fill progress from the local server (via the supervisor's /progress), so a long
+-  // context read shows "reading context · 12k tokens read" instead of a bare spinner.
++  // context read shows "reading context · 12k tokens this request" instead of a bare spinner.
+   const [fill, setFill] = createSignal("")
+   const [preparationNote, setPreparationNote] = createSignal("")
+   createEffect(() => {
+@@ -388,18 +388,7 @@ export function Prompt(props: PromptProps) {
+         const p = (await r.json()) as ModelProgress
+         if (!active) return
+         setPreparationNote(firstResponseNote(p))
+-        if (p.phase === "reading" && (p.todo ?? 0) > 0) {
+-          // Counts are per request, not the session's total context. Warm-up is separate.
+-          const k = (p.done ?? 0) / 1000
+-          setFill(
+-            `${p.warmup ? "warming model" : "reading context"} · ${k >= 1 ? `${k.toFixed(k >= 10 ? 0 : 1)}k` : `${p.done ?? 0}`} tokens this request`,
+-          )
+-        } else if (p.phase === "loading") {
+-          // A model freed after sitting idle reloads for this message.
+-          setFill("loading model")
+-        } else if (p.phase === "generating" && (p.decoded ?? 0) > 0) {
+-          setFill(`writing · ${p.decoded} tokens`)
+-        } else setFill("")
++        setFill(activityLine(p))
+       } catch {
+         if (active) {
+           setFill("")
+diff --git a/packages/tui/src/ui/first-response-note.ts b/packages/tui/src/ui/first-response-note.ts
+--- a/packages/tui/src/ui/first-response-note.ts
++++ b/packages/tui/src/ui/first-response-note.ts
+@@ -8,6 +8,22 @@ export interface ModelProgress {
+   decoded?: number
+ }
+ 
++const count = (tokens: number) => (tokens < 1000 ? `${tokens}` : `${(tokens / 1000).toFixed(tokens < 10_000 ? 1 : 0)}k`)
++
++/** What the model is doing, for the line under a running reply. */
++export function activityLine(progress: ModelProgress): string {
++  if (progress.phase === "reading") {
++    const line = progress.warmup ? "warming model" : "reading context"
++    // Per request, not the session's total context. The server counts a block of tokens once it has read it and does
++    // not say how many there are in all, so until the first block is done there is no figure to give.
++    return progress.done ? `${line} · ${count(progress.done)} tokens this request` : line
++  }
++  // A model freed after sitting idle reloads for this message.
++  if (progress.phase === "loading") return "loading model"
++  if (progress.phase === "generating" && progress.decoded) return `writing · ${progress.decoded} tokens`
++  return ""
++}
++
+ export function firstResponseNote(progress: ModelProgress): string {
+   if (progress.phase !== "reading") return ""
+   // Do not explain cached turns, background compaction or an unknown readiness state.
+diff --git a/packages/tui/test/ui/first-response-note.test.ts b/packages/tui/test/ui/first-response-note.test.ts
+--- a/packages/tui/test/ui/first-response-note.test.ts
++++ b/packages/tui/test/ui/first-response-note.test.ts
+@@ -1,5 +1,5 @@
+ import { expect, test } from "bun:test"
+-import { firstResponseNote } from "../../src/ui/first-response-note"
++import { activityLine, firstResponseNote } from "../../src/ui/first-response-note"
+ 
+ test("explains real cold prefill and warm-up, never cached or later turns", () => {
+   const cold = { phase: "reading", request_id: "0:2", todo: 4000, context_ready: false }
+@@ -15,3 +15,16 @@ test("explains real cold prefill and warm-up, never cached or later turns", () =
+   // A switch to another cold server can show the explanation again.
+   expect(firstResponseNote({ ...cold, request_id: "0:1" })).not.toBe("")
+ })
++
++test("says at once that it is reading, and gives a figure only when there is one", () => {
++  expect(activityLine({ phase: "reading", done: 0, todo: 0 })).toBe("reading context")
++  expect(activityLine({ phase: "reading", done: 0, todo: 2048 })).toBe("reading context")
++  expect(activityLine({ phase: "reading", done: 700, todo: 800 })).toBe("reading context · 700 tokens this request")
++  expect(activityLine({ phase: "reading", done: 2048, todo: 4096 })).toBe("reading context · 2.0k tokens this request")
++  expect(activityLine({ phase: "reading", done: 12_400, todo: 13_000 })).toBe("reading context · 12k tokens this request")
++  expect(activityLine({ phase: "reading", done: 0, warmup: true })).toBe("warming model")
++  expect(activityLine({ phase: "loading" })).toBe("loading model")
++  expect(activityLine({ phase: "generating", decoded: 0 })).toBe("")
++  expect(activityLine({ phase: "generating", decoded: 5 })).toBe("writing · 5 tokens")
++  expect(activityLine({ phase: "idle" })).toBe("")
++})
