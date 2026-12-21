@@ -19,9 +19,10 @@ exec /bin/ls "$@"
 LS
 chmod +x $DEMO/bin/ls
 rm -rf $H/.local/share/localcode-agent $H/.local/state/localcode-agent/prompt-history.jsonl $H/.local/state/localcode-agent/latest
-rm -rf $H/code/trace-viewer; mkdir -p $H/code/trace-viewer
-git -C $H/code/trace-viewer init -q -b main
-git -C $H/code/trace-viewer -c user.name=demo -c user.email=demo@example.com commit -q --allow-empty -m init
+# the project starts with the design kit (tokens, components and a guide) in design/
+rm -rf $H/code/trace-viewer; mkdir -p $H/code/trace-viewer/design; cp "$HERE"/kit/* $H/code/trace-viewer/design/
+git -C $H/code/trace-viewer init -q -b main; git -C $H/code/trace-viewer add -A
+git -C $H/code/trace-viewer -c user.name=demo -c user.email=demo@example.com commit -q -m init
 tmux -L lcdemo kill-server 2>/dev/null || true
 tmux -L lcdemo -f "$HERE/tmux.conf" new-session -d -s demo -x 84 -y 24 -c $H/code/trace-viewer \
   env -i HOME=$H BASH_SILENCE_DEPRECATION_WARNING=1 USER=demo LOGNAME=demo TERM=tmux-256color COLORTERM=truecolor \

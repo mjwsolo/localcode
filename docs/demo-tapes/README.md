@@ -3,28 +3,34 @@
 ## README demo (`readme/`)
 
 The README GIF and the landing-page video are one real LocalCode 0.6.0 run, cut like a
-short launch video. Nothing in the window is drawn: the terminal is the real TUI filmed
-by VHS, the browser window is the page the agent wrote, filmed by Playwright. The only
-drawn parts are the wallpaper, window frames, captions, the speed pill and the two cards.
+short launch video. Nothing in a window is drawn: the terminal is the real TUI filmed by
+VHS, the browser is the page the agent wrote, filmed by Playwright at 100 %. Both are
+pasted pixel for pixel into one fixed 1484x840 window on a 1920x1080 stage; the GIF is
+exactly 2/3 of that (1280x720). The only drawn parts are the wallpaper, window frame,
+captions, speed label, the mascot (`mascot.py`) and the two cards.
 
-Script (28.8 s):
+The project starts with a small design kit in `design/` (`readme/kit/`: tokens,
+components and a guide, derived from an Apache-2.0 design system). The prompt
+(`readme/prompt.txt`) asks the agent to build a trace viewer with it.
 
-| Time | Shot | Caption |
-| --- | --- | --- |
-| 0.0 | Intro card: logo, "A coding agent that runs on your Mac." | |
-| 2.6 | LocalCode home screen, Qwen 4 35B (Q4) loaded, 1x | Qwen 4 35B, running on this Mac. |
-| 4.0 | The prompt being typed, 4x | Ask for a real app: an agent trace viewer. |
-| 7.2 | The agent planning, writing `index.html` and checking it, 10x | It plans, writes the code and checks its own work. |
-| 14.8 | Its summary, "Completed in 1m 17s", 1x | Done in 1m 17s, on a local model. |
-| 17.3 | The viewer it built, served on `localhost:8000`, loaded with the trace of this same run (`trace_export.py`), one row expanded, 1x | The viewer it built, replaying its own run. |
-| 25.4 | Outro card: tagline and `uv tool install localcode` | |
+Script (29.8 s):
 
-The prompt is in `readme/prompt.txt`. The take is unedited apart from the speed ramps;
-the agent's own files are filmed as written, with its sample `trace.jsonl` swapped for
-the export of the real session so the viewer shows the run you just watched.
+| Time | Shot | Caption | Mascot |
+| --- | --- | --- | --- |
+| 0.0 | Intro card: "localcode", "A coding agent that runs on your Mac." | | hops in, waves |
+| 2.8 | Home screen, Qwen 4 35B (Q4) loaded, 1x | Qwen 4 35B, running on this Mac. | idle |
+| 4.4 | The prompt being typed, 6x | One prompt: build a trace viewer. | types |
+| 7.7 | The agent reads the kit, writes the files, checks them, 7x | It reads the design kit, writes the app, checks it. | types |
+| 15.3 | Its summary, "Completed in 53.5s · 5,201 tokens", 1x | Done in 53.5 s, on a local model. | cheers |
+| 18.1 | The viewer it built on `localhost:8000`, loaded with the trace of this same run (`trace_export.py`); the pointer opens two steps and their diffs, 1x | The viewer it built, replaying its own run. | idle |
+| 26.4 | Outro card: tagline and `uv tool install localcode` | | cheers, waves |
 
-To rebuild (needs vhs, tmux, ffmpeg, Python with Pillow, numpy and Playwright, and the
-Qwen 4 35B-A3B Q4 files already downloaded):
+The take is unedited apart from the speed ramps. The agent's own files are filmed as
+written, with its sample `trace.jsonl` swapped for the export of the real session, so the
+viewer shows the run you just watched.
+
+To rebuild (needs vhs, tmux, ffmpeg, gifsicle, Python with Pillow, numpy and Playwright,
+and the Qwen 4 35B-A3B Q4 files already downloaded):
 
     cd docs/demo-tapes/readme
     VENV=/path/to/venv-with-localcode ./record.sh          # real take into takef/
@@ -37,8 +43,8 @@ Qwen 4 35B-A3B Q4 files already downloaded):
 `record.sh` makes a throwaway HOME under `/private/tmp/lcdemo`, so no personal path or
 account name reaches the screen, and `drive.py` types the prompt and answers LocalCode's
 own permission prompts with "Allow once". Every run of the model is different: check the
-take's frames, then set the source seconds in `cut.json` to match. Check every frame for
-personal details before committing.
+take's frames and the page, then set the source seconds in `cut.json` and the clicks in
+`view_plan.json` to match. Check every frame for personal details before committing.
 
 The step-by-step GIFs under `docs/public/demo/` are recorded from the real app with
 [vhs](https://github.com/charmbracelet/vhs). Re-record after any change to

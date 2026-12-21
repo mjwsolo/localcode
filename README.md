@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://mjwsolo.github.io/localcode/"><img src="https://raw.githubusercontent.com/mjwsolo/localcode/main/docs/assets/demo/localcode-demo.gif" alt="Real LocalCode 0.6.0 run with Qwen 4 35B on a Mac: one prompt builds an agent trace viewer, the agent checks its own work, and the viewer replays the run that built it." width="900"></a>
+  <a href="https://mjwsolo.github.io/localcode/"><img src="https://raw.githubusercontent.com/mjwsolo/localcode/main/docs/assets/demo/localcode-demo.gif" alt="Real LocalCode 0.6.0 run with Qwen 4 35B on a Mac: one prompt builds an agent trace viewer from a design kit, the agent checks its work, and the viewer replays the run that built it." width="900"></a>
 </p>
 
 ## Install

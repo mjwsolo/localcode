@@ -1,4 +1,4 @@
-"""Film a page headlessly, frame by frame (30 fps, 869x504 CSS at 1.75x = 1520x882, the terminal take size).
+"""Film a page headlessly, frame by frame (30 fps, 1484x840 CSS at 1x, the terminal take size).
 Each frame is a screenshot taken after stepping the script one 1/30 s tick, so scrolls and pointer
 moves are perfectly smooth no matter how long a screenshot takes. Writes OUT/f-NNNNN.png + log.json.
 Usage: viewer_rec.py URL OUT PLAN.json
@@ -24,7 +24,7 @@ def mj(u):
 
 with sync_playwright() as p:
     b = p.chromium.launch()
-    pg = b.new_page(viewport={"width": 869, "height": 504}, device_scale_factor=1.75)
+    pg = b.new_page(viewport={"width": 1484, "height": 840}, device_scale_factor=1)
     pg.goto(URL)
     pg.wait_for_load_state("networkidle")
     pg.wait_for_timeout(800)

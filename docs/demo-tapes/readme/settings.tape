@@ -1,9 +1,9 @@
 Set Shell "bash"
-Set FontSize 30
+Set FontSize 22
 Set FontFamily "Menlo"
 Set LineHeight 1.2
-Set Width 1600
-Set Height 960
+Set Width 1560
+Set Height 918
 Set Padding 24
 Set Framerate 30
 Set CursorBlink false
