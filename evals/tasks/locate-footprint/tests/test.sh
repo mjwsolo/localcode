@@ -1,5 +1,5 @@
 #!/bin/bash
-# Location-level search precision. A cited `path:start-end` is a hit only when the lines exist
+# Localization, scored as Acc@1 (first citation right). A cited `path:start-end` is a hit only when the lines exist
 # and the range overlaps one of the accepted spans in gold.txt. Citations without line
 # numbers or with lines past the end of the file are misses (a made-up line got credit before).
 set -u
@@ -29,9 +29,10 @@ def hit(p, a, b):
     return any(gp == p and a <= gb and b >= ga for gp, ga, gb in gold)
 hits = [c for c in cites if hit(*c)]
 precision = len(hits) / len(cites) if cites else 0.0
-recall = 1.0 if hits else 0.0
-ok = bool(hits) and precision >= 0.6
-notes = f"precision={precision:.2f} recall={recall:.2f} cited={[f'{p}:{a}-{b}' for p, a, b in cites[:6]]}"
+acc1 = bool(cites) and hit(*cites[0])
+acc5 = any(hit(*c) for c in cites[:5])
+ok = acc1
+notes = f"acc@1={int(acc1)} acc@5={int(acc5)} precision={precision:.2f} cited={[f'{p}:{a}-{b}' for p, a, b in cites[:6]]}"
 (ws / ".eval").mkdir(exist_ok=True)
-(ws / ".eval/reward.json").write_text(json.dumps({"pass": ok, "notes": notes, "precision": precision, "recall": recall}))
+(ws / ".eval/reward.json").write_text(json.dumps({"pass": ok, "notes": notes, "acc@1": acc1, "acc@5": acc5, "precision": precision}))
 PY

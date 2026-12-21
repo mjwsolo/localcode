@@ -1,11 +1,12 @@
 """Generate the locate-* search-precision tasks over tasks/_corpus/localcode-src.
 
 Each task asks where something lives, in words a user would use, and grades the agent's
-answer at location level: precision (share of cited `path:start-end` ranges that overlap an
-accepted span) and whether any accepted span is cited. A task lists every span a careful
-reader would accept (the rule itself and the thin wrapper around it). Pass = an accepted span
-cited and precision >= 0.6 (below that, retrieval made coding
-agents worse in arXiv 2608.05886). Measures what a fast-search helper must improve.
+answer at location level with the standard localization metrics (LocAgent, LocBench,
+SWE-bench localization studies): Acc@1, whether the first cited `path:start-end` overlaps an
+accepted span, and Acc@5 over the first five. A task lists every span a careful reader would
+accept (the rule itself and the thin wrapper around it). Pass = Acc@1: the answer is asked for
+most relevant first, so the first citation is the answer; extra lower-ranked places do not
+fail it. Precision is still recorded for tracking. Measures what a fast-search helper must improve.
 """
 from pathlib import Path
 
@@ -55,7 +56,7 @@ budget_steps = 20
 budget_seconds = 600
 allowed_paths = []
 null_passes = false
-notes = "search precision; gold in tests/gold.txt"
+notes = "localization, Acc@1; gold in tests/gold.txt"
 setup = ""
 teardown = ""
 mcp = {{}}
@@ -67,7 +68,7 @@ Do not change any files. Answer only with the locations, one per line, as `path:
 """
 
 TEST = r'''#!/bin/bash
-# Location-level search precision. A cited `path:start-end` is a hit only when the lines exist
+# Localization, scored as Acc@1 (first citation right). A cited `path:start-end` is a hit only when the lines exist
 # and the range overlaps one of the accepted spans in gold.txt. Citations without line
 # numbers or with lines past the end of the file are misses (a made-up line got credit before).
 set -u
@@ -97,11 +98,12 @@ def hit(p, a, b):
     return any(gp == p and a <= gb and b >= ga for gp, ga, gb in gold)
 hits = [c for c in cites if hit(*c)]
 precision = len(hits) / len(cites) if cites else 0.0
-recall = 1.0 if hits else 0.0
-ok = bool(hits) and precision >= 0.6
-notes = f"precision={precision:.2f} recall={recall:.2f} cited={[f'{p}:{a}-{b}' for p, a, b in cites[:6]]}"
+acc1 = bool(cites) and hit(*cites[0])
+acc5 = any(hit(*c) for c in cites[:5])
+ok = acc1
+notes = f"acc@1={int(acc1)} acc@5={int(acc5)} precision={precision:.2f} cited={[f'{p}:{a}-{b}' for p, a, b in cites[:6]]}"
 (ws / ".eval").mkdir(exist_ok=True)
-(ws / ".eval/reward.json").write_text(json.dumps({"pass": ok, "notes": notes, "precision": precision, "recall": recall}))
+(ws / ".eval/reward.json").write_text(json.dumps({"pass": ok, "notes": notes, "acc@1": acc1, "acc@5": acc5, "precision": precision}))
 PY
 '''
 
