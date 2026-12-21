@@ -8,12 +8,12 @@ Two turns in one session, then a new session in the same workspace. The prefix m
 
 ## Prefix (request 1)
 system prompt: 3461 chars, sha=635ab3d38cff
-settings: {"max_completion_tokens": 28531, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
-tools (12; sha=eb539f270f44):
+settings: {"max_completion_tokens": 28481, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+tools (12; sha=d0a384a102cf):
   - edit: Replace exact text in a file. - oldString must match the file exactly, including indent...; args=[newString, oldString, path, replaceAll]; sha=d0457981c10a
   - glob: Find files by name pattern, for example "**/*.js" or "src/**/*.ts".; args=[hidden, limit, path, pattern]; sha=7d6bc3f2902f
   - grep: Search file contents with a regular expression (or exact text with literal). Returns fi...; args=[caseSensitive, include, limit, literal, path, pattern]; sha=68e70cf976f7
-  - localcode: Control LocalCode: MCPs, skills, thinking, model, permissions (ask/auto), menus. status...; args=[action, name, value]; sha=4cd42e86bb57
+  - localcode: Control LocalCode itself, not via the shell: find/download/load/delete models, settings...; args=[action, name, value]; sha=f2739ce5df96
   - question: Ask the user a question with options when instructions are ambiguous or a decision is t...; args=[questions]; sha=c520f318b875
   - read: Read a file or list a directory. - Text lines come back as "N: content"; the prefix is ...; args=[limit, offset, path]; sha=13dc1ccaee94
   - shell: Run in the project root. Use relative paths and workdir for subfolders. Commands run on...; args=[background, command, outside_sandbox, timeout, workdir]; sha=5459f884c85e
@@ -63,7 +63,7 @@ settings: {"max_completion_tokens": 32283, "model": "canned-model", "stream": tr
       Line 1: def add(a, b):
 
 -- request 5 (turn 3; scripted #5; new session; system prompt and tools identical to request 4) --
-settings: {"max_completion_tokens": 28533, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+settings: {"max_completion_tokens": 28484, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [00] user:
     Today's date: <DATE>
 
