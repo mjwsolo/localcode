@@ -95,6 +95,9 @@ def support() -> dict:
 
 # ---------------------------------------------------------------- template checks
 
+NO_TOOLS = "Its chat template has no tool calling, which the agent needs"
+
+
 def template_tools(template: str) -> bool:
     """Does the chat template render tool definitions and tool calls?"""
     t = template or ""
@@ -139,9 +142,12 @@ def verdict(repo: str, meta: dict) -> Verdict:
         return Verdict("blocked", "No GGUF model files found")
     if arch not in support()["archs"]:
         return Verdict("blocked", f"Architecture {arch} is not supported by the bundled model server")
+    # Hugging Face leaves the template out of its metadata for some repos (seen on split
+    # Qwen4 uploads). Missing is not "no tool calling": check_file reads the file's own
+    # template before anything downloads.
     template = str(gguf.get("chat_template") or "")
-    if gguf.get("tools") is not True and not template_tools(template):
-        return Verdict("blocked", "Its chat template has no tool calling, which the agent needs")
+    if gguf.get("tools") is not True and template and not template_tools(template):
+        return Verdict("blocked", NO_TOOLS)
     return Verdict("community")
 
 
@@ -842,7 +848,9 @@ def check_file(repo: str, revision: str, repo_path: str, size_bytes: int | None 
         if first is None:
             first = h
         tensors.extend(h.tensors)
-    # Only the first part carries the metadata (architecture); later parts carry tensors.
+    # Only the first part carries the metadata (architecture, chat template); later parts carry tensors.
+    if not template_tools(first.chat_template):
+        return {"ok": False, "reason": NO_TOOLS, "cpu_types": [], "arch": first.arch}
     from dataclasses import replace
     return judge_header(replace(first, tensors=tensors))
 

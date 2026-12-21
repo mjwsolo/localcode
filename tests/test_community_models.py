@@ -142,6 +142,7 @@ def test_catalog_repos_are_verified():
     ({}, "blocked", "No GGUF"),
     ({"pipeline_tag": "feature-extraction", "gguf": {"architecture": "qwen2", "chat_template": TOOLS}}, "blocked", "embedding"),
     ({"gguf": {"architecture": "llama", "tools": True}}, "community", ""),   # registry entry: template already checked
+    ({"gguf": {"architecture": "qwen4exp"}}, "community", ""),   # API left the template out: check_file reads the file's
 ])
 def test_repo_verdicts(meta, status, reason):
     v = hf_community.verdict("someone/Some-Model-GGUF", meta)
