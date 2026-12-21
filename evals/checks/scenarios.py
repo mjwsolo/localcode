@@ -247,9 +247,8 @@ SCENARIOS_LIST = [
     Scenario(
         "changed_source",
         "A chat goes on in a new process per turn (as `run --continue` gives). While nothing changed on disk, "
-        "the turns add only the question. After someone edits a file, the current source matching the question "
-        "rides on that user message, once, and is sent the same way in every later request, so the cached "
-        "prefix holds.",
+        "the turns add only the question. After someone edits a file the chat read, its current lines ride on "
+        "the next user message, once, and are sent the same way in every later request, so the cached prefix holds.",
         [
             Turn("Read server.py and tell me the request timeout.", [
                 {"tool_calls": [call("read", path=W("server.py"))]},

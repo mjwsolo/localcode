@@ -5,7 +5,6 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Plugin, { SameCall } from "../../src/localcode/ui/plugin/localcode";
-import { MAX_TERMS, searchTerms } from "../../src/localcode/ui/plugin/retrieval";
 import { recordReplies, recordUserText, renderUserRecord } from "../../src/localcode/ui/plugin/session-state";
 
 const { BACKGROUND_WAIT, SAME_CALL_STOP_AFTER } = Plugin as any;
@@ -148,16 +147,6 @@ test("the same call is a loop only while its result stays the same", () => {
   expect(observe(Array.from({ length: 5 }, () => call("same")))).toEqual(["none", "none", "nudge", "none", "stop"]);
   expect(observe(Array.from({ length: 20 }, (_, i) => call(`line ${i}`))).every((d) => d === "none")).toBe(true);
   expect(observe(Array.from({ length: 20 }, (_, i) => call("same", { command: `x${i % 2}` }))).every((d) => d === "none")).toBe(true);
-});
-
-test("a pasted log cannot start hundreds of searches, and the question's own words are kept", () => {
-  const log = Array.from({ length: 600 }, (_, i) => `sym${i.toString(36)}x`).join(" ");
-  for (const text of [`where is the plateau tracker ${log}`, `${log} where is the plateau tracker`]) {
-    const terms = searchTerms(text);
-    expect(terms).toHaveLength(MAX_TERMS);
-    expect(terms).toEqual(expect.arrayContaining(["plateau", "tracker"]));
-  }
-  expect(searchTerms("plateau tracker")).toEqual(["plateau", "tracker"]);
 });
 
 test("a message sent more than once does not carry its first reply each time", async () => {

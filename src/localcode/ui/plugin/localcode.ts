@@ -21,7 +21,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isNudge } from "./context";
 import { isImagePart, needsVision } from "./vision";
-import { changedSince, renderExcerpts, retrievalTokens, retrieve } from "./retrieval";
+import { changedFiles, changedTokens, refresh, renderChanged, toolPath, type Seen } from "./changed";
 
 /** What the engine needs from its host: nudges, aborts and notifications. */
 export type EngineClient = {
@@ -471,7 +471,7 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
   // Where earlier versions kept it: still read (never written or deleted) so a session keeps its state.
   const legacyStateDir = join(directory, ".localcode-agent");
   const stateFile = (sessionID: string) => `session-${sessionID.replace(/[^A-Za-z0-9_-]/g, "_")}.json`;
-  type SessionState = { todos?: Todo[]; model?: string | null; toolOrder?: string[]; at?: number };
+  type SessionState = { todos?: Todo[]; model?: string | null; toolOrder?: string[]; seen?: Seen };
   const loadSession = (sessionID: string): SessionState => {
     for (const dir of [stateDir, legacyStateDir]) { try { return JSON.parse(readFileSync(join(dir, stateFile(sessionID)), "utf8")) ?? {}; } catch {} }
     return {};
@@ -619,22 +619,16 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       return {};
     }
   }
-  /** Current source matching the question, as a text part: only when some of it changed on disk after `at`,
-   *  the session's last step (see retrieval.ts). Empty when the chat is up to date or nothing matches. */
-  async function changedSource(question: string, at: number): Promise<string> {
+  /** The files this session read or wrote that changed on disk since it last saw them, as a text part
+   *  with their current lines (see changed.ts). Empty when none changed. */
+  async function changedSource(sessionID: string): Promise<string> {
+    const seen = loadSession(sessionID).seen ?? {};
+    const files = changedFiles(seen);
+    if (!files.length) return "";
+    saveSession(sessionID, { seen: refresh(seen) });
     const { budget, ctx } = await contextBudget();
-    const tokens = retrievalTokens(budget, ctx);
-    if (!tokens) return "";
-    try {
-      const started = Date.now();
-      const excerpts = await retrieve(directory, question, tokens);
-      const stale = changedSince(directory, excerpts, at);
-      log(`changed source: ${excerpts.length} excerpt(s) in ${Date.now() - started} ms, up to ${tokens} tokens, ${stale ? "attached" : "not attached (unchanged)"}`);
-      return stale ? renderExcerpts(excerpts) : "";
-    } catch (e: any) {
-      log(`changed source failed: ${e?.message ?? e}`);
-      return "";
-    }
+    log(`changed on disk since last seen: ${files.length} file(s)`);
+    return renderChanged(files, directory, changedTokens(budget, ctx));
   }
 
   async function nudge(sessionID: string, text: string) {
@@ -769,15 +763,11 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       }
       beginTurn(input.sessionID, text);
       const add = (value: string) => output.parts.push({ type: "text", text: `\n\n${value}`, synthetic: true, sessionID: input.sessionID, messageID: input.messageID } as any);
-      // The question's source changed since this session's last step (someone edited it meanwhile): give
-      // the model the current lines, right after the question (they ride with this message from now on).
-      // Which process handles the turn says nothing about that: a headless `run` is one process per turn.
-      const { at } = loadSession(input.sessionID);
-      saveSession(input.sessionID, { at: Date.now() });
-      if (userText && at !== undefined) {
-        const source = await changedSource(userText, at);
-        if (source) add(source);
-      }
+      // A file this session read or wrote was edited outside it since (by the user, between messages):
+      // give the model its current lines with this message, as Claude Code does. Only those files are
+      // checked. The list is kept on disk: a headless `run` is one process per turn.
+      const source = await changedSource(input.sessionID);
+      if (source) add(source);
       // Open todos travel with the turn (user message or nudge), never in the
       // system prompt, so the cached prefix stays stable across todo updates.
       const open = renderTodos(todos, true);
@@ -788,7 +778,8 @@ const LocalcodePlugin: Plugin = async ({ client, directory }) => {
       const ev: ToolEvent = { tool: input.tool, args: input.args, output: output?.output, metadata: output?.metadata };
       if (input.sessionID) {
         // What the session's own tools changed is not news to it.
-        saveSession(input.sessionID, { at: Date.now() });
+        const read = ["read", "write", "edit", "multiedit"].includes(input.tool) && ev.metadata?.error !== true ? toolPath(input.args, directory) : undefined;
+        saveSession(input.sessionID, { seen: refresh(loadSession(input.sessionID).seen ?? {}, read) });
         breakLoop(input.sessionID, ev);
         const pid = ev.metadata?.status === "running" ? ev.metadata.pid : undefined;
         if (input.tool === "bash" && Number.isInteger(pid) && pid > 0) waitingFor.set(input.sessionID, { pid, at: Date.now() });

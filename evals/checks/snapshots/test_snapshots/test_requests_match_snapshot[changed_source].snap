@@ -1,5 +1,5 @@
 Scenario: changed_source
-A chat goes on in a new process per turn (as `run --continue` gives). While nothing changed on disk, the turns add only the question. After someone edits a file, the current source matching the question rides on that user message, once, and is sent the same way in every later request, so the cached prefix holds.
+A chat goes on in a new process per turn (as `run --continue` gives). While nothing changed on disk, the turns add only the question. After someone edits a file the chat read, its current lines ride on the next user message, once, and are sent the same way in every later request, so the cached prefix holds.
 
 ## Turns
 1. 'Read server.py and tell me the request timeout.' (exit 0; new session) -> requests 1, 2
@@ -70,20 +70,20 @@ settings: {"max_completion_tokens": 32309, "model": "canned-model", "stream": tr
 [06] user:
     How long is the request timeout now?
 
-    CURRENT PROJECT SOURCE FOR THIS QUESTION (files changed on disk since your last step, so LocalCode read these lines from disk just now, matched to the question's words. Earlier messages may describe an older version of these files; where they differ, these lines are current. Other relevant code may not be shown):
+    FILES CHANGED ON DISK SINCE YOU LAST SAW THEM (edited outside this chat since you read or wrote them; where earlier messages differ, this is current):
 
-    server.py (lines 1-11):
-    1: import time
-    2:
-    3: DEFAULT_PORT = 8080
-    4:
-    5: REQUEST_TIMEOUT_S = 45
-    6:
-    7:
-    8: def handle(request, started):
-    9:     if time.monotonic() - started > REQUEST_TIMEOUT_S:
-    10:         raise TimeoutError("request exceeded the timeout")
-    11:     return request.upper()
+    server.py (current):
+    1	import time
+    2
+    3	DEFAULT_PORT = 8080
+    4
+    5	REQUEST_TIMEOUT_S = 45
+    6
+    7
+    8	def handle(request, started):
+    9	    if time.monotonic() - started > REQUEST_TIMEOUT_S:
+    10	        raise TimeoutError("request exceeded the timeout")
+    11	    return request.upper()
 -- request 5 (turn 4; scripted #5; extends request 4 (+2)) --
 settings: {"max_completion_tokens": 32306, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [07] assistant:
