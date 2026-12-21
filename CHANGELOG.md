@@ -7,7 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Added
 
-- LocalCode can manage itself when asked, in its own chat or from Claude Code and Codex over MCP: search the catalog and Hugging Face for a model, list its sizes with what fits this Mac, download one and load it (after you agree to the size), stop a download, add image support, turn Experimental features on or off, read its own diagnosis (the support report's text) and update itself. Asking "download AtomicChat's Qwen 4 at IQ2_XXS and run it" now works instead of ending in a shell command.
+- LocalCode can manage itself when asked, in its own chat or from Claude Code and Codex over MCP: search the catalog and Hugging Face for a model, list its sizes with what fits this Mac, download one and load it (after you agree to the size), stop a download, delete a downloaded model to free space (after you agree), add image support, turn Experimental features on or off, read its own diagnosis (the support report's text) and update itself. Asking "download AtomicChat's Qwen 4 at IQ2_XXS and run it" now works instead of ending in a shell command.
 
 ## 0.6.0 - 2026-12-19
 

@@ -12,13 +12,13 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFile
 import { homedir } from "os";
 import { basename, dirname, join } from "path";
 
-const ACTIONS = ["status", "model", "model_search", "model_download", "model_cancel", "vision", "thinking", "permissions", "experimental",
+const ACTIONS = ["status", "model", "model_search", "model_download", "model_cancel", "model_delete", "vision", "thinking", "permissions", "experimental",
   "mcp_on", "mcp_off", "mcp_add", "mcp_remove", "skill_on", "skill_off", "diagnose", "update", "open"] as const;
 type Action = (typeof ACTIONS)[number];
 export type ControlInput = { action: Action; name?: string; value?: string };
 
 export const CONTROL_DESCRIPTION =
-  "Control LocalCode itself, not via the shell: find/download/load models, settings, MCPs, skills, diagnose, update, menus. status lists names.";
+  "Control LocalCode itself, not via the shell: find/download/load/delete models, settings, MCPs, skills, diagnose, update, menus. status lists names.";
 
 export const ControlSchema = {
   type: "object",
@@ -167,6 +167,17 @@ export async function control(input: ControlInput, host: ControlHost): Promise<s
     const r = await need(host)("/cancel", {});
     if (r.error) throw new Error(r.error);
     return "Stopped the download. What was downloaded so far is kept; model_download again resumes it.";
+  }
+  if (action === "model_delete") {
+    const call = need(host);
+    const { models } = await host.models();
+    const model = findModel(name, models);
+    const plan = await call("/models/delete", { filename: model.filename, dry: true });
+    if (plan.error) throw new Error(plan.error);
+    await host.ask(`Delete ${model.alias} from this Mac (frees ${plan.size_gb} GB)`);
+    const r = await call("/models/delete", { filename: model.filename });
+    if (r.error) throw new Error(r.error);
+    return `Deleted ${model.alias}; ${r.size_gb} GB freed.`;
   }
   if (action === "vision") {
     if (!/^on$/i.test(name)) throw new Error("vision on adds image support to the loaded model. To stop using images, just do not send them.");

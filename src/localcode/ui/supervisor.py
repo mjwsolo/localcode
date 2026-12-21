@@ -2280,6 +2280,47 @@ class Supervisor:
             return
         self._download_worker(g, filename, alias)
 
+    def delete_model(self, filename: str, dry: bool = False) -> dict:
+        """Delete a downloaded model's files (every part of a split) from the models folder, asked for by the
+        person. ``dry``: only say what would be freed. The loaded model, a download in progress and files
+        LocalCode found in another app's folder are refused. Projectors and drafters stay: other sizes share them."""
+        from localcode.split_gguf import is_shard, shard_names
+        if not _safe_filename(filename):
+            return {"error": "invalid filename"}
+        path = self._installed_models().get(filename)
+        if path is None:
+            return {"error": f"{_alias(filename)} is not downloaded"}
+        alias = _alias(filename)
+        process = getattr(self, "proc", None)
+        if alias == getattr(self, "current", None) and process is not None and process.poll() is None:
+            return {"error": f"{alias} is loaded. Load another model first."}
+        if self.downloading(filename):
+            return {"error": f"{alias} is downloading. Stop the download first."}
+        home = self.models_dir.resolve()
+        files = []
+        for name in (shard_names(filename) if is_shard(filename) else [filename]):
+            f = self.models_dir / name
+            if f.is_symlink():
+                target = f.resolve()
+                if target.parent != home:
+                    return {"error": f"{alias} belongs to another app's folder ({target.parent.name}); delete it there."}
+            if f.is_file():
+                files.append(f)
+        if not files:
+            return {"error": f"{alias} is not in LocalCode's models folder"}
+        size_gb = round(sum(f.stat().st_size for f in files) / 1e9, 1)
+        if dry:
+            return {"ok": True, "model": alias, "size_gb": size_gb}
+        for f in files:
+            try:
+                f.unlink()
+            except OSError as exc:
+                self._model_file_cache = None
+                return {"error": f"Could not delete {f.name}: {exc.strerror or exc}"}
+        self._model_file_cache = None
+        log(f"deleted {alias} ({size_gb} GB) at the user's request")
+        return {"ok": True, "model": alias, "size_gb": size_gb}
+
     def remove_download(self, filename: str) -> dict:
         """Delete an unfinished download: its partial files and its record (the user tapped Remove)."""
         if not _safe_filename(filename):
@@ -3251,6 +3292,11 @@ def make_handler(sup: Supervisor):
                 if not isinstance(body, dict):
                     return self._json({"error": "Expected a JSON object"}, 400)
                 res = sup.update_model(str(body.get("group", "")), str(body.get("filename", "")))
+                return self._json(res, 200 if "error" not in res else 409)
+            if u.path == "/models/delete":
+                if not isinstance(body, dict) or type(body.get("dry", False)) is not bool:
+                    return self._json({"error": "Expected {filename, dry}"}, 400)
+                res = sup.delete_model(str(body.get("filename", "")), dry=body.get("dry", False))
                 return self._json(res, 200 if "error" not in res else 409)
             if u.path == "/control/update":
                 from localcode.self_update import upgrade

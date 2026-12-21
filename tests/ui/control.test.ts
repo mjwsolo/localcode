@@ -103,7 +103,7 @@ test("the window opens menus, sets levels, and leaves chat-ending commands to th
 
 test("the tool stays small: it is part of every request", () => {
   // 470 before models could be found and downloaded from the chat; the cached prefix carries it.
-  expect(JSON.stringify(ControlSchema).length + CONTROL_DESCRIPTION.length).toBeLessThan(560);
+  expect(JSON.stringify(ControlSchema).length + CONTROL_DESCRIPTION.length).toBeLessThan(590);
 });
 
 test("a model is found by name; an unclear or missing one changes nothing", async () => {
@@ -284,4 +284,17 @@ test("a download that fails is reported at once, not after the load wait", async
       (_v, m) => notes.push(m), 1, 5);
   } finally { globalThis.fetch = realFetch; delete process.env.LOCALCODE_CONTROL_URL; }
   expect(notes.at(-1)).toBe("Could not switch to M-IQ2_XXS: Not enough disk space");
+});
+
+
+test("model_delete says what it frees, asks, and deletes only after a yes", async () => {
+  const calls: string[] = [];
+  const h = withService({ "/models/delete": { ok: true, model: "Qwen-3.8-Q8", size_gb: 8.1 } }, calls);
+  allow = false;
+  await expect(control({ action: "model_delete", name: "qwen 3.8 q8" }, h)).rejects.toThrow("denied");
+  expect(asked).toEqual(["Delete Qwen-3.8-Q8 from this Mac (frees 8.1 GB)"]);
+  expect(calls).toEqual(['/models/delete {"filename":"Qwen-3.8-Q8.gguf","dry":true}']);
+  allow = true;
+  expect(await control({ action: "model_delete", name: "qwen 3.8 q8" }, h)).toBe("Deleted Qwen-3.8-Q8; 8.1 GB freed.");
+  expect(calls.at(-1)).toBe('/models/delete {"filename":"Qwen-3.8-Q8.gguf"}');
 });

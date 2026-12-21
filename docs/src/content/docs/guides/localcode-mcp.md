@@ -60,13 +60,14 @@ Ask in plain words, for example "use localcode to turn off my Outlook MCP", "swi
 | Model: load a downloaded one | Loads when the current reply ends | Opens LocalCode with it |
 | Models: search the catalog and Hugging Face, list sizes with what fits this Mac | Yes | No |
 | Models: download a size and load it, stop a download | Yes, after you agree to the size | No |
+| Models: delete a downloaded one (not the loaded one) | Yes, after you agree to the space it frees | No |
 | Image support for the loaded model | Yes, after you agree to the size | No |
 | Experimental features: on, off | Yes | Yes |
 | Diagnose: the support report's text (doctor, settings, log tail, personal details removed) | Yes | No |
 | Update LocalCode | Yes, after you agree; restart to use it | No |
 | Open a menu | Yes | No |
 
-Nothing downloads until you agree to the size it shows. Starting a new chat, undo, exit and restart stay
+Nothing downloads or is deleted until you agree to the size it shows. Starting a new chat, undo, exit and restart stay
 yours to type; everything else in the menus can be opened for you to choose.
 
 ## You stay in control
