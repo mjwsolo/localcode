@@ -309,3 +309,32 @@ def test_a_longer_weight_type_is_not_read_as_a_known_one():
     assert hf_quants._parse_label("model-XYZQ4_0.gguf") is None
     assert hf_quants._parse_label("model-UD-IQ2_M.gguf") == "UD-IQ2_M"
     assert hf_quants._parse_label("model.Q8_0.gguf") == "Q8_0"
+
+
+def test_opening_the_picker_relists_a_repo_whose_commit_moved(tmp_path, monkeypatch):
+    """A listing of `main` is reused only while the repo's commit is unchanged: sizes uploaded since
+    (a new model's smaller quants) show the next time the picker opens, not a day later."""
+    from localcode import hf_quants
+    monkeypatch.setenv("LOCALCODE_HOME", str(tmp_path))
+    repo = "unsloth/new-model-GGUF"
+    listings = [[{"type": "file", "path": "m-UD-Q4_K_XL.gguf", "size": 20_000_000_000}],
+                [{"type": "file", "path": "m-UD-IQ2_XXS.gguf", "size": 9_000_000_000},
+                 {"type": "file", "path": "m-UD-Q4_K_XL.gguf", "size": 20_000_000_000}]]
+    sha = {"now": "a" * 40}
+    calls = []
+
+    class R:
+        def __init__(self, body): self.body = body
+        def raise_for_status(self): pass
+        def json(self): return self.body
+
+    def get(url, **kw):
+        calls.append(url)
+        return R({"sha": sha["now"]}) if "/tree/" not in url else R(listings[min(len([c for c in calls if "/tree/" in c]) - 1, 1)])
+    monkeypatch.setattr(hf_quants.httpx, "get", get)
+    assert [q.label for q in hf_quants.fetch_quants(repo, revalidate=True)] == ["UD-Q4_K_XL"]
+    trees = len([c for c in calls if "/tree/" in c])
+    assert [q.label for q in hf_quants.fetch_quants(repo, revalidate=True)] == ["UD-Q4_K_XL"]
+    assert len([c for c in calls if "/tree/" in c]) == trees, "an unchanged commit reuses the listing"
+    sha["now"] = "b" * 40
+    assert [q.label for q in hf_quants.fetch_quants(repo, revalidate=True)] == ["UD-IQ2_XXS", "UD-Q4_K_XL"]
