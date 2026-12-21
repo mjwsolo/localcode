@@ -214,15 +214,18 @@ def script(body):
         project = "nested project"
         path = project + "/calc.py"
         tasks = ["Inspect the existing calculation", "Correct the addition operator", "Verify the arithmetic tests"]
-        todos = [{"content": task, "status": "pending" if i else "in_progress"} for i, task in enumerate(tasks)]
+        # Each update is the full list, as models send it to todowrite.
+        def todos(done):
+            return [{"content": task, "status": "completed" if i < done else "in_progress" if i == done else "pending"}
+                    for i, task in enumerate(tasks)]
         steps = [
-            [{"tool": "todowrite", "args": {"todos": todos}},
+            [{"tool": "todowrite", "args": {"todos": todos(0)}},
              {"tool": "read", "args": {"path": path}}],
-            [{"tool": "todoprogress", "args": {"done": 1, "start": 2}},
+            [{"tool": "todowrite", "args": {"todos": todos(1)}},
              {"tool": "edit", "args": {"path": path, "oldString": "return a - b", "newString": "return a + b"}}],
-            [{"tool": "todoprogress", "args": {"done": 2, "start": 3}},
+            [{"tool": "todowrite", "args": {"todos": todos(2)}},
              {"tool": "shell", "args": {"command": "python3 -m unittest discover", "workdir": project, "description": "Check arithmetic"}}],
-            [{"tool": "todoprogress", "args": {"done": 3}}],
+            [{"tool": "todowrite", "args": {"todos": todos(3)}}],
         ]
         index = sum(1 for m in msgs if m.get("tool_calls"))
         return {"calls": steps[index]} if index < len(steps) else {"text": "Calculation verified."}
@@ -231,10 +234,10 @@ def script(body):
         done = sum(1 for m in msgs[start:] if m.get("role") == "tool")
         if done < len(PLAN_STEPS):
             if done:
-                return {"tool": "todoprogress", "args": {"done": done, "start": done + 1}, "delay": 2}
+                return {"tool": "todowrite", "args": {"todos": plan(done)}, "delay": 2}
             return {"tool": "todowrite", "args": {"todos": plan(0)}}
         if done == len(PLAN_STEPS):
-            return {"tool": "todoprogress", "args": {"done": done}, "delay": 2}
+            return {"tool": "todowrite", "args": {"todos": plan(len(PLAN_STEPS))}, "delay": 2}
         return {"text": "Plan finished.", "delay": 2}
     if "recover printed search" in json.dumps(users):
         if "printed a tool call" in json.dumps(last):
