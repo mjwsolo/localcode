@@ -170,7 +170,6 @@ def server_command(gguf: str, port: int, alias: str | None = None) -> list[str]:
         if not thinking_mode_on(mode):
             cmd += ["--chat-template-kwargs", json.dumps(lowest, separators=(",", ":"))]
         cmd += ["--reasoning-format", "auto"]
-    cmd += vendor_sampler_flags(g, gguf, control, thinking=thinking_mode_on(mode))
     if control == "reasoning_effort":
         # The template reads its own `reasoning_effort` (Inkling 2: "none" to
         # "max", default "high") and ignores enable_thinking, so `--reasoning
@@ -290,32 +289,6 @@ def idle_unload_seconds(ram_gb: float) -> int:
     the memory other apps need; a larger Mac keeps it loaded, so a reply never waits for a reload."""
     from localcode.model_config import IDLE_UNLOAD_MAX_RAM_GB, IDLE_UNLOAD_SECONDS
     return IDLE_UNLOAD_SECONDS if 0 < ram_gb <= IDLE_UNLOAD_MAX_RAM_GB else 0
-
-
-def vendor_sampler_flags(g, gguf: str, control: str, *, thinking: bool) -> list[str]:
-    """The vendor's sampler for the mode the server runs in, as server defaults.
-
-    The UI sends no sampling fields, so llama-server falls back to the GGUF's
-    general.sampling.* keys. Unsloth's Qwen files carry Qwen's THINKING values
-    (temp 1.0, top_p 0.95), while thinking is off by default; Qwen's documented
-    non-thinking sampler is temp 0.7, top_p 0.8, presence_penalty 1.5. The values
-    come from the runtime's table, the one source of truth for both front ends.
-    Only families whose table entry is the vendor's own are set; any other model
-    keeps the defaults it ships with.
-    """
-    from localcode.model_families import ModelFamily, infer_family_from_profile
-    name = Path(gguf).name.lower()
-    family = infer_family_from_profile(name)
-    # Name check too: other models (Muse Glimmer, Inkling, DiffusionGemma) map
-    # to the Gemma family for their templates but are not Google's Gemma 4.
-    if not ((family is ModelFamily.QWEN and name.startswith("qwen"))
-            or (family is ModelFamily.GEMMA4 and name.startswith("gemma-4"))):
-        return []
-    # A model that cannot switch thinking off runs in its thinking mode.
-    s = g._sampler_params(family, thinking=thinking or control not in ("server", "chat_template"))
-    return ["--temp", str(s["temperature"]), "--top-p", str(s["top_p"]), "--top-k", str(s["top_k"]),
-            "--min-p", str(s["min_p"]), "--presence-penalty", str(s["presence_penalty"]),
-            "--repeat-penalty", str(s["repeat_penalty"])]
 
 
 def catalog_choice(gguf: str):
