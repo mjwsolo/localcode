@@ -44,7 +44,7 @@ def test_a_late_answer_is_dropped():
 
 def test_the_mcp_server_offers_the_same_actions_as_the_chat_tool():
     source = (Path(headless.__file__).parent / "plugin" / "control.ts").read_text()
-    actions = json.loads("[" + re.search(r"const ACTIONS = \[(.*?)\]", source).group(1) + "]")
+    actions = json.loads("[" + re.search(r"const ACTIONS = \[(.*?)\]", source, re.S).group(1) + "]")
     tool = next(t for t in headless.TOOLS if t["name"] == "localcode_control")
     assert tool["inputSchema"]["properties"]["action"]["enum"] == actions
 

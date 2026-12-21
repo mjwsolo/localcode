@@ -18,7 +18,7 @@
  *   client.tui.showToast                ->  an RPC event the terminal UI entry (`tui.ts`) shows
  *   todowrite (v1 built-in)             ->  a plugin tool with the same name
  */
-import { CONTROL_DESCRIPTION, ControlSchema, SLOW_WINDOW, control, installedModels, installedSkills, serverList, setComputerUse, switchIn, type ControlHost, type ControlInput } from "./control";
+import { CONTROL_DESCRIPTION, ControlSchema, SLOW_WINDOW, control, service, installedModels, installedSkills, serverList, setComputerUse, switchIn, type ControlHost, type ControlInput } from "./control";
 import { resolve } from "node:path";
 import LocalcodePlugin, { pythonImportHint, pythonTestHint } from "./localcode";
 import { readableToolErrors, turnRefusals, turnStartIndices } from "./context";
@@ -457,6 +457,7 @@ export default {
             models: installedModels,
             switchModel: switchIn(window),
             computerUse: setComputerUse,
+            service,
           });
           return { content };
         },

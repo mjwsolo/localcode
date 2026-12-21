@@ -12,19 +12,20 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFile
 import { homedir } from "os";
 import { basename, dirname, join } from "path";
 
-const ACTIONS = ["status", "mcp_on", "mcp_off", "mcp_add", "mcp_remove", "skill_on", "skill_off", "thinking", "model", "permissions", "open"] as const;
+const ACTIONS = ["status", "model", "model_search", "model_download", "model_cancel", "vision", "thinking", "permissions", "experimental",
+  "mcp_on", "mcp_off", "mcp_add", "mcp_remove", "skill_on", "skill_off", "diagnose", "update", "open"] as const;
 type Action = (typeof ACTIONS)[number];
 export type ControlInput = { action: Action; name?: string; value?: string };
 
 export const CONTROL_DESCRIPTION =
-  "Control LocalCode: MCPs, skills, thinking, model, permissions (ask/auto), menus. status lists names.";
+  "Control LocalCode itself, not via the shell: find/download/load models, settings, MCPs, skills, diagnose, update, menus. status lists names.";
 
 export const ControlSchema = {
   type: "object",
   properties: {
     action: { type: "string", enum: [...ACTIONS] },
     name: { type: "string" },
-    value: { type: "string", description: "mcp_add: command or URL" },
+    value: { type: "string", description: "mcp_add: command/URL. model_download: size" },
   },
   required: ["action"],
 } as const;
@@ -101,6 +102,8 @@ export type ControlHost = {
   /** Start loading a downloaded model; resolves with what to tell the model that asked. */
   switchModel(model: InstalledModel): Promise<string>;
   computerUse(on: boolean): Promise<void>;
+  /** The LocalCode service (models, downloads, diagnose, update). Absent with no LocalCode open. */
+  service?: (path: string, body?: unknown, timeoutMs?: number) => Promise<any>;
   dir?: string;
 };
 
@@ -138,7 +141,9 @@ export async function control(input: ControlInput, host: ControlHost): Promise<s
   }
   if (!name && action === "thinking") return (await host.window({ info: true }))?.message.split("\n")[0] ?? `Thinking: ${readJson(cli).session?.reasoning ?? "off"}`;
   if (!name && action === "permissions") return permissionsNow(cli);
-  if (action !== "status" && !name) throw new Error(`${action} needs a name. Use status to see them.`);
+  if (!name && action === "model_download") throw new Error("model_download needs name: a model from model_search.");
+  if (!name && action === "model_search") throw new Error("model_search needs name: what to look for.");
+  if (!["status", "model_cancel", "diagnose", "update"].includes(action) && !name) throw new Error(`${action} needs a name. Use status to see them.`);
 
   if (action === "status") {
     const off = new Set<string>(readJson(cli).session?.disabled_skills ?? []);
@@ -154,6 +159,47 @@ export async function control(input: ControlInput, host: ControlHost): Promise<s
       permissionsNow(cli),
       info?.message ?? NO_WINDOW,
     ].join("\n");
+  }
+
+  if (action === "model_search") return modelSearch(name, need(host));
+  if (action === "model_download") return modelDownload(name, (input.value ?? "").trim(), need(host), host);
+  if (action === "model_cancel") {
+    const r = await need(host)("/cancel", {});
+    if (r.error) throw new Error(r.error);
+    return "Stopped the download. What was downloaded so far is kept; model_download again resumes it.";
+  }
+  if (action === "vision") {
+    if (!/^on$/i.test(name)) throw new Error("vision on adds image support to the loaded model. To stop using images, just do not send them.");
+    const call = need(host);
+    const st = await call("/status");
+    if (!st.current) throw new Error("No model is loaded.");
+    if (st.vision) return `${st.current} already reads images.`;
+    if (!st.vision_available) throw new Error(`${st.current} cannot read images.`);
+    await host.ask(`Download image support for ${st.current} (${st.vision_size_gb} GB)`);
+    const r = await call("/vision/install", {});
+    if (r.error) throw new Error(r.error);
+    return `Downloading image support for ${st.current}; it reloads with it when done.`;
+  }
+  if (action === "experimental") {
+    const on = /^on$/i.test(name);
+    if (!on && !/^off$/i.test(name)) throw new Error("experimental is on or off.");
+    if (on) await host.ask("Turn on Experimental features (plugins such as Computer use)");
+    const data = readJson(cli);
+    writeJson(cli, { ...data, experimental: { ...(isObject(data.experimental) ? data.experimental : {}), enabled: on } });
+    return `Experimental features are ${on ? "on" : "off"}.`;
+  }
+  if (action === "diagnose") {
+    const r = await need(host)("/control/diagnose", undefined, 60_000);
+    if (r.error) throw new Error(r.error);
+    // The doctor and settings summary leads; the log tail ends it. Keep both ends when it is long.
+    const text = String(r.text ?? "");
+    return text.length > 12_000 ? `${text.slice(0, 6_000)}\n[...]\n${text.slice(-6_000)}` : text;
+  }
+  if (action === "update") {
+    await host.ask("Update LocalCode to the newest version");
+    const r = await need(host)("/control/update", {}, 620_000);
+    if (r.error) throw new Error(r.error);
+    return r.message;
   }
 
   if (action === "thinking") {
@@ -243,6 +289,59 @@ export async function control(input: ControlInput, host: ControlHost): Promise<s
   return action === "mcp_remove" ? `Removed ${server}.` : `${server} is ${on ? "on" : "off"}.`;
 }
 
+const NOT_OPEN = "LocalCode is not open. Use model to open it with a downloaded model first.";
+const need = (host: ControlHost) => {
+  if (!host.service) throw new Error(NOT_OPEN);
+  return host.service;
+};
+const plainText = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+const FIT: Record<string, string> = { too_big: "too big for this Mac", split: "partly on the CPU, slower", tight: "tight fit" };
+
+/** Catalog models and Hugging Face repos matching `query`, with whether each can be downloaded here. */
+async function modelSearch(query: string, call: NonNullable<ControlHost["service"]>): Promise<string> {
+  const words = plainText(query).split(" ").filter(Boolean);
+  const [catalog, hub] = await Promise.all([call("/catalog"), call(`/hf/search?q=${encodeURIComponent(query)}`)]);
+  const lines: string[] = [];
+  const seen = new Set<string>();
+  for (const g of catalog.groups ?? []) {
+    const text = plainText(`${g.key} ${g.display_name} ${g.hf_repo} ${g.maker}`);
+    if (!words.every((w) => text.includes(w))) continue;
+    seen.add(String(g.hf_repo).toLowerCase());
+    lines.push(`${g.key}: ${g.display_name} (${g.community ? "community" : "verified"}${g.installed_count ? ", downloaded" : ""})`);
+  }
+  for (const r of hub.results ?? []) {
+    if (seen.has(String(r.repo).toLowerCase())) continue;
+    lines.push(`${r.key}: ${r.display_name}, ${r.params ?? "?"} params (${r.status === "blocked" ? `cannot download: ${r.reason}` : r.status})`);
+  }
+  if (hub.error && !lines.length) throw new Error(hub.error);
+  return lines.length ? `${lines.slice(0, 15).join("\n")}\nNext: model_download with name set to one of these to see its sizes.` : `Nothing found for ${query}.`;
+}
+
+/** A model's sizes, or (with a size) downloading that size after the person agrees, then loading it. */
+async function modelDownload(key: string, size: string, call: NonNullable<ControlHost["service"]>, host: ControlHost): Promise<string> {
+  const group = key.includes(":") || !key.includes("/") ? key : `hf:${key}`;
+  let q = await call(`/quants?group=${encodeURIComponent(group)}`);
+  for (let n = 0; q.listing && n < 20; n++) {   // a repo seen for the first time is listed in the background
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    q = await call(`/quants?group=${encodeURIComponent(group)}`);
+  }
+  if (q.error) throw new Error(`${q.error}. Use model_search to find the name.`);
+  const rows: any[] = q.quants ?? [];
+  if (!rows.length) throw new Error(q.listing_failed ? "Could not list its sizes. Check the connection and try again." : "It has no sizes this Mac can run.");
+  const describe = (r: any) => `${r.label}: ${r.size_gb} GB${r.recommended ? ", recommended" : ""}${r.downloaded ? ", downloaded" : ""}` +
+    `${FIT[r.fit] ? `, ${FIT[r.fit]}` : ""}${r.unsupported ? `, cannot run: ${r.unsupported}` : ""}`;
+  if (!size) return `${q.display_name} sizes on this ${q.ram_gb} GB Mac:\n${rows.map(describe).join("\n")}\nNext: model_download with value set to a size.`;
+  const row = rows.find((r) => plainText(r.label) === plainText(size) || r.filename === size)
+    ?? (rows.filter((r) => plainText(r.label).includes(plainText(size))).length === 1 ? rows.find((r) => plainText(r.label).includes(plainText(size))) : undefined);
+  if (!row) throw new Error(`No size ${size}. Sizes: ${rows.map((r) => r.label).join(", ")}.`);
+  if (row.unsupported) throw new Error(`${row.label} cannot run here: ${row.unsupported}`);
+  if (row.fit === "too_big") throw new Error(`${row.label} is too big for this Mac${row.needs_ram_gb ? ` (needs about ${row.needs_ram_gb} GB of memory)` : ""}. Pick a smaller size.`);
+  const model = { alias: row.alias, title: q.display_name, group: q.group, filename: row.filename };
+  if (row.downloaded) return host.switchModel(model);
+  await host.ask(`Download ${q.display_name} ${row.label} (${row.size_gb} GB${FIT[row.fit] ? `, ${FIT[row.fit]}` : ""}) and load it`);
+  return host.switchModel(model);
+}
+
 /** The one downloaded model `name` means: its exact name, else the only one containing every word of it. */
 export function findModel(name: string, models: InstalledModel[]): InstalledModel {
   const plain = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -253,7 +352,7 @@ export function findModel(name: string, models: InstalledModel[]): InstalledMode
   if (hits.length === 1) return hits[0];
   throw new Error(hits.length
     ? `Which one? ${hits.map((m) => m.alias).join(", ")}.`
-    : `No downloaded model named ${name}. Downloaded: ${models.map((m) => m.alias).join(", ") || "none"}. Others: open models.`);
+    : `No downloaded model named ${name}. Downloaded: ${models.map((m) => m.alias).join(", ") || "none"}. Others: model_search, then model_download.`);
 }
 
 /** The servers in the settings file, for when no runtime is there to list them. */
@@ -301,11 +400,11 @@ export type WindowContext = {
   readonly ui: { readonly model: { current(): { modelID: string; variant?: string } | undefined; variant: { list(): readonly string[]; set(v: string | undefined): boolean }; set?(model: { providerID: string; modelID: string }): boolean } };
 };
 
-const service = async (path: string, body?: unknown): Promise<any> => {
+export const service = async (path: string, body?: unknown, timeoutMs = 10_000): Promise<any> => {
   const base = process.env.LOCALCODE_CONTROL_URL;
   if (!base) throw new Error("The LocalCode service is not running.");
   const r = await fetch(base + path, {
-    method: body === undefined ? "GET" : "POST", signal: AbortSignal.timeout(10_000), ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    method: body === undefined ? "GET" : "POST", signal: AbortSignal.timeout(timeoutMs), ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     headers: { "content-type": "application/json", "x-localcode-token": process.env.LOCALCODE_CONTROL_TOKEN ?? "" },
   });
   return { status: r.status, ...(await r.json().catch(() => ({}))) };
@@ -342,7 +441,7 @@ export async function switchModel(model: InstalledModel, select: () => boolean, 
       const st = await service("/status");
       if (st.state === "error") throw new Error(st.detail || "it could not be loaded");
       if (st.state === "ready" && st.current === model.alias && select()) break;
-      if (n > limit) throw new Error("it took too long to load");
+      if (n > limit && st.state !== "downloading") throw new Error("it took too long to load");
       await pause();
     }
     notify("success", `${model.alias} is loaded.`);

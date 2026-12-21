@@ -255,12 +255,15 @@ TOOLS = [
          "prompt": {"type": "string"}}}},
     # The same actions as the chat's `localcode` tool (plugin/control.ts runs both).
     {"name": "localcode_control",
-     "description": "Control LocalCode: MCPs, skills, thinking, model, permissions (ask/auto), menus. status lists names.",
+     "description": ("Control LocalCode itself, not via the shell: find/download/load models, settings, MCPs, "
+                     "skills, diagnose, update, menus. status lists names."),
      "inputSchema": {"type": "object", "required": ["action"], "properties": {
-         "action": {"type": "string", "enum": ["status", "mcp_on", "mcp_off", "mcp_add", "mcp_remove",
-                                               "skill_on", "skill_off", "thinking", "model", "permissions", "open"]},
+         "action": {"type": "string", "enum": ["status", "model", "model_search", "model_download", "model_cancel",
+                                               "vision", "thinking", "permissions", "experimental", "mcp_on", "mcp_off",
+                                               "mcp_add", "mcp_remove", "skill_on", "skill_off", "diagnose", "update",
+                                               "open"]},
          "name": {"type": "string"},
-         "value": {"type": "string", "description": "mcp_add: command or URL"}}}},
+         "value": {"type": "string", "description": "mcp_add: command/URL. model_download: size"}}}},
 ]
 
 

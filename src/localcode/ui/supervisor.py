@@ -3078,6 +3078,18 @@ def make_handler(sup: Supervisor):
                     for row in models:
                         row.update(sup.model_facts(row["filename"], row["group"]))
                 return self._json({"current": current, "models": models, "speed": sup.measured_speed() if current else None})
+            if u.path == "/control/diagnose":
+                # The `localcode` tool's diagnose: the support report's text (doctor, settings, log tail;
+                # keys, home folder, Mac name, IPs and emails removed), kept out of the Desktop.
+                from localcode.support_report import build
+                from localcode.ui import run_dir
+                try:
+                    path = build(run_dir() / "reports")
+                    text = path.read_text()
+                    path.unlink(missing_ok=True)
+                except OSError as exc:
+                    return self._json({"error": f"Could not make the report: {exc}"}, 500)
+                return self._json({"text": text})
             if u.path == "/catalog":
                 return self._json(sup.catalog())
             if u.path == "/quants":
@@ -3239,6 +3251,10 @@ def make_handler(sup: Supervisor):
                 if not isinstance(body, dict):
                     return self._json({"error": "Expected a JSON object"}, 400)
                 res = sup.update_model(str(body.get("group", "")), str(body.get("filename", "")))
+                return self._json(res, 200 if "error" not in res else 409)
+            if u.path == "/control/update":
+                from localcode.self_update import upgrade
+                res = upgrade()
                 return self._json(res, 200 if "error" not in res else 409)
             if u.path == "/warmup/cancel":
                 return self._json(sup.cancel_warmup())
