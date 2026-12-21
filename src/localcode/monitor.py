@@ -47,8 +47,10 @@ def worker():
         cfg, state = {}, "failed"
     _save(job, state)
     if state == "matched" and cfg.get("notify", True) and sys.platform == "darwin":
-        subprocess.run(["/usr/bin/osascript", "-e",
-                        'display notification "Log match found" with title "LocalCode monitor"'],
+        # Say what was found and where; the text is an argument, never part of the script.
+        script = 'on run argv\ndisplay notification (item 1 of argv) with title "LocalCode" subtitle (item 2 of argv)\nend run'
+        found = cfg["needle"] if len(cfg["needle"]) <= 60 else cfg["needle"][:57] + "..."
+        subprocess.run(["/usr/bin/osascript", "-e", script, f"Found \u201c{found}\u201d", cfg.get("name", "log")],
                        timeout=10, check=False)
 
 
@@ -94,7 +96,7 @@ def main(argv):
                 pass_fds=(fd,), cwd="/", stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL, start_new_session=True, env={"HOME": str(Path.home())})
             with proc.stdin as stream:
-                stream.write(json.dumps(dict(fd=fd, needle=args.until, timeout=args.timeout, notify=not args.quiet)).encode())
+                stream.write(json.dumps(dict(fd=fd, needle=args.until, timeout=args.timeout, notify=not args.quiet, name=args.file.name)).encode())
         except OSError:
             _save(job, "failed")
             raise
