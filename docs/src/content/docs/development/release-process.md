@@ -96,14 +96,19 @@ Harness-Bench tasks (`002-monorepo-affected-build`, `010-layered-config-resoluti
 `089-file-watcher-atomic-save-repair`, `120-http-cookie-jar-policy-repair`) in two
 rounds. The candidate runs first in round one and the previous PyPI release
 runs first in round two. Each of the four runs has a fresh home directory.
-Use a new work directory and keep the Mac on AC power throughout.
+Use a new work directory and keep the Mac on AC power throughout. Run it with
+Qwen 4 35B-A3B at Q4 (`--model Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002`): the
+2-bit quants pass almost none of these tasks on either version, which leaves
+nothing to compare.
 Budget for 24 attempts, twice the previous workload.
 
 Promotion requires at least as many verified passes across both rounds and a
 mean score drop of at most 0.05. Only attempts that passed on both versions
-of the same task in the same round count toward speed. Each round needs a
-shared success. The 25% slowdown limit applies to the sum of these successful
-completion times. The median percentage change per pair is diagnostic.
+of the same task in the same round count toward speed. When no attempt passed
+on both, attempts both versions scored at least 0.5 on count instead, so a
+better candidate is not blocked only because the previous release finished
+none. Each round needs at least one task to time. The 25% slowdown limit
+applies to the sum of these completion times. The median percentage change per pair is diagnostic.
 A pass means the candidate met these limits. Two rounds cannot establish
 a statistically reliable speedup.
 

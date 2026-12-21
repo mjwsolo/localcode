@@ -139,6 +139,10 @@ def check_release_run(run: dict) -> None:
             raise Incomparable(f"missing runtime completion flags for {task}")
 
 
+# A task both versions got at least half right is comparable work for timing when none passed in both.
+PROGRESS_SCORE = 0.5
+
+
 def compare(previous: dict, candidate: dict, score_margin: float = 0.05, max_slowdown: float = 0.25) -> dict:
     if not 0 <= score_margin <= 1 or not math.isfinite(max_slowdown) or max_slowdown < 0:
         raise Incomparable("invalid score or slowdown limit")
@@ -181,19 +185,30 @@ def compare(previous: dict, candidate: dict, score_margin: float = 0.05, max_slo
                 "slowdown": sum(after) / sum(before) - 1}
 
     successful = timing(solved)
-    slowdown = successful["slowdown"]
-    median_change = None
-    if previous.get("rounds") == 2 and solved:
-        for index in (1, 2):
-            if not any(t.endswith(f"#{index}") for t in solved):
-                reasons.append(f"no shared verified success in round {index}")
+    # Speed is judged on the same finished work. When no task passed in both runs (hard tasks
+    # and a small model can leave the previous release with no full pass at all), it is judged
+    # on tasks both versions got at least half right, so a better candidate is not blocked
+    # only because the older release never finished one.
+    basis, basis_kind = solved, "passed"
     if not solved:
-        reasons.append("no shared verified success to measure")
+        basis = [t for t in valid if _num(previous["tasks"][t].get("score")) >= PROGRESS_SCORE
+                 and _num(candidate["tasks"][t].get("score")) >= PROGRESS_SCORE]
+        basis_kind = "progress"
+    speed = timing(basis)
+    slowdown = speed["slowdown"]
+    median_change = None
+    if previous.get("rounds") == 2 and basis:
+        for index in (1, 2):
+            if not any(t.endswith(f"#{index}") for t in basis):
+                reasons.append(f"no task to time in round {index}")
+    if not basis:
+        reasons.append(f"no task passed, or scored at least {PROGRESS_SCORE}, in both runs: speed cannot be measured")
     elif slowdown is not None:
         median_change = statistics.median(
-            _wall(candidate["tasks"][t]) / _wall(previous["tasks"][t]) - 1 for t in solved)
+            _wall(candidate["tasks"][t]) / _wall(previous["tasks"][t]) - 1 for t in basis)
+        what = "that passed both runs" if basis_kind == "passed" else f"both runs scored at least {PROGRESS_SCORE} on"
         if slowdown > max_slowdown + 1e-12:
-            reasons.append(f"{slowdown:.1%} slower on {len(solved)} task(s) that passed both runs (limit {max_slowdown:.1%})")
+            reasons.append(f"{slowdown:.1%} slower on {len(basis)} task(s) {what} (limit {max_slowdown:.1%})")
     # Report generation cost only for the same completed work. A partial
     # counter or missing telemetry on either version makes totals misleading.
     generation = {}
@@ -215,7 +230,7 @@ def compare(previous: dict, candidate: dict, score_margin: float = 0.05, max_slo
             decode[label] = {"seconds": seconds, "tps": sums["decode_tokens"] / seconds}
     return {"decode": decode, "generation": generation, "successful_pairs": successful,
             "previous": pt, "candidate": ct, "score_drop": drop, "slowdown": slowdown,
-            "speed_tasks": len(solved), "median_time_change": median_change, "ok": not reasons, "reasons": reasons,
+            "speed_tasks": len(basis), "speed_basis": basis_kind, "speed_pairs": speed, "median_time_change": median_change, "ok": not reasons, "reasons": reasons,
             "regressed": sorted(t for t in valid if previous["tasks"][t]["passed"] and not candidate["tasks"][t]["passed"]),
             "fixed": sorted(t for t in valid if candidate["tasks"][t]["passed"] and not previous["tasks"][t]["passed"])}
 
@@ -228,7 +243,11 @@ def render(result: dict, previous_label: str = "previous", candidate_label: str 
         change += f"   median paired time change {result['median_time_change']:+.1%}"
     lines = [row(previous_label, result["previous"]), row(candidate_label, result["candidate"]), change]
     pairs = result["successful_pairs"]
-    if not pairs["tasks"]:
+    progress = result.get("speed_pairs") or {}
+    if not pairs["tasks"] and result.get("speed_basis") == "progress" and progress.get("slowdown") is not None:
+        lines.append(f"No task passed both runs. Scored at least {PROGRESS_SCORE} in both ({progress['tasks']})"
+                     f"   {progress['previous_s']:.1f}s → {progress['candidate_s']:.1f}s   time change {progress['slowdown']:+.1%}")
+    elif not pairs["tasks"]:
         lines.append("No task passed both runs. Successful completion times cannot be compared.")
     elif pairs["slowdown"] is None:
         lines.append("Missing or invalid timing for a task that passed both runs.")

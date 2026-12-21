@@ -497,3 +497,18 @@ def test_incomplete_inspect_log_cannot_supply_success(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "inspect_ai.log", SimpleNamespace(read_eval_log=lambda path: log))
     with pytest.raises(release_eval.Incomparable, match="incomplete"):
         release_eval.summarize_log(tmp_path)
+
+
+def test_without_a_shared_pass_speed_is_judged_on_tasks_both_got_half_right():
+    import release_eval as E
+    run = lambda **t: {"tasks": {k: {"score": v[0], "passed": v[1], "wall_s": v[2], "error": False} for k, v in t.items()}}
+    # The previous release passed nothing; both versions got the cache task at least half right.
+    prev = run(a=(0.9, False, 193.0), b=(0.3, False, 201.0), c=(0.1, False, 140.0))
+    good = E.compare(prev, run(a=(1.0, True, 48.0), b=(0.8, True, 88.0), c=(0.6, False, 105.0)))
+    assert good["ok"] and good["speed_basis"] == "progress" and good["speed_tasks"] == 1
+    assert "Scored at least 0.5 in both (1)" in E.render(good)
+    slow = E.compare(prev, run(a=(0.6, False, 400.0), b=(0.8, True, 88.0), c=(0.6, False, 105.0)))
+    assert not slow["ok"] and any("scored at least 0.5" in r for r in slow["reasons"])
+    # A pass shared by both runs still decides, even when other tasks were half right.
+    both = E.compare(run(a=(1.0, True, 100.0), b=(0.6, False, 10.0)), run(a=(1.0, True, 100.0), b=(0.6, False, 100.0)))
+    assert both["ok"] and both["speed_basis"] == "passed"
