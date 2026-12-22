@@ -24,15 +24,16 @@ class Model(NamedTuple):
     draft_repo: str
     revision: str
     size_gb: float
+    max_context: int = 1_010_000   # the most it serves; a longer request is refused, not cut
 
 
 MODELS = (
-    Model("qwen4exp", 40, "incoai/Qwen4-35B-A3B-DFlash2", "c5a9152602", 0.79),
+    Model("qwen4exp", 40, "incoai/Qwen4-35B-A3B-DFlash2", "c5a9152602", 0.79, 1_048_576),
     Model("qwen35", 64, "incoai/Qwen3.8-27B-DFlash2", "015e795645", 3.85),
     Model("qwen35moe", 40, "incoai/Qwen3.6-35B-A3B-DFlash2", "51ef7b6923", 1.05),
-    Model("flint", 49, "incoai/Flint-DFlash2", "39b0a7f7a1", 0.81),
+    Model("flint", 49, "incoai/Flint-DFlash2", "39b0a7f7a1", 0.81, 262_144),
     Model("inkling2_loop", 24, "incoai/Inkling-2-Mini-DFlash2", "4f9088ea66", 0.99),
-    Model("muse-glimmer", 52, "meta-models/Muse-Glimmer-1.5-30B-assistant", "f8417c127e", 5.54),
+    Model("muse-glimmer", 52, "meta-models/Muse-Glimmer-1.5-30B-assistant", "f8417c127e", 5.54, 1_048_576),
 )
 
 
@@ -90,7 +91,7 @@ def command(cmd: list[str], gguf: Path, models_dir: Path, meta: dict | None) -> 
            str(root / "python/bin/python3"), "-s", "-u", str(root / "install/launcher.py"), "serve",
            "--model", "local/model", "--model-dir", str(gguf.resolve()), "--draft-model", str(draft.resolve()),
            "--offline", "--no-webui", "--localcode", "--disable-ane", "--host", _value(cmd, "--host") or "127.0.0.1", "--port", _value(cmd, "--port") or "0",
-           "--max-context", _value(cmd, "--ctx-size") or "auto"]
+           "--max-context", str(min(int(_value(cmd, "--ctx-size") or model.max_context), model.max_context))]
     if alias := _value(cmd, "--alias"):
         out += ["--served-model-name", alias]
     if key := _value(cmd, "--api-key"):

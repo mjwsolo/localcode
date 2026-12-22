@@ -70,3 +70,15 @@ def test_supported_mac(monkeypatch, version, chip, ok):
     monkeypatch.setattr(engine.platform, "mac_ver", lambda: (version, ("", "", ""), ""))
     monkeypatch.setattr("localcode.chip.detect_chip", lambda *a: SimpleNamespace(generation=chip))
     assert engine.supported_mac() is ok
+
+
+def test_a_context_past_the_models_limit_is_lowered_to_it(ready):
+    model = next(m for m in engine.MODELS if m.architecture == "inkling2_loop")
+    draft = engine.draft_dir(ready, model)
+    draft.mkdir(parents=True)
+    (draft / "config.json").write_text("{}")
+    (draft / "model.safetensors").write_text("x")
+    cmd = _cmd()
+    cmd[cmd.index("--ctx-size") + 1] = "1048576"
+    out = engine.command(cmd, ready / "i.gguf", ready, {"architecture": "inkling2_loop", "n_layers": 24})
+    assert dict(zip(out, out[1:]))["--max-context"] == "1010000"
