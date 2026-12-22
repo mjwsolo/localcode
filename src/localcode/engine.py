@@ -147,6 +147,8 @@ def command(cmd: list[str], gguf: Path, models_dir: Path, meta: dict | None) -> 
         drafter = []
     elif model.draft_repo == MTP:
         drafter = ["--mtp-model", str(Path(_value(cmd, "--model-draft")).resolve())]
+        if model.architecture == "nemochonk":   # measured: 2 guesses a step 83 / 98 tok/s on prose / code, 3 75 / 99
+            drafter += ["--mtp-depth", "2"]
     else:
         drafter = ["--draft-model", str(draft_dir(models_dir, model).resolve())]
     # Its own data folder, beside the models: never a Splash the user installed.

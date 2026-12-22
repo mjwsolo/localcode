@@ -133,6 +133,7 @@ def test_a_context_past_the_models_limit_is_lowered_to_it(ready):
 def test_mtp_models_draft_with_the_file_llama_cpp_uses(ready, meta):
     out = engine.command(_cmd("--model-draft", "/m/mtp.gguf"), ready / "g.gguf", ready, meta)
     assert dict(zip(out, out[1:]))["--mtp-model"] == "/m/mtp.gguf" and "--draft-model" not in out
+    assert ("--mtp-depth" in out) == (meta["architecture"] == "nemochonk")
     assert engine.command(_cmd(), ready / "g.gguf", ready, meta) is None
 
 
