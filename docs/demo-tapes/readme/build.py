@@ -1,6 +1,6 @@
 """Build the README demo from real recordings.
 
-Inputs (made by record.sh and film_page.py): TAKE/ = VHS frames of the real LocalCode take (frame-text-*.png and
+Inputs (made by record.sh, record_picker.sh and film_page.py): PICK/ = VHS frames of the real model picker, TAKE/ = VHS frames of the real LocalCode take (frame-text-*.png and
 frame-cursor-*.png, 30 fps), VIEW/ = Playwright frames of the page the agent built (f-*.png, 30 fps, same size),
 cut.json = which source seconds to show, at what speed, with which caption and mascot pose.
 Output: an MP4 (1920x1080) and a GIF (1280x720, exactly 2/3, same aspect) for the README.
@@ -8,7 +8,7 @@ Output: an MP4 (1920x1080) and a GIF (1280x720, exactly 2/3, same aspect) for th
 Nothing here draws the product. Every window shows recorded pixels, pasted 1:1 (no scaling, no crop).
 The only drawn parts are the wallpaper, the window frame, captions, the speed label, the mascot and the cards.
 
-Usage: python3 build.py cut.json TAKE VIEW OUT.mp4 [OUT.gif]
+Usage: python3 build.py cut.json PICK TAKE VIEW OUT.mp4 [OUT.gif]
 """
 from __future__ import annotations
 
@@ -142,8 +142,13 @@ class Take:
         c = self.d / f"frame-cursor-{i:05d}.png"
         if c.exists():
             a.alpha_composite(Image.open(c).convert("RGBA"))
-        assert a.size == (SRC_W, SRC_H), f"take frames are {a.size}, expected {(SRC_W, SRC_H)}"
-        return a.convert("RGB")
+        a = a.convert("RGB")
+        if a.size != (SRC_W, SRC_H):     # a font size whose cells do not divide the width: pad 1-2 px, never scale
+            assert 0 <= SRC_W - a.width <= 4 and a.height == SRC_H, f"take frames are {a.size}, expected {(SRC_W, SRC_H)}"
+            full = Image.new("RGB", (SRC_W, SRC_H), a.getpixel((a.width - 1, 0)))
+            full.paste(a, (0, 0))
+            a = full
+        return a
 
 
 class View:
@@ -232,7 +237,7 @@ def card(t, dur, kind):
     if a0 < 1:
         layer.putalpha(layer.getchannel("A").point(lambda v: int(v * a0)))
     img.alpha_composite(layer)
-    lines = ([("localcode", 112, WHITE, "Bold", 0.25), ("A coding agent that runs on your Mac.", 56, WHITE, "Semibold", 0.4),
+    lines = ([("localcode", 112, WHITE, "Bold", 0.25), ("Agentic coding. Local models. On your Mac.", 56, WHITE, "Semibold", 0.4),
               ("Real model. Real task. No cloud.", 36, (205, 216, 255), "Medium", 0.55)] if kind == "intro" else
              [("Agentic coding. Local models. On your Mac.", 58, WHITE, "Bold", 0.25)])
     y = ground + 40
@@ -268,7 +273,7 @@ def build(cut):
     return frames
 
 
-def render(frames, take, view, out_mp4):
+def render(frames, sources, out_mp4):
     ff = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
                            "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "slow", "-crf", "18",
                            "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(out_mp4)], stdin=subprocess.PIPE)
@@ -279,10 +284,10 @@ def render(frames, take, view, out_mp4):
         if kind == "card":
             img = card(s, shot["dur"] if shot["card"] == "intro" else 99, shot["card"])
         else:
-            src = take if shot["src"] == "take" else view
-            fr = src.frame(round(s * FPS) + (1 if shot["src"] == "take" else 0))
+            term = shot["src"] != "view"
+            fr = sources[shot["src"]].frame(round(s * FPS) + (1 if term else 0))
             img = framed_stage().copy()
-            window(img, fr, "term" if shot["src"] == "take" else "web", shot.get("title", ""))
+            window(img, fr, "term" if term else "web", shot.get("title", ""))
             c = caps[k]
             j0 = k
             while j0 > 0 and caps[j0 - 1] == c:
@@ -319,10 +324,10 @@ def gif(mp4: Path, out: Path, width=1280, fps=12):
 
 if __name__ == "__main__":
     cut = json.loads(Path(sys.argv[1]).read_text())
-    take, view = Take(Path(sys.argv[2])), View(Path(sys.argv[3]))
-    out = Path(sys.argv[4])
+    sources = {"pick": Take(Path(sys.argv[2])), "take": Take(Path(sys.argv[3])), "view": View(Path(sys.argv[4]))}
+    out = Path(sys.argv[5])
     fr = build(cut)
     print(f"{len(fr)} frames, {len(fr) / FPS:.1f} s")
-    render(fr, take, view, out)
-    if len(sys.argv) > 5:
-        gif(out, Path(sys.argv[5]))
+    render(fr, sources, out)
+    if len(sys.argv) > 6:
+        gif(out, Path(sys.argv[6]))

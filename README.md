@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://mjwsolo.github.io/localcode/"><img src="https://raw.githubusercontent.com/mjwsolo/localcode/main/docs/assets/demo/localcode-demo.gif" alt="Real LocalCode 0.6.0 run with Qwen 4 35B on a Mac: one prompt builds an agent trace viewer from a design kit, the agent checks its work, and the viewer replays the run that built it." width="900"></a>
+  <a href="https://mjwsolo.github.io/localcode/"><img src="https://raw.githubusercontent.com/mjwsolo/localcode/main/docs/assets/demo/localcode-demo.gif" alt="LocalCode 0.6.0 on a Mac: pick an open model in /models or search Hugging Face, choose a size by the memory it leaves free, then one prompt to Qwen 4 35B builds an agent trace viewer from a design kit, the agent checks its work, and the viewer replays the run that built it." width="900"></a>
 </p>
 
 ## Install

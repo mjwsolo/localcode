@@ -2,9 +2,10 @@
 
 ## README demo (`readme/`)
 
-The README GIF and the landing-page video are one real LocalCode 0.6.0 run, cut like a
-short launch video. Nothing in a window is drawn: the terminal is the real TUI filmed by
-VHS, the browser is the page the agent wrote, filmed by Playwright at 100 %. Both are
+The README GIF and the landing-page video show LocalCode 0.6.0 in two real recordings, cut
+like a short launch video: the model picker, then one coding run. Nothing in a window is
+drawn: the terminal is the real TUI filmed by VHS, the browser is the page the agent wrote,
+filmed by Playwright at 100 %. Both are
 pasted pixel for pixel into one fixed 1484x840 window on a 1920x1080 stage; the GIF is
 exactly 2/3 of that (1280x720). The only drawn parts are the wallpaper, window frame,
 captions, speed label, the mascot (`mascot.py`) and the two cards.
@@ -13,19 +14,26 @@ The project starts with a small design kit in `design/` (`readme/kit/`: tokens,
 components and a guide, derived from an Apache-2.0 design system). The prompt
 (`readme/prompt.txt`) asks the agent to build a trace viewer with it.
 
-Script (29.8 s):
+Script (37.4 s):
 
 | Time | Shot | Caption | Mascot |
 | --- | --- | --- | --- |
-| 0.0 | Intro card: "localcode", "A coding agent that runs on your Mac." | | hops in, waves |
-| 2.8 | Home screen, Qwen 4 35B (Q4) loaded, 1x | Qwen 4 35B, running on this Mac. | idle |
-| 4.4 | The prompt being typed, 6x | One prompt: build a trace viewer. | types |
-| 7.7 | The agent reads the kit, writes the files, checks them, 7x | It reads the design kit, writes the app, checks it. | types |
-| 15.3 | Its summary, "Completed in 53.5s · 5,201 tokens", 1x | Done in 53.5 s, on a local model. | cheers |
-| 18.1 | The viewer it built on `localhost:8000`, loaded with the trace of this same run (`trace_export.py`); the pointer opens two steps and their diffs, 1x | The viewer it built, replaying its own run. | idle |
-| 26.4 | Outro card: tagline and `uv tool install localcode` | | cheers, waves |
+| 0.0 | Intro card: "localcode", "Agentic coding. Local models. On your Mac." | | hops in, waves |
+| 2.6 | `/models` typed, then the model list, 1x | Pick an open model. | types, idle |
+| 6.0 | A Hugging Face search from the same list, 1x | Or search all of Hugging Face. | types, idle |
+| 9.0 | Down to Qwen 4 35B, 1x | This time: Qwen 4 35B. | idle |
+| 11.2 | Its sizes, each with the memory it leaves free, 1x | Choose the size that fits your Mac. | idle |
+| 14.3 | Home screen, Qwen 4 35B (Q4) loaded, 1x | Loaded and running on this Mac. | idle |
+| 15.8 | The prompt being typed, 8x | One prompt: build a trace viewer. | types |
+| 18.3 | The agent reads the kit, writes the files, checks them, 9x | It reads the design kit, writes the app, checks it. | types |
+| 24.2 | Its summary, "Completed in 53.5s · 5,201 tokens", 1x | Done in 53.5 s, on a local model. | cheers |
+| 26.6 | The viewer it built on `localhost:8000`, loaded with the trace of this same run (`trace_export.py`); the pointer opens two steps and their diffs, 1x | The viewer it built, replaying its own run. | idle |
+| 34.2 | Outro card: tagline and `uv tool install localcode` | | cheers, waves |
 
-The take is unedited apart from the speed ramps. The agent's own files are filmed as
+The picker is filmed as a 64 GB Mac (`LOCALCODE_RAM_GB=64`), with no model loaded; the moments
+it says "Loading…" and the model load itself are cut. The coding run is a separate recording.
+
+The coding run is unedited apart from the speed ramps. The agent's own files are filmed as
 written, with its sample `trace.jsonl` swapped for the export of the real session, so the
 viewer shows the run you just watched.
 
@@ -33,12 +41,13 @@ To rebuild (needs vhs, tmux, ffmpeg, gifsicle, Python with Pillow, numpy and Pla
 and the Qwen 4 35B-A3B Q4 files already downloaded):
 
     cd docs/demo-tapes/readme
+    VENV=/path/to/venv-with-localcode ./record_picker.sh   # the picker into pickf/, no GPU needed
     VENV=/path/to/venv-with-localcode ./record.sh          # real take into takef/
     S=/private/tmp/lcdemo/home/code/trace-viewer
     python3 trace_export.py /private/tmp/lcdemo/home/.local/share/localcode-agent/opencode.db "$S/trace.jsonl"
     (cd "$S" && python3 -m http.server 8000 --bind 127.0.0.1 &)
     python3 film_page.py http://localhost:8000/ viewf view_plan.json
-    python3 build.py cut.json takef viewf ../../public/demo/localcode-demo.mp4 ../../assets/demo/localcode-demo.gif
+    python3 build.py cut.json pickf takef viewf ../../public/demo/localcode-demo.mp4 ../../assets/demo/localcode-demo.gif
 
 `record.sh` makes a throwaway HOME under `/private/tmp/lcdemo`, so no personal path or
 account name reaches the screen, and `drive.py` types the prompt and answers LocalCode's
