@@ -1,0 +1,35 @@
+# LocalCode
+
+> An open source (Apache 2.0) coding agent that runs open models on Apple Silicon Macs. It edits files, runs commands and tests in a macOS sandbox, and needs no account or API key. Once a model is downloaded it works offline.
+
+- Install: `uv tool install localcode`, then run `localcode` in a project folder
+- Needs: an Apple Silicon Mac, macOS 13 or newer, 16 GB of memory or more, Python 3.10 or newer
+- Run one task from a script: `localcode run "task" --dir folder`
+- Use it from another agent over MCP: `claude mcp add localcode -- localcode mcp serve` or `codex mcp add localcode -- localcode mcp serve`
+- Source: https://github.com/mjwsolo/localcode
+- Not for: Intel Macs, Linux or Windows
+
+## Docs
+
+- [Architecture](https://mjwsolo.github.io/localcode/concepts/architecture/): The pieces localcode is made of, from the launcher down to the inference server.
+- [Network Boundary](https://mjwsolo.github.io/localcode/concepts/network-boundary/): The network paths localcode can use, what triggers them, and what stays on your Mac.
+- [Unified Memory](https://mjwsolo.github.io/localcode/concepts/unified-memory/): Why RAM, not GPU class, decides which model you can run.
+- [Contributing](https://mjwsolo.github.io/localcode/contributing/): How to contribute to localcode.
+- [Control it from your iPhone](https://mjwsolo.github.io/localcode/guides/iphone/): Use LocalCode on your Mac from your iPhone, over Tailscale.
+- [Local API](https://mjwsolo.github.io/localcode/guides/local-api/): Use a running LocalCode model from another application.
+- [LocalCode as an MCP server](https://mjwsolo.github.io/localcode/guides/localcode-mcp/): Let Claude Code, Codex and other MCP apps run tasks on your local model and control LocalCode.
+- [MCP](https://mjwsolo.github.io/localcode/guides/mcp/): Give the agent tools from Model Context Protocol servers, such as mail, calendar or GitHub.
+- [Best local coding models by Mac memory](https://mjwsolo.github.io/localcode/guides/models-by-memory/): Which open models run on a 16, 24, 32, 36, 48, 64, 96 or 128 GB Mac for coding, and how big each download is.
+- [Offline](https://mjwsolo.github.io/localcode/guides/offline/): What works with no network, and what doesn't.
+- [Serve a Mac](https://mjwsolo.github.io/localcode/guides/serve/): Keep LocalCode running on a Mac and use it from your phone or another computer.
+- [Skills](https://mjwsolo.github.io/localcode/guides/skills-and-hooks/): Reusable instructions the model can load into a task.
+- [VS Code and other editors](https://mjwsolo.github.io/localcode/guides/vs-code/): Run LocalCode in an editor's terminal, or point editor extensions at its local API.
+- [CLI](https://mjwsolo.github.io/localcode/reference/cli/): Every flag localcode accepts.
+- [Configuration](https://mjwsolo.github.io/localcode/reference/configuration/): Where LocalCode keeps its files, localcode.json, and LOCALCODE.md.
+- [Error Codes](https://mjwsolo.github.io/localcode/reference/error-codes/): Stable Eccc codes for every user-facing error.
+- [Experimental Features](https://mjwsolo.github.io/localcode/reference/experimental/): Features still being tested, how to switch them on, and what it takes for one to become a regular feature.
+- [Slash Commands](https://mjwsolo.github.io/localcode/reference/slash-commands/): Commands and keys available inside the localcode interface.
+- [Models](https://mjwsolo.github.io/localcode/start-here/choose-a-model/): How localcode picks a model for your Mac, how the models list works, and what determines speed.
+- [Install](https://mjwsolo.github.io/localcode/start-here/first-change/): Install localcode, open a repo, pick a model, make one change.
+- [How LocalCode compares](https://mjwsolo.github.io/localcode/start-here/how-it-compares/): LocalCode next to opencode or pi with your own model server, and next to cloud agents like Claude Code and Codex, with when each one is the better choice.
+- [Permissions](https://mjwsolo.github.io/localcode/start-here/permissions/): What the agent does on its own, what it asks about, and where the boundary is.

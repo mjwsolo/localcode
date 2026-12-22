@@ -1,0 +1,1578 @@
+# LocalCode
+
+> An open source (Apache 2.0) coding agent that runs open models on Apple Silicon Macs. It edits files, runs commands and tests in a macOS sandbox, and needs no account or API key. Once a model is downloaded it works offline.
+
+- Install: `uv tool install localcode`, then run `localcode` in a project folder
+- Needs: an Apple Silicon Mac, macOS 13 or newer, 16 GB of memory or more, Python 3.10 or newer
+- Run one task from a script: `localcode run "task" --dir folder`
+- Use it from another agent over MCP: `claude mcp add localcode -- localcode mcp serve` or `codex mcp add localcode -- localcode mcp serve`
+- Source: https://github.com/mjwsolo/localcode
+- Not for: Intel Macs, Linux or Windows
+
+---
+
+# Architecture
+
+Source: https://mjwsolo.github.io/localcode/concepts/architecture/
+
+## The stack
+
+`localcode` is a small Python launcher. It starts three things, all on `127.0.0.1`:
+
+<div style="display:flex;flex-direction:column;align-items:center;gap:0.55rem;margin:1.75rem 0;font-family:var(--lc-font-code, ui-monospace, monospace);font-size:0.82rem;line-height:1.35;">
+  <div style="display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:0.5rem;">
+    <span style="border:1px solid var(--lc-accent);border-radius:var(--lc-radius,4px);padding:0.5rem 0.85rem;background:color-mix(in srgb, var(--lc-accent) 9%, transparent);white-space:nowrap;">Launcher</span>
+    <span style="color:var(--lc-accent);font-weight:700;">&rarr;</span>
+    <span style="border:1px solid var(--lc-accent);border-radius:var(--lc-radius,4px);padding:0.5rem 0.85rem;background:color-mix(in srgb, var(--lc-accent) 9%, transparent);white-space:nowrap;">Supervisor + llama-server</span>
+    <span style="color:var(--lc-accent);font-weight:700;">&rarr;</span>
+    <span style="border:1px solid var(--lc-accent);border-radius:var(--lc-radius,4px);padding:0.5rem 0.85rem;background:color-mix(in srgb, var(--lc-accent) 9%, transparent);">Runtime + plugin</span>
+  </div>
+  <span style="color:var(--lc-accent);font-size:1.25rem;line-height:1;">&darr;</span>
+  <div style="border:1px solid var(--lc-accent);border-radius:var(--lc-radius,4px);padding:0.5rem 0.9rem;text-align:center;background:color-mix(in srgb, var(--lc-accent) 9%, transparent);">Tools (read / edit / bash / grep / websearch / MCP)</div>
+  <span style="color:var(--lc-accent);font-size:1.25rem;line-height:1;">&darr;</span>
+  <div style="border:1px solid var(--lc-accent);border-radius:var(--lc-radius,4px);padding:0.5rem 0.9rem;text-align:center;background:color-mix(in srgb, var(--lc-accent) 9%, transparent);"><code style="background:none;padding:0;">http://127.0.0.1:PORT/v1</code><br /><span style="opacity:0.72;font-size:0.85em;">llama-server, llama.cpp fork + TurboQuant KV compression</span></div>
+  <span style="color:var(--lc-accent);font-size:1.25rem;line-height:1;">&darr;</span>
+  <div style="border:1px solid var(--lc-accent);border-radius:var(--lc-radius,4px);padding:0.5rem 0.9rem;text-align:center;background:color-mix(in srgb, var(--lc-accent) 9%, transparent);">GGUF weights on disk</div>
+</div>
+
+1. **Launcher** - `localcode` picks free ports, starts the supervisor, writes a per-session config in the run directory, and runs the interface binary in your project. It writes nothing into the project. See [Configuration](/localcode/reference/configuration).
+2. **Supervisor** - a Python process that owns `llama-server`. The model server listens on `127.0.0.1:8123` or the next free port. The supervisor serves the model picker and status API on a control port from `8323`. It downloads a version when you pick one, reloads the server on the same port when you switch models, and shuts the server down when you exit.
+3. **Runtime + plugin** - the interface, `localcode-ui`, is a fork of opencode branded localcode. Every cloud feature is removed. It talks only to `http://127.0.0.1:PORT/v1`. The config loads localcode's discipline plugin from the package.
+4. **Tools** - file reading and editing, glob and grep, shell commands, todo list, web search and fetch, and any MCP servers you configure.
+
+One model server runs per user. Opening `localcode` in another terminal starts a separate interface session attached to that server. Close either window without ending the other session; use `/models` to switch the shared model.
+
+## The discipline plugin
+
+Small local models finish a task when the loop makes them. The plugin adds localcode's completion discipline to the runtime:
+
+- **Plan first** - for work of three or more steps the model lays out the steps in the todo list before editing, and marks each one done as its last edit lands.
+- **Keep going** - a turn does not end while todo items are still open.
+- **Whole history** - the conversation goes to the model as it happened and only grows at its end, so nothing it read disappears and the prompt cache holds. It is summarized only when the context window is nearly full.
+- **Errors that say what to do** - a miscopied path, a refused write or a wrong argument comes back as a short message with the correct form.
+- **Stop a stuck call** - the same call returning the same result is pointed out once; repeated again, the turn ends with an explanation. Nothing else the model does is counted or judged.
+
+## Built specifically for small models
+
+localcode is designed to enable agentic coding with local models on consumer hardware. The prompts, the loop, and the model server are tuned for small quantised models rather than a frontier model:
+
+- **RAM-aware context** - the launcher budgets the selected weights and KV caches against the machine’s RAM. Optional TurboQuant cache formats reduce storage; context still depends on the model and version. See [Unified Memory](/localcode/concepts/unified-memory).
+- **Fast multi-turn** - the server keeps the prompt prefix between turns, so the next turn does not re-read it.
+- **Speculative drafters and precompiled kernels** - vendor drafters speed up decoding, and the server's Metal kernels ship precompiled so it starts quickly. See [Models](/localcode/start-here/choose-a-model).
+- **Compact tool definitions** - the runtime shortens built-in tool descriptions and large MCP schemas before sending them to the model. This leaves more room for the task and project context, especially on a 16 GB Mac.
+- **Thinking is off by default** - small models finish faster and follow tool calls better without it. Models that always think use their low level.
+- **Tolerant edits** - an edit still applies when the model writes a different number of blank lines between lines than the file has, as long as the match is unique.
+- **Vision with the model** - the image projector for a vision-capable model downloads with it, and the size you agree to includes it. Nothing is fetched until you ask.
+
+## Everything is loopback
+
+The launcher, supervisor, model server, and interface all bind to `127.0.0.1`. The one exception is `/remote` and `localcode serve`, which also listen on your Tailscale address while they are on (see [Serve a Mac](/localcode/guides/serve)). There is no telemetry, no update check, and no account. The network is used only for downloads you request in the picker or for voice, and for the web tools and MCP servers when the model calls them. See [Network Boundary](/localcode/concepts/network-boundary).
+
+---
+
+# Network Boundary
+
+Source: https://mjwsolo.github.io/localcode/concepts/network-boundary/
+
+**Inference runs on your Mac. It needs no API key, model provider, or account.**
+The table below includes automatic downloads for installed models.
+
+## What stays on your Mac
+
+- **Inference.** The interface sends chat completions to `http://127.0.0.1:PORT/v1`,
+  a `llama-server` process started by localcode from the binary included in
+  the wheel. The provider is fixed to that server; there is no setting that
+  points inference elsewhere.
+- **Your files, prompts and edits.** The agent reads and writes your working
+  tree directly.
+- **Sessions and logs.** Sessions live in one SQLite file,
+  `~/.local/share/localcode-agent/opencode.db`. Server and supervisor logs
+  live in the run directory beside it. Nothing is uploaded. See
+  [where state lives](/localcode/reference/configuration#where-state-lives).
+
+There is no analytics endpoint, usage reporting, update check, or account.
+Every localcode process binds to `127.0.0.1`, with one exception: `/remote` and `localcode serve` also listen on your Tailscale address while they are on, so your own paired devices can reach this Mac. See [Control it from your iPhone](/localcode/guides/iphone) and [Serve a Mac](/localcode/guides/serve).
+Loopback alone is not a boundary, since a web page can send requests to a local port. So each session also has two random secrets: the model service refuses any request without the session token, and the model server refuses any request without the session key. Both are generated at launch and kept owner-only on disk.
+
+## Where localcode uses the network
+
+| # | What | Where it goes | When |
+| --- | --- | --- | --- |
+| 1 | **Model download** | `huggingface.co` | Only when you press Enter on a row under Available to download in `/models`. The size is shown first |
+| 1a | **Drafter** | Hugging Face | With a model that has one. The size shown before you download includes it. Nothing is fetched later unless you agree |
+| 2 | **Version listing** | Hugging Face repo API | When you open a model in `/models`, to list the versions its repo ships |
+| 3 | **Image projector** | `huggingface.co` | With a vision model's download, included in the size you agree to, or when you paste an image into a model downloaded without it and confirm the size |
+| 4 | **Voice** | The recorder runtime (about 60 MB) and speech model (about 514 MB) | The first time you use voice input, after a consent screen that lists both |
+| 5 | **`websearch` tool** | Parallel, and DuckDuckGo when Parallel fails. Or DuckDuckGo only, or nobody: your choice in `/settings`. No account or key | Whenever the model calls it. Only the search words are sent. For a DuckDuckGo search, LocalCode also opens the first results itself, as with `webfetch` |
+| 6 | **`webfetch` tool** | The URL named in the call | Whenever the model calls it. The page's own menus, sidebars, header and footer are left out unless the model asks for the whole page. Page text is capped at 20,000 characters |
+| 7 | **MCP servers** | Wherever you pointed them | Whenever the model calls one of their tools |
+| 8 | **Shell commands** | Wherever the command goes | Whenever a `bash` call runs; commands inside the project do not prompt |
+
+The search words are sent without an account or key. The model writes them, so they can contain something from
+your chat or files. Each search in the chat shows which service answered. **Web search** in `/settings` decides who
+gets them, also for `localcode run` and tasks from other apps:
+
+- **Recommended** (the default): searches go to Parallel, a search company. It returns the parts of each page that
+  matter. Its free searches are limited per hour and connection; when they are used up, or Parallel fails, the same
+  search goes to DuckDuckGo. Parallel gets a random id per chat, which it asks for to count free searches.
+- **DuckDuckGo only**: DuckDuckGo names the pages, and LocalCode opens the first five itself and gives the model the
+  parts that match the search. DuckDuckGo stops answering a connection that searches a lot in a short time; LocalCode
+  then says so instead of reporting no results.
+- **Off**: LocalCode does not search the web.
+
+The web tools, MCP tools and shell commands all run without a permission prompt;
+see [Permissions](/localcode/start-here/permissions).
+
+---
+
+# Unified Memory
+
+Source: https://mjwsolo.github.io/localcode/concepts/unified-memory/
+
+On Apple Silicon, the CPU and GPU use the same memory pool. There is no separate VRAM. Model weights, the KV cache, your editor, your browser, and macOS all use this shared memory. This is why localcode bases its model recommendation only on memory size.
+
+## The memory budget
+
+macOS lets the GPU use part of unified memory: about two thirds on Macs up to 36 GB, and about three quarters on larger Macs (107.5 GB on a 128 GB Mac). localcode sizes every model against that limit. Inside it the model needs room for:
+
+- **Weights** - plus any image projector or drafter that loads beside them.
+- **KV cache** - It grows as the context gets longer.
+- **Activations** - These are temporary, but they still use memory.
+
+The rest of memory stays free for macOS and everything else you have open.
+
+localcode recommends the most capable production-ready model that fits within this budget, and the picker marks every version as fits, tight or too big. See [Choose a Model](/localcode/start-here/choose-a-model) for the recommended models.
+
+## Keeping the KV cache small
+
+localcode defaults to `q8_0` key and value caches. Its llama.cpp fork also supports **TurboQuant KV cache compression**. With equal key/value head widths, `q8_0` keys plus `turbo4` values use about 2.51× less block storage than `f16` caches, before head padding and adaptive layers. This storage ratio is not a speed measurement.
+
+Compressing the cache can leave more memory for context. LocalCode computes a context limit from the selected model, cache formats and physical RAM; draft models and vision projectors also consume memory. A smaller version may be required even when the model family is supported.
+
+## Why Mixture-of-Experts models suit mid-range machines
+
+Memory bandwidth limits decode speed on Apple Silicon. This means speed depends on how many bytes the system must read for each token.
+
+An MoE model uses only a few billion of its parameters for each token. It therefore reads much less data per token than a dense model of the same total size. This is the trade-off behind the mid-range recommendations. The actual tokens per second depend on your chip. localcode does not publish throughput figures.
+
+## Memory headroom in practice
+
+- Close memory-heavy apps before a long session, including browsers, IDEs, and Docker.
+- A smaller version leaves more memory for a longer context.
+- If there is not enough memory to launch, localcode raises `E1010` instead of thrashing.
+
+---
+
+# Contributing
+
+Source: https://mjwsolo.github.io/localcode/contributing/
+
+localcode is Apache-2.0 and contributions are welcome. Keep changes focused on the local-first workflow: easier setup, better reliability and clarity, and no broad complexity unless it clearly helps users.
+
+The contributor guides live in the repository: [`CONTRIBUTING.md`](https://github.com/mjwsolo/localcode/blob/main/CONTRIBUTING.md) (development setup, tests, and PR steps) and [`SECURITY.md`](https://github.com/mjwsolo/localcode/blob/main/SECURITY.md).
+
+## Working on these docs
+
+This site is in `docs/` (Astro + Starlight):
+
+```sh
+cd website
+npm install
+npm run dev
+```
+
+See `docs/README.md` for full preview instructions.
+
+---
+
+# Control it from your iPhone
+
+Source: https://mjwsolo.github.io/localcode/guides/iphone/
+
+`/remote` lets you use the LocalCode window you have open from your iPhone. It is
+[Experimental](/localcode/reference/experimental), so the command shows up in `/` only after you switch on
+Experimental features in `/settings`.
+
+## Set up
+
+1. Open `/remote`. It follows Tailscale's state and moves to the next step by itself.
+2. If this Mac has no Tailscale, press `i` and LocalCode offers to install Tailscale's own app. It shows the download size first, and macOS asks for your password once.
+3. Sign in to Tailscale on the Mac, then scan the code with your iPhone to install Tailscale from the App Store and sign in with the same account.
+4. Scan the pairing code with the iPhone camera and tap the link. The iPhone shows six digits. Type them on the Mac.
+
+The code works once and expires after a few minutes. In Safari, Share, then Add to Home Screen keeps the address on your Home Screen.
+
+## What it can do
+
+The phone shows the same chat. You can read it, send messages and answer permission questions.
+
+## Stop it
+
+In `/remote`, press `s` to stop sharing. Pick a phone with ↑ and ↓ and press `x` twice to sign out only that one, or `r` to sign out every paired device. The same actions work from a terminal: `localcode remote devices` and `localcode remote signout`.
+
+## Privacy
+
+Only devices signed in to your Tailscale account can reach the Mac, and each phone has to be paired by typing its digits here. LocalCode listens on your Tailscale address only while `/remote` is on. To use a Mac with no one at the keyboard, see [Serve a Mac](/localcode/guides/serve).
+
+---
+
+# Local API
+
+Source: https://mjwsolo.github.io/localcode/guides/local-api/
+
+While LocalCode is open, its model server offers an OpenAI compatible API on `127.0.0.1`. It requires a different random API key for each run. Get the current address and model with:
+
+```bash
+localcode api
+```
+
+In a session, open `/server` or click the dot beside **localcode** in the bottom bar.
+The dot is green when the model server is ready, amber while downloading or loading,
+and grey when unavailable. Status refreshes every two seconds; a failed request
+can take another 1.5 seconds to time out. The menu shows the endpoint and model,
+and offers explicit actions to copy the API key or an authenticated curl example.
+Copying a key puts a secret on your system clipboard.
+
+### Stop and start the model server
+
+Open `/server` and choose **Stop model server** to release the model's memory.
+Your chat history and the LocalCode interface stay open. This stops inference
+for **all LocalCode windows and API clients sharing that server**.
+
+Stop is refused if a request is active or the server's activity cannot be
+verified. Cancel requests in the other clients before retrying. Do not submit
+new requests while stopping. Downloads and model switches must finish first.
+
+Choose **Start model server** to reload the previously selected model. No new
+model download is triggered. If no previous model exists, or its file was
+removed, use `/models` to select one. Reloading the weights and processing the
+conversation can take time; this is not instant resume of the inference cache.
+
+The menu shows stopped, stopping, loading, ready or error status. Use **Refresh**
+to check progress or the result after a timeout. A failed load can be retried.
+The supervisor and API listener stay alive, and the port and key remain unchanged.
+Inference requests while the model is stopped receive an unavailable response.
+
+### Choose a fixed port
+
+Use **Change API port now** in `/server`, or:
+
+```bash
+localcode api --port 9234
+# Restore automatic port selection:
+localcode api --port auto
+```
+
+With LocalCode running, the change takes effect immediately without reloading the
+model or closing your conversation. LocalCode windows use a stable internal
+connection. Existing external connections can finish on the old listener; new
+connections must use the new address. Update the base URL in other apps. The API
+key stays the same during a port change.
+
+Ports must be between 1024 and 65535. Invalid, occupied or internal service ports
+are rejected without changing the current endpoint. The new listener starts
+before the old one retires. If saving the preference fails, the new listener is
+closed and the original remains active. Concurrent changes are rejected; refresh
+`/server` before retrying. After a timeout, refresh to check whether the change
+completed before trying again.
+
+The preference is saved in `server-port.json` in LocalCode's runtime directory.
+When no LocalCode service is running, the CLI saves it for the next launch.
+An occupied saved port produces a startup error; `localcode api --port auto`
+restores automatic selection. The API key still changes between runs.
+
+The public API is a loopback TCP forwarding listener. It preserves the model
+server's authentication and streaming responses, with bounded buffers, up to 64
+simultaneous external connections and a 30-minute inactivity timeout. LocalCode's
+own inference does not pass through this listener.
+
+### Connect another application
+
+For an application that needs the key, request machine readable details explicitly:
+
+```bash
+localcode api --json --show-key
+```
+
+For example, a Python application using the OpenAI SDK can use the same model:
+
+```python
+import json
+import subprocess
+from openai import OpenAI
+
+info = json.loads(subprocess.check_output(
+    ["localcode", "api", "--json", "--show-key"], text=True
+))
+client = OpenAI(base_url=info["base_url"], api_key=info["api_key"])
+answer = client.chat.completions.create(
+    model=info["model"],
+    messages=[{"role": "user", "content": "Summarize this change."}],
+)
+print(answer.choices[0].message.content)
+```
+
+Start LocalCode and load a model before using the API. The first LocalCode window owns the model service. Closing that window stops the endpoint, even if other attached windows remain open. Closing an attached window does not stop the service. The port and key can change on the next run. Keep the key private. The server listens only on your Mac, so another machine cannot connect to it.
+
+To use it from VS Code extensions such as Continue or Cline, see [VS Code and other editors](/localcode/guides/vs-code).
+
+This is the model inference API. Open `/connect` in a session for the base URL, model ID, API key
+and ready-to-copy curl examples in one place.
+
+### Call LocalCode itself (the agent)
+
+The API above is the bare model. To give another program the whole agent (LocalCode's tools,
+instructions, plugin and sandbox), run one task without the terminal UI:
+
+```bash
+localcode run "add a test for parse_date" --dir ~/code/myproject
+```
+
+It prints the agent's answer when the task is done (`--json` prints its events as JSON lines). With
+LocalCode open, the task uses the model it has loaded; otherwise it loads the model named with
+`--model`, or the one LocalCode would load by itself, and frees it when the task ends. Steps that would ask for permission (a command outside the sandbox, a protected file, a
+package install) are refused, since no one is there to answer.
+
+For an agent that speaks MCP, such as Claude Code or Codex, see [LocalCode as an MCP server](/localcode/guides/localcode-mcp/).
+
+Nothing listens on the network for either: the client starts `localcode` as a child process.
+
+---
+
+# LocalCode as an MCP server
+
+Source: https://mjwsolo.github.io/localcode/guides/localcode-mcp/
+
+Other apps can use LocalCode through its own MCP server. Nothing listens on the network: the app starts
+`localcode mcp serve` as a child process on your Mac.
+
+## Install
+
+Install LocalCode first ([Install](/localcode/start-here/first-change)), then add it to your app:
+
+```bash
+claude mcp add localcode -- localcode mcp serve   # Claude Code
+codex mcp add localcode -- localcode mcp serve    # Codex
+```
+
+Other MCP clients take the same command in their config:
+
+```json
+{ "mcpServers": { "localcode": { "command": "localcode", "args": ["mcp", "serve"] } } }
+```
+
+In LocalCode, `/connect` copies any of these.
+
+## Tools
+
+| Tool | What it does |
+| --- | --- |
+| `localcode_task` | Runs a coding task in a folder with the LocalCode agent and your local model |
+| `ask_local_model` | Asks the loaded model a question. Needs LocalCode open |
+| `localcode_control` | Changes LocalCode itself |
+
+The app you connect stays in charge. LocalCode tells it what it is, what it can do and which model is
+loaded, and the app's own model decides what to hand over. You can also say "use localcode for this".
+Tasks run one at a time.
+
+A task's result has the answer, the model that gave it, and what the work did: files changed, commands run,
+pages opened and steps that failed. If a task fails or is stopped, what it wrote until then comes back too.
+Each result also has a task id. The app can send it back to go on in the same chat, which remembers the
+earlier work. Apps that show progress see the current step, whether LocalCode waits for your approval, and
+how much of the context is used.
+
+Notes that every task in a project should follow, such as build commands, go in a `LOCALCODE.md` in its folder.
+
+Ask for the status to see how much memory each downloaded model takes on your Mac, and the measured speed
+of the loaded one.
+
+## What it can control
+
+Ask in plain words, for example "use localcode to turn off my Outlook MCP" or "switch localcode to Qwen".
+The same requests work in LocalCode's own chat.
+
+| | LocalCode open | LocalCode closed |
+| --- | --- | --- |
+| MCP servers: on, off, add, remove | Yes | Yes |
+| Skills: on, off | Yes | Yes |
+| Thinking level | Now, and saved | Saved for next time |
+| Permissions: ask or auto | Yes | Yes |
+| Model | Loads when the current reply ends | Opens LocalCode with it |
+| Open a menu | Yes | No |
+
+It switches between downloaded models only and never starts a download.
+
+## You stay in control
+
+A task sent while LocalCode is open runs as a chat in its window: you see it work, answer its permission
+questions there, and can stop it with Esc. If a reply is already running, it starts in a new chat that you open with `/resume`. With no
+window open, the task runs by itself, and steps that need a permission are refused.
+
+Adding, removing or turning something on, and auto-accepting permissions, asks you first, in the app you
+are using: Claude Code and Codex show the question with Accept and Decline. For an app that cannot show
+it, LocalCode asks in its open window, or in a macOS dialog while it is closed. Adding a server shows its full command. The
+shell sandbox cannot be changed this way, only in its menu.
+
+---
+
+# MCP
+
+Source: https://mjwsolo.github.io/localcode/guides/mcp/
+
+localcode is an MCP client. A server you add gives the agent that server's tools next to the built-in ones: read a mail thread, put a hold in a calendar, open an issue. Everything runs from the terminal you are already in; the model stays local, and only the server you chose talks to its service.
+
+## Add a server
+
+Same form as Claude Code: the command goes after `--`.
+
+```
+localcode mcp add <name> -- <command> [args...]    # a local server
+localcode mcp add <name> --url <url>               # a remote server
+localcode mcp add --global <name> -- <command>     # keep it for every project
+localcode mcp remove <name>                        # add --global for a user-config server
+```
+
+Local servers are programs that run on your Mac; remote servers are URLs, and the ones that use OAuth sign in with:
+
+```
+localcode mcp auth <name>
+```
+
+Then check it:
+
+```
+localcode mcp list
+localcode mcp debug <name>     # connect and print the tools it exposes
+```
+
+The server is in your config from then on. In a session, `/mcps` lists the configured servers and toggles each one on or off.
+
+## Import from other agents
+
+Open `/mcps` and choose **+ Import from Claude Code, Codex or Cursor**.
+Selecting a server imports it and connects immediately. Only select servers you trust.
+For a preview, use the terminal command with `--dry-run`.
+
+```
+localcode mcp import                  # asks which ones
+localcode mcp import --dry-run        # show what would happen, write nothing
+localcode mcp import --from codex     # only one source
+```
+
+It reads only user-level files, and only when you run this command: `~/.claude.json` (its `mcpServers` entry), `~/.codex/config.toml` and `~/.cursor/mcp.json`. Project `.mcp.json` files are never read. You pick the servers by number, then see a summary that shows each local server's exact command line and the names (never the values) of its environment variables and headers. The values are copied into your localcode config, so those secrets then exist in two places.
+
+The servers you pick are switched on and connect straight away, in a running session too, so check each command line in the summary before you confirm. MCP servers run outside the shell sandbox, with your own permissions. A server you do not want running can be turned off in `/mcps`, or left out by not picking it. Servers switched off where they come from, or whose program cannot be found, are left out with a note. Your config is backed up to `localcode.json.bak-<timestamp>` before it is changed, a server whose name is already taken by a different one is skipped with a suggested new name, and running the import again changes nothing. The same command also offers your skills; in a session, skills are imported from `/skills`. See [Skills](/localcode/guides/skills-and-hooks).
+
+## Manage servers in a session
+
+`/mcps` is a plain list: each server's name, whether it is on or off, and its status (connected, failed, or needs sign-in). Space turns the highlighted server on or off, and the choice is saved to your config. Enter opens sign-in for a server that needs it, or shows the error for one that failed. Adding and removing servers happens in the terminal with `localcode mcp add` and `localcode mcp remove`; the import row at the bottom brings servers over from other agents.
+
+## Project or user scope
+
+A server kept in your user config (`~/.config/localcode-agent/localcode.json`) is available in every project. A server kept in the project's `localcode.json` is part of that project's configuration, and project configuration can run code, so it loads only when you launch with:
+
+```
+localcode --trust-project
+```
+
+`localcode mcp add` tells you this when it writes to the project scope, and `localcode mcp list` names project servers it is hiding until you pass `--trust-project`. Review a project's server commands before trusting it.
+
+## Mail, calendar and other accounts
+
+Mail and calendar servers act on your behalf: they can send, delete and book. Two settings keep that under your control.
+
+**Ask before acting.** By default a tool from a server runs when the model calls it. Put the server's tools behind a prompt in your config, by name or pattern:
+
+```json
+{
+  "permission": {
+    "mail_send*": "ask",
+    "mail_delete*": "ask",
+    "calendar_create*": "ask"
+  }
+}
+```
+
+Tool names are the server name joined to the tool, so `localcode mcp debug <name>` shows the exact names to use. `"ask"` prompts in the interface, `"deny"` removes the tool, `"allow"` is the default.
+
+**Expose only what you need.** Every enabled tool is described to the model on every request, and local models do worse as that list grows. A mail server can expose dozens of tools; deny the ones you will not use.
+
+## The config, if you want to see it
+
+`localcode mcp add` writes this shape; you can edit it directly too:
+
+```json
+{
+  "$schema": "https://localcode.dev/schema/config.json",
+  "mcp": {
+    "filesystem": {
+      "type": "local",
+      "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
+    },
+    "github": {
+      "type": "remote",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": { "Authorization": "Bearer YOUR_TOKEN" }
+    }
+  }
+}
+```
+
+Add `"enabled": false` to keep a server configured but off. Local servers take an `"environment"` object for variables the command needs. The file follows the opencode config schema; see [Configuration](/localcode/reference/configuration).
+
+A remote server is a network path; see [Network Boundary](/localcode/concepts/network-boundary).
+
+---
+
+# Best local coding models by Mac memory
+
+Source: https://mjwsolo.github.io/localcode/guides/models-by-memory/
+
+import ModelsByMemory from '../../../components/ModelsByMemory.astro';
+
+Unified memory decides which models a Mac can run. macOS lets the GPU use only part of it, and the
+model, its context and your other apps share the rest. The tables below cover every Apple Silicon
+Mac from 16 GB to 128 GB and more. Each lists the supported models that fit, with the largest size from
+LocalCode's own list. `/models` in the app shows every other size too, smaller and larger.
+
+In the app, type `/models`: it reads your Mac's memory and recommends a model. See
+[Models](/localcode/start-here/choose-a-model) for how to pick a size, and
+[Unified Memory](/localcode/concepts/unified-memory) for why the limit is where it is.
+
+## 16 GB Mac
+
+LocalCode fits the model and its context within about 12.9 GB here. Its starting recommendation is
+**Gemma 4 26B-A4B (Q2)**.
+
+<ModelsByMemory ram={16} />
+
+## 24 GB Mac
+
+LocalCode fits the model and its context within about 17.2 GB here. Its starting recommendation is
+**Qwen 3.6 35B-A3B (Q2)**.
+
+<ModelsByMemory ram={24} />
+
+## 32 GB Mac
+
+LocalCode fits the model and its context within about 22.9 GB here. Its starting recommendation is
+**Qwen 3.6 35B-A3B (Q2)**.
+
+<ModelsByMemory ram={32} />
+
+## 36 GB Mac
+
+LocalCode fits the model and its context within about 25.8 GB here. Its starting recommendation is
+**Qwen 3.6 35B-A3B (Q2)**.
+
+<ModelsByMemory ram={36} />
+
+## 48 GB Mac
+
+LocalCode fits the model and its context within about 38.7 GB here. Its starting recommendation is
+**Gemma 4 26B-A4B (Q8)**.
+
+<ModelsByMemory ram={48} />
+
+## 64 GB Mac
+
+LocalCode fits the model and its context within about 51.5 GB here. Its starting recommendation is
+**Qwen 3.6 35B-A3B (Q8)**.
+
+<ModelsByMemory ram={64} />
+
+## 96 GB Mac
+
+LocalCode fits the model and its context within about 77.3 GB here. Its starting recommendation is
+**Qwen 3.6 35B-A3B (Q8)**.
+
+<ModelsByMemory ram={96} />
+
+## 128 GB or more Mac
+
+LocalCode fits the model and its context within about 115.4 GB here. Its starting recommendation is
+**Qwen 3.6 35B-A3B (Q8)**.
+
+<ModelsByMemory ram={128} />
+
+## How to read the sizes
+
+- **Q2, Q4, Q8** are compression levels. Q8 is closest to the original model, Q4 is the usual balance,
+  and Q2 fits a larger model into less memory with some loss of quality.
+- **A mixture-of-experts (MoE) model** such as Qwen 3.6 35B-A3B uses only part of itself for each word,
+  so it answers faster than a dense model of the same size.
+- **Leave room.** A size that only just fits leaves little memory for long chats and other apps.
+
+## Try one
+
+```bash
+uv tool install localcode
+cd your-project
+localcode
+```
+
+Type `/models`, pick one, and see the download size before anything is fetched. To measure it on your own
+Mac, type `/bench`.
+
+---
+
+# Offline
+
+Source: https://mjwsolo.github.io/localcode/guides/offline/
+
+localcode is local-first. After a model is on disk, the things you use most work
+with no connection. A few features still need the network, and each one is
+something you choose.
+
+## Works offline
+
+- Model inference. The interface only ever talks to the local `llama-server`.
+- Reading, editing and writing files.
+- `grep`, `glob`, and shell commands that do not reach the network.
+- The project's own typecheck, test and lint commands, which the plugin runs
+  after edits.
+- Sessions, undo (`ctrl+x` then `u`), and the model picker for models
+  already on disk.
+- Voice input and vision, once their downloads are on disk.
+
+## Needs the network
+
+- Downloading a model. The picker still opens offline and lists what is on
+  disk; the `Available to download` section is empty or fails to load.
+- Image support for a model you downloaded without it: pasting an image offers
+  to fetch the model's image projector.
+- Voice, the first time, to fetch the recorder runtime and speech model.
+- `websearch` and `webfetch`.
+- Remote MCP servers, and any shell command that downloads something.
+
+## Preparing for an offline session
+
+1. Start localcode once while connected. Pick the starred model in the picker
+   and let the download finish.
+2. If you want images or voice, paste an image once (for a model downloaded
+   without image support) and try voice once so their downloads complete.
+3. Check that the home screen shows the model's name, or open `/server` to
+   confirm the model is loaded.
+4. Install any project dependencies first - a `pip install` or `npm install`
+   fails offline like any other network command.
+
+When offline, `websearch` and `webfetch` return errors. The agent uses the
+failed result as context and keeps going. See
+[Network Boundary](/localcode/concepts/network-boundary) for every path that
+uses the network.
+
+---
+
+# Serve a Mac
+
+Source: https://mjwsolo.github.io/localcode/guides/serve/
+
+`localcode serve` lets a Mac serve LocalCode by itself, with no terminal open. You use it from a phone or another computer in the browser, through [Tailscale](https://tailscale.com/download). Install Tailscale on the Mac and on the other device and sign in to the same account on both.
+
+```sh
+localcode serve --install    # keep serving: starts now, at every login and after a crash
+localcode remote pair        # shows a code: scan it, then type the six digits the phone shows
+```
+
+`localcode serve` with no option runs in the terminal until you press Ctrl-C. `--dir FOLDER` sets the folder the agent works in (the default is your home folder).
+
+## Check on it
+
+| Command | What it does |
+| --- | --- |
+| `localcode serve --status` | Shows whether it runs, the model, the address and the paired devices |
+| `localcode remote devices` | Lists paired devices and when each was last used |
+| `localcode remote signout "My iPhone"` | Signs that device out |
+| `localcode remote signout` | Signs every device out |
+| `localcode serve --uninstall` | Stops serving and removes the background service |
+
+`localcode remote pair` also works over `ssh -t`.
+
+## Which model
+
+It serves the model you used last, or the best one already downloaded. It never downloads a model by itself: with none on disk, pick and download one from the phone.
+
+A LocalCode window opened on the same Mac shares that model, and closing the window never stops it. While it serves, the Mac does not go to sleep on its own.
+
+## Privacy
+
+LocalCode listens on your Tailscale address while it serves. Only your own devices can reach it, and each one has to be paired first. For the same thing from a LocalCode window you have open, see [Control it from your iPhone](/localcode/guides/iphone).
+
+---
+
+# Skills
+
+Source: https://mjwsolo.github.io/localcode/guides/skills-and-hooks/
+
+## Skills
+
+A skill is a folder with a `SKILL.md` file. The file holds instructions the model can load when a task calls for them: a release checklist, a migration recipe, the way your team writes tests. The folder can hold supporting files the instructions refer to.
+
+localcode reads skill folders from two places:
+
+```text
+<project>/.localcode-agent/skills/      # this project
+~/.config/localcode-agent/skills/       # every project
+```
+
+In the interface:
+
+```text
+/skills     # list the skills that were found and where each came from; space turns one on or off
+```
+
+In `/skills` each row shows the skill's name and whether it is on (`●`) or off (`○`). A skill that is off is not offered to the model and cannot be loaded, until you turn it on again. A skill with `disable-model-invocation: true` in its frontmatter is never offered to the model on its own, but you can still use it by name.
+
+### Bring skills from Claude Code
+
+localcode does not read Claude Code's skill folders on its own: they are written for Claude, and a long list of skills costs tokens in every request. To reuse some, open `/skills` and choose **+ Import skills from Claude Code, Codex or Cursor**, or copy them from the terminal:
+
+```text
+localcode mcp import --from claude
+```
+
+Imported skills never sit in every request: use one by typing `@` and its name, or name it in your message ("use my changelog-style skill").
+
+You choose from a list that shows each skill's size, roughly how many tokens its description adds to every request, and whether the folder contains scripts. Chosen skills are copied (not linked) into `~/.config/localcode-agent/skills/<name>/`; your Claude Code folders are left alone. Review a skill that contains scripts before you rely on it, since the model may run them. Removing a copied skill is deleting its folder.
+
+Skills are read from disk only. localcode does not fetch skills from a URL.
+
+## Hooks
+
+localcode has no user-defined lifecycle hooks. To run something on every commit, use your repository's own pre-commit hooks; the agent's `git commit` goes through them like yours does.
+
+---
+
+# VS Code and other editors
+
+Source: https://mjwsolo.github.io/localcode/guides/vs-code/
+
+LocalCode does not have an editor extension yet. There are two ways to use it
+alongside VS Code or a similar editor today.
+
+## Run LocalCode in the editor's terminal
+
+LocalCode runs in any terminal, including VS Code's built-in one.
+
+1. Open your project in VS Code.
+2. Open the terminal (`` Ctrl+` ``) and run `localcode`. It starts in the
+   terminal's current directory, which is the project folder.
+3. Ask for changes as usual. Edited files update in the editor as LocalCode
+   writes them.
+
+### Review and undo changes
+
+Use VS Code's **Source Control** view to see what LocalCode changed. Each edited
+file shows a diff against the last commit. To undo, discard a file's changes in
+Source Control, or run `git restore <file>` or `git stash` in the terminal.
+Commit before a large task so there is always a clean point to return to.
+
+If the project is not a git repository, run `git init` and make a first commit
+before you start, so the diff view has something to compare against.
+
+## Use LocalCode's model from an editor extension
+
+While LocalCode is open, its model is available as an OpenAI compatible API on
+your Mac. Extensions that accept a custom OpenAI endpoint can use it for chat
+and edits. Run:
+
+```bash
+localcode api
+```
+
+It prints the base URL (for example `http://127.0.0.1:8123/v1`) and the model
+name. Add `--show-key` to include the API key, or `--json` for machine readable
+output. See [Local API](/localcode/guides/local-api) for details.
+
+The key changes every time LocalCode starts, so extension settings need
+updating after a restart. You can fix the port with `localcode api --port 9234`
+(and `localcode api --port auto` to undo it), but not the key.
+
+### Continue
+
+In Continue's `config.yaml`, add a model with the `openai` provider:
+
+```yaml
+models:
+  - name: LocalCode
+    provider: openai
+    model: <model name from localcode api>
+    apiBase: http://127.0.0.1:8123/v1
+    apiKey: <key from localcode api --show-key>
+```
+
+### Cline
+
+In Cline's settings, set **API Provider** to **OpenAI Compatible**, then fill in:
+
+- **Base URL**: the base URL from `localcode api`
+- **API Key**: the key from `localcode api --show-key`
+- **Model ID**: the model name from `localcode api`
+
+Click **Verify** to check the connection.
+
+Other extensions that offer an "OpenAI compatible" or "custom endpoint" option
+use the same three values: base URL, API key and model name.
+
+## Caveats
+
+- The API serves the model only. The extension's own agent, not LocalCode's
+  agent, decides what to do with it, so LocalCode's tools, permissions and
+  completion checks do not apply.
+- One model is loaded at a time, and it is shared with every LocalCode window.
+  Closing the window that started the model server stops the endpoint.
+- Local models are slower than hosted ones, and some extensions send very large
+  prompts or expect tool calling features a model may not support. If an
+  extension times out, raise its request timeout.
+- The key is a secret. Do not commit it to a repository or paste it into a
+  shared settings file.
+
+## Troubleshooting
+
+- **`localcode api` says there is no running model server.** Start `localcode`
+  first and wait for the model to load.
+- **Connection refused or 401 errors.** The port or key changed after a restart.
+  Run `localcode api --show-key` again and update the extension.
+- **The extension says the model is not found.** Use the exact model name that
+  `localcode api` prints.
+- **Responses are empty or very slow.** Check that the model is loaded (the dot
+  beside **localcode** in the bottom bar is green) and that no other app is
+  using the memory.
+
+## What would you want from an extension?
+
+We are collecting what people want before deciding whether to build one:
+opening edited files, diffs in the editor, the current selection as context, or
+something else. Tell us on
+[issue #257](https://github.com/mjwsolo/localcode/issues/257).
+
+---
+
+# CLI
+
+Source: https://mjwsolo.github.io/localcode/reference/cli/
+
+```text
+localcode [DIR] [--model TAG] [--resume SESSION_ID]
+localcode --version
+localcode api [--json] [--show-key] [--port PORT|auto]
+localcode run TASK [--dir FOLDER] [--model TAG] [--json] [--trust-project]
+localcode bench [--models NAMES] [--all-downloaded] [--compare] [--runs N] [--json [PATH]] [--history] [--yes]
+localcode serve [--dir FOLDER] [--install | --uninstall | --status]
+localcode remote pair | devices | signout
+localcode doctor [--report]
+localcode monitor start | list | stop
+localcode mcp add | remove | list | auth | debug | logout | import | serve
+```
+
+Run `localcode` by itself to open the interface. Setup, the model picker, and sessions all live inside it. There is no `localcode setup` subcommand.
+
+## Options
+
+| Flag | Description |
+| --- | --- |
+| `DIR` | Project directory. The default is the current directory |
+| `--model TAG` | Start with an already-downloaded model alias, or a full path to a `.gguf` file, instead of the picker |
+| `--trust-project` | Enable reviewed project configuration, plugins and MCP startup commands for this launch |
+| `--resume SESSION_ID` | Resume that session. If no directory is given, LocalCode opens the project saved with the session. Use `--resume last` for the latest session in the current project |
+| `--version` | Print the version and exit |
+
+A second `localcode` opens another interface session attached to the running model server. The windows share that model; closing the second window leaves the first session running. Use `/models` to switch the shared model.
+
+`localcode api` reports the running model's loopback endpoint. The API key is only printed with `--show-key`; see [Local API](/localcode/guides/local-api).
+
+`localcode doctor` diagnoses the installation: detected model files, model processes and the running service state, without printing API keys or prompts.
+
+`localcode mcp add|remove|list|auth|debug|logout|import` manages MCP servers; see [MCP](/localcode/guides/mcp).
+
+## Run one task
+
+```sh
+localcode run "add a test for parse_date" --dir ~/work/some-project
+```
+
+Runs one task with the full agent, without the interface, and prints its answer. `-` as the task reads it from standard input. It uses the model an open LocalCode has loaded, or loads one for the task (`--model` picks it). Steps that would ask for permission are refused. `--json` prints the agent's events as JSON lines.
+
+## Measure speed
+
+`localcode bench` measures load time, time to first token, prompt speed, generation speed and memory. By default it tests the model LocalCode would pick. `--models` takes names as shown in `/models`, `--all-downloaded` tests every downloaded model, `--compare` adds columns relative to the first, and `--history` shows saved results. It asks before it starts; `--yes` skips the question. Inside LocalCode, `/bench` does the same for the loaded model.
+
+## Use it from your phone
+
+`localcode serve` and `localcode remote` serve this Mac to your phone or another computer over Tailscale. See [Serve a Mac](/localcode/guides/serve) and [Control it from your iPhone](/localcode/guides/iphone).
+
+## Let other apps call LocalCode
+
+`localcode mcp serve` runs LocalCode as an MCP server for Claude Code, Codex and other apps. See [LocalCode as an MCP server](/localcode/guides/localcode-mcp).
+
+
+## Support report
+
+`localcode doctor --report` (or `/settings`, Create a support report) saves a plain-text file to your Desktop for the LocalCode team: the `localcode doctor` report, your LocalCode settings, MCP servers and skills by name, and the most recent model server and LocalCode logs. It has no chats, prompts, files or code; keys and tokens, your home folder, your Mac's name, IP addresses and email addresses are removed. Nothing is sent: read it, then attach it to an issue or send it yourself.
+
+## Watch a log after quitting LocalCode
+
+```sh
+localcode monitor start build.log --until "Build complete" --timeout 7200
+localcode monitor list
+localcode monitor stop <id>
+```
+
+The monitor watches new text appended to the open file and requests a macOS notification on a match. It keeps running after the terminal closes. It does not run a model, follow replacement files or survive logout or restart. The default timeout is one hour.
+
+---
+
+# Configuration
+
+Source: https://mjwsolo.github.io/localcode/reference/configuration/
+
+There is nothing to configure before the first run. Most day-to-day settings live in the interface: `/models`, `/thinking`, `/settings` (theme, permissions, the shell sandbox, project context), `/mcps` and `/skills`. This page covers what lives outside it.
+
+## Context
+
+Sessions start with minimal context: assistant instructions, the working directory,
+tool definitions and the current conversation. They do not automatically attach
+workspace listings, project instruction files or skill catalogs. Files can still
+be read when needed for the work you request. The conversation goes to the model
+whole, tool results included, until it nearly fills the context window; then it is
+summarized. The complete conversation stays saved on disk.
+
+MCP servers without an explicit `enabled: true` setting stay disconnected at
+minimal startup. Enable the server you need with `/mcps`, or set `enabled: true`
+in its configuration.
+
+Switching models in an active chat offers **Start a new chat** first. The previous
+conversation remains saved, and unsent text moves to the new chat. Choose **Continue this chat** to have the new model
+process that conversation. Selecting an already running model keeps it loaded.
+
+After an upgrade, exit running LocalCode windows before launching the updated
+version. The launcher refuses to attach a new interface to an outdated model
+supervisor, so an old process cannot silently keep the previous behavior active.
+
+## Where state lives
+
+| Path | What is there |
+| --- | --- |
+| `~/.local/share/localcode/models/` | Downloaded GGUFs and image projectors |
+| `~/.local/share/localcode-agent/opencode.db` | Every session: messages, tool calls and the event history that `--resume` replays. A SQLite file, and the largest thing here after the models |
+| `~/.local/share/localcode-agent/log/` | The interface's own log |
+| `~/.local/share/localcode-agent/run/` | `server.log` (every model request, token counts and speeds), `supervisor.log` (model loading, context and slots), the session config, the voice runtime |
+| `~/.config/localcode-agent/` | Your `localcode.json` and user-level skills |
+| `~/.local/state/localcode-agent/` | Prompt history and the last model you chose |
+| `~/.cache/localcode-agent/` | The interface's cache; safe to delete |
+| `~/.localcode/` | `config.toml` for the launcher, and its own small cache |
+| `~/.local/share/localcode-agent/prompt-cache/` | Saved chat states, so a long chat continues without being re-read after another chat, a model switch or a restart (see below). Owner-only files; safe to delete |
+| `~/.local/share/localcode-agent/projects/<id>/` | Per-project state, one folder per project: `localcode-plugin.log` (why the agent was nudged, stopped, or had a path corrected), the session's plan and workspace snapshot |
+| `<project>/.localcode-agent/` | Project skills and settings, only if you create them |
+
+LocalCode keeps its own sessions, state and logs under your home folder, so `git add .` does not pick them up. Files in your project are the ones you, the agent or your own settings put there.
+
+### Saved chat states
+
+LocalCode can resume a long chat faster by reusing work the model already did. When you
+switch chats or restart the model, the server looks for a saved state that matches the start
+of the conversation. Savings depend on the match, model and drive speed.
+
+LocalCode sizes the cache automatically at launch. The RAM budget is half the estimated
+space left after the model and macOS reserve. If a state won't fit, LocalCode can save it
+on disk. The disk budget for a launch is a quarter of the space above a 10% free-space
+reserve. With too little room, LocalCode skips the save and processes the chat again as needed.
+
+**Saved states can reveal chat text.** LocalCode stores them in owner-only files under
+`~/.local/share/localcode-agent/prompt-cache/` or the corresponding absolute
+`$XDG_DATA_HOME` location. LocalCode normally keeps the two most recent launch folders.
+Deleting a chat can leave its cached state on disk until eviction. To clear all saved
+states, stop the model server and delete the prompt-cache folder.
+
+To watch a session as it runs:
+
+```
+tail -f ~/.local/share/localcode-agent/run/server.log
+tail -f ~/.local/share/localcode-agent/projects/*/localcode-plugin.log
+```
+
+## `LOCALCODE.md`
+
+`LOCALCODE.md` stores project instructions: checks to run, conventions and files
+to leave alone. `/settings` has a Project context row that opens it for editing. It is sent to the
+model with every request; the Use project context row switches that off.
+
+## `localcode.json`
+
+An optional `localcode.json` in the project root follows the opencode config schema. Use it for MCP servers, permission rules, keybinds, and the theme:
+
+Project configuration and discovered project plugins are disabled by default.
+Launch with `localcode --trust-project` after reviewing them. User-global
+configuration remains enabled. The flag is required on each fresh or attached
+launch that should use repository settings.
+
+```json
+{
+  "$schema": "https://localcode.dev/schema/config.json",
+  "theme": "localcode",
+  "permission": {
+    "bash": { "pytest *": "allow" }
+  },
+  "mcp": {
+    "filesystem": {
+      "type": "local",
+      "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
+    }
+  }
+}
+```
+
+See [MCP](/localcode/guides/mcp) for the server shapes. The model provider section is not yours to set: each session gets a generated config that points the runtime at the local `llama-server`, and the project file is layered on top of it.
+
+## Skills
+
+Skill folders are read from `<project>/.localcode-agent/skills/` and `~/.config/localcode-agent/skills/`. See [Skills](/localcode/guides/skills-and-hooks).
+
+Skills are not listed to the model automatically. Type `@` and a skill's name, or name it in
+your message and the model loads it.
+
+## Local service diagnostics
+
+`localcode doctor` reports detected GGUF files,
+model process IDs and memory usage, and the running service state. It omits
+API keys, prompt contents and full process arguments. Use it when a local API
+cannot connect or a model switch appears to leave a previous server running.
+
+The picker detects existing GGUFs in its configured folder and subfolders,
+the previous default folder, `~/models`, Hugging Face Hub caches, and the standard
+LM Studio folders. Selecting one links to the existing file rather than copying
+or downloading its weights. Models stored elsewhere can be loaded by full path
+with `localcode --model /path/to/model.gguf`.
+
+Selecting existing weights does not download a missing speculative drafter. The
+model runs without it, only slower. New model downloads from the picker include the
+drafter the model ships with, and its size is counted in the size the picker shows.
+
+Available version listings refresh in the background. Local and cached models
+remain selectable while the remote listing is slow or unavailable. A failed
+model load releases its new process; validation failures preserve a healthy
+previous process. Model switches also refuse to interrupt requests from other clients.
+
+---
+
+# Error Codes
+
+Source: https://mjwsolo.github.io/localcode/reference/error-codes/
+
+Every error shown to localcode users has a stable `Eccc` code. This makes it easy to search for and refer to an error across versions.
+
+| Range | Area |
+| --- | --- |
+| `E1xxx` | Setup and startup - starting the server, model files, and memory |
+| `E2xxx` | Tool handling - unknown tools, invalid arguments, and permission denials |
+| `E3xxx` | Runtime and model |
+
+The full table is **generated from the code**. It is not written by hand. The source of truth is `src/localcode/errors.py`. The generated table is in [`docs/ERRORS.md`](https://github.com/mjwsolo/localcode/blob/main/docs/ERRORS.md) in the repository. Regenerate it with:
+
+```sh
+python -m localcode.errors --emit-docs > docs/ERRORS.md
+```
+
+When the model server fails to load a model, the detail is in `server.log` under the run directory (`~/.local/share/localcode-agent/run` by default). A launcher error also saves its technical detail to `last_error.log` in the project's `.localcode` folder.
+
+:::note[`dyld: Library not loaded` on launch]
+If `localcode` fails right away with a `dyld` error such as "Library not loaded", the Mac is running a macOS older than 13. The bundled binaries are built for macOS 13 and newer on Apple Silicon. Update macOS; there is no build for older versions.
+:::
+
+:::note[There is no `localcode setup` command]
+Setup runs inside the interface on first launch. An older generated copy of the error table still tells users to run `localcode setup` for `E1001`, `E1002`, and `E1003`. Ignore that: relaunch localcode and choose a model in the picker.
+:::
+
+---
+
+# Experimental Features
+
+Source: https://mjwsolo.github.io/localcode/reference/experimental/
+
+Some LocalCode features are released early so people who want them can try them while they are still being finished.
+They are off until you switch them on, they are marked **Experimental** wherever they appear, and they may change
+between releases.
+
+## Switch them on
+
+Open `/settings` and switch on **Experimental features**.
+
+## What is experimental now
+
+| Feature | What it does |
+| --- | --- |
+| Remote control from your phone (`/remote`) | Use LocalCode on your Mac from your iPhone over Tailscale. See [Control it from your iPhone](/localcode/guides/iphone/). It shows in `/` only after you switch on Experimental features. |
+| Computer use | The model can see and use your Mac's apps, asking you first. With Experimental features on, install it from `/plugins`. It starts off, and every click and keystroke asks first. |
+
+## Tell us how it goes
+
+LocalCode sends no usage data, so reports are the only way we hear what works and what breaks. Open an issue at
+[github.com/mjwsolo/localcode/issues](https://github.com/mjwsolo/localcode/issues) with what you did, what you
+expected and what happened.
+
+## Trying releases early
+
+New features first ship in release candidates. To install the newest one:
+
+```
+uv tool install --force --refresh --prerelease explicit "localcode>=0.6.0rc1"
+```
+
+To go back to the latest full release: `uv tool install --force --reinstall localcode`.
+
+## When a feature stops being experimental
+
+A feature leaves Experimental when all of these hold:
+
+- Two releases in a row with no serious bug reported against it.
+- It passes LocalCode's release checks, including a security review when it touches the network or other devices.
+- It is documented, and tested on the real devices it is for.
+
+Features that let another device control your Mac, such as remote control, stay something you switch on
+deliberately even after they leave Experimental. They just stop being labelled experimental.
+
+---
+
+# Slash Commands
+
+Source: https://mjwsolo.github.io/localcode/reference/slash-commands/
+
+Type `/` in the prompt to open the command palette. Text that starts with `/` is only a command if the first word is a known command. A path like `/opt/project` is sent to the model as a normal message.
+
+| Command | What it does |
+| --- | --- |
+| `/bench` | Measure the loaded model's speed, and see past results |
+| `/cd` | Move this chat to another folder |
+| `/connect` | How other apps can use LocalCode: the model's local address and LocalCode as a command or MCP server, each with a copy action |
+| `/compact` | Summarise the chat so far to free context |
+| `/exit` | Quit LocalCode |
+| `/export` | Export the chat as Markdown or JSON |
+| `/mcps` | MCP servers: switch them on or off, import from Claude Code, Codex or Cursor |
+| `/models` | Switch or download a model |
+| `/new` | Start a new chat |
+| `/permissions` | Ask or Auto accept |
+| `/plugins` | Optional features you install, such as computer use |
+| `/rename` | Rename the chat (`/rename My title`, or empty to name it from the chat) |
+| `/resume` | Switch to another chat |
+| `/server` | The model server: status, speed, start or stop, API address and port |
+| `/settings` | Settings, including the shell sandbox, Project context (LOCALCODE.md), a support report and Experimental features |
+| `/skills` | Skills: switch them on or off, import from other agents. Use one by typing `@` and its name |
+| `/thinking` | How long the model thinks before answering: a slider from off to its highest level |
+| `/remote` | Control LocalCode from your iPhone. [Experimental](/localcode/reference/experimental/): shown once Experimental features is on in `/settings`. See [Control it from your iPhone](/localcode/guides/iphone/) |
+
+## Shell commands
+
+Start a line with `!` to run a shell command yourself, for example `!git status`. The output appears in the session and the model is not involved.
+
+## Keys
+
+The leader key is `ctrl+x`. Press it, then a second key. For example `ctrl+x` then `v` starts voice input, `ctrl+x` then `u` undoes the last message, and `ctrl+x` then `b` shows or hides the sidebar.
+
+Hold **Space** to dictate. The words appear in the prompt as you say them, after whatever was already there, and the last few can change as more is heard. Release to finish. The first use asks for consent and lists what it needs to download: a recorder runtime of about 60 MB and a speech model of about 514 MB. It uses the Mac's default microphone.
+
+Dictation runs on this Mac and shares the GPU with the coding model, so it gives way to it: while the model is reading or writing an answer nothing is transcribed, and the text arrives when the model finishes or when you release. Otherwise it re-transcribes only the phrase you are still speaking, about once a second.
+
+## Notes
+
+- Image support downloads with a vision model. For a model you downloaded without it, pasting or attaching an image offers to add it, with its size, before anything downloads.
+- `/thinking` offers the loaded model's own levels. Left and right move the slider, Enter saves the level for every chat. A model that only turns thinking on or off shows those two. A model that always thinks has no off and uses its low level when you turn thinking off. Every other model starts with thinking off.
+- `/models` opens the list described in [Models](/localcode/start-here/choose-a-model).
+
+---
+
+# Models
+
+Source: https://mjwsolo.github.io/localcode/start-here/choose-a-model/
+
+localcode has **no fixed default model**. When it starts, it checks your Mac's unified memory. It then recommends the most capable production-ready model whose weights fit in the available memory, and marks it with a star in the models list.
+
+## The rule
+
+A model fits when its files plus the memory it uses while running (KV cache, context checkpoints, compute buffers, measured per model near a full 64K window) stay inside the memory your Mac's GPU can use: about two thirds of RAM on 16 to 36 GB Macs and three quarters or more above. localcode recommends the most capable model that fits. A few models, such as Flint (it always reasons, so tasks take longer), are never the default pick, but you can choose them yourself.
+
+## Recommendations for each Mac
+
+| Unified memory | Recommended | Version | Weights |
+| ---: | --- | --- | ---: |
+| 16 GB | Gemma 4 26B-A4B | UD-IQ2_M | 10.0 GB |
+| 24 to 36 GB | Qwen 3.6 35B-A3B | UD-IQ2_M | 11.5 GB |
+| 48 GB | Gemma 4 26B-A4B | UD-Q8_K_XL | 27.6 GB |
+| 64 GB and up | Qwen 3.6 35B-A3B | UD-Q8_K_XL | 38.5 GB |
+
+Other models in the list are choices you make yourself:
+
+- **Qwen 3.8 27B** - a dense 27B (about 18 GB at Q4, 31.5 GB at Q8) with a built-in drafter. Comfortable on 48 GB and up.
+- **Gemma 4 12B and 26B-A4B, Qwen 3.6 35B-A3B** - the models above, in other versions.
+- **Flint 1.1 40B-A2.5B** - Recursive's coding-agent MoE with about 2.5B active parameters, the December 2026 update of Flint (same base, better agentic coding and tool calls): 25 GB at Q4 (48 GB Macs and up) and 42 GB at Q8 (64 GB and up), with smaller versions from 11 GB. It reasons on every step and has no off switch, so its thinking stays hidden and agent tasks run slower than on Qwen 3.6.
+- **NemoChonk Nano 95B-A7B** - Mistral's December 2026 preview (Mistral 5 Nano): a MoE with about 7B active parameters, mostly recurrent layers and 8 sparse-attention layers, so its cache stays small at long context. Unsloth's files: UD-Q4_K_XL (53.4 GB) and UD-Q8_K_XL (58 GB), both for 96 GB Macs and up, with image input and a separate MTP drafter for faster decoding. Its reasoning levels are low, high and max with no off level, so with thinking off it reasons briefly. It is new on this stack, so it is never the default pick yet.
+- **DeepSeek V4 Flash 284B-A13B** - DeepSeek's large MoE with about 13B active parameters and image input (the Vision-Exp release). Every version is a multi-part download of 82 GB or more, so it runs on 128 GB Macs only: UD-Q2_K_XL (96.8 GB) is the curated pick; the IQ1, IQ2 and UD-IQ3_XXS (103 GB) versions also fit. It leaves little memory for other apps, so it is never the default pick.
+- **DeepSeek V4.1 Flash 1214** - DeepSeek's December 14 release, Unsloth's 1-bit version: a 233 GB download, of which 111 GB is a table that stays on disk and is read as needed. It loads on 96 GB Macs and up with part of its experts on the CPU, and on 128 GB Macs streams them from the SSD, which is faster. It is never the default pick.
+- **Muse Glimmer 1.5 30B** - Meta's December 2026 update of Muse Glimmer: a dense 30B for coding and agents with image input and 1M native context. Q4 (15.7 GB, 48 GB Macs and up) and Q8 (29.6 GB, 64 GB and up) are the curated picks, with Meta's DFlash 2 drafter. It always reasons, at xhigh unless you lower it with `/thinking`. It is new on this stack, so it is never the default pick yet.
+- **North Mini Code, Muse Glimmer, Gemma 4 Diffusion (DiffusionGemma), Kolibri** - more models in the list, each verified to load, chat and call tools on every release.
+- **Qwen 4 35B-A3B** - Alibaba's Qwen4, released in December 2026: a MoE with about 3B active parameters, image input and 1M native context. Every version includes an 11.5 GB per-layer embedding table, so downloads start at 21 GB. UD-Q4_K_XL (36.2 GB, 64 GB Macs and up) and UD-IQ2_M (26.6 GB, 48 GB and up) are the curated picks, and the list shows every Unsloth version. It is new, so it is not recommended for you until it has been measured against the current picks.
+- **Inkling 2 Mini 26B-A5B** - Thinking Machines' looped MoE: 26B weights, about 5B active per token, and image input. UD-Q4_K_XL (17.6 GB, 36 GB Macs and up) and UD-Q8_K_XL (22.9 GB, 48 GB and up) are the curated picks; the list shows every Unsloth version from 7.8 GB up, and on a 32 GB Mac it offers versions up to UD-Q3_K_XL (13.6 GB). Beyond its files it needs about 5 GB while running (its 16-bit cache and loop state), which is why the 4-bit file does not fit the GPU memory a 32 GB Mac allows. It starts with thinking off. It is new on this stack, so it is never the default pick yet.
+
+## The models list
+
+With no model loaded, the list opens when you send your first message. Type `/models` to open it at any time. Esc closes it, or goes back one level.
+
+**Level 1: models.** Three sections: **Supported** (LocalCode's own list, each model checked on every release), **Community** (other makers' versions of those models, also checked) and **Hugging Face search**, where you type a name or paste a Hugging Face link to find any other GGUF model. Models already on your Mac are marked **Installed**. A model that can read images has an **images** tag, or **images +1.2 GB** (for example) when its image support still has to be downloaded. The loaded model is marked **loaded**. The star marks the best fit for this Mac's memory. Press Enter on a model to choose a version.
+
+**Level 2: versions.** Every version the model's Hugging Face repo ships, split into **Downloaded** and **Available to download**. Each row shows:
+
+| Column | Meaning |
+| --- | --- |
+| Size | What you download: the GGUF plus the drafter and image support that come with it |
+| Free RAM | About how much memory is left for your other apps once it is loaded. `tight` means very little. `runs slower` means part of the model runs on the CPU. A version that is too big says which Mac it needs, such as `needs 48 GB` |
+
+The Free RAM column needs a window about 110 columns wide. If you do not see it, make the window wider.
+
+A star marks the recommended version and `max` the largest that fits. The list opens on a version that is already downloaded, or on the recommended one when none is. Press Enter on a downloaded row to load it. The model server reloads on the same port and the session continues. Press Enter on a row under **Available to download** to start the download; the row shows a live percentage (`⇣ 42%`). Press Enter on a downloading row to cancel it.
+
+Downloads use parallel requests and save verified chunks. After cancelling, losing your connection, or restarting LocalCode, select the same version again to resume. Resume needs range support and a stable server ETag; otherwise LocalCode starts a fresh transfer. Completed chunks are checked before reuse, and the finished file is verified against its checksum.
+
+Partial downloads stay in the Models folder as `<filename>.part` and `<filename>.resume.json`. To reclaim that space, cancel the download, wait for it to stop, then delete those two files.
+
+Nothing downloads without you choosing it and seeing its size. Downloads come from Hugging Face and happen once per version.
+
+A **Models folder** entry at the bottom of the list shows where GGUFs are stored and lets you change it. The default is `~/.local/share/localcode/models`.
+
+## Starting with a model
+
+`localcode --model TAG` starts with an already-downloaded model alias instead of opening the models list. It does not download anything.
+
+## What determines speed
+
+Four things matter, roughly in this order:
+
+1. **Active parameters per token.** On Apple Silicon, memory bandwidth limits decoding speed. A Mixture-of-Experts model uses only a few billion parameters per token. It reads far fewer bytes per token than a dense model with the same total size.
+2. **Memory bandwidth.** This varies much more between chip tiers than the number of cores. It directly affects decoding speed.
+3. **KV cache size.** TurboQuant compression (`q8_0`-K + `turbo4`-V) keeps the cache small enough for long contexts to remain practical. See [Unified Memory](/localcode/concepts/unified-memory).
+
+4. **Speculative drafting.** Gemma 4, Qwen 3.6, Qwen 4, Muse Glimmer (1.0 and 1.5), Inkling 2 Mini and NemoChonk Nano ship with a vendor-trained drafter that downloads with the model; Qwen 3.8 uses a draft head inside its own file. The drafter proposes tokens and the model verifies every one, so the answer is the model's own and decoding is often 1.5 to 2 times as fast. Only drafters trained for the exact model are used.
+
+The model server's GPU kernels ship precompiled, so the first start after an install or update takes seconds rather than 20 to 30. If the shipped kernels do not match your hardware, the server compiles them as before.
+
+localcode does not publish throughput figures, because real speed depends on your chip, context length, thermal state and other running tasks. To measure your own Mac, run `/bench`: it shows the loaded model's load time, time to first token, prompt and generation speed, and peak memory, and compares it with your earlier runs.
+
+## Thinking
+
+Models that can turn thinking off start with it off. Flint, Muse Glimmer and NemoChonk always think: they have no off level, so with thinking off they use their low level (Flint's thinking stays hidden). `/thinking` sets the level, and **Show thinking** in `/settings` sets whether the thinking is shown.
+
+## Vision
+
+Image support (the model's image projector) downloads with a vision model, and the size the list shows includes it. For a model you downloaded without it, pasting or attaching an image offers to add it, with its size, before anything downloads. From then on that model can see images: drag or paste one into the prompt, or let the `read` tool open a PNG. The projector is per model.
+
+## Next
+
+- [Unified Memory](/localcode/concepts/unified-memory) - explains the memory budget.
+
+---
+
+# Install
+
+Source: https://mjwsolo.github.io/localcode/start-here/first-change/
+
+```sh
+uv tool install localcode
+```
+
+Upgrade later with `uv tool upgrade localcode`. After an upgrade, close any open LocalCode windows before launching again.
+
+| | |
+| --- | --- |
+| Machine | Mac with Apple Silicon |
+| macOS | 13 or newer |
+| Unified memory | At least 16 GB |
+| Python | 3.10 or newer |
+| Disk | Space for one model - the smallest recommended GGUF is about 7.4 GB |
+
+The wheel is built for `macosx_13_0_arm64` and ships two binaries, with the model server's GPU kernels precompiled so the first start is quick: `llama-server` for inference and `localcode-ui` for the interface. Nothing else needs to be installed.
+
+Older Macs are not supported. If launch fails with a `dyld` "Library not loaded" error, the Mac is below the minimum macOS. See [Error Codes](/localcode/reference/error-codes).
+
+## Open your repo
+
+```sh
+cd ~/work/some-project
+localcode
+```
+
+Choose a project with a runnable test suite. localcode uses your repo's own checks as proof.
+
+`localcode` opens the prompt. The first time, no model is loaded yet.
+
+## Choose a model
+
+With no model loaded, the models list opens when you send your first message, or when you type `/models`. Models already on your Mac are marked **Installed**, and a star marks the best fit for your Mac's unified memory. Models that can read images carry an **images** tag. Press Enter on a model to see its versions, with each size and the memory left free once it is loaded. Enter on a version under **Available to download** starts the download and shows a live percentage. Nothing downloads until you choose it and see its size.
+
+![The localcode models list and the versions of one model](/localcode/demo/step-2-choose-model.gif?v=865d9449)
+
+When the download finishes, the included `llama-server` loads the model on a localhost port and the interface connects to it. Type `/models` at any time to open the list again. Esc goes back one level.
+
+Learn more in [Models](/localcode/start-here/choose-a-model).
+
+## Start building
+
+Enter your request in the prompt. Include the file name and the check to run.
+
+![Entering a goal in the localcode prompt and pressing Enter](/localcode/demo/step-3-ask.gif?v=31fe8f7e)
+
+```text
+> Implement the retry decorator in retry.py so test_retry.py passes.
+  Then run: python3 -m pytest -q
+```
+
+## Watch it verify
+
+The model reads the stub and test. It writes the code, runs `python3 -m pytest -q`, and reports what it checked. Depending on your permissions settings, the first file edit and shell command may ask for approval. See [Permissions](/localcode/start-here/permissions).
+
+![localcode reading files, editing them, and then showing 1 passed in pytest](/localcode/demo/step-4-verify.gif?v=f2261661)
+
+<small>These clips show the current interface replaying a scripted turn, so they
+stay short. With a real model the steps are the same; how long they take depends
+on the model and your Mac. The scratch project's test fails before the turn and
+passes after it.</small>
+
+## Keep working toward a goal
+
+Try `/goal Fix the failing tests and rerun the suite`. After each turn, the
+local model reviews the evidence and can continue working. Your usual permissions
+still apply. Keep LocalCode open while it works.
+
+Use `/goal` to check progress, `/goal edit` to revise the objective, or
+`/goal pause` and `/goal resume` to control it. Pausing prevents another round.
+Press Esc to interrupt the current turn. Use `/goal clear` to remove the goal.
+
+## Key commands
+
+| Command | What it does |
+| --- | --- |
+| `/models` | Download or switch models |
+| `/server` | Shows the model server's status, speed and local API address, and lets you stop or start it |
+| `/thinking` | How long the model thinks before answering |
+| `/permissions` | Ask, or Auto accept routine project requests |
+| `/settings` | Settings, including the shell sandbox and Project context |
+| `/new` | Starts a new chat |
+| `/resume` | Switches to an earlier chat |
+| `/bench` | Measures the loaded model's speed on your Mac |
+| `/exit` | Quits |
+
+`ctrl+x` then `u` undoes the last message. Type `/` to open the command menu. Start a line with `!` to run a shell command yourself. See the full list: [Slash Commands](/localcode/reference/slash-commands).
+
+## Next
+
+- [Models](/localcode/start-here/choose-a-model) - find the best model that fits on your Mac.
+- [Network Boundary](/localcode/concepts/network-boundary) - learn what leaves your machine and when.
+
+---
+
+# How LocalCode compares
+
+Source: https://mjwsolo.github.io/localcode/start-here/how-it-compares/
+
+LocalCode is a coding agent and a model server in one install. It is built on
+[opencode](https://github.com/anomalyco/opencode) and [llama.cpp](https://github.com/ggml-org/llama.cpp),
+runs open models on Apple Silicon Macs, and is open source (Apache 2.0).
+
+## At a glance
+
+| | LocalCode | An agent plus your own model server | A cloud coding agent |
+| --- | --- | --- | --- |
+| Where the model runs | Your Mac | Your machine | The provider's servers |
+| Account or API key | None | None for a local server | Usually needed |
+| Setup | One install | Agent, server and model set up separately | One install |
+| Choosing a model | `/models` shows what fits your Mac | You work out what fits | The provider's models |
+| Works offline | Yes, once a model is downloaded | Yes, if every part does | No |
+| Computers | Apple Silicon Macs | Most | Most |
+| Hardest tasks | Limited by the model your Mac can run | The same limit | Usually stronger |
+
+## Why not opencode or pi with llama.cpp, Ollama or oMLX?
+
+That is a good setup, and if yours is already tuned you may gain little. LocalCode does the tuning for you:
+
+- It works out which models and sizes fit your Mac's memory, and shows the download size first.
+- It starts, stops and sizes the model server, including how much context fits.
+- It sets each supported model up with its own settings, and with the model maker's drafter where there is one.
+- It keeps the prompt stable between turns, so the model reads only what is new.
+- Every supported model is loaded and tested before a release.
+
+Choose the separate tools if you want to swap parts freely, run on Linux or Windows, or share one server
+between many tools. LocalCode's model is also available to other apps through a
+[local OpenAI-compatible API](/localcode/guides/local-api).
+
+## Is it as good as Claude Code or Codex?
+
+Not on the hardest work. The leading cloud models are ahead of anything that fits on a laptop. Local models
+suit everyday edits, tests, fixes, explanations and small apps, and any code that should not leave your Mac.
+You can also use both: LocalCode is an [MCP server](/localcode/guides/localcode-mcp), so Claude Code and Codex
+can hand it work.
+
+## Does my code leave my Mac?
+
+Inference is local, with no analytics and no account. The network is used for model downloads, web search and
+page reading, and MCP servers or commands that go online. Every path is listed in
+[Network Boundary](/localcode/concepts/network-boundary), and web search can be turned off.
+
+## What does it cost?
+
+LocalCode and the models it lists are free to download. You pay for the electricity.
+
+## Which Macs work?
+
+Apple Silicon with macOS 13 or newer and at least 16 GB of memory. See
+[Best local coding models by Mac memory](/localcode/guides/models-by-memory).
+
+## Is it sandboxed?
+
+Yes. Shell commands and file edits run inside Seatbelt, the sandbox built into macOS, and anything outside
+your project asks first. See [Permissions](/localcode/start-here/permissions).
+
+---
+
+# Permissions
+
+Source: https://mjwsolo.github.io/localcode/start-here/permissions/
+
+## Project startup code
+
+LocalCode ignores repository configuration by default. This includes discovered
+plugins and project MCP startup commands, which can execute code before tool
+permissions apply. User-global configuration and LocalCode's packaged plugins
+still load.
+
+For a project whose configuration you have reviewed, explicitly enable it:
+
+```bash
+localcode --trust-project
+```
+
+Trust applies to that launch, including a second window attached to an existing
+model server. Repository settings can also change tool permissions. Review them
+before enabling trust; ordinary code files remain available for the agent to read
+and edit without this flag.
+
+Inside the project you opened, the agent works on its own. It reads files, edits files and runs shell commands without asking first. That is the default, and it is what lets a task run to the end unattended.
+
+A few actions stop and ask. The prompt shows what the agent is about to do and offers three answers:
+
+- **Allow once** - run this one action.
+- **Always allow** - allow this kind of action for the rest of this session without asking.
+- **Reject** - refuse it. The agent gets the refusal as a tool result and plans around it.
+
+Some prompts, such as one for a path outside the project, offer only **Allow once** and **Reject**.
+
+## What asks
+
+| Action | Why |
+| --- | --- |
+| Reading or writing outside the project directory | The project is the boundary |
+| Reading a `.env` file | It usually holds secrets |
+| Writing files that run code or hold settings (`.git`, `.mcp.json`, `localcode.json`, shell startup files and similar) | A change there can run code later, outside LocalCode |
+| Installing packages | An install runs code from the internet |
+| Repeating the same tool call over and over | It is probably stuck |
+
+Open `/permissions` and choose **Ask** (default) or **Auto accept**. The choice persists across sessions.
+Auto accept covers routine project edits, sandboxed shell requests and repeated calls.
+You still review requests for package installation, protected paths, external directories,
+unsandboxed commands and MCP actions that require approval, including Computer Use.
+
+### What Seatbelt covers on a local Mac
+
+| Action | Protection |
+|---|---|
+| Shell commands and scripts | Seatbelt by default. Auto accept leaves it enabled. |
+| Local MCP servers started over stdio | Seatbelt, even if you turn off the shell sandbox. Restart the server after changing network access. |
+| Computer Use | The local MCP helper runs under Seatbelt. Apps it controls keep their own permissions. Screen reads can run automatically. Actions such as clicks and typing require approval. |
+| Local file edits | A Seatbelt worker writes only the approved target paths. Auto accept still checks external and protected paths. |
+| Web requests and remote MCP services | Separate tool permissions apply. The local shell sandbox does not confine a remote service. |
+
+### Browsing with Computer Use
+
+LocalCode prefers text and controls from a specific Chrome, Edge or Brave tab when Cua can identify it exactly. For public pages it can open a separate signed-out browser. It never enables remote debugging on your personal profile. If a tab is unavailable, it can use the usual desktop controls. Browser actions follow your Computer Use permissions. A page can contain private information even without screenshots.
+
+The five Computer Use tools group related operations. `computer_inspect` and `computer_get_browser_state` only read. `computer_act` handles desktop input, `computer_browser` handles browser actions, and `computer_launch_app` opens an app. Check the operation and target in an approval request. A saved permission for a group can cover more than one operation.
+
+### Restrict Computer Use to specific apps
+
+Create `~/.config/localcode-agent/computer-apps.json` (or use the same directory as `cli.json` if you changed your config location).
+
+```json
+{
+  "allow": ["com.apple.Safari", "com.google.Chrome"],
+  "deny": ["com.apple.Terminal"]
+}
+```
+
+Use macOS bundle IDs. The allow list limits access to the apps you name. Omit it to block only the deny list. Deny wins. Remove the file to restore ordinary tool permissions. Changes apply on the next call.
+
+With restrictions enabled, ask LocalCode to launch an app by bundle ID. Global app and window listings are disabled. Screen reads require a verified app and window. Clicks and typing still require approval. An allowed app can open another app or send data on your behalf.
+
+Skills provide instructions. Their actions follow the permissions of the tool they use.
+Turning a skill off in `/skills` prevents new invocations. Earlier instructions can remain in the conversation.
+Start a new session if you want to leave that context behind.
+
+Two more controls live in `/settings`.
+
+- **Sandbox shell commands** (on by default). See [The shell sandbox](#the-shell-sandbox).
+- **Allow network in sandbox** (on by default). Turn it off to limit sandboxed commands to this machine.
+
+## The shell sandbox
+
+By default, shell commands in a local macOS workspace go through the operating system's sandbox (`sandbox-exec`, the same seatbelt mechanism other coding agents use). The operating system enforces it, so it holds for scripts, `python -c "..."` and `cd` inside a command, not only for the paths written in the command line.
+
+Inside the sandbox a command can:
+
+- read and write the project directory, temporary directories and tool caches and registries (npm, uv, Cargo, Go, Bun and others), so builds and installs into the project work;
+- read the rest of the disk, except credentials and personal data: system files, installed tools, your git configuration and your shell startup files;
+- use the network (unless you turn that switch off, which still permits loopback connections and Unix sockets).
+
+It cannot write anywhere else in your home directory. It cannot read or write `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker`, the GitHub CLI login or the keychain folders, and it cannot read other tools' credential files: Codex, Claude, PyPI, Hugging Face, Cargo, gem, Vault, pgpass, hub, 1Password, Copilot and Terraform. It cannot connect to your SSH agent.
+
+A command can stop processes that LocalCode's own earlier commands started in the same session, such as a dev server: the sandbox lets a command signal only its own processes, so LocalCode delivers that signal for it. Other processes on your Mac stay out of reach.
+
+`open` works for http(s) links and for web pages, images, PDFs and text documents inside the project: LocalCode opens them for the command. It does not launch apps or scripts for a sandboxed command, because those would run outside the sandbox. With network off, only links to this machine open.
+
+Programs it could plant for you to run later are off limits too: the bin folders and toolchains inside the tool caches (Cargo bin, rustup toolchains, Go bin, Bun bin, uv tools and Pythons, pnpm globals) are read-only, so installing a tool asks to run outside the sandbox.
+
+Inside the project it still cannot change `.git/hooks` or the hook folders of submodules and worktrees (a hook would later run outside the sandbox), LocalCode's own project settings (`.localcode-agent/`, `localcode.json`, `.mcp.json`), your LocalCode settings in `~/.config/localcode-agent`, or your shell startup files (`~/.zshrc`, `~/.bashrc`, `~/.profile` and the like). `.git/config` stays writable, because `git init`, `git remote add` and branch tracking need it. After each sandboxed command, LocalCode removes any Git setting the command added or changed that would make Git run a program (such as `core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `!` aliases and filter drivers). Everything else the command wrote stays, and the command's output tells the model what was removed.
+
+LocalCode filters the environment of sandboxed commands by variable name. It removes secret-looking names whatever their prefix (names ending in `_TOKEN`, `_SECRET`, `_KEY` or `_PASSWORD`, for example), anything starting with `AWS_`, `GITHUB_TOKEN`, `GH_TOKEN`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `HF_TOKEN` and `SSH_AUTH_SOCK` (case does not matter). LocalCode's own control token, model server key and server password are removed as well. Other variables can also contain credentials. A command you allow to run outside the sandbox, or any command with the sandbox switched off, gets your full environment.
+
+When the sandbox blocks a command, LocalCode says it was its sandbox, lists what was blocked and asks whether to run that command outside the sandbox, even if the command exited without an error. A command running in the background cannot ask when it ends, so the agent is told how to ask you, and you see the same prompt. Auto accept never answers this prompt, so leaving the sandbox always takes a deliberate yes from you. Turning **Sandbox shell commands** off in `/settings` removes the boundary for every command. That is a separate, deliberate switch.
+
+Limits to know about:
+
+- macOS only. On Linux and Windows commands are not sandboxed.
+- A blocked command is detected from its failure and the system log. A program that hides its error, or a denial the log does not report, can look like an ordinary failure.
+- The shell network switch also applies to newly launched local stdio MCP servers. It does not control network access in Chrome or other apps you automate.
+- Reading files outside the project with a command is limited to the locations above, but anything you allow outside the sandbox runs with your full account.
+- `~/.npmrc` stays readable, because npm reads it on every install.
+- Caches that hold code which runs later (npx's cache, pre-commit environments, the Go build cache) stay writable.
+- A risky Git setting added by a command running in the background is removed when that command ends, so a commit you make while it still runs could see it.
+
+## What does not ask
+
+- **Edits and shell commands inside the project.** They run when the model calls them. Shell commands run in the sandbox above.
+- **Network tools.** `websearch`, `webfetch` and MCP tools run when the model calls them. See [Network Boundary](/localcode/concepts/network-boundary).
+
+So open a project you are willing to let the agent change, and keep it under version control. Undo is `git`.
+
+## Tightening it
+
+A project `localcode.json` can make edits or commands ask, or deny a command outright:
+
+```json
+{
+  "permission": {
+    "bash": "ask",
+    "edit": "ask"
+  }
+}
+```
+
+It can also allow or deny by pattern, for example allowing `pytest` while asking for everything else. See [Configuration](/localcode/reference/configuration).
+
+## What this is not
+
+File and path prompts help prevent mistakes. Seatbelt still permits reads of many ordinary files outside the workspace and allows network access by default. It cannot contain actions performed by a separate app, a remote service, project startup code or a command you approve outside the sandbox. Only open repositories and enable tools you trust.

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="localcode">
+  <title>localcode</title>
+  <!-- Compact master (caret dropped, block enlarged) on a fixed dark tile: the
+       filled blue house with a dark cursor. No lighter roof edge at this size,
+       it blurs below 32px. Fixed colours: browser chrome will not inherit. -->
+  <rect width="32" height="32" rx="6" fill="#0F1113"/>
+  <path d="M4.5 27V13.5L16 6L27.5 13.5V27Z" fill="#5B86FF" stroke="#5B86FF" stroke-width="3" stroke-linejoin="miter"/>
+  <rect x="13" y="18.5" width="6.5" height="5" fill="#0B0E11"/>
+</svg>
