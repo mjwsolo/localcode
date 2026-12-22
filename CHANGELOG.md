@@ -3,6 +3,12 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- Experimental: LocalCode's own engine, a fork of Splash, for faster replies on supported models. It is off until you turn on "LocalCode engine" in /settings, and needs an M3 or newer with macOS 26.4 or newer. On a Mac that cannot run it, the switch says why. If the engine cannot load a model or crashes on one, LocalCode runs that model on llama.cpp and tells you. /server shows which engine is in use.
+
 ## 0.6.0 - 2026-12-19
 
 Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc23 below have the details.

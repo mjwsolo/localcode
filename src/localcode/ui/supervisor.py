@@ -744,13 +744,24 @@ class Supervisor:
         """LocalCode's own engine for this launch (localcode.engine), or None for llama.cpp."""
         try:
             from localcode import engine
+            self.engine_note = ""
+            if not engine.enabled():
+                return None
             from localcode.config import load_config
             from localcode.runtime import LocalCodeRuntimeGateway
             meta = LocalCodeRuntimeGateway(load_config().runtime)._gguf_kv_meta(str(gguf))
-            return engine.command(cmd, gguf, Path(self.models_dir), meta)
+            self.engine_note = engine.problem(cmd, Path(self.models_dir), meta)
+            return None if self.engine_note else engine.command(cmd, gguf, Path(self.models_dir), meta)
         except Exception as e:  # noqa: BLE001 - choosing the faster engine must never stop a load
             log(f"supervisor: own engine skipped: {type(e).__name__}")
+            self.engine_note = "LocalCode's engine could not be checked. The details are in the log."
             return None
+
+    def _engine_failed(self, alias: str, what: str) -> None:
+        """LocalCode's engine let this model down: llama.cpp runs it instead, and the person is told."""
+        self.engine_note = f"LocalCode's engine {what}, so it runs on llama.cpp for now."
+        self.engine_notice = f"{alias}: {self.engine_note}"
+        log(f"supervisor: {self.engine_notice}")
 
     def start(self, alias: str, *, prepared: list[str] | None = None, own_engine: bool = True) -> bool:
         """Launch llama-server for ``alias`` and wait while the load progresses.
@@ -817,7 +828,7 @@ class Supervisor:
                 return False
             if process.poll() is not None:
                 if own:
-                    log(f"supervisor: LocalCode's engine could not load {alias}; using llama.cpp")
+                    self._engine_failed(alias, "could not load this model")
                     return self.start(alias, prepared=llama_cmd, own_engine=False)
                 self.load_failure = self._explain_load_failure(alias, gguf, launch_offset, stalled=False)
                 return False
@@ -844,6 +855,7 @@ class Supervisor:
                 if self.proc is process:
                     self.stop()
             if own:
+                self._engine_failed(alias, "stopped responding while loading this model")
                 return self.start(alias, prepared=llama_cmd, own_engine=False)
             self.load_failure = self._explain_load_failure(alias, gguf, launch_offset, stalled=True)
         return False
@@ -1224,7 +1236,10 @@ class Supervisor:
                 self.cancel.clear()
                 log(f"supervisor: {failure['detail'].split('. ')[0]}; restarting {alias} once")
                 self.state = {"state": "loading", "model": alias, "detail": "restarting after a crash", "pct": None}
-                if self.start(alias):
+                crashed_own = getattr(self, "engine", "") == "localcode"
+                if crashed_own:   # the same launch could end the same way; llama.cpp also runs every model it does
+                    self._engine_failed(alias, "crashed on this model")
+                if self.start(alias, **({"own_engine": False} if crashed_own else {})):
                     self.state = {"state": "ready", "model": alias, "detail": "", "pct": None}
                     log(f"supervisor: {alias} restarted after a crash")
                 else:
@@ -1262,6 +1277,8 @@ class Supervisor:
         return dict(state, server_running=running, server_ready=ready,
                     sleeping=sleep == "asleep", waking=sleep == "waking",
                     version=localcode.__version__, process_id=getattr(process, "pid", None),
+                    engine=getattr(self, "engine", "") if running else "",
+                    engine_note=getattr(self, "engine_note", ""), engine_notice=getattr(self, "engine_notice", ""),
                     warmup=getattr(self, "_warm_status", "idle"))
 
     def server_action(self, action: str, *, force: bool = False) -> dict:
@@ -3138,6 +3155,9 @@ def make_handler(sup: Supervisor):
                                        **sup.context_info(),
                                        performance=timing_summary(sup._timing.samples if sup._timing else []),
                                        machine=machine_observations()))
+            if u.path == "/engine":   # /settings asks before it switches LocalCode's engine on
+                from localcode import engine
+                return self._json({"problem": engine.mac_problem()})
             if u.path == "/models_dir":
                 return self._json(sup.models_dir_info())
             if u.path == "/voice/status":

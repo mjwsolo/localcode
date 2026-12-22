@@ -1,9 +1,10 @@
 """LocalCode's own engine (our fork of Splash, Apache-2.0) and when a launch uses it.
 
-It runs a model with GPU code written for that model's design, about twice as fast as llama.cpp on the same
-file, but only for the designs in ``MODELS``, on an M3 or newer with macOS 26.4 or newer, with the model's
-drafter on disk where it has one (its DFlash 2 one, or for Gemma 4 the MTP GGUF llama.cpp uses too). Every
-other launch, and a launch this engine refuses, uses llama.cpp.
+Experimental: used only when it is switched on in /settings. It runs a model with GPU code written for that
+model's design, about twice as fast as llama.cpp on the same file, but only for the designs in ``MODELS``, on
+an M3 or newer with macOS 26.4 or newer, with the model's drafter on disk where it has one (its DFlash 2 one,
+or for Gemma 4 the MTP GGUF llama.cpp uses too). Every other launch, and a launch this engine refuses, uses
+llama.cpp, and ``problem`` says why.
 
 ``command`` turns the llama-server command LocalCode built into this engine's, so the context, memory,
 vision and thinking decisions stay in one place (ui/server_cmd.py)."""
@@ -12,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import platform
+import subprocess
 from pathlib import Path
 from typing import NamedTuple
 
@@ -59,14 +61,45 @@ def package() -> Path | None:
     return None
 
 
-def supported_mac() -> bool:
-    from .chip import detect_chip
+def enabled() -> bool:
+    """The LocalCode engine switch in /settings (cli.json experimental.engine)."""
+    from .hf_community import config_dir
     try:
-        version = tuple(int(x) for x in platform.mac_ver()[0].split(".")[:2])
-        generation = int(detect_chip().generation.lstrip("m") or 0)
-    except (AttributeError, ValueError):
+        cli = json.loads((config_dir() / "cli.json").read_text())
+        return (cli.get("experimental") or {}).get("engine") is True
+    except (OSError, ValueError, AttributeError):
         return False
-    return generation >= MIN_CHIP and version >= MIN_MACOS
+
+
+def _macos() -> str:
+    """This Mac's macOS version. platform.mac_ver() can answer 16 on macOS 26 and later, depending on the SDK
+    its Python was built with, so the kernel is asked first."""
+    try:
+        found = subprocess.run(["/usr/sbin/sysctl", "-n", "kern.osproductversion"],
+                               capture_output=True, text=True, timeout=2).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        found = ""
+    return found or platform.mac_ver()[0]
+
+
+def mac_problem() -> str:
+    """Why this Mac cannot run the engine, for the person to read; "" when it can."""
+    from .chip import detect_chip
+    generation = detect_chip().generation
+    if not generation or int(generation.lstrip("m")) < MIN_CHIP:
+        mac = f"This Mac has an {generation.upper()} chip" if generation else "This Mac's chip was not recognised"
+        return f"{mac}. LocalCode's engine needs an M{MIN_CHIP} or newer."
+    version = _macos()
+    try:
+        supported = tuple(int(x) for x in version.split(".")[:2]) >= MIN_MACOS
+    except ValueError:
+        supported = False
+    if not supported:
+        return (f"This Mac runs macOS {version or '(unknown version)'}. LocalCode's engine needs macOS "
+                f"{'.'.join(map(str, MIN_MACOS))} or newer: update in System Settings > General > Software Update.")
+    if package() is None:
+        return "LocalCode's engine is not part of this install yet."
+    return ""
 
 
 def model_for(meta: dict | None) -> Model | None:
@@ -90,22 +123,32 @@ def _value(cmd: list[str], flag: str) -> str | None:
     return cmd[cmd.index(flag) + 1] if flag in cmd else None
 
 
+def problem(cmd: list[str], models_dir: Path, meta: dict | None) -> str:
+    """Why llama.cpp should run the launch ``cmd`` describes, for the person to read; "" when this engine can."""
+    if why := mac_problem():
+        return why
+    model = model_for(meta)
+    if model is None:
+        return "LocalCode's engine does not support this model yet."
+    if "--n-cpu-moe" in cmd:
+        return "This model is too big for this Mac's GPU, and only llama.cpp can share it with the CPU."
+    # Without its drafter a model is no faster here.
+    missing = _value(cmd, "--model-draft") is None if model.draft_repo == MTP else (
+        model.draft_repo != NONE and not draft_ready(draft_dir(models_dir, model)))
+    return "This model's drafter for LocalCode's engine is not downloaded." if missing else ""
+
+
 def command(cmd: list[str], gguf: Path, models_dir: Path, meta: dict | None) -> list[str] | None:
     """This engine's command for the launch ``cmd`` describes, or None where llama.cpp should run it."""
-    root, model = package(), model_for(meta)
-    if root is None or model is None or "--n-cpu-moe" in cmd or not supported_mac():
+    if problem(cmd, models_dir, meta):
         return None
+    root, model = package(), model_for(meta)
     if model.draft_repo == NONE:
         drafter = []
-    elif model.draft_repo != MTP:
-        draft = draft_dir(models_dir, model)
-        if not draft_ready(draft):
-            return None
-        drafter = ["--draft-model", str(draft.resolve())]
-    elif mtp := _value(cmd, "--model-draft"):
-        drafter = ["--mtp-model", str(Path(mtp).resolve())]
-    else:   # without its drafter it is no faster here
-        return None
+    elif model.draft_repo == MTP:
+        drafter = ["--mtp-model", str(Path(_value(cmd, "--model-draft")).resolve())]
+    else:
+        drafter = ["--draft-model", str(draft_dir(models_dir, model).resolve())]
     # Its own data folder, beside the models: never a Splash the user installed.
     out = ["/usr/bin/env", f"SPLASH_DATA_DIR={Path(models_dir).absolute().parent / 'engine'}",
            str(root / "python/bin/python3"), "-s", "-u", str(root / "install/launcher.py"), "serve",

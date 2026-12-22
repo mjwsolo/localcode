@@ -353,7 +353,7 @@ export function setupModes(context: ModesContext): () => void {
 
   async function server() {
     if (!control) return error("Start LocalCode to manage its model server");
-    let info_: { state: string; base_url: string; model?: string; port: number; preferred_port: number | string | null; server_ready: boolean; server_running?: boolean; sleeping?: boolean; warmup?: string; detail?: string; budget?: number; ctx?: number; performance?: { decode_tps?: number; prefill_tps?: number; prompt_reuse_estimate_pct?: number }; machine?: { warnings?: string[]; swap_used_bytes?: number; on_battery?: boolean } };
+    let info_: { state: string; base_url: string; model?: string; port: number; preferred_port: number | string | null; server_ready: boolean; server_running?: boolean; sleeping?: boolean; warmup?: string; detail?: string; engine?: string; engine_note?: string; budget?: number; ctx?: number; performance?: { decode_tps?: number; prefill_tps?: number; prompt_reuse_estimate_pct?: number }; machine?: { warnings?: string[]; swap_used_bytes?: number; on_battery?: boolean } };
     try {
       const response = await fetch(control + "/server", { headers, signal: AbortSignal.timeout(12000) });
       if (!response.ok) throw new Error(`Server status: HTTP ${response.status}`);
@@ -380,6 +380,8 @@ export function setupModes(context: ModesContext): () => void {
     ].filter(Boolean).join(" · ");
     const facts: Array<[string, string]> = [];
     if (s.detail && s.detail !== s.state && s.detail !== "Serving " + s.model?.replace(/^localcode\//, "")) facts.push(["Detail", s.detail]);
+    if (s.engine) facts.push(["Engine", s.engine === "localcode" ? "LocalCode's engine (experimental)" : "llama.cpp"]);
+    if (s.engine === "llama.cpp" && s.engine_note) facts.push(["Why llama.cpp", s.engine_note]);
     for (const warning of s.machine?.warnings ?? []) facts.push(["Warning", warning]);
     if (s.sleeping) facts.push(["Memory", "Freed while idle. The model loads again with the next request"]);
     if (s.ctx) facts.push(["Server context", s.ctx.toLocaleString() + " tokens"]);

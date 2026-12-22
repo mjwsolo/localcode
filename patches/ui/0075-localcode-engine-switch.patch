@@ -1,0 +1,119 @@
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index 169ce49c0b..c92c614be1 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -701,6 +701,16 @@ function App() {
+     toast.show({ variant: "info", title: "Import", message: hint, duration: 12000 })
+   })
+ 
++  // LocalCode's engine failed on a model and llama.cpp runs it instead: said once per failure.
++  createEffect(
++    on(
++      () => lastStatus()?.engine_notice,
++      (notice) => {
++        if (notice) toast.show({ variant: "warning", title: "LocalCode engine", message: notice, duration: 12000 })
++      },
++    ),
++  )
++
+   const copyOnSelectEnabled = () =>
+     (config.data.terminal?.copy ?? (process.platform === "win32" ? "manual" : "select")) === "select"
+ 
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index bc80433153..cb2673ebb7 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -8,7 +8,7 @@ import { DialogThemeList } from "./dialog-theme-list"
+ import { DialogProjectContext } from "./dialog-project-context"
+ import { loadProjectContext } from "../util/project-context"
+ import { useData } from "../context/data"
+-import { postJSON } from "../util/localcode"
++import { getJSON, postJSON } from "../util/localcode"
+ import { Keymap } from "../context/keymap"
+ 
+ type Setting = {
+@@ -27,6 +27,10 @@ type Setting = {
+   keywords?: readonly string[]
+   /** Under the "new-designs" experiment, enter opens this picker instead of cycling. ←/→ still cycle. */
+   open?: (dialog: DialogContext) => void
++  /** Why this value cannot be chosen here, or "" when it can. */
++  check?: (next: unknown) => Promise<string>
++  /** Said after the value was saved. */
++  changed?: (next: unknown) => string
+   /** What an action row shows where a value would be ("edit", "create", "open"). */
+   actionLabel?: string
+   /** A row that opens a screen rather than holding a value (e.g. Project context): enter or a click runs it. */
+@@ -315,6 +319,19 @@ export const settings: Setting[] = [
+     labels: ["off", "on"],
+     keywords: ["experimental", "labs", "beta", "remote", "phone", "iphone", "preview"],
+   },
++  {
++    title: "LocalCode engine",
++    category: "Experimental",
++    path: ["experimental", "engine"],
++    description: "Faster replies on supported models. Needs an M3 or newer and macOS 26.4. Used from the next model load.",
++    default: false,
++    values: [false, true],
++    labels: ["off", "on"],
++    keywords: ["engine", "speed", "fast", "metal", "llama.cpp", "splash"],
++    // Refused with the reason on a Mac that cannot run it: a switch that does nothing would mislead.
++    check: async (next) => (next === true ? (await getJSON<{ problem: string }>("/engine")).problem : ""),
++    changed: (next) => (next === true ? "On. Load a model in /models to use it; /server shows the engine." : "Off from the next model load."),
++  },
+   {
+     title: "Developer tools",
+     category: "Debug",
+@@ -521,7 +538,9 @@ export function DialogConfig(props: { current?: string }) {
+       ? choices[(choices.indexOf(current) + direction + choices.length) % choices.length]
+       : Math.min(setting.max!, Math.max(setting.min!, Number(current) + direction * setting.step!))
+     if (next === current) return
+-    await config
++    const problem = await setting.check?.(next).catch((error) => `Could not check this Mac: ${String(error)}`)
++    if (problem) return toast.show({ variant: "error", title: setting.title, message: problem, duration: 12000 })
++    const saved = await config
+       .update((draft) => {
+         const parent = setting.path.slice(0, -1).reduce<Record<string, unknown>>((result, key) => {
+           if (!result[key] || typeof result[key] !== "object") result[key] = {}
+@@ -529,7 +548,12 @@ export function DialogConfig(props: { current?: string }) {
+         }, draft)
+         parent[setting.path.at(-1)!] = next
+       })
+-      .catch(toast.error)
++      .then(() => true)
++      .catch((error) => {
++        toast.error(error)
++        return false
++      })
++    if (saved && setting.changed) toast.show({ variant: "info", message: setting.changed(next), duration: 6000 })
+   }
+ 
+   return (
+diff --git a/packages/tui/src/util/localcode.ts b/packages/tui/src/util/localcode.ts
+index 59cca79751..8c766ed9d6 100644
+--- a/packages/tui/src/util/localcode.ts
++++ b/packages/tui/src/util/localcode.ts
+@@ -23,6 +23,8 @@ export type Status = {
+   bench_running?: boolean
+   /** One-time pointer to /import, set by the supervisor the first time other agents' settings are seen. */
+   import_hint?: string | null
++  /** LocalCode's engine failed on a model and llama.cpp took over; kept until the next such failure. */
++  engine_notice?: string
+   /** A model download running in the background, apart from the loaded model. */
+   download?: Download | null
+ }
+diff --git a/packages/tui/test/localcode-settings.test.ts b/packages/tui/test/localcode-settings.test.ts
+index 8cceb5f05a..736f7f1f3e 100644
+--- a/packages/tui/test/localcode-settings.test.ts
++++ b/packages/tui/test/localcode-settings.test.ts
+@@ -30,3 +30,11 @@ test("rarely used settings sit last under their own heading", () => {
+   expect(more.at(0)!.index + more.length).toBe(settings.length)
+   expect(more.map((item) => item.setting.title)).toContain("Scroll on send")
+ })
++
++test("LocalCode's engine is off by default and says what it needs", () => {
++  const row = settings.find((setting) => setting.path.join(".") === "experimental.engine")!
++  expect(row.category).toBe("Experimental")
++  expect(row.default).toBe(false)
++  expect(row.description).toContain("macOS 26.4")
++  expect(row.check).toBeDefined()
++})
