@@ -1,0 +1,89 @@
+---
+title: Best local coding models by Mac memory
+description: Which open models run on a 16, 24, 32, 36, 48, 64, 96 or 128 GB Mac for coding, and how big each download is.
+---
+
+import ModelsByMemory from '../../../components/ModelsByMemory.astro';
+
+Unified memory decides which models a Mac can run. macOS lets the GPU use only part of it, and the
+model, its context and your other apps share the rest. The tables below list the models LocalCode
+supports and tests that fit each Mac size.
+
+In the app, type `/models`: it reads your Mac's memory and recommends a model. See
+[Models](/localcode/start-here/choose-a-model) for how to pick a size, and
+[Unified Memory](/localcode/concepts/unified-memory) for why the limit is where it is.
+
+## 16 GB Mac
+
+LocalCode fits the model and its context within about 12.9 GB here. Its starting recommendation is
+**Gemma 4 26B-A4B (Q2)**.
+
+<ModelsByMemory ram={16} />
+
+## 24 GB Mac
+
+LocalCode fits the model and its context within about 17.2 GB here. Its starting recommendation is
+**Qwen 3.6 35B-A3B (Q2)**.
+
+<ModelsByMemory ram={24} />
+
+## 32 GB Mac
+
+LocalCode fits the model and its context within about 22.9 GB here. Its starting recommendation is
+**Qwen 3.6 35B-A3B (Q2)**.
+
+<ModelsByMemory ram={32} />
+
+## 36 GB Mac
+
+LocalCode fits the model and its context within about 25.8 GB here. Its starting recommendation is
+**Qwen 3.6 35B-A3B (Q2)**.
+
+<ModelsByMemory ram={36} />
+
+## 48 GB Mac
+
+LocalCode fits the model and its context within about 38.7 GB here. Its starting recommendation is
+**Gemma 4 26B-A4B (Q8)**.
+
+<ModelsByMemory ram={48} />
+
+## 64 GB Mac
+
+LocalCode fits the model and its context within about 51.5 GB here. Its starting recommendation is
+**Qwen 3.6 35B-A3B (Q8)**.
+
+<ModelsByMemory ram={64} />
+
+## 96 GB Mac
+
+LocalCode fits the model and its context within about 77.3 GB here. Its starting recommendation is
+**Qwen 3.6 35B-A3B (Q8)**.
+
+<ModelsByMemory ram={96} />
+
+## 128 GB or more Mac
+
+LocalCode fits the model and its context within about 115.4 GB here. Its starting recommendation is
+**Qwen 3.6 35B-A3B (Q8)**.
+
+<ModelsByMemory ram={128} />
+
+## How to read the sizes
+
+- **Q2, Q4, Q8** are compression levels. Q8 is closest to the original model, Q4 is the usual balance,
+  and Q2 fits a larger model into less memory with some loss of quality.
+- **A mixture-of-experts (MoE) model** such as Qwen 3.6 35B-A3B uses only part of itself for each word,
+  so it answers faster than a dense model of the same size.
+- **Leave room.** A size that only just fits leaves little memory for long chats and other apps.
+
+## Try one
+
+```bash
+uv tool install localcode
+cd your-project
+localcode
+```
+
+Type `/models`, pick one, and see the download size before anything is fetched. To measure it on your own
+Mac, type `/bench`.

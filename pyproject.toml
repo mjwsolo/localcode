@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "localcode"
 version = "0.6.0rc12"
-description = "High-performance AI coding on consumer hardware."
+description = "Agentic coding. Local models. On your Mac. An open source coding agent that runs open models on Apple Silicon."
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 authors = [
   { name = "LocalCode contributors" }
 ]
-keywords = ["ai", "cli", "coding-assistant", "gemma", "local-first", "tui"]
+keywords = ["ai", "agent", "apple-silicon", "cli", "coding-agent", "coding-assistant", "gemma", "llama-cpp", "llm", "local-first", "local-llm", "macos", "mcp", "offline", "qwen", "tui"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Console",
