@@ -1,0 +1,98 @@
+# What the Local AI Intelligence Index runs, as Hugging Face's OpenEvals team publishes it (v0.1 preview,
+# https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard). Change a pin or a set only with a new
+# `version`: results of different versions are never compared.
+version = "v0.1-1"
+timeout_multiplier = 2.5   # the index's, for local models
+
+[terminal-bench]           # half of the index: work in a Linux terminal
+repo = "harborframework/terminal-bench-2.1"
+revision = "3e235dff6880252a587fa479c09bcb1e16edf2eb"
+tasks = 89
+exclude = ["install-windows-3.11"]   # left out by the index for every model
+# The task's own reference solution fails here twice (x86 emulation, or packages that moved on), so no agent can pass.
+reference_fails = ["qemu-alpine-ssh"]
+
+[deepswe]                  # half of the index: a feature or fix in a real repository. Gated: log in to Hugging Face
+repo = "datacurve/deep-swe"
+revision = "6d6f134460c137e24c6bb7e1e69954116ea9dbb3"
+tasks = 113
+offline = true             # the agent reaches the model server and nothing else
+
+# "standard": every scored Terminal-Bench 2.1 task and the 40 DeepSWE tasks OpenEvals drew to stand for all 113
+# (on their runs it ranks models like the full set, Spearman 0.92). For a new model, quant or engine.
+[sets.standard]
+terminal-bench = "all"
+deepswe = [
+  "abs-module-cache-flags",
+  "actionlint-action-pinning-lint",
+  "aiomonitor-task-snapshots-diff",
+  "bandit-structured-nosec-directives",
+  "claude-code-by-agents-recursive-delegation",
+  "csstree-shorthand-expansion-compression",
+  "dateutil-rfc5545-timezone-interop",
+  "eicrud-keyset-pagination-cursor",
+  "go-critic-doc-link-checker",
+  "go-genai-streamed-function-args",
+  "go-git-worktree-merge-conflicts",
+  "helm-array-merge-strategies",
+  "httpx-deterministic-cookie-store",
+  "httpx-multipart-response-parsing",
+  "ink-grid-box-layout",
+  "kombu-virtual-queue-dead-lettering",
+  "koota-pair-relation-tracking",
+  "koota-query-predicates",
+  "mashumaro-flattened-dataclass-fields",
+  "mnamer-daemon-watch-lifecycle",
+  "numba-stencil-boundary-modes",
+  "obsidian-linter-auto-table-of-contents",
+  "ofetch-per-origin-circuit-breaker",
+  "onedump-dump-encryption-pipeline",
+  "oxvg-structural-selector-preservation",
+  "participle-grammar-conflict-analysis",
+  "prometheus-transactional-reload-status",
+  "prometheus-typed-label-sorting",
+  "python-statemachine-state-data-scoping",
+  "scriggo-method-declarations",
+  "sql-formatter-bigquery-pipe-formatting",
+  "superjson-error-stack-serialization",
+  "textual-kitty-key-phases",
+  "tomlkit-toml-table-converters",
+  "true-myth-iterable-collection-combinators",
+  "vulture-persistent-analysis-cache",
+  "wasmi-trap-coredumps",
+  "yaegi-go-embed-directives",
+  "yjs-map-conflict-detection",
+  "ytt-jsonpath-query-api",
+]
+
+# "release": what a release candidate runs in a night. Drawn once with random.Random(20261222): 8 medium and 4 hard
+# Terminal-Bench tasks of at most 30 minutes, 2 CPUs and 4 GB, and 12 of the 40 above.
+[sets.release]
+terminal-bench = [
+  "code-from-image",
+  "extract-elf",
+  "extract-moves-from-video",
+  "feal-differential-cryptanalysis",
+  "financial-document-processor",
+  "path-tracing",
+  "path-tracing-reverse",
+  "polyglot-c-py",
+  "pypi-server",
+  "pytorch-model-recovery",
+  "qemu-alpine-ssh",
+  "sqlite-db-truncate",
+]
+deepswe = [
+  "aiomonitor-task-snapshots-diff",
+  "csstree-shorthand-expansion-compression",
+  "dateutil-rfc5545-timezone-interop",
+  "eicrud-keyset-pagination-cursor",
+  "go-git-worktree-merge-conflicts",
+  "ink-grid-box-layout",
+  "mnamer-daemon-watch-lifecycle",
+  "obsidian-linter-auto-table-of-contents",
+  "prometheus-typed-label-sorting",
+  "sql-formatter-bigquery-pipe-formatting",
+  "true-myth-iterable-collection-combinators",
+  "ytt-jsonpath-query-api",
+]

@@ -90,31 +90,28 @@ which broke Hugging Face search. To go back to the stable release:
 
 ## The release eval
 
-`scripts/release_eval.sh --model <name> [--candidate-venv DIR]` runs six fixed
-Harness-Bench tasks (`002-monorepo-affected-build`, `010-layered-config-resolution`,
-`035-workspace-dependency-resolution`, `092-bounded-cache-eviction-repair`,
-`089-file-watcher-atomic-save-repair`, `120-http-cookie-jar-policy-repair`) in two
-rounds. The candidate runs first in round one and the previous PyPI release
-runs first in round two. Each of the four runs has a fresh home directory.
-Use a new work directory and keep the Mac on AC power throughout.
-Budget for 24 attempts, twice the previous workload.
+`scripts/release_eval.sh --model <gguf name> [--candidate-venv DIR]` runs the release set of
+the [Local AI Intelligence Index](https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard):
+real terminal and repository tasks, each in its own container, with the candidate as the
+agent and the model on this Mac. Harbor runs and grades them. Every task's result is
+compared with the last release's, committed in `evals/local_index/results/<model>.json`.
 
-Promotion requires at least as many verified passes across both rounds and a
-mean score drop of at most 0.05. Only attempts that passed on both versions
-of the same task in the same round count toward speed. Each round needs a
-shared success. The 25% slowdown limit applies to the sum of these successful
-completion times. The median percentage change per pair is diagnostic.
-A pass means the candidate met these limits. Two rounds cannot establish
-a statistically reliable speedup.
+Promotion is blocked when:
 
-Missing tasks, duplicate attempts, invalid wall times, incomplete logs,
-missing completion flags, timeouts, crashes and model or power mismatches
-block promotion. The report lists changed outcomes by task and round.
+- the candidate loses more tasks than it wins by more than chance explains (exact
+  one-sided sign test over the tasks that changed, p below 0.1), or
+- tasks both versions passed take over 25% longer, and by more than their spread, or
+- a task has no grade after two tries, or the index version, model, context size or
+  tasks differ from the baseline's.
 
-The script refuses to
-start while any `llama-server` is running (GPU contention ruins timings) and never
-downloads models; the Harness-Bench data must already be in `evals/data` (see
-`evals/README.md`). `--dry-run` prints the plan.
+A pass means no regression was found, not that there is none: with one attempt a task,
+this many tasks shows only a large drop. The model gate and the regression suite cover the
+small ones.
+
+It needs Docker, `harbor` and the tasks (see `evals/local_index/README.md`), and refuses
+to start while any `llama-server` runs. `release.sh` checks all of that before it publishes
+a candidate. An interrupted run continues with the same `--work`. After the release, commit
+the candidate's result as the next baseline; the script prints the command.
 
 ## Why the model checks run on the Mac and not in CI
 
