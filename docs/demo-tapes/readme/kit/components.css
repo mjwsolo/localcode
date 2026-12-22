@@ -1,0 +1,80 @@
+/* Components for this design system. Load after tokens.css. Put class="dark" on <html> for the dark theme.
+   Derived from an open-source design system, Apache License 2.0, copyright its authors. */
+:root { --accent: oklch(69.89% 0.1572 238.91); }
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--surface-base); color: var(--text-primary); font: 400 14px/20px var(--font-sans); letter-spacing: -0.028px; -webkit-font-smoothing: antialiased; }
+
+/* Shell: top bar, side panel, main area */
+.app { display: grid; grid-template-rows: 56px 1fr; height: 100%; }
+.topbar { display: flex; align-items: center; gap: 16px; padding: 0 24px; background: var(--surface-primary); border-bottom: 1px solid var(--border-divider); }
+.topbar-title { font: 600 16px/24px var(--font-sans); }
+.topbar-spacer { flex: 1; }
+.shell { display: grid; grid-template-columns: 320px 1fr; min-height: 0; }
+.side { background: var(--surface-secondary); border-right: 1px solid var(--border-divider); overflow: auto; }
+.main { overflow: auto; padding: 24px 32px; display: flex; flex-direction: column; gap: 24px; }
+.section-label { font: 400 12px/16px var(--font-sans); color: var(--text-tertiary); padding: 16px 16px 8px; }
+
+/* Navigation list (side panel rows) */
+.nav-item { display: grid; grid-template-columns: 8px 1fr auto; align-items: center; gap: 12px; padding: 12px 16px; border-left: 2px solid transparent; cursor: pointer; }
+.nav-item:hover { background: var(--fill-subtle); }
+.nav-item.is-active { background: var(--fill-muted); border-left-color: var(--accent); }
+.nav-title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nav-meta { font: 400 12px/16px var(--font-mono); color: var(--text-tertiary); }
+
+/* Status dot */
+.dot { width: 8px; height: 8px; border-radius: var(--rad-round); background: var(--text-tertiary); }
+.dot-success { background: var(--status-success); } .dot-error { background: var(--status-error); }
+.dot-warning { background: var(--status-warning); } .dot-info { background: var(--status-information); } .dot-accent { background: var(--accent); }
+
+/* Card and statistic tiles */
+.card { background: var(--fill-onsurface-ui-1); padding: 24px; }
+.card-title { font: 600 16px/24px var(--font-sans); margin: 0 0 4px; }
+.card-sub { color: var(--text-secondary); }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 1px; background: var(--border-divider); }
+.stat { background: var(--fill-onsurface-ui-1); padding: 16px 20px; display: flex; flex-direction: column; gap: 4px; }
+.stat-label { font: 400 12px/16px var(--font-sans); color: var(--text-secondary); }
+.stat-value { font: 300 32px/40px var(--font-sans); letter-spacing: -0.5px; }
+.stat-unit { font-size: 14px; color: var(--text-tertiary); margin-left: 4px; }
+
+/* Badge: small label. Variants by meaning. */
+.badge { justify-self: start; display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; font: 400 12px/16px var(--font-sans); background: var(--fill-muted); color: var(--text-secondary); white-space: nowrap; }
+.badge-solid { background: var(--fill-active); color: var(--surface-base); }
+.badge-accent { background: var(--accent); color: oklch(20% 0.02 272); }
+.badge-success { background: color-mix(in oklch, var(--status-success) 18%, transparent); color: var(--text-success); }
+.badge-error { background: color-mix(in oklch, var(--status-error) 18%, transparent); color: var(--text-error); }
+.badge-warning { background: color-mix(in oklch, var(--status-warning) 18%, transparent); color: var(--text-warning); }
+.badge-info { background: color-mix(in oklch, var(--status-information) 18%, transparent); color: var(--text-information); }
+
+/* Buttons */
+.btn { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid transparent; background: transparent; color: var(--text-primary); font: 400 14px/20px var(--font-sans); cursor: pointer; }
+.btn-primary { background: var(--fill-active); color: var(--surface-base); }
+.btn-secondary { border-color: var(--border-secondary); }
+.btn-ghost:hover, .btn-secondary:hover { background: var(--fill-subtle); }
+
+/* Segmented filter (tabs) and input */
+.tabs { display: inline-flex; border-bottom: 1px solid var(--border-divider); }
+.tab { padding: 8px 16px; color: var(--text-secondary); border-bottom: 2px solid transparent; margin-bottom: -1px; cursor: pointer; background: none; border-top: 0; border-left: 0; border-right: 0; font: inherit; }
+.tab.is-active { color: var(--text-primary); border-bottom-color: var(--accent); }
+.input { height: 32px; padding: 0 12px; background: var(--fill-onsurface-ui-3); border: 1px solid var(--border-divider); color: var(--text-primary); font: inherit; min-width: 240px; }
+.input::placeholder { color: var(--text-tertiary); }
+.toolbar { display: flex; align-items: center; gap: 16px; }
+
+/* Table: dense, thin rules, numbers in mono and right aligned */
+.table { width: 100%; border-collapse: separate; border-spacing: 0; }
+.table th { text-align: left; font: 400 12px/16px var(--font-sans); color: var(--text-secondary); padding: 8px 16px; border-bottom: 1px solid var(--border-secondary); position: sticky; top: 0; background: var(--surface-base); }
+.table td { padding: 10px 16px; border-bottom: 1px solid var(--border-divider); vertical-align: middle; }
+.table tr:hover td { background: var(--fill-subtle); }
+.table .num { font-family: var(--font-mono); text-align: right; color: var(--text-secondary); }
+.table .mono { font-family: var(--font-mono); font-size: 13px; }
+
+/* Timeline: one row per step, with a duration bar */
+.timeline { display: flex; flex-direction: column; }
+.tl-row { display: grid; grid-template-columns: 72px 96px 1fr 120px 72px; align-items: center; gap: 16px; padding: 10px 16px; border-bottom: 1px solid var(--border-divider); }
+.tl-row:hover { background: var(--fill-subtle); }
+.tl-time { font: 400 12px/16px var(--font-mono); color: var(--text-tertiary); }
+.tl-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tl-bar { height: 4px; background: var(--fill-muted); }
+.tl-bar > i { display: block; height: 100%; background: var(--accent); }
+.empty { margin: auto; text-align: center; color: var(--text-secondary); display: flex; flex-direction: column; gap: 12px; align-items: center; }

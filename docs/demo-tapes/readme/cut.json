@@ -1,0 +1,15 @@
+[
+ {"card": "intro", "dur": 2.6},
+ {"src": "pick", "from": 4.2, "to": 5.3, "speed": 1, "title": "trace-viewer", "caption": "Pick an open model.", "mascot": "type"},
+ {"src": "pick", "from": 6.05, "to": 8.3, "speed": 1, "title": "trace-viewer", "caption": "Pick an open model.", "mascot": "idle"},
+ {"src": "pick", "from": 8.6, "to": 9.6, "speed": 1, "title": "trace-viewer", "caption": "Or search all of Hugging Face.", "mascot": "type"},
+ {"src": "pick", "from": 10.1, "to": 12.1, "speed": 1, "title": "trace-viewer", "caption": "Or search all of Hugging Face.", "mascot": "idle"},
+ {"src": "pick", "from": 17.0, "to": 19.2, "speed": 1, "title": "trace-viewer", "caption": "This time: Qwen 4 35B.", "mascot": "idle"},
+ {"src": "pick", "from": 19.8, "to": 23.0, "speed": 1, "title": "trace-viewer", "caption": "Choose the size that fits your Mac.", "mascot": "idle"},
+ {"src": "take", "from": 12.2, "to": 13.7, "speed": 1, "title": "trace-viewer", "caption": "Loaded and running on this Mac.", "mascot": "idle"},
+ {"src": "take", "from": 13.8, "to": 33.6, "speed": 8, "title": "trace-viewer", "caption": "One prompt: build a trace viewer.", "mascot": "type"},
+ {"src": "take", "from": 33.6, "to": 86.7, "speed": 9, "title": "trace-viewer", "caption": "It reads the design kit, writes the app, checks it.", "mascot": "type"},
+ {"src": "take", "from": 87.0, "to": 89.4, "speed": 1, "title": "trace-viewer", "caption": "Done in 53.5 s, on a local model.", "mascot": "cheer"},
+ {"src": "view", "from": 0.0, "to": 7.6, "speed": 1, "title": "localhost:8000", "caption": "The viewer it built, replaying its own run.", "mascot": "idle"},
+ {"card": "outro", "dur": 3.2}
+]
