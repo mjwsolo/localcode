@@ -129,15 +129,14 @@ def test_a_context_past_the_models_limit_is_lowered_to_it(ready):
     assert dict(zip(out, out[1:]))["--max-context"] == "1010000"
 
 
-def test_gemma_drafts_with_the_mtp_file_llama_cpp_uses(ready):
-    gemma = {"architecture": "gemma4", "n_layers": 30}
-    out = engine.command(_cmd("--model-draft", "/m/mtp.gguf"), ready / "g.gguf", ready, gemma)
+@pytest.mark.parametrize("meta", [{"architecture": "gemma4", "n_layers": 30}, {"architecture": "nemochonk", "n_layers": 40}])
+def test_mtp_models_draft_with_the_file_llama_cpp_uses(ready, meta):
+    out = engine.command(_cmd("--model-draft", "/m/mtp.gguf"), ready / "g.gguf", ready, meta)
     assert dict(zip(out, out[1:]))["--mtp-model"] == "/m/mtp.gguf" and "--draft-model" not in out
-    assert engine.command(_cmd(), ready / "g.gguf", ready, gemma) is None
+    assert engine.command(_cmd(), ready / "g.gguf", ready, meta) is None
 
 
-@pytest.mark.parametrize("meta", [{"architecture": "cohere2moe", "n_layers": 49}, {"architecture": "kolibri1", "n_layers": 50},
-                                  {"architecture": "nemochonk", "n_layers": 40}])
+@pytest.mark.parametrize("meta", [{"architecture": "cohere2moe", "n_layers": 49}, {"architecture": "kolibri1", "n_layers": 50}])
 def test_models_without_a_drafter_run_without_one(ready, meta):
     out = engine.command(_cmd("--model-draft", "/m/mtp.gguf"), ready / "n.gguf", ready, meta)
     assert out and "--mtp-model" not in out and "--draft-model" not in out

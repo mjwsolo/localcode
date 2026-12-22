@@ -3,7 +3,7 @@
 Experimental: used only when it is switched on in /settings. It runs a model with GPU code written for that
 model's design, about twice as fast as llama.cpp on the same file, but only for the designs in ``MODELS``, on
 an M3 or newer with macOS 26.4 or newer, with the model's drafter on disk where it has one (its DFlash 2 one,
-or for Gemma 4 the MTP GGUF llama.cpp uses too). Every other launch, and a launch this engine refuses, uses
+or for Gemma 4 and NemoChonk the MTP GGUF llama.cpp uses too). Every other launch, and a launch this engine refuses, uses
 llama.cpp, and ``problem`` says why.
 
 ``command`` turns the llama-server command LocalCode built into this engine's, so the context, memory,
@@ -45,7 +45,7 @@ MODELS = (
     Model("gemma4", 48, MTP, "", 0.0, 262_144),
     Model("cohere2moe", 49, NONE, "", 0.0, 500_000),
     Model("kolibri1", 50, NONE, "", 0.0, 262_144),
-    Model("nemochonk", 40, NONE, "", 0.0, 1_048_576),
+    Model("nemochonk", 40, MTP, "", 0.0, 1_048_576),
 )
 
 
