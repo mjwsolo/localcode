@@ -1,7 +1,7 @@
 ---
 /**
  * One table per Mac memory size, from the same generated data as the landing
- * page's chooser (src/data/models.json). For each model it shows the largest
+ * page's chooser (src/data/models.json). For each model it shows the largest curated
  * size that fits, so the page never drifts from the app's catalogue.
  */
 import tiers from '../data/models.json';
@@ -16,7 +16,7 @@ for (const m of tier.models) {
 const rows = [...best.values()].sort((a, b) => b.size - a.size);
 ---
 <table>
-  <thead><tr><th>Model</th><th>Maker</th><th>Largest size that fits</th><th>Download</th></tr></thead>
+  <thead><tr><th>Model</th><th>Maker</th><th>Suggested size</th><th>Download</th></tr></thead>
   <tbody>
     {rows.map((m) => (
       <tr><td>{m.base}</td><td>{m.maker}</td><td>{m.quant}</td><td>{m.size.toFixed(1)} GB</td></tr>
