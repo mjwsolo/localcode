@@ -740,7 +740,19 @@ class Supervisor:
         except RuntimeError:
             pass  # The supervisor is shutting down.
 
-    def start(self, alias: str, *, prepared: list[str] | None = None) -> bool:
+    def _own_engine(self, cmd: list[str], gguf: Path) -> list[str] | None:
+        """LocalCode's own engine for this launch (localcode.engine), or None for llama.cpp."""
+        try:
+            from localcode import engine
+            from localcode.config import load_config
+            from localcode.runtime import LocalCodeRuntimeGateway
+            meta = LocalCodeRuntimeGateway(load_config().runtime)._gguf_kv_meta(str(gguf))
+            return engine.command(cmd, gguf, Path(self.models_dir), meta)
+        except Exception as e:  # noqa: BLE001 - choosing the faster engine must never stop a load
+            log(f"supervisor: own engine skipped: {type(e).__name__}")
+            return None
+
+    def start(self, alias: str, *, prepared: list[str] | None = None, own_engine: bool = True) -> bool:
         """Launch llama-server for ``alias`` and wait while the load progresses.
 
         There is no fixed deadline: a large or SSD-streamed model and a cold
@@ -773,7 +785,10 @@ class Supervisor:
             except Exception as e:  # noqa: BLE001
                 log(f"supervisor: prompt cache left at its launch size: {e}")
             self.ctx = self.ctx_total = int(cmd[cmd.index("--ctx-size") + 1])
+            llama_cmd, own = cmd, self._own_engine(cmd, gguf) if own_engine else None
             self.slots = int(cmd[cmd.index("--parallel") + 1]) if "--parallel" in cmd else 1
+            cmd = own or cmd
+            self.engine = "localcode" if own else "llama.cpp"
             from localcode.ui.auth import redact_command
             self._rotate_server_log()
             self.log.write(f"\n=== {time.ctime()} {' '.join(redact_command(cmd))}\n".encode())
@@ -801,6 +816,9 @@ class Supervisor:
                 self.load_failure = LOAD_CANCELLED
                 return False
             if process.poll() is not None:
+                if own:
+                    log(f"supervisor: LocalCode's engine could not load {alias}; using llama.cpp")
+                    return self.start(alias, prepared=llama_cmd, own_engine=False)
                 self.load_failure = self._explain_load_failure(alias, gguf, launch_offset, stalled=False)
                 return False
             if self.healthy():
@@ -825,6 +843,8 @@ class Supervisor:
             with self._process_lock:
                 if self.proc is process:
                     self.stop()
+            if own:
+                return self.start(alias, prepared=llama_cmd, own_engine=False)
             self.load_failure = self._explain_load_failure(alias, gguf, launch_offset, stalled=True)
         return False
 
@@ -890,7 +910,8 @@ class Supervisor:
     def _start_warmup(self, alias: str) -> None:
         self._context_ready = False
         from localcode.ui import warmup
-        if not warmup.enabled():
+        # The own engine keeps its prompt cache on disk itself, so the prefix is already there.
+        if not warmup.enabled() or getattr(self, "engine", "") == "localcode":
             self._warm_status = "disabled"
             return
         self._warm_status = "checking"
