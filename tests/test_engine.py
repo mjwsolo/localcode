@@ -49,7 +49,7 @@ def test_a_template_effort_is_passed_on(ready):
     assert dict(zip(cmd, cmd[1:]))["--default-reasoning-effort"] == "low"
 
 
-@pytest.mark.parametrize("meta", [None, {}, {"architecture": "gemma4", "n_layers": 48}, {**QWEN4, "n_layers": 60}])
+@pytest.mark.parametrize("meta", [None, {}, {"architecture": "gemma4", "n_layers": 20}, {**QWEN4, "n_layers": 60}])
 def test_other_models_stay_on_llama_cpp(ready, meta):
     assert engine.command(_cmd(), ready / "q.gguf", ready, meta) is None
 
@@ -82,3 +82,23 @@ def test_a_context_past_the_models_limit_is_lowered_to_it(ready):
     cmd[cmd.index("--ctx-size") + 1] = "1048576"
     out = engine.command(cmd, ready / "i.gguf", ready, {"architecture": "inkling2_loop", "n_layers": 24})
     assert dict(zip(out, out[1:]))["--max-context"] == "1010000"
+
+
+def test_gemma_drafts_with_the_mtp_file_llama_cpp_uses(ready):
+    gemma = {"architecture": "gemma4", "n_layers": 30}
+    out = engine.command(_cmd("--model-draft", "/m/mtp.gguf"), ready / "g.gguf", ready, gemma)
+    assert dict(zip(out, out[1:]))["--mtp-model"] == "/m/mtp.gguf" and "--draft-model" not in out
+    assert engine.command(_cmd(), ready / "g.gguf", ready, gemma) is None
+
+
+@pytest.mark.parametrize("meta", [{"architecture": "cohere2moe", "n_layers": 49}, {"architecture": "kolibri1", "n_layers": 50},
+                                  {"architecture": "nemochonk", "n_layers": 40}])
+def test_models_without_a_drafter_run_without_one(ready, meta):
+    out = engine.command(_cmd("--model-draft", "/m/mtp.gguf"), ready / "n.gguf", ready, meta)
+    assert out and "--mtp-model" not in out and "--draft-model" not in out
+
+
+def test_muse_generations_take_their_own_drafter():
+    muse = {"architecture": "muse-glimmer", "n_layers": 52}
+    assert "1.5" in engine.model_for({**muse, "n_ctx_train": 1_048_576}).draft_repo
+    assert "1.5" not in engine.model_for({**muse, "n_ctx_train": 131_072}).draft_repo

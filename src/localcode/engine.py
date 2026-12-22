@@ -2,7 +2,8 @@
 
 It runs a model with GPU code written for that model's design, about twice as fast as llama.cpp on the same
 file, but only for the designs in ``MODELS``, on an M3 or newer with macOS 26.4 or newer, with the model's
-DFlash 2 drafter on disk. Every other launch, and a launch this engine refuses, uses llama.cpp.
+drafter on disk where it has one (its DFlash 2 one, or for Gemma 4 the MTP GGUF llama.cpp uses too). Every
+other launch, and a launch this engine refuses, uses llama.cpp.
 
 ``command`` turns the llama-server command LocalCode built into this engine's, so the context, memory,
 vision and thinking decisions stay in one place (ui/server_cmd.py)."""
@@ -18,10 +19,13 @@ MIN_MACOS = (26, 4)     # the tested floor of its GPU code
 MIN_CHIP = 3            # Apple GPU family 9
 
 
+MTP, NONE = "mtp", ""
+
+
 class Model(NamedTuple):
     architecture: str   # the GGUF's general.architecture
     layers: int         # its block_count without the prediction layers, which tells sizes of one design apart
-    draft_repo: str
+    draft_repo: str     # its DFlash 2 drafter, MTP the GGUF the launch already names, or NONE
     revision: str
     size_gb: float
     max_context: int = 1_010_000   # the most it serves; a longer request is refused, not cut
@@ -34,6 +38,12 @@ MODELS = (
     Model("flint", 49, "incoai/Flint-DFlash2", "39b0a7f7a1", 0.81, 262_144),
     Model("inkling2_loop", 24, "incoai/Inkling-2-Mini-DFlash2", "4f9088ea66", 0.99),
     Model("muse-glimmer", 52, "meta-models/Muse-Glimmer-1.5-30B-assistant", "f8417c127e", 5.54, 1_048_576),
+    Model("muse-glimmer", 52, "incoai/Muse-Glimmer-30B-DFlash2", "8336acb8dc", 5.54, 131_072),
+    Model("gemma4", 30, MTP, "", 0.0, 262_144),
+    Model("gemma4", 48, MTP, "", 0.0, 262_144),
+    Model("cohere2moe", 49, NONE, "", 0.0, 500_000),
+    Model("kolibri1", 50, NONE, "", 0.0, 262_144),
+    Model("nemochonk", 40, NONE, "", 0.0, 1_048_576),
 )
 
 
@@ -63,7 +73,9 @@ def model_for(meta: dict | None) -> Model | None:
     if not meta:
         return None
     layers = int(meta.get("n_layers") or 0) - int(meta.get("n_mtp_layers") or 0)
-    return next((m for m in MODELS if (m.architecture, m.layers) == (meta.get("architecture"), layers)), None)
+    found = [m for m in MODELS if (m.architecture, m.layers) == (meta.get("architecture"), layers)]
+    # Muse Glimmer 1.0 and 1.5 differ in the context they were trained for, not in size.
+    return next((m for m in found if m.max_context == meta.get("n_ctx_train")), found[0] if found else None)
 
 
 def draft_dir(models_dir: Path, model: Model) -> Path:
@@ -83,13 +95,21 @@ def command(cmd: list[str], gguf: Path, models_dir: Path, meta: dict | None) -> 
     root, model = package(), model_for(meta)
     if root is None or model is None or "--n-cpu-moe" in cmd or not supported_mac():
         return None
-    draft = draft_dir(models_dir, model)
-    if not draft_ready(draft):
+    if model.draft_repo == NONE:
+        drafter = []
+    elif model.draft_repo != MTP:
+        draft = draft_dir(models_dir, model)
+        if not draft_ready(draft):
+            return None
+        drafter = ["--draft-model", str(draft.resolve())]
+    elif mtp := _value(cmd, "--model-draft"):
+        drafter = ["--mtp-model", str(Path(mtp).resolve())]
+    else:   # without its drafter it is no faster here
         return None
     # Its own data folder, beside the models: never a Splash the user installed.
     out = ["/usr/bin/env", f"SPLASH_DATA_DIR={Path(models_dir).absolute().parent / 'engine'}",
            str(root / "python/bin/python3"), "-s", "-u", str(root / "install/launcher.py"), "serve",
-           "--model", "local/model", "--model-dir", str(gguf.resolve()), "--draft-model", str(draft.resolve()),
+           "--model", "local/model", "--model-dir", str(gguf.resolve()), *drafter,
            "--offline", "--no-webui", "--localcode", "--disable-ane", "--host", _value(cmd, "--host") or "127.0.0.1", "--port", _value(cmd, "--port") or "0",
            "--max-context", str(min(int(_value(cmd, "--ctx-size") or model.max_context), model.max_context))]
     if alias := _value(cmd, "--alias"):
