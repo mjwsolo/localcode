@@ -44,6 +44,8 @@ With no model loaded, the list opens when you send your first message. Type `/mo
 | Size | What you download: the GGUF plus the drafter and image support that come with it |
 | Free RAM | About how much memory is left for your other apps once it is loaded. `tight` means very little. `runs slower` means part of the model runs on the CPU. A version that is too big says which Mac it needs, such as `needs 48 GB` |
 
+The Free RAM column needs a window about 110 columns wide. If you do not see it, make the window wider.
+
 A star marks the recommended version and `max` the largest that fits. The list opens on a version that is already downloaded, or on the recommended one when none is. Press Enter on a downloaded row to load it. The model server reloads on the same port and the session continues. Press Enter on a row under **Available to download** to start the download; the row shows a live percentage (`⇣ 42%`). Press Enter on a downloading row to cancel it.
 
 Downloads use parallel requests and save verified chunks. After cancelling, losing your connection, or restarting LocalCode, select the same version again to resume. Resume needs range support and a stable server ETag; otherwise LocalCode starts a fresh transfer. Completed chunks are checked before reuse, and the finished file is verified against its checksum.
