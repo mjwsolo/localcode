@@ -17,7 +17,7 @@ def test_the_release_set_is_part_of_the_standard_one():
     release, standard = index.INDEX["sets"]["release"], index.INDEX["sets"]["standard"]
     assert len(standard["deepswe"]) == 40 and len(release["deepswe"]) == len(release["terminal-bench"]) == 12
     assert set(release["deepswe"]) <= set(standard["deepswe"])
-    assert not set(release["terminal-bench"]) & set(index.INDEX["terminal-bench"]["exclude"])
+    assert not set(release["terminal-bench"]) & {*index.INDEX["terminal-bench"]["exclude"], *index.INDEX["terminal-bench"]["reference_fails"]}
     assert all(len(index.INDEX[b]["revision"]) == 40 for b in index.BENCHES)
 
 

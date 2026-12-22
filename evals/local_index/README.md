@@ -31,7 +31,7 @@ Images a task pulled are removed after it.
 | Set | Tasks | For |
 | --- | --- | --- |
 | `release` | 12 + 12 | every release: `scripts/release_eval.sh` |
-| `standard` | 88 + 40 | a new model, quant or engine |
+| `standard` | 82 + 40 | a new model, quant or engine |
 
 `results/` holds the last release's result for each model. `scripts/release_eval.sh --model <name> --record`
 makes the first one.

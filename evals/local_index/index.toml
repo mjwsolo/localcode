@@ -9,8 +9,16 @@ repo = "harborframework/terminal-bench-2.1"
 revision = "3e235dff6880252a587fa479c09bcb1e16edf2eb"
 tasks = 89
 exclude = ["install-windows-3.11"]   # left out by the index for every model
-# The task's own reference solution fails here twice (x86 emulation, or packages that moved on), so no agent can pass.
-reference_fails = ["qemu-alpine-ssh"]
+# The task's own reference solution fails here, so no agent can be asked to pass: packages that moved on, or x86
+# emulation (qemu inside it, or a build that does not end within the limit). Checked twice on 2026-12-22, the build once.
+reference_fails = [
+  "build-cython-ext",
+  "compile-compcert",
+  "mcmc-sampling-stan",
+  "protein-assembly",
+  "qemu-alpine-ssh",
+  "qemu-startup",
+]
 
 [deepswe]                  # half of the index: a feature or fix in a real repository. Gated: log in to Hugging Face
 repo = "datacurve/deep-swe"
@@ -18,7 +26,7 @@ revision = "6d6f134460c137e24c6bb7e1e69954116ea9dbb3"
 tasks = 113
 offline = true             # the agent reaches the model server and nothing else
 
-# "standard": every scored Terminal-Bench 2.1 task and the 40 DeepSWE tasks OpenEvals drew to stand for all 113
+# "standard": every Terminal-Bench 2.1 task the index scores and a Mac can (82), and the 40 DeepSWE tasks OpenEvals drew to stand for all 113
 # (on their runs it ranks models like the full set, Spearman 0.92). For a new model, quant or engine.
 [sets.standard]
 terminal-bench = "all"
@@ -65,7 +73,7 @@ deepswe = [
   "ytt-jsonpath-query-api",
 ]
 
-# "release": what a release candidate runs in a night. Drawn once with random.Random(20261222): 8 medium and 4 hard
+# "release": what a release candidate runs in a night. Drawn with random.Random(20261222): 8 medium and 4 hard
 # Terminal-Bench tasks of at most 30 minutes, 2 CPUs and 4 GB, and 12 of the 40 above.
 [sets.release]
 terminal-bench = [
@@ -79,8 +87,8 @@ terminal-bench = [
   "polyglot-c-py",
   "pypi-server",
   "pytorch-model-recovery",
-  "qemu-alpine-ssh",
   "sqlite-db-truncate",
+  "tune-mjcf",
 ]
 deepswe = [
   "aiomonitor-task-snapshots-diff",
