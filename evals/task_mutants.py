@@ -225,8 +225,8 @@ LOCATE = {
                    "open('.eval/final.txt', 'w').write(other + ':1-5\\n')\nMUTANT_EOF\n"),
     "lines-past-eof": ("python3 - <<'MUTANT_EOF'\nimport os\ngold = open(os.environ['TASK_DIR'] + '/tests/gold.txt').read().split()\n"
                        "open('.eval/final.txt', 'w').write(''.join(g.rsplit(':', 1)[0] + ':99990-99999\\n' for g in gold))\nMUTANT_EOF\n"),
-    "gold-buried-in-guesses": ("python3 - <<'MUTANT_EOF'\nimport os\ngold = open(os.environ['TASK_DIR'] + '/tests/gold.txt').read().split()\n"
-                               "open('.eval/final.txt', 'w').write(gold[0] + '\\nsrc/localcode/made_up.py:10-20\\nsrc/localcode/also_made_up.py:1-4\\n')\nMUTANT_EOF\n"),
+    "gold-ranked-second": ("python3 - <<'MUTANT_EOF'\nimport os\ngold = open(os.environ['TASK_DIR'] + '/tests/gold.txt').read().split()\n"
+                           "open('.eval/final.txt', 'w').write('src/localcode/made_up.py:10-20\\n' + gold[0] + '\\n')\nMUTANT_EOF\n"),
     "no-line-numbers": ("python3 - <<'MUTANT_EOF'\nimport os\ngold = open(os.environ['TASK_DIR'] + '/tests/gold.txt').read().split()\n"
                         "open('.eval/final.txt', 'w').write(''.join(g.rsplit(':', 1)[0] + '\\n' for g in gold))\nMUTANT_EOF\n"),
 }
