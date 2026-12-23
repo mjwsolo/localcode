@@ -822,6 +822,12 @@ class Supervisor:
             log(f"supervisor: engine drafter not offered: {type(e).__name__}")
             return None
 
+    def _engine_ctx_too_small(self, llama_cmd: list[str]) -> bool:
+        """LocalCode's engine serves the chat its memory plan holds. One too short to work in is not worth its speed
+        where llama.cpp fits a longer one."""
+        from localcode.model_config import MIN_USABLE_CTX
+        return self.ctx < min(MIN_USABLE_CTX, int(llama_cmd[llama_cmd.index("--ctx-size") + 1]) // max(self.slots, 1))
+
     def _engine_failed(self, alias: str, what: str) -> None:
         """LocalCode's engine let this model down: llama.cpp runs it instead, and the person is told."""
         self.engine_note = f"LocalCode's engine {what}, so it runs on llama.cpp for now."
@@ -903,6 +909,12 @@ class Supervisor:
                 # the UI builds the model's entry when the alias first appears in /status and
                 # does not rebuild it for a later change to the levels alone.
                 self._probe_props(alias)
+                if own and self._engine_ctx_too_small(llama_cmd):
+                    with self._process_lock:
+                        if self.proc is process:
+                            self.stop()
+                    self._engine_failed(alias, "has room for only a very short chat with this model on this Mac")
+                    return self.start(alias, prepared=llama_cmd, own_engine=False)
                 self.current = alias
                 self._current_path = gguf.absolute()
                 self._vision_waits = self._updated_alias = None   # this launch uses the files on disk now

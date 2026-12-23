@@ -117,6 +117,15 @@ def test_a_failed_engine_is_reported_with_the_model(tmp_path, monkeypatch):
     assert sup.engine_notice.startswith("Qwen4: ") and "llama.cpp" in sup.engine_note
 
 
+@pytest.mark.parametrize("fits, llama, slots, small", [
+    (7_153, 16_384, 1, True), (37_713, 65_536, 1, False), (16_384, 65_536, 1, False),
+    (8_192, 8_192, 1, False), (7_153, 32_768, 2, True)])
+def test_a_chat_too_short_to_work_in_goes_back_to_llama_cpp(tmp_path, monkeypatch, fits, llama, slots, small):
+    sup = _supervisor(tmp_path, monkeypatch)
+    sup.ctx, sup.slots = fits, slots
+    assert sup._engine_ctx_too_small(["llama-server", "--ctx-size", str(llama)]) is small
+
+
 def test_a_context_past_the_models_limit_is_lowered_to_it(ready):
     model = next(m for m in engine.MODELS if m.architecture == "inkling2_loop")
     draft = engine.draft_dir(ready, model)
