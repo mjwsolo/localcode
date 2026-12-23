@@ -1,8 +1,11 @@
 """evals/local_index: the task sets, reading Harbor's results, the score and the release comparison."""
+import hashlib
+import io
 import json
 import os
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -123,10 +126,25 @@ def test_a_lfs_placeholder_is_refused(tmp_path, monkeypatch):
     t = index.task_dir("terminal-bench") / "a"
     t.mkdir(parents=True)
     (t / "task.toml").write_text("")
+    with pytest.raises(SystemExit, match="ripgrep"):
+        index.check_data("terminal-bench", ["a"])
+    (tmp_path / "rg").write_bytes(b"")
     index.check_data("terminal-bench", ["a"])
     (t / "model.pth").write_text("version https://git-lfs.github.com/spec/v1\noid sha256:0\n")
     with pytest.raises(SystemExit):
         index.check_data("terminal-bench", ["a"])
+
+
+def test_ripgrep_is_taken_only_from_the_pinned_release(monkeypatch):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        entry = tarfile.TarInfo("ripgrep-1/rg")
+        entry.size = 2
+        tar.addfile(entry, io.BytesIO(b"rg"))
+    with pytest.raises(SystemExit, match="not the pinned file"):
+        index.ripgrep(buf.getvalue())
+    monkeypatch.setitem(index.INDEX["ripgrep"], "sha256", hashlib.sha256(buf.getvalue()).hexdigest())
+    assert index.ripgrep(buf.getvalue()) == b"rg"
 
 
 # -- scripts/release_eval.sh ---------------------------------------------------------------------------------------
@@ -143,6 +161,7 @@ def release_eval(tmp_path, *args, baseline=None, passed=(1, 1)):
     for t in ("0", "1"):
         (tasks / t).mkdir(parents=True, exist_ok=True)
         (tasks / t / "task.toml").write_text("")
+    (tmp_path / "data/local-index/rg").write_bytes(b"")
     for name, code in (("harbor", 0), ("docker", 0), ("pgrep", 1)):
         (bin_dir / name).write_text(f"#!/bin/sh\nexit {code}\n")
         (bin_dir / name).chmod(0o755)

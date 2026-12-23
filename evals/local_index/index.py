@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import math
 import os
@@ -22,6 +23,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tarfile
 import time
 import tomllib
 import urllib.request
@@ -62,7 +64,18 @@ def names(bench: str, picked: list[str] | str) -> list[str]:
 
 # -- fetch ---------------------------------------------------------------------------------------------------------
 
+def ripgrep(archive: bytes) -> bytes:
+    """The rg program out of the pinned release, whose hash must match."""
+    if (found := hashlib.sha256(archive).hexdigest()) != INDEX["ripgrep"]["sha256"]:
+        sys.exit(f"{INDEX['ripgrep']['url']} is not the pinned file: its hash is {found}")
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        member = next(m for m in tar.getmembers() if m.isfile() and m.name.endswith("/rg"))
+        return tar.extractfile(member).read()
+
+
 def fetch(picked: dict) -> None:
+    DATA.mkdir(parents=True, exist_ok=True)
+    (DATA / "rg").write_bytes(ripgrep(urllib.request.urlopen(INDEX["ripgrep"]["url"], timeout=120).read()))
     from huggingface_hub import snapshot_download
     from huggingface_hub.errors import GatedRepoError
     for bench, tasks in picked.items():
@@ -79,6 +92,8 @@ def fetch(picked: dict) -> None:
 
 
 def check_data(bench: str, tasks: list[str]) -> None:
+    if not (DATA / "rg").is_file():
+        sys.exit("ripgrep for the task containers is not downloaded: run `index.py fetch` first")
     for t in tasks:
         if not (task_dir(bench) / t / "task.toml").is_file():
             sys.exit(f"{bench}/{t} is not downloaded: run `index.py fetch` first")
@@ -106,6 +121,7 @@ def bundle(where: Path, runtime, checkout: Path, ui: Path, strip_history: bool) 
     shutil.rmtree(where, ignore_errors=True)
     where.mkdir(parents=True)
     shutil.copy(ui, where / "localcode")
+    shutil.copy(DATA / "rg", where / "rg")
     shutil.copytree(checkout / "src/localcode/ui/plugin", where / "plugin", ignore=shutil.ignore_patterns("__pycache__"))
     config = where / "config.json"
     config.touch(mode=0o600)

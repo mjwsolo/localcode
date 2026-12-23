@@ -41,11 +41,13 @@ class LocalCode(BaseAgent):
             raise RuntimeError(f"{command.strip().splitlines()[0]}: {(result.stderr or result.stdout or '')[-400:]}")
 
     async def setup(self, environment: BaseEnvironment) -> None:
-        await self._must(environment, f"mkdir -p {ROOT}/home")
+        await self._must(environment, f"mkdir -p {ROOT}/home/cache/localcode-agent/bin")
         await environment.upload_file(BUNDLE / "localcode", f"{ROOT}/localcode")
         await environment.upload_dir(BUNDLE / "plugin", f"{ROOT}/plugin")
         await environment.upload_file(BUNDLE / "config.json", f"{ROOT}/config.json")
-        await self._must(environment, f"chmod +x {ROOT}/localcode")
+        rg = f"{ROOT}/home/cache/localcode-agent/bin/rg"   # where the UI keeps the copy it downloads itself
+        await environment.upload_file(BUNDLE / "rg", rg)
+        await self._must(environment, f"chmod +x {ROOT}/localcode {rg} && {rg} --version")
         if INFO["strip_history"]:
             await self._must(environment, STRIP_HISTORY)
 
