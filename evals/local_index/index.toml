@@ -26,8 +26,10 @@ revision = "6d6f134460c137e24c6bb7e1e69954116ea9dbb3"
 tasks = 113
 offline = true             # the agent reaches the model server and nothing else
 
-# "standard": every Terminal-Bench 2.1 task the index scores and a Mac can (82), and the 40 DeepSWE tasks OpenEvals drew to stand for all 113
-# (on their runs it ranks models like the full set, Spearman 0.92). For a new model, quant or engine.
+# "standard": every Terminal-Bench 2.1 task the index scores and a Mac can (82), and 39 of the 40 DeepSWE tasks
+# OpenEvals drew to stand for all 113 (on their runs the 40 rank models like the full set, Spearman 0.92). The one
+# left out is prometheus-transactional-reload-status: its tests need a Go module its image does not hold, and the
+# task is offline. For a new model, quant or engine.
 [sets.standard]
 terminal-bench = "all"
 deepswe = [
@@ -57,7 +59,6 @@ deepswe = [
   "onedump-dump-encryption-pipeline",
   "oxvg-structural-selector-preservation",
   "participle-grammar-conflict-analysis",
-  "prometheus-transactional-reload-status",
   "prometheus-typed-label-sorting",
   "python-statemachine-state-data-scoping",
   "scriggo-method-declarations",
@@ -74,7 +75,7 @@ deepswe = [
 ]
 
 # "release": what a release candidate runs in a night. Drawn with random.Random(20261222): 8 medium and 4 hard
-# Terminal-Bench tasks of at most 30 minutes, 2 CPUs and 4 GB, and 12 of the 40 above.
+# Terminal-Bench tasks of at most 30 minutes, 2 CPUs and 4 GB, and 12 of the 39 above.
 [sets.release]
 terminal-bench = [
   "code-from-image",
