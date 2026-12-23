@@ -448,7 +448,7 @@ export default {
               return serverList(await ctx.mcp.list());
             },
             skills: () => installedSkills(),
-            // `edit.protected`: these are LocalCode's own settings, and auto-approve never answers it.
+            // `edit.protected`: these are LocalCode's own settings, so it asks unless Auto accept is on.
             ask: (what) => ctx.permission.assert({
               sessionID: context.sessionID, ...(context.agent ? { agent: context.agent } : {}), action: "edit.protected", resources: [what],
               source: { type: "tool", messageID: context.messageID, id: context.id },

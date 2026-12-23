@@ -81,7 +81,7 @@ Press Esc to interrupt the current turn. Use `/goal clear` to remove the goal.
 | `/models` | Download or switch models |
 | `/server` | Shows the model server's status, speed and local API address, and lets you stop or start it |
 | `/thinking` | How long the model thinks before answering |
-| `/permissions` | Ask, or Auto accept routine project requests |
+| `/permissions` | Ask, or Auto accept everything |
 | `/settings` | Settings, including the shell sandbox and Project context |
 | `/new` | Starts a new chat |
 | `/resume` | Switches to an earlier chat |

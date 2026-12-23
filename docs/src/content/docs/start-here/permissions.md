@@ -42,18 +42,19 @@ Some prompts, such as one for a path outside the project, offer only **Allow onc
 | Repeating the same tool call over and over | It is probably stuck |
 
 Open `/permissions` and choose **Ask** (default) or **Auto accept**. The choice persists across sessions.
-Auto accept covers routine project edits, sandboxed shell requests and repeated calls.
-You still review requests for package installation, protected paths, external directories,
-unsandboxed commands and MCP actions that require approval, including Computer Use.
+Auto accept never stops to ask. It accepts every request in the tables on this page: package installs,
+files outside the project, protected and `.env` files, MCP actions, Computer Use, and commands the sandbox blocked.
+Commands still start in the sandbox. When it blocks one, LocalCode runs that command again outside it, with your full
+user access. Use it for projects and prompts you trust, and choose **Ask** when you want to review these.
 
 ### What Seatbelt covers on a local Mac
 
 | Action | Protection |
 |---|---|
-| Shell commands and scripts | Seatbelt by default. Auto accept leaves it enabled. |
+| Shell commands and scripts | Seatbelt by default. With Auto accept, a command it blocks runs again outside it. |
 | Local MCP servers started over stdio | Seatbelt, even if you turn off the shell sandbox. Restart the server after changing network access. |
-| Computer Use | The local MCP helper runs under Seatbelt. Apps it controls keep their own permissions. Screen reads can run automatically. Actions such as clicks and typing require approval. |
-| Local file edits | A Seatbelt worker writes only the approved target paths. Auto accept still checks external and protected paths. |
+| Computer Use | The local MCP helper runs under Seatbelt. Apps it controls keep their own permissions. Screen reads can run automatically. Actions such as clicks and typing require approval, unless Auto accept is on. |
+| Local file edits | A Seatbelt worker writes only the approved target paths. Auto accept approves external and protected paths too. |
 | Web requests and remote MCP services | Separate tool permissions apply. The local shell sandbox does not confine a remote service. |
 
 ### Browsing with Computer Use
@@ -108,7 +109,7 @@ Inside the project it still cannot change `.git/hooks` or the hook folders of su
 
 LocalCode filters the environment of sandboxed commands by variable name. It removes secret-looking names whatever their prefix (names ending in `_TOKEN`, `_SECRET`, `_KEY` or `_PASSWORD`, for example), anything starting with `AWS_`, `GITHUB_TOKEN`, `GH_TOKEN`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `HF_TOKEN` and `SSH_AUTH_SOCK` (case does not matter). LocalCode's own control token, model server key and server password are removed as well. Other variables can also contain credentials. A command you allow to run outside the sandbox, or any command with the sandbox switched off, gets your full environment.
 
-When the sandbox blocks a command, LocalCode says it was its sandbox, lists what was blocked and asks whether to run that command outside the sandbox, even if the command exited without an error. A command running in the background cannot ask when it ends, so the agent is told how to ask you, and you see the same prompt. Auto accept never answers this prompt, so leaving the sandbox always takes a deliberate yes from you. Turning **Sandbox shell commands** off in `/settings` removes the boundary for every command. That is a separate, deliberate switch.
+When the sandbox blocks a command, LocalCode says it was its sandbox, lists what was blocked and asks whether to run that command outside the sandbox, even if the command exited without an error. A command running in the background cannot ask when it ends, so the agent is told how to ask you, and you see the same prompt. With Auto accept on, LocalCode says yes for you. Turning **Sandbox shell commands** off in `/settings` removes the boundary for every command. That is a separate, deliberate switch.
 
 Limits to know about:
 
