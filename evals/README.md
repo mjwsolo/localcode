@@ -7,6 +7,16 @@ LocalCode: the tasks, a solver that drives the real UI, and a grader per task.
 
 Nothing here is part of the `localcode` package, and nothing leaves the machine.
 
+## Which eval for what
+
+| Question | Eval |
+| --- | --- |
+| How good is LocalCode with this model, and may this release ship? | [the Local AI Intelligence Index](local_index/README.md), the main benchmark |
+| Did a change break something LocalCode must always do? | the regression set below |
+| How fast is a model, and how does it fail? | [LocalCode Bench](bench/README.md) |
+
+The index runs on Harbor, which its tasks are written for. Everything below runs on Inspect.
+
 ## Run it
 
 ```
@@ -61,12 +71,8 @@ deliberately absent.
 No Docker, no cloud. The data is not in this repository and is never fetched for you:
 `python -m localcode_evals.data` shows whether it is present and current, and the command.
 
-For the six release tasks, put the Python 3.12 environment containing Inspect first on
-`PATH` so both `python` and `python3` use it. Some graders require Python 3.10.
-Use `-T grader_python=/absolute/path/to/grader/bin/python` with Inspect or
-`--grader-python /absolute/path/to/grader/bin/python` with `scripts/release_eval.sh`.
-The grader environment needs PyYAML. By default Inspect uses its own interpreter for
-grading. Verify both environments with the task's environment checks before timing.
+Some graders require Python 3.10 or newer with PyYAML. By default Inspect uses its own
+interpreter; `-T grader_python=/absolute/path/to/python` names another.
 
 Grading is the benchmark's own. Each task's hidden `evaluate_cases` reports one
 observation per business case, and Harness-Bench's aggregator applies the weights, core

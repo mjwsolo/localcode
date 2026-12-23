@@ -6,6 +6,7 @@
 #
 #   scripts/build_ui_binary.sh            # build + install into src/localcode/bin
 #   scripts/build_ui_binary.sh --check    # build only, compare sha256 with the bundled one
+#   scripts/build_ui_binary.sh --linux FILE  # the same UI for Linux x64, for evals/local_index only
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 COMMIT="$(tr -d '[:space:]' < "$ROOT/src/localcode/ui/FORK_COMMIT")"
@@ -85,6 +86,13 @@ PYVER="$(sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/pyproject.toml" | head -1)"
 export OPENCODE_VERSION="$(echo "$PYVER" | sed -E 's/(a|b|rc)[0-9]+$//')"
 # opencode v2: the CLI (and the UI it embeds) builds from packages/cli. The browser app that /remote serves to a
 # phone is built too, but written beside the binary (localcode-web.bin) because the binary alone nears 100 MiB.
+if [ "${1:-}" = "--linux" ]; then
+  # The same UI for the benchmark's Linux containers (evals/local_index); never shipped.
+  [ -n "${2:-}" ] || { echo "usage: $0 --linux <output file>"; exit 2; }
+  ( cd "$WORK/opencode/packages/cli" && OPENCODE_TARGET=linux-x64 bun run script/build.ts --skip-web-ui >/dev/null )
+  cp "$WORK"/opencode/packages/cli/dist/*linux-x64/bin/localcode "$2"
+  file "$2"; exit 0
+fi
 ( cd "$WORK/opencode/packages/cli" && bun run script/build.ts --single --skip-install --external-web-ui >/dev/null )
 OUT="$(ls "$WORK"/opencode/packages/cli/dist/*/bin/localcode | head -1)"
 WEB="$(dirname "$OUT")/localcode-web.bin"

@@ -10,6 +10,8 @@ requires-python = ">=3.10"
 dependencies = ["inspect-ai>=0.3.278", "pyyaml", "tomli; python_version < '3.11'"]
 
 [project.optional-dependencies]
+# The Local AI Intelligence Index (evals/local_index), the release eval.
+index = ["harbor==0.27.0; python_version >= '3.12'", "huggingface_hub"]
 # LocalCode Bench reports and results tracking. Development only: never installed for users.
 stats = ["numpy>=2.0,<3", "scipy>=1.14,<2", "statsmodels>=0.14,<0.16"]
 bench = ["localcode-evals[stats]", "mlflow>=3.0,<4"]

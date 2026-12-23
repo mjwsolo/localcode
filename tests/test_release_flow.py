@@ -19,13 +19,6 @@ GIT = ["git", "-c", "user.name=Release tests", "-c", "user.email=tests@example.i
 
 
 
-@pytest.fixture(autouse=True)
-def _evals_data(tmp_path_factory, monkeypatch):
-    # release.sh and release_eval.sh need the (git-ignored) Harness-Bench data.
-    data = tmp_path_factory.mktemp("evals-data")
-    (data / "harness-bench").mkdir()
-    monkeypatch.setenv("LOCALCODE_EVALS_DATA", str(data))
-
 def git(cwd, *args):
     return subprocess.run([*GIT, *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
@@ -38,6 +31,8 @@ def repo(tmp_path):
     (work / "src/localcode/__init__.py").write_text('try:\n    pass\nexcept Exception:\n    __version__ = "0.5.40"\n')
     (work / "CHANGELOG.md").write_text("# Changelog\n\n## 0.5.41 - unreleased\n\n- New.\n\n## 0.5.40 - 2026-10-26\n\n- Old.\n")
     shutil.copytree(SCRIPTS, work / "scripts", ignore=shutil.ignore_patterns("__pycache__", "node_modules"))
+    # Its own checks are tested in test_local_index.py.
+    (work / "scripts/release_eval.sh").write_text('#!/bin/sh\necho "harbor is not on PATH" >&2\nexit "$EVAL_CHECK"\n')
     git(work, "init", "-q", "-b", "main")
     git(work, "add", ".")
     git(work, "commit", "-qm", "base")
@@ -49,15 +44,12 @@ def repo(tmp_path):
     return work
 
 
-def release(repo, tmp_path, *args, pgrep_exit=1, inspect=True):
+def release(repo, tmp_path, *args, pgrep_exit=1, eval_ready=True):
     stubs = tmp_path / "bin"
     stubs.mkdir(exist_ok=True)
     (stubs / "pgrep").write_text(f"#!/bin/sh\nexit {pgrep_exit}\n")
     (stubs / "pgrep").chmod(0o755)
-    if inspect:
-        (stubs / "inspect").write_text("#!/bin/sh\nexit 0\n")
-        (stubs / "inspect").chmod(0o755)
-    env = {**os.environ, "RELEASE_ROOT": str(repo), "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"}
+    env = {**os.environ, "RELEASE_ROOT": str(repo), "EVAL_CHECK": "0" if eval_ready else "2", "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"}
     return subprocess.run(["bash", str(SCRIPTS / "release.sh"), *args], env=env, capture_output=True, text=True)
 
 
@@ -239,11 +231,9 @@ def test_release_workflow_is_owner_only_and_never_runs_on_pull_requests():
                 assert same_repo in runs_on, (other.name, name)
 
 
-def test_refuses_without_inspect_before_publishing(repo, tmp_path, monkeypatch):
-    # The release eval needs Inspect; a missing one must stop the run before
-    # anything is tagged or pushed, not after a candidate is published.
-    monkeypatch.setenv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin:" + str(Path(sys.executable).parent))
-    r = release(repo, tmp_path, "0.5.41", "--model", "m", inspect=False)
+def test_refuses_when_the_release_eval_cannot_run_before_publishing(repo, tmp_path):
+    # Found out hours later, the candidate would already be published.
+    r = release(repo, tmp_path, "0.5.41", "--model", "m", eval_ready=False)
     assert r.returncode != 0
-    assert "inspect" in (r.stdout + r.stderr)
+    assert "release eval cannot run" in r.stderr and "harbor" in r.stderr
     assert git(repo, "tag", "-l") == ""

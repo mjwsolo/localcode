@@ -11,8 +11,9 @@
 # 4. installs it into a fresh venv and tests THAT, each with a fresh HOME:
 #      localcode doctor, the terminal snapshot suite (scripts/ui_e2e.sh --installed),
 #      the local model gate (scripts/verify_models.py --installed --strict --publish-status,
-#      which posts the commit status "local model gate"), and the release eval against the
-#      previous PyPI release (scripts/release_eval.sh, posts the status "release eval")
+#      which posts the commit status "local model gate"), and the release eval: the Local AI
+#      Intelligence Index's release set against the last release's committed result
+#      (scripts/release_eval.sh, posts the status "release eval")
 # 5. when both statuses are green it dispatches .github/workflows/release.yml, which re-checks
 #    them, runs the installed-package checks on a hosted Mac, and tags the tested commit as
 #    v<version> (no new commit; publish.yml rewrites the version in its build only);
@@ -21,7 +22,7 @@
 #    and leaves the candidate published as a pre-release
 #
 # --dry-run prints every step and command and does not tag, push, install or run a model.
-# Needs: git, gh (logged in), python3, node, `inspect` on PATH (pip install -e evals).
+# Needs: git, gh (logged in), python3 3.11+, node, bun, a running Docker and harbor on PATH (pip install -e "evals[index]").
 set -eu
 ROOT="${RELEASE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 PY="${RELEASE_PYTHON:-python3}"
@@ -34,7 +35,7 @@ while [ $# -gt 0 ]; do
     --work) WORK="$2"; shift 2 ;;
     --wait-minutes) WAIT_MIN="$2"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
-    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "unknown option $1" >&2; exit 2 ;;
     *) VERSION="$1"; shift ;;
   esac
@@ -70,9 +71,8 @@ else
   refuse "cannot reach origin to check the branch is up to date"
 fi
 pgrep -x llama-server >/dev/null 2>&1 && refuse "a llama-server process is running (it would distort the gate and the eval timings)"
-# The release eval runs Inspect; check it now, before anything is published.
-command -v inspect >/dev/null 2>&1 || refuse "the inspect command (Inspect AI) is not on PATH; the release eval needs it"
-[ -d "${LOCALCODE_EVALS_DATA:-$ROOT/evals/data}/harness-bench" ] || refuse "Harness-Bench data not found; set LOCALCODE_EVALS_DATA to the folder that holds harness-bench"
+# The release eval runs hours from now; check that it can, before anything is published.
+"$ROOT/scripts/release_eval.sh" --model "$MODEL" --check || refuse "the release eval cannot run (see above)"
 grep -Eq "^## ($VERSION( |rc[0-9]|\$)|Unreleased)" "$ROOT/CHANGELOG.md" || refuse "CHANGELOG.md has no '## $VERSION', '## ${VERSION}rcN' or '## Unreleased' section (the release needs its notes)"
 if [ -n "$(g tag -l "v$VERSION")" ] || g ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null 2>&1; then
   refuse "v$VERSION already exists"
@@ -191,7 +191,7 @@ check() { # <name> <command...>   (stops at the first failure)
     tail -n 15 "$LOGS/$name.log" | sed 's/^/   | /'
     say ""; say "FAILED: $name. Log: $LOGS/$name.log"
     say "Not promoted. $RC stays published as a pre-release; v$VERSION was not created."
-    [ "$name" != release-eval ] || post_status "release eval" failure "Release eval failed against the previous release" >/dev/null
+    [ "$name" != release-eval ] || post_status "release eval" failure "Local AI Index release set: worse than the last release, or not comparable" >/dev/null
     exit 1
   fi
 }
@@ -200,9 +200,9 @@ check doctor env -i PATH="$PATH" HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.co
 check ui-snapshots "$ROOT/scripts/ui_e2e.sh" --installed "$VENV/bin/python"
 # Posts the commit status "local model gate" (pending, then success or failure) on the candidate commit.
 check model-gate "$VENV/bin/python" "$ROOT/scripts/verify_models.py" --installed --strict --publish-status
-post_status "release eval" pending "Release eval running against the previous release"
+post_status "release eval" pending "Local AI Index release set running against the last release"
 check release-eval "$ROOT/scripts/release_eval.sh" --model "$MODEL" --candidate-venv "$VENV" --work "$WORK/release-eval"
-post_status "release eval" success "Candidate matches the previous release on the fixed Harness-Bench subset"
+post_status "release eval" success "Local AI Index release set: no regression found against the last release"
 
 # ---- 5. promote (the workflow does it) -------------------------------------------
 say ""; say "== 5. all checks passed: ask the release workflow to promote $RC to $VERSION =="

@@ -1,0 +1,113 @@
+# What the Local AI Intelligence Index runs, as Hugging Face's OpenEvals team publishes it (v0.1 preview,
+# https://huggingface.co/spaces/OpenEvals/local-llm-leaderboard). Change a pin or a set only with a new
+# `version`: results of different versions are never compared.
+version = "v0.1-1"
+timeout_multiplier = 2.5   # the index's, for local models
+
+# LocalCode's UI downloads ripgrep the first time it searches, which an offline task cannot: file and text search
+# would fail there and nowhere else. So every task gets the release the UI itself pins (its ripgrep/binary.ts).
+[ripgrep]
+url = "https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/ripgrep-15.1.0-x86_64-unknown-linux-musl.tar.gz"
+sha256 = "1c9297be4a084eea7ecaedf93eb03d058d6faae29bbc57ecdaf5063921491599"
+
+[terminal-bench]           # half of the index: work in a Linux terminal
+repo = "harborframework/terminal-bench-2.1"
+revision = "3e235dff6880252a587fa479c09bcb1e16edf2eb"
+tasks = 89
+exclude = ["install-windows-3.11"]   # left out by the index for every model
+# The task's own reference solution fails here, so no agent can be asked to pass: packages that moved on, or x86
+# emulation (qemu inside it, or a build that does not end within the limit). Checked twice on 2026-12-22, the build once.
+reference_fails = [
+  "build-cython-ext",
+  "compile-compcert",
+  "mcmc-sampling-stan",
+  "protein-assembly",
+  "qemu-alpine-ssh",
+  "qemu-startup",
+]
+
+[deepswe]                  # half of the index: a feature or fix in a real repository. Gated: log in to Hugging Face
+repo = "datacurve/deep-swe"
+revision = "6d6f134460c137e24c6bb7e1e69954116ea9dbb3"
+tasks = 113
+offline = true             # the agent reaches the model server and nothing else
+
+# "standard": every Terminal-Bench 2.1 task the index scores and a Mac can (82), and 39 of the 40 DeepSWE tasks
+# OpenEvals drew to stand for all 113 (on their runs the 40 rank models like the full set, Spearman 0.92). The one
+# left out is prometheus-transactional-reload-status: its tests need a Go module its image does not hold, and the
+# task is offline. For a new model, quant or engine.
+[sets.standard]
+terminal-bench = "all"
+deepswe = [
+  "abs-module-cache-flags",
+  "actionlint-action-pinning-lint",
+  "aiomonitor-task-snapshots-diff",
+  "bandit-structured-nosec-directives",
+  "claude-code-by-agents-recursive-delegation",
+  "csstree-shorthand-expansion-compression",
+  "dateutil-rfc5545-timezone-interop",
+  "eicrud-keyset-pagination-cursor",
+  "go-critic-doc-link-checker",
+  "go-genai-streamed-function-args",
+  "go-git-worktree-merge-conflicts",
+  "helm-array-merge-strategies",
+  "httpx-deterministic-cookie-store",
+  "httpx-multipart-response-parsing",
+  "ink-grid-box-layout",
+  "kombu-virtual-queue-dead-lettering",
+  "koota-pair-relation-tracking",
+  "koota-query-predicates",
+  "mashumaro-flattened-dataclass-fields",
+  "mnamer-daemon-watch-lifecycle",
+  "numba-stencil-boundary-modes",
+  "obsidian-linter-auto-table-of-contents",
+  "ofetch-per-origin-circuit-breaker",
+  "onedump-dump-encryption-pipeline",
+  "oxvg-structural-selector-preservation",
+  "participle-grammar-conflict-analysis",
+  "prometheus-typed-label-sorting",
+  "python-statemachine-state-data-scoping",
+  "scriggo-method-declarations",
+  "sql-formatter-bigquery-pipe-formatting",
+  "superjson-error-stack-serialization",
+  "textual-kitty-key-phases",
+  "tomlkit-toml-table-converters",
+  "true-myth-iterable-collection-combinators",
+  "vulture-persistent-analysis-cache",
+  "wasmi-trap-coredumps",
+  "yaegi-go-embed-directives",
+  "yjs-map-conflict-detection",
+  "ytt-jsonpath-query-api",
+]
+
+# "release": what a release candidate runs in a night. Drawn with random.Random(20261222): 8 medium and 4 hard
+# Terminal-Bench tasks of at most 30 minutes, 2 CPUs and 4 GB, and 12 of the 39 above.
+[sets.release]
+terminal-bench = [
+  "code-from-image",
+  "extract-elf",
+  "extract-moves-from-video",
+  "feal-differential-cryptanalysis",
+  "financial-document-processor",
+  "path-tracing",
+  "path-tracing-reverse",
+  "polyglot-c-py",
+  "pypi-server",
+  "pytorch-model-recovery",
+  "sqlite-db-truncate",
+  "tune-mjcf",
+]
+deepswe = [
+  "aiomonitor-task-snapshots-diff",
+  "csstree-shorthand-expansion-compression",
+  "dateutil-rfc5545-timezone-interop",
+  "eicrud-keyset-pagination-cursor",
+  "go-git-worktree-merge-conflicts",
+  "ink-grid-box-layout",
+  "mnamer-daemon-watch-lifecycle",
+  "obsidian-linter-auto-table-of-contents",
+  "prometheus-typed-label-sorting",
+  "sql-formatter-bigquery-pipe-formatting",
+  "true-myth-iterable-collection-combinators",
+  "ytt-jsonpath-query-api",
+]
