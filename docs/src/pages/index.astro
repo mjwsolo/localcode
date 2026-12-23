@@ -78,6 +78,21 @@ const more = [
     link: { label: 'Slash commands', href: href('reference/slash-commands') },
   },
 ];
+
+// Tells search engines what this is: a free developer tool for macOS.
+const structured = JSON.stringify({
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: 'LocalCode',
+  description,
+  applicationCategory: 'DeveloperApplication',
+  operatingSystem: 'macOS 13 or newer (Apple Silicon)',
+  url: `${new URL(base, Astro.site).href}/`,
+  downloadUrl: 'https://pypi.org/project/localcode/',
+  license: 'https://www.apache.org/licenses/LICENSE-2.0',
+  sameAs: [github, 'https://pypi.org/project/localcode/'],
+  offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
+});
 ---
 
 <!doctype html>
@@ -89,6 +104,9 @@ const more = [
     <meta name="description" content={description} />
     <meta name="theme-color" content="#0B0E11" />
     <link rel="icon" href={href('favicon-house.svg')} type="image/svg+xml" />
+    <link rel="canonical" href={`${new URL(base, Astro.site).href}/`} />
+    <link rel="alternate" type="text/plain" href={href('llms.txt')} title="LocalCode for AI agents" />
+    <script type="application/ld+json" is:inline set:html={structured} />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:type" content="website" />
@@ -154,10 +172,10 @@ const more = [
                 preload="metadata"
                 width="1920"
                 height="1080"
-                aria-label="localcode picking a model, writing a pixel-art aquarium, and the finished page in the browser"
+                aria-label="localcode choosing an open model and a size that fits the Mac, then Qwen 4 35B building an agent trace viewer from one prompt, checking its work, and the finished page replaying that run"
               ></video>
             </div>
-            <figcaption class="lc-caption">One prompt, one local model, a working page. Real footage, sped up while the model writes.</figcaption>
+            <figcaption class="lc-caption">Pick a model, pick a size, give it one prompt. Real footage, sped up while the model writes.</figcaption>
           </figure>
         </div>
       </section>

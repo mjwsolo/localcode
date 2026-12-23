@@ -65,12 +65,14 @@ export default defineConfig({
           label: 'Getting Started',
           items: [
             { label: 'Install', slug: 'start-here/first-change' },
+            { label: 'How it compares', slug: 'start-here/how-it-compares' },
           ],
         },
         {
           label: 'Guides',
           items: [
             { label: 'Models', slug: 'start-here/choose-a-model' },
+            { label: 'Models by Mac memory', slug: 'guides/models-by-memory' },
             { label: 'Permissions', slug: 'start-here/permissions' },
             { label: 'Offline', slug: 'guides/offline' },
             { label: 'MCP', slug: 'guides/mcp' },
