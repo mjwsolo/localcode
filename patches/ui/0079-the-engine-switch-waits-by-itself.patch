@@ -1,0 +1,169 @@
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index d79c3d2eec..cfa2ec578c 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -46,32 +46,86 @@ export async function checkEngine(
+   return "later"
+ }
+ 
+-/** The switch changed: the loaded model restarts on the engine it now asks for, so what the person switched is what
+- * answers next. Returns what to tell them. */
++type EngineReload = { state?: string; model?: string; message?: string; waiting?: "load" | "reply"; drafter_gb?: number }
++
++let reloads = 0
++
++/** The switch changed: the loaded model restarts on the engine it now asks for, by itself, after a load or reply that
++ * is still running. Returns what to tell them; "" when they were asked something or changed the switch again. */
+ export async function reloadForEngine(
+   on: boolean,
+-  toast: Pick<ReturnType<typeof useToast>, "show">,
++  context: { toast: Pick<ReturnType<typeof useToast>, "show">; dialog?: DialogContext },
+   wait = 1000,
++  body: { with_drafter?: true } = {},
+ ): Promise<string> {
+-  const started = await postJSON<{ state?: string; model?: string; message?: string }>("/engine/reload", {})
++  const mine = ++reloads
++  const { toast, dialog } = context
++  const title = "LocalCode engine"
++  const target = on ? "LocalCode's engine" : "llama.cpp"
++  const pause = () => new Promise((done) => setTimeout(done, wait))
++  let said = ""
++  const say = (message: string) => {
++    if (message !== said) toast.show({ variant: "info", title, message, duration: 60_000 })
++    said = message
++  }
++  let started = await postJSON<EngineReload>("/engine/reload", body)
++  while (started.waiting) {
++    say(`Saved. The model moves to ${target} by itself when ${started.waiting === "reply" ? "this reply" : "loading"} is done.`)
++    await pause()
++    if (mine !== reloads) return ""
++    started = await postJSON<EngineReload>("/engine/reload", body)
++  }
+   if (!started.model) return started.message || (on ? "On. The next model you load uses it." : "Off.")
+   const name = modelName(started.model)
+-  toast.show({
+-    variant: "info",
+-    title: "LocalCode engine",
+-    message: `Restarting ${name} on ${on ? "LocalCode's engine" : "llama.cpp"}…`,
+-    duration: 60_000,
+-  })
++  if (started.drafter_gb) {
++    if (!dialog) return `On. ${name} needs its drafter (${started.drafter_gb.toFixed(1)} GB) to run on ${target}.`
++    askDrafter(name, started.drafter_gb, dialog, async () => {
++      const message = await reloadForEngine(on, context, wait, { with_drafter: true })
++      if (message) toast.show({ variant: "info", title, message, duration: 8000 })
++    }, toast)
++    return ""
++  }
++  if (started.state !== "ready") say(`Restarting ${name} on ${target}…`)
+   for (;;) {
+-    await new Promise((done) => setTimeout(done, wait))
+     const status = await getJSON<Status>("/status")
++    if (mine !== reloads) return ""
+     if (status.state === "error") return status.detail || `${name} did not load.`
+-    if (status.state !== "ready") continue
+-    const engine = status.engine === "localcode" ? "LocalCode's engine" : "llama.cpp"
+-    return [`${name} now runs on ${engine}.`, status.engine_note].filter(Boolean).join(" ")
++    if (status.state === "ready") {
++      const engine = status.engine === "localcode" ? "LocalCode's engine" : "llama.cpp"
++      return [`${name} now runs on ${engine}.`, status.engine_note].filter(Boolean).join(" ")
++    }
++    if (status.state === "downloading") say(`Downloading ${name}'s drafter: ${Math.floor(status.pct ?? 0)}%`)
++    await pause()
+   }
+ }
+ 
++function askDrafter(
++  name: string,
++  size: number,
++  dialog: DialogContext,
++  download: () => Promise<void>,
++  toast: Pick<ReturnType<typeof useToast>, "show">,
++) {
++  dialog.replace(() => (
++    <DialogConfirm
++      title={`Download ${name}'s drafter?`}
++      message={`${size.toFixed(1)} GB, once. LocalCode's engine needs it for this model. The model restarts when it is done.`}
++      label={{ confirm: "Download", cancel: "Not now" }}
++      onConfirm={() =>
++        void download().catch((error) =>
++          toast.show({
++            variant: "error",
++            title: "LocalCode engine",
++            message: error instanceof Error ? error.message : String(error),
++            duration: 12000,
++          }),
++        )
++      }
++      onCancel={() => queueMicrotask(() => dialog.replace(() => <DialogConfig current="experimental.engine" />))}
++    />
++  ))
++}
++
+ function askEngine(install: () => Promise<void>, size: number, context: CheckContext) {
+   const { dialog, toast } = context
+   dialog.replace(() => (
+@@ -114,7 +168,7 @@ type Setting = {
+    * `save` is called once that is done. */
+   check?: (next: unknown, context: CheckContext) => Promise<string | "later">
+   /** Said after the value was saved. */
+-  changed?: (next: unknown, toast: ReturnType<typeof useToast>) => string | Promise<string>
++  changed?: (next: unknown, context: { toast: ReturnType<typeof useToast>; dialog: DialogContext }) => string | Promise<string>
+   /** What an action row shows where a value would be ("edit", "create", "open"). */
+   actionLabel?: string
+   /** A row that opens a screen rather than holding a value (e.g. Project context): enter or a click runs it. */
+@@ -424,7 +478,7 @@ export const settings: Setting[] = [
+     labels: ["off", "on"],
+     keywords: ["engine", "speed", "fast", "metal", "llama.cpp", "splash"],
+     check: (next, context) => checkEngine(next, context),
+-    changed: (next, toast) => reloadForEngine(next === true, toast),
++    changed: (next, context) => reloadForEngine(next === true, context),
+   },
+   {
+     title: "Developer tools",
+@@ -658,9 +712,11 @@ export function DialogConfig(props: { current?: string }) {
+       })
+     if (!saved || !setting.changed) return
+     // Not awaited: a reload takes a while, and the next change must not wait for it.
+-    void Promise.resolve(setting.changed(next, toast))
++    void Promise.resolve(setting.changed(next, { toast, dialog }))
+       .catch((error) => `Saved, but the loaded model was not restarted: ${error instanceof Error ? error.message : String(error)}`)
+-      .then((message) => toast.show({ variant: "info", title: setting.title, message, duration: 8000 }))
++      .then((message) => {
++        if (message) toast.show({ variant: "info", title: setting.title, message, duration: 8000 })
++      })
+   }
+ 
+   return (
+diff --git a/packages/tui/test/localcode-settings.test.ts b/packages/tui/test/localcode-settings.test.ts
+index cbbcf55b6d..2688acfbf5 100644
+--- a/packages/tui/test/localcode-settings.test.ts
++++ b/packages/tui/test/localcode-settings.test.ts
+@@ -126,7 +126,7 @@ describe("the loaded model follows the engine switch", () => {
+     process.env.LOCALCODE_CONTROL_URL ??= "http://127.0.0.1:1"
+     process.env.LOCALCODE_CONTROL_TOKEN ??= "t"
+     try {
+-      return { said: await reloadForEngine(true, { show: (item: { message: string }) => void shown.push(item.message) } as never, 1), shown }
++      return { said: await reloadForEngine(true, { toast: { show: (item: { message: string }) => void shown.push(item.message) } } as never, 1), shown }
+     } finally {
+       globalThis.fetch = real
+     }
+@@ -140,6 +140,18 @@ describe("the loaded model follows the engine switch", () => {
+     expect(fell.said).toEndWith("now runs on llama.cpp. Why.")
+   })
+ 
++  test("a load or a reply that is running finishes first, and nobody chooses the model again", async () => {
++    const got = await run([{ waiting: "load" }, { waiting: "load" }, { waiting: "reply" }, { state: "loading", model: "Qwen4" },
++      { state: "downloading", pct: 12.7 }, { state: "loading" }, { state: "ready", engine: "localcode" }])
++    expect(got.shown).toHaveLength(4)
++    expect(got.shown[0]).toContain("by itself when loading is done")
++    expect(got.shown[3]).toContain("12%")
++    expect(got.said).toContain("now runs on LocalCode's engine.")
++    const already = await run([{ state: "ready", model: "Qwen4" }, { state: "ready", engine: "localcode" }])
++    expect(already.shown).toEqual([])
++    expect(already.said).toContain("now runs on LocalCode's engine.")
++  })
++
+   test("nothing to restart says so", async () => {
+     expect(await run([{ message: "" }])).toEqual({ said: "On. The next model you load uses it.", shown: [] })
+     expect((await run([{ message: "Its drafter is missing." }])).said).toBe("Its drafter is missing.")

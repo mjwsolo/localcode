@@ -773,30 +773,36 @@ class Supervisor:
         except Exception:  # noqa: BLE001 - without an answer the loaded model stays
             return False
 
-    def engine_reload(self) -> dict:
-        """Restart the loaded model on the engine /settings now asks for. ``model`` when one restarts; else
-        ``message`` says why it stays, "" when nothing is loaded or it already runs where it should."""
+    def engine_reload(self, with_drafter: bool = False) -> dict:
+        """Restart the loaded model on the engine /settings now asks for, so nobody has to choose it again.
+        ``model`` with its ``state`` when it restarts or already runs where it should; ``waiting`` while a load or a
+        reply has to finish first (the caller asks again); ``drafter_gb`` when the engine needs a drafter that is not
+        here, fetched once the person agreed (``with_drafter``); else ``message`` says why it stays, "" when nothing
+        is loaded."""
         from localcode import engine
+        if self.state["state"] in ("loading", "downloading"):
+            return {"waiting": "load"}
         group = self._current_group()
-        if self.state["state"] == "loading":
-            return {"message": "Saved. A model is loading: choose it again in /models when it is done."}
-        if group is None or self.state["state"] != "ready" or not self._engine_switched():
+        if group is None or self.state["state"] != "ready":
             return {"message": ""}
+        if not self._engine_switched():
+            return {"model": self.current, "state": "ready"}
         path = self._model_path(self.current)
         if engine.enabled():
-            model = engine.model_for(self._gguf_meta(path))
-            if model is None:
+            if engine.model_for(self._gguf_meta(path)) is None:
                 return {"message": "On. LocalCode's engine does not support the loaded model yet, so it stays on llama.cpp."}
-            if missing := engine.missing_draft(Path(self.models_dir), self._gguf_meta(path)):
-                return {"message": f"On. Choose the loaded model again in /models to download its drafter ({missing.size_gb:.1f} GB)."}
+            if not with_drafter and engine.missing_draft(Path(self.models_dir), self._gguf_meta(path)):
+                if missing := self._engine_draft(group, path.name):
+                    return {"model": self.current, "drafter_gb": missing.size_gb}
+                return {"message": "On. This Mac has no memory left for the loaded model's drafter, so it stays on llama.cpp."}
         elif getattr(self, "engine", "") != "localcode":
             return {"message": ""}
-        got = self.select(group.key, path.name)
+        got = self.select(group.key, path.name, **({"with_drafter": True} if with_drafter else {}))
         if got.get("force_required"):
-            return {"message": "Saved. A reply is running, so choose the model again in /models when it is done."}
+            return {"waiting": "reply"}
         if "error" in got:
             return {"message": f"Saved, but the loaded model was not restarted: {got['error']}"}
-        return {"model": got["model"], "state": got.get("state")} if not got.get("already_loaded") else {"message": ""}
+        return {"model": got["model"], "state": got.get("state")}
 
     @staticmethod
     def _gguf_meta(gguf: Path) -> dict | None:
@@ -3337,7 +3343,7 @@ def make_handler(sup: Supervisor):
                 from localcode import engine
                 return self._json(engine.install())
             if u.path == "/engine/reload":    # the switch in /settings was just changed
-                return self._json(sup.engine_reload())
+                return self._json(sup.engine_reload(isinstance(body, dict) and body.get("with_drafter") is True))
             if u.path == "/select":
                 if not isinstance(body, dict):
                     return self._json({"error": "Expected a JSON object"}, 400)

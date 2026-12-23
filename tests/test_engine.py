@@ -252,15 +252,24 @@ def test_the_switch_restarts_the_loaded_model_only_when_that_changes_its_engine(
     sup.current, sup.state, sup._engine_on, sup.engine = "Qwen4", {"state": "ready"}, False, "llama.cpp"
     sup._current_group = lambda: SimpleNamespace(key="qwen-4")
     sup._model_path = lambda alias: tmp_path / "Qwen4-00001-of-00002.gguf"
-    sup.select = lambda *a: asked.append(a) or {"ok": True, "model": "Qwen4", "state": "loading"}
+    sup.select = lambda *a, **k: asked.append((*a, *k)) or {"ok": True, "model": "Qwen4", "state": "loading"}
     monkeypatch.setattr(engine, "mac_problem", lambda: "")
     monkeypatch.setattr(engine, "missing_draft", lambda *a: SimpleNamespace(size_gb=0.8))
-    assert "0.8 GB" in sup.engine_reload()["message"] and not asked
+    monkeypatch.setattr(engine, "model_for", lambda *a: SimpleNamespace())
+    sup._engine_draft = lambda *a: None
+    assert "no memory left" in sup.engine_reload()["message"] and not asked
+    sup._engine_draft = lambda *a: SimpleNamespace(size_gb=0.8)
+    assert sup.engine_reload() == {"model": "Qwen4", "drafter_gb": 0.8} and not asked
+    assert sup.engine_reload(True)["model"] == "Qwen4" and asked.pop()[-1] == "with_drafter"
     monkeypatch.setattr(engine, "missing_draft", lambda *a: None)
     assert sup.engine_reload() == {"model": "Qwen4", "state": "loading"}
     assert asked == [("qwen-4", "Qwen4-00001-of-00002.gguf")]
     sup.select = lambda *a: {"error": "busy", "force_required": True}
-    assert "A reply is running" in sup.engine_reload()["message"]
+    assert sup.engine_reload() == {"waiting": "reply"}
+    sup.state = {"state": "loading"}
+    assert sup.engine_reload() == {"waiting": "load"}
+    sup.state, sup._engine_on = {"state": "ready"}, True   # loaded after the switch: nothing to restart
+    assert sup.engine_reload() == {"model": "Qwen4", "state": "ready"}
     monkeypatch.setattr(engine, "enabled", lambda: False)   # off again: it never left llama.cpp
     sup._engine_on = True
     assert sup.engine_reload() == {"message": ""}
