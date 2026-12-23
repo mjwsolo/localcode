@@ -147,3 +147,99 @@ def test_muse_generations_take_their_own_drafter():
     muse = {"architecture": "muse-glimmer", "n_layers": 52}
     assert "1.5" in engine.model_for({**muse, "n_ctx_train": 1_048_576}).draft_repo
     assert "1.5" not in engine.model_for({**muse, "n_ctx_train": 131_072}).draft_repo
+
+
+def test_a_model_it_cannot_see_with_starts_without_images(ready):
+    nemo = {"architecture": "nemochonk", "n_layers": 40, "n_ctx_train": 1_048_576}
+    cmd = engine.command(_cmd("--mmproj", "/m/v.gguf", "--model-draft", "/m/mtp.gguf"), ready / "n.gguf", ready, nemo)
+    assert "--language-only" in cmd and "--mmproj" not in cmd
+
+
+@pytest.fixture
+def release(tmp_path, monkeypatch):
+    """An archive as scripts/pack_engine.sh makes it, served from disk, on a Mac that can run it."""
+    import hashlib
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        entry = tarfile.TarInfo("localcode_engine/engine/splash")
+        entry.size, entry.mode = 3, 0o755
+        tar.addfile(entry, io.BytesIO(b"bin"))
+    (tmp_path / "e.tar.gz").write_bytes(buf.getvalue())
+    made = engine.Release("7", (tmp_path / "e.tar.gz").as_uri(), len(buf.getvalue()), hashlib.sha256(buf.getvalue()).hexdigest())
+    monkeypatch.setattr(engine, "RELEASE", made)
+    monkeypatch.setattr(engine, "install_dir", lambda: tmp_path / "engine-app")
+    monkeypatch.setattr(engine, "_unsupported", lambda: "")
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+    return made
+
+
+def _wait_for_install():
+    import time
+    for _ in range(200):
+        if not engine.status().get("installing"):
+            return engine.status()
+        time.sleep(0.02)
+    raise AssertionError("still installing")
+
+
+def test_the_engine_is_offered_with_its_size_then_installed(release):
+    assert engine.status()["download_mb"] == 1 and "not installed" in engine.mac_problem()
+    engine.install()
+    assert _wait_for_install() == {"problem": ""} and engine.mac_problem() == ""
+    assert engine.package() == engine.install_dir() / "7/localcode_engine"
+    assert (engine.package() / "engine/splash").stat().st_mode & 0o111
+    assert [p.name for p in engine.install_dir().iterdir()] == ["7"]
+
+
+def test_an_engine_that_is_not_the_released_one_is_not_installed(release, monkeypatch):
+    monkeypatch.setattr(engine, "RELEASE", release._replace(sha256="0" * 64))
+    engine.install()
+    assert "checksum" in _wait_for_install()["error"] and engine.package() is None
+    assert not list(engine.install_dir().iterdir())
+
+
+def test_nothing_is_downloaded_on_a_mac_that_cannot_run_it(release, monkeypatch):
+    monkeypatch.setattr(engine, "_unsupported", lambda: "too old")
+    assert engine.install() == {"problem": "too old"} and not engine.install_dir().exists()
+
+
+def test_a_missing_drafter_is_offered_only_with_the_engine_on(ready, monkeypatch):
+    monkeypatch.setattr(engine, "enabled", lambda: True)
+    assert engine.missing_draft(ready, QWEN4) is None   # it is there
+    (engine.draft_dir(ready, engine.MODELS[0]) / "config.json").unlink()
+    assert engine.missing_draft(ready, QWEN4) is engine.MODELS[0]
+    monkeypatch.setattr(engine, "enabled", lambda: False)
+    assert engine.missing_draft(ready, QWEN4) is None
+
+
+def test_a_drafter_counts_only_once_its_checked_config_is_written(tmp_path, monkeypatch):
+    import hashlib
+    import io
+    model = engine.MODELS[0]._replace(config_sha256=hashlib.sha256(b"{}").hexdigest())
+
+    def download(choice, on_progress, cancel_event, dest):
+        assert (choice.sha256, choice.size_bytes, choice.revision) == (model.sha256, model.size_bytes, model.revision)
+        dest.write_text("x")
+        return True, str(dest)
+    monkeypatch.setattr("localcode.bootstrap.download_model", download)
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: io.BytesIO(b"other"))
+    assert engine.download_draft(tmp_path, model)[0] is False and not engine.draft_ready(engine.draft_dir(tmp_path, model))
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: io.BytesIO(b"{}"))
+    assert engine.download_draft(tmp_path, model)[0] is True and engine.draft_ready(engine.draft_dir(tmp_path, model))
+
+
+def test_switching_the_engine_reloads_the_loaded_model(monkeypatch):
+    from localcode.ui.supervisor import Supervisor
+    sup = Supervisor.__new__(Supervisor)
+    monkeypatch.setattr(engine, "mac_problem", lambda: "")
+    sup._engine_on = False
+    monkeypatch.setattr(engine, "enabled", lambda: True)
+    assert sup._engine_switched()
+    monkeypatch.setattr(engine, "mac_problem", lambda: "too old")
+    assert not sup._engine_switched()
+    monkeypatch.setattr(engine, "enabled", lambda: False)
+    assert not sup._engine_switched()
+    sup._engine_on = True
+    assert sup._engine_switched()

@@ -390,6 +390,8 @@ class Supervisor:
             return {"vision": False, "vision_available": False, "vision_size_gb": 0.0}
         from localcode.ui.server_cmd import catalog_choice, mmproj_for
         choice = catalog_choice(str(self._model_path(self.current)))
+        if getattr(self, "engine", "") == "localcode" and getattr(self, "_engine_blind", False):
+            return {"vision": False, "vision_available": False, "vision_size_gb": 0.0}
         ready = mmproj_for(str(self._model_path(self.current))) is not None
         # Downloaded, but the running server started without it.
         on = ready and getattr(self, "_vision_waits", None) != self.current
@@ -745,16 +747,48 @@ class Supervisor:
         try:
             from localcode import engine
             self.engine_note = ""
-            if not engine.enabled():
+            self._engine_on = engine.enabled()
+            if not self._engine_on:
                 return None
-            from localcode.config import load_config
-            from localcode.runtime import LocalCodeRuntimeGateway
-            meta = LocalCodeRuntimeGateway(load_config().runtime)._gguf_kv_meta(str(gguf))
+            meta = self._gguf_meta(gguf)
             self.engine_note = engine.problem(cmd, Path(self.models_dir), meta)
-            return None if self.engine_note else engine.command(cmd, gguf, Path(self.models_dir), meta)
+            if self.engine_note:
+                return None
+            self._engine_blind = "--mmproj" in cmd and not engine.model_for(meta).images
+            if self._engine_blind:
+                self.engine_note = "This model cannot read images on LocalCode's engine yet. To use images, switch the engine off in /settings."
+                self.engine_notice = self.engine_note
+            return engine.command(cmd, gguf, Path(self.models_dir), meta)
         except Exception as e:  # noqa: BLE001 - choosing the faster engine must never stop a load
             log(f"supervisor: own engine skipped: {type(e).__name__}")
             self.engine_note = "LocalCode's engine could not be checked. The details are in the log."
+            return None
+
+    def _engine_switched(self) -> bool:
+        """The LocalCode engine switch changed since the loaded model started, in a way that changes what runs it."""
+        try:
+            from localcode import engine
+            on = engine.enabled()
+            return on != getattr(self, "_engine_on", on) and (not on or not engine.mac_problem())
+        except Exception:  # noqa: BLE001 - without an answer the loaded model stays
+            return False
+
+    @staticmethod
+    def _gguf_meta(gguf: Path) -> dict | None:
+        from localcode.config import load_config
+        from localcode.runtime import LocalCodeRuntimeGateway
+        return LocalCodeRuntimeGateway(load_config().runtime)._gguf_kv_meta(str(gguf))
+
+    def _engine_draft(self, group, filename: str):
+        """The drafter LocalCode's engine would run this installed model with but does not have (engine.Model)."""
+        try:
+            from localcode import engine
+            if not engine.enabled():
+                return None
+            model = engine.missing_draft(Path(self.models_dir), self._gguf_meta(self.models_dir / filename))
+            return model if model and self._drafter_fits(group, filename, model) else None
+        except Exception as e:  # noqa: BLE001 - only an offer in the picker depends on it
+            log(f"supervisor: engine drafter not offered: {type(e).__name__}")
             return None
 
     def _engine_failed(self, alias: str, what: str) -> None:
@@ -1866,6 +1900,8 @@ class Supervisor:
     def _missing_drafter_gb(self, q, group) -> float:
         """Size, to one decimal, of the drafter an installed version would use but does not have (0 when none)."""
         try:
+            if model := self._engine_draft(group, q.filename):   # it runs with this one instead of the catalog's
+                return max(0.1, round(model.size_gb, 1))
             from localcode.models_catalog import drafter_for
             shards = getattr(q, "shards", ()) or ()
             drafter = drafter_for(group, q.filename, shards[0][0] if shards else None)
@@ -2061,14 +2097,15 @@ class Supervisor:
                 self.lock.release()
 
     def _reload_wanted(self, g, filename: str, alias: str, *, vision: bool, with_drafter: bool) -> bool:
-        """The loaded model must load again: its file was updated, or the user agreed to a drafter or image
-        support it lacks. Never when its weights are not here: that would download them again."""
-        if getattr(self, "_updated_alias", None) != alias and not vision and not with_drafter:
+        """The loaded model must load again: its file was updated, the engine was switched in /settings, or the
+        user agreed to a drafter or image support it lacks. Never when its weights are not here: that would download them again."""
+        switched = self._engine_switched()
+        if getattr(self, "_updated_alias", None) != alias and not vision and not with_drafter and not switched:
             return False
         quant = self._quant_for(g, filename)
         if not self._model_ready(filename, quant if is_shard(filename) else None):
             return False
-        if getattr(self, "_updated_alias", None) == alias or (vision and self._vision_missing(g, alias)):
+        if switched or getattr(self, "_updated_alias", None) == alias or (vision and self._vision_missing(g, alias)):
             return True
         if quant is None:
             from types import SimpleNamespace
@@ -2521,13 +2558,18 @@ class Supervisor:
             from localcode.models_catalog import drafter_for
             files = self._repo_files(g, filename)
             drafter = drafter_for(g, filename, files[0][0] if files else None)
-            if (drafter is not None and self._drafter_fits(g, filename, drafter)
-                    and (download_requested or with_drafter)
-                    and installed_drafter_path(drafter) is None):
+            own = self._engine_draft(g, filename) if with_drafter and not download_requested else None
+            if own or (drafter is not None and self._drafter_fits(g, filename, drafter)
+                       and (download_requested or with_drafter)
+                       and installed_drafter_path(drafter) is None):
                 def on_draft_progress(msg: str) -> None:
                     self.state = {"state": "downloading", "model": alias, "detail": f"drafter: {msg}",
                                   "pct": combined.pct("drafter: ", _msg_pct(msg))}
-                ok, res = bootstrap.download_drafter(choice_for_quant(g, filename, 0.0, files), on_progress=on_draft_progress, cancel_event=self.cancel)
+                if own:
+                    from localcode import engine
+                    ok, res = engine.download_draft(Path(self.models_dir), own, on_draft_progress, self.cancel)
+                else:
+                    ok, res = bootstrap.download_drafter(choice_for_quant(g, filename, 0.0, files), on_progress=on_draft_progress, cancel_event=self.cancel)
                 if self.cancel.is_set():
                     self._operation_cancelled(previous_process)
                     return
@@ -3157,7 +3199,7 @@ def make_handler(sup: Supervisor):
                                        machine=machine_observations()))
             if u.path == "/engine":   # /settings asks before it switches LocalCode's engine on
                 from localcode import engine
-                return self._json({"problem": engine.mac_problem()})
+                return self._json(engine.status())
             if u.path == "/models_dir":
                 return self._json(sup.models_dir_info())
             if u.path == "/voice/status":
@@ -3266,6 +3308,9 @@ def make_handler(sup: Supervisor):
                 if not pid:
                     return self._json({"error": "pid required"}, 400)
                 return self._json({"ok": True, "remaining": sup.windows.detach(pid)})
+            if u.path == "/engine/install":   # the person agreed to the download in /settings
+                from localcode import engine
+                return self._json(engine.install())
             if u.path == "/select":
                 if not isinstance(body, dict):
                     return self._json({"error": "Expected a JSON object"}, 400)
