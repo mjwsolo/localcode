@@ -7,11 +7,12 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Added
 
-- Experimental: LocalCode's own engine, a fork of Splash, for faster replies on supported models. It is off until you turn on "LocalCode engine" in /settings, and needs an M3 or newer with macOS 26.4 or newer. On a Mac that cannot run it, the switch says why. Turning it on offers the engine as a 118 MB download, and /models offers the drafter a model needs. NemoChonk does not read images on it yet. If the engine cannot load a model or crashes on one, LocalCode runs that model on llama.cpp and tells you. /server shows which engine is in use.
+- Experimental: LocalCode's own engine, a fork of Splash, for faster replies on supported models. It is off until you turn on "LocalCode engine" in /settings, and needs an M3 or newer with macOS 26.4 or newer. On a Mac that cannot run it, the switch says why. Turning it on offers the engine as a 118 MB download and restarts the loaded model on it, and /models offers the drafter a model needs. NemoChonk does not read images on it yet. If the engine cannot load a model or crashes on one, LocalCode runs that model on llama.cpp and tells you. /server shows which engine is in use.
 
 ### Changed
 
 - Remote control and Computer use each have their own switch in /settings, instead of one for all experimental features. Whatever you had on stays on.
+- With low verbosity, opening the "Thinking" summary shows the thinking itself instead of a second closed line.
 
 ## 0.6.0 - 2026-12-19
 

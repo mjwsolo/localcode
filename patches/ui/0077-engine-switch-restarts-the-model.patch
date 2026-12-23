@@ -1,0 +1,143 @@
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index abece73e7c..d79c3d2eec 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -9,7 +9,7 @@ import { DialogThemeList } from "./dialog-theme-list"
+ import { DialogProjectContext } from "./dialog-project-context"
+ import { loadProjectContext } from "../util/project-context"
+ import { useData } from "../context/data"
+-import { getJSON, postJSON } from "../util/localcode"
++import { getJSON, modelName, postJSON, type Status } from "../util/localcode"
+ import { experimentOn } from "../util/localcode-menu"
+ import { Keymap } from "../context/keymap"
+ 
+@@ -46,6 +46,32 @@ export async function checkEngine(
+   return "later"
+ }
+ 
++/** The switch changed: the loaded model restarts on the engine it now asks for, so what the person switched is what
++ * answers next. Returns what to tell them. */
++export async function reloadForEngine(
++  on: boolean,
++  toast: Pick<ReturnType<typeof useToast>, "show">,
++  wait = 1000,
++): Promise<string> {
++  const started = await postJSON<{ state?: string; model?: string; message?: string }>("/engine/reload", {})
++  if (!started.model) return started.message || (on ? "On. The next model you load uses it." : "Off.")
++  const name = modelName(started.model)
++  toast.show({
++    variant: "info",
++    title: "LocalCode engine",
++    message: `Restarting ${name} on ${on ? "LocalCode's engine" : "llama.cpp"}…`,
++    duration: 60_000,
++  })
++  for (;;) {
++    await new Promise((done) => setTimeout(done, wait))
++    const status = await getJSON<Status>("/status")
++    if (status.state === "error") return status.detail || `${name} did not load.`
++    if (status.state !== "ready") continue
++    const engine = status.engine === "localcode" ? "LocalCode's engine" : "llama.cpp"
++    return [`${name} now runs on ${engine}.`, status.engine_note].filter(Boolean).join(" ")
++  }
++}
++
+ function askEngine(install: () => Promise<void>, size: number, context: CheckContext) {
+   const { dialog, toast } = context
+   dialog.replace(() => (
+@@ -88,7 +114,7 @@ type Setting = {
+    * `save` is called once that is done. */
+   check?: (next: unknown, context: CheckContext) => Promise<string | "later">
+   /** Said after the value was saved. */
+-  changed?: (next: unknown) => string
++  changed?: (next: unknown, toast: ReturnType<typeof useToast>) => string | Promise<string>
+   /** What an action row shows where a value would be ("edit", "create", "open"). */
+   actionLabel?: string
+   /** A row that opens a screen rather than holding a value (e.g. Project context): enter or a click runs it. */
+@@ -392,16 +418,13 @@ export const settings: Setting[] = [
+     category: "Experimental",
+     path: ["experimental", "engine"],
+     description:
+-      "Faster replies on supported models. Needs an M3 or newer and macOS 26.4. Used from the next model load.",
++      "Faster replies on supported models. Needs an M3 or newer and macOS 26.4. The loaded model restarts on it.",
+     default: false,
+     values: [false, true],
+     labels: ["off", "on"],
+     keywords: ["engine", "speed", "fast", "metal", "llama.cpp", "splash"],
+     check: (next, context) => checkEngine(next, context),
+-    changed: (next) =>
+-      next === true
+-        ? "On. Load a model in /models to use it; /server shows the engine."
+-        : "Off from the next model load.",
++    changed: (next, toast) => reloadForEngine(next === true, toast),
+   },
+   {
+     title: "Developer tools",
+@@ -633,7 +656,11 @@ export function DialogConfig(props: { current?: string }) {
+         toast.error(error)
+         return false
+       })
+-    if (saved && setting.changed) toast.show({ variant: "info", message: setting.changed(next), duration: 6000 })
++    if (!saved || !setting.changed) return
++    // Not awaited: a reload takes a while, and the next change must not wait for it.
++    void Promise.resolve(setting.changed(next, toast))
++      .catch((error) => `Saved, but the loaded model was not restarted: ${error instanceof Error ? error.message : String(error)}`)
++      .then((message) => toast.show({ variant: "info", title: setting.title, message, duration: 8000 }))
+   }
+ 
+   return (
+diff --git a/packages/tui/src/util/localcode.ts b/packages/tui/src/util/localcode.ts
+index 1b2833f50b..d122eac33d 100644
+--- a/packages/tui/src/util/localcode.ts
++++ b/packages/tui/src/util/localcode.ts
+@@ -25,6 +25,8 @@ export type Status = {
+   import_hint?: string | null
+   /** LocalCode's engine failed on a model and llama.cpp took over; kept until the next such failure. */
+   engine_notice?: string
++  /** What runs the loaded model: "localcode" or "llama.cpp". */
++  engine?: string
+   /** Why the loaded model runs on llama.cpp with the engine on, or what the engine cannot do with it; "" otherwise. */
+   engine_note?: string
+   /** A model download running in the background, apart from the loaded model. */
+diff --git a/packages/tui/test/localcode-settings.test.ts b/packages/tui/test/localcode-settings.test.ts
+index 5672010603..cbbcf55b6d 100644
+--- a/packages/tui/test/localcode-settings.test.ts
++++ b/packages/tui/test/localcode-settings.test.ts
+@@ -1,5 +1,5 @@
+ import { describe, expect, test } from "bun:test"
+-import { checkEngine, settings } from "../src/component/dialog-config"
++import { checkEngine, reloadForEngine, settings } from "../src/component/dialog-config"
+ import { experimentOn } from "../src/util/localcode-menu"
+ 
+ test("setting titles are unique, so a filtered list never shows two rows with one name", () => {
+@@ -117,3 +117,31 @@ test("each experimental feature has its own switch, and the old shared one still
+   expect(experimentOn({ enabled: true }, "computer")).toBe(true)
+   expect(experimentOn({ enabled: true, computer: false }, "computer")).toBe(false)
+ })
++
++describe("the loaded model follows the engine switch", () => {
++  async function run(answers: object[]) {
++    const shown: string[] = []
++    const real = globalThis.fetch
++    globalThis.fetch = (async () => Response.json(answers.shift())) as unknown as typeof fetch
++    process.env.LOCALCODE_CONTROL_URL ??= "http://127.0.0.1:1"
++    process.env.LOCALCODE_CONTROL_TOKEN ??= "t"
++    try {
++      return { said: await reloadForEngine(true, { show: (item: { message: string }) => void shown.push(item.message) } as never, 1), shown }
++    } finally {
++      globalThis.fetch = real
++    }
++  }
++
++  test("it restarts, and the engine that really runs it is named", async () => {
++    const got = await run([{ state: "loading", model: "Qwen4" }, { state: "loading" }, { state: "ready", engine: "localcode", engine_note: "" }])
++    expect(got.shown).toHaveLength(1)
++    expect(got.said).toContain("now runs on LocalCode's engine.")
++    const fell = await run([{ state: "loading", model: "Qwen4" }, { state: "ready", engine: "llama.cpp", engine_note: "Why." }])
++    expect(fell.said).toEndWith("now runs on llama.cpp. Why.")
++  })
++
++  test("nothing to restart says so", async () => {
++    expect(await run([{ message: "" }])).toEqual({ said: "On. The next model you load uses it.", shown: [] })
++    expect((await run([{ message: "Its drafter is missing." }])).said).toBe("Its drafter is missing.")
++  })
++})

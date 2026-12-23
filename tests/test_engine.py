@@ -243,3 +243,24 @@ def test_switching_the_engine_reloads_the_loaded_model(monkeypatch):
     assert not sup._engine_switched()
     sup._engine_on = True
     assert sup._engine_switched()
+
+
+def test_the_switch_restarts_the_loaded_model_only_when_that_changes_its_engine(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    sup = _supervisor(tmp_path, monkeypatch)
+    asked = []
+    sup.current, sup.state, sup._engine_on, sup.engine = "Qwen4", {"state": "ready"}, False, "llama.cpp"
+    sup._current_group = lambda: SimpleNamespace(key="qwen-4")
+    sup._model_path = lambda alias: tmp_path / "Qwen4-00001-of-00002.gguf"
+    sup.select = lambda *a: asked.append(a) or {"ok": True, "model": "Qwen4", "state": "loading"}
+    monkeypatch.setattr(engine, "mac_problem", lambda: "")
+    monkeypatch.setattr(engine, "missing_draft", lambda *a: SimpleNamespace(size_gb=0.8))
+    assert "0.8 GB" in sup.engine_reload()["message"] and not asked
+    monkeypatch.setattr(engine, "missing_draft", lambda *a: None)
+    assert sup.engine_reload() == {"model": "Qwen4", "state": "loading"}
+    assert asked == [("qwen-4", "Qwen4-00001-of-00002.gguf")]
+    sup.select = lambda *a: {"error": "busy", "force_required": True}
+    assert "A reply is running" in sup.engine_reload()["message"]
+    monkeypatch.setattr(engine, "enabled", lambda: False)   # off again: it never left llama.cpp
+    sup._engine_on = True
+    assert sup.engine_reload() == {"message": ""}

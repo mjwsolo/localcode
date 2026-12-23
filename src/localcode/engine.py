@@ -86,7 +86,7 @@ class Release(NamedTuple):
 
 
 RELEASE = Release("1", "https://github.com/mjwsolo/localcode/releases/download/engine-1/localcode-engine.tar.gz",
-                  118_363_021, "d868192704f8e56d57b1064e0364084781426de125dc2057ebd88732ec00d2d8")
+                  118_363_150, "5f050fa705b27b8c247d00f36efd7860514bc0ff3ec0df0e8998785a4d5e2271")
 
 
 def install_dir() -> Path:

@@ -773,6 +773,31 @@ class Supervisor:
         except Exception:  # noqa: BLE001 - without an answer the loaded model stays
             return False
 
+    def engine_reload(self) -> dict:
+        """Restart the loaded model on the engine /settings now asks for. ``model`` when one restarts; else
+        ``message`` says why it stays, "" when nothing is loaded or it already runs where it should."""
+        from localcode import engine
+        group = self._current_group()
+        if self.state["state"] == "loading":
+            return {"message": "Saved. A model is loading: choose it again in /models when it is done."}
+        if group is None or self.state["state"] != "ready" or not self._engine_switched():
+            return {"message": ""}
+        path = self._model_path(self.current)
+        if engine.enabled():
+            model = engine.model_for(self._gguf_meta(path))
+            if model is None:
+                return {"message": "On. LocalCode's engine does not support the loaded model yet, so it stays on llama.cpp."}
+            if missing := engine.missing_draft(Path(self.models_dir), self._gguf_meta(path)):
+                return {"message": f"On. Choose the loaded model again in /models to download its drafter ({missing.size_gb:.1f} GB)."}
+        elif getattr(self, "engine", "") != "localcode":
+            return {"message": ""}
+        got = self.select(group.key, path.name)
+        if got.get("force_required"):
+            return {"message": "Saved. A reply is running, so choose the model again in /models when it is done."}
+        if "error" in got:
+            return {"message": f"Saved, but the loaded model was not restarted: {got['error']}"}
+        return {"model": got["model"], "state": got.get("state")} if not got.get("already_loaded") else {"message": ""}
+
     @staticmethod
     def _gguf_meta(gguf: Path) -> dict | None:
         from localcode.config import load_config
@@ -3311,6 +3336,8 @@ def make_handler(sup: Supervisor):
             if u.path == "/engine/install":   # the person agreed to the download in /settings
                 from localcode import engine
                 return self._json(engine.install())
+            if u.path == "/engine/reload":    # the switch in /settings was just changed
+                return self._json(sup.engine_reload())
             if u.path == "/select":
                 if not isinstance(body, dict):
                     return self._json({"error": "Expected a JSON object"}, 400)
