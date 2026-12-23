@@ -1,0 +1,15 @@
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+index 79743c6701..f8d2c361be 100644
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -252,7 +252,9 @@ export function Session(props: {
+   // High opens exploration and instruction summaries by default; everything else starts collapsed.
+   const groupExpanded = (groupID: string, kind: GroupKind) =>
+     sessionTabs.groupExpanded(sessionID, groupID) ??
+-    (verbosity() === "high" && (kind === "exploration" || kind === "instructions"))
++    // Under low verbosity thoughts sit inside a one-line summary: opening it shows their text, not one more closed line.
++    ((verbosity() === "high" && (kind === "exploration" || kind === "instructions")) ||
++      (verbosity() === "low" && kind === "reasoning"))
+   const groupedKind = (kind: GroupKind) =>
+     kind === "reasoning" ? thinkingMode() === "hide" : kind === "exploration" ? groupExploration() : true
+ 

@@ -5,7 +5,7 @@ description: Use LocalCode on your Mac from your iPhone, over Tailscale.
 
 `/remote` lets you use the LocalCode window you have open from your iPhone. It is
 [Experimental](/localcode/reference/experimental), so the command shows up in `/` only after you switch on
-Experimental features in `/settings`.
+Remote control in `/settings`.
 
 ## Set up
 

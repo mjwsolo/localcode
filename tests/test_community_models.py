@@ -196,18 +196,21 @@ def home(tmp_path, monkeypatch):
     hf_community._meta.clear()
 
 
-def _experimental(home, on: bool):
+def _experimental(home, on: bool, **own: bool):
     d = home / "config" / "localcode-agent"
     d.mkdir(parents=True, exist_ok=True)
-    (d / "cli.json").write_text(json.dumps({"experimental": {"enabled": on}}))
+    (d / "cli.json").write_text(json.dumps({"experimental": {"enabled": on, **own}}))
 
 
 def test_switch_reads_cli_json(home):
-    assert not hf_community.enabled()
-    _experimental(home, True)
-    assert hf_community.enabled()
-    _experimental(home, False)
-    assert not hf_community.enabled()
+    on = lambda: (hf_community.experiment_on("remote"), hf_community.experiment_on("computer"))  # noqa: E731
+    assert on() == (False, False)
+    _experimental(home, True)              # the old switch for both
+    assert on() == (True, True)
+    _experimental(home, True, computer=False)
+    assert on() == (True, False)
+    _experimental(home, False, computer=True)
+    assert on() == (False, True)
 
 
 META = {"sha": "a" * 40, "gguf": {"architecture": "llama", "chat_template": TOOLS}, "cardData": {"license": "mit"}}

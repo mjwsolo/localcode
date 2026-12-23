@@ -1,0 +1,305 @@
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index 169ce49c0b..3c290aeb0e 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -701,6 +701,18 @@ function App() {
+     toast.show({ variant: "info", title: "Import", message: hint, duration: 12000 })
+   })
+ 
++  // LocalCode's engine failed on a model, or cannot do all of what llama.cpp does with it: said once. A memo,
++  // since every status poll is a new object and would show it again.
++  const engineNotice = createMemo(() => lastStatus()?.engine_notice)
++  createEffect(
++    on(
++      engineNotice,
++      (notice) => {
++        if (notice) toast.show({ variant: "warning", title: "LocalCode engine", message: notice, duration: 12000 })
++      },
++    ),
++  )
++
+   const copyOnSelectEnabled = () =>
+     (config.data.terminal?.copy ?? (process.platform === "win32" ? "manual" : "select")) === "select"
+ 
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index bc80433153..5383e601ac 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -2,15 +2,71 @@ import { createMemo, createSignal } from "solid-js"
+ import { useConfig, useNewDesigns } from "../config"
+ import { useThemes } from "../context/theme"
+ import { useDialog, type DialogContext } from "../ui/dialog"
++import { DialogConfirm } from "../ui/dialog-confirm"
+ import { DialogSelect, DialogSelectChoice } from "../ui/dialog-select"
+ import { useToast } from "../ui/toast"
+ import { DialogThemeList } from "./dialog-theme-list"
+ import { DialogProjectContext } from "./dialog-project-context"
+ import { loadProjectContext } from "../util/project-context"
+ import { useData } from "../context/data"
+-import { postJSON } from "../util/localcode"
++import { getJSON, postJSON } from "../util/localcode"
+ import { Keymap } from "../context/keymap"
+ 
++type CheckContext = { dialog: DialogContext; toast: ReturnType<typeof useToast>; save: () => Promise<void> }
++
++type EngineStatus = { problem: string; download_mb?: number; installing?: boolean; pct?: number | null; error?: string }
++
++/** Switching LocalCode's engine on: refused with the reason on a Mac that cannot run it (a switch that does nothing
++ * would mislead), and where the engine is not installed its download is offered with its size. */
++export async function checkEngine(
++  next: unknown,
++  context: CheckContext,
++  wait = 1000,
++  ask: (install: () => Promise<void>, size: number) => unknown = (install, size) => askEngine(install, size, context),
++): Promise<string | "later"> {
++  if (next !== true) return ""
++  const status = await getJSON<EngineStatus>("/engine")
++  if (status.problem || !status.download_mb) return status.problem
++  if (status.installing) return "LocalCode's engine is still downloading. It switches on when that is done."
++  const { toast, save } = context
++  const title = "LocalCode engine"
++  async function install() {
++    let now = await postJSON<EngineStatus>("/engine/install", {})
++    while (now.installing) {
++      toast.show({ variant: "info", title, message: `Downloading: ${now.pct ?? 0}%`, duration: wait * 5 })
++      await new Promise((done) => setTimeout(done, wait))
++      now = await getJSON<EngineStatus>("/engine")
++    }
++    const failed = now.problem || now.error || (now.download_mb ? "The download did not finish. Try again." : "")
++    if (failed) return toast.show({ variant: "error", title, message: failed, duration: 12000 })
++    await save()
++  }
++  await ask(install, status.download_mb)
++  return "later"
++}
++
++function askEngine(install: () => Promise<void>, size: number, context: CheckContext) {
++  const { dialog, toast } = context
++  dialog.replace(() => (
++    <DialogConfirm
++      title="Download LocalCode's engine?"
++      message={`${size} MB, once. Supported models reply faster with it.`}
++      label={{ confirm: "Download", cancel: "Not now" }}
++      onConfirm={() =>
++        void install().catch((error) =>
++          toast.show({
++            variant: "error",
++            title: "LocalCode engine",
++            message: error instanceof Error ? error.message : String(error),
++            duration: 12000,
++          }),
++        )
++      }
++      onCancel={() => queueMicrotask(() => dialog.replace(() => <DialogConfig current="experimental.engine" />))}
++    />
++  ))
++}
++
+ type Setting = {
+   title: string
+   category: string
+@@ -27,6 +83,11 @@ type Setting = {
+   keywords?: readonly string[]
+   /** Under the "new-designs" experiment, enter opens this picker instead of cycling. ←/→ still cycle. */
+   open?: (dialog: DialogContext) => void
++  /** Why this value cannot be chosen here, or "" when it can. "later" when the person was asked something first and
++   * `save` is called once that is done. */
++  check?: (next: unknown, context: CheckContext) => Promise<string | "later">
++  /** Said after the value was saved. */
++  changed?: (next: unknown) => string
+   /** What an action row shows where a value would be ("edit", "create", "open"). */
+   actionLabel?: string
+   /** A row that opens a screen rather than holding a value (e.g. Project context): enter or a click runs it. */
+@@ -315,6 +376,22 @@ export const settings: Setting[] = [
+     labels: ["off", "on"],
+     keywords: ["experimental", "labs", "beta", "remote", "phone", "iphone", "preview"],
+   },
++  {
++    title: "LocalCode engine",
++    category: "Experimental",
++    path: ["experimental", "engine"],
++    description:
++      "Faster replies on supported models. Needs an M3 or newer and macOS 26.4. Used from the next model load.",
++    default: false,
++    values: [false, true],
++    labels: ["off", "on"],
++    keywords: ["engine", "speed", "fast", "metal", "llama.cpp", "splash"],
++    check: (next, context) => checkEngine(next, context),
++    changed: (next) =>
++      next === true
++        ? "On. Load a model in /models to use it; /server shows the engine."
++        : "Off from the next model load.",
++  },
+   {
+     title: "Developer tools",
+     category: "Debug",
+@@ -521,7 +598,16 @@ export function DialogConfig(props: { current?: string }) {
+       ? choices[(choices.indexOf(current) + direction + choices.length) % choices.length]
+       : Math.min(setting.max!, Math.max(setting.min!, Number(current) + direction * setting.step!))
+     if (next === current) return
+-    await config
++    const problem = await setting
++      .check?.(next, { dialog, toast, save: () => save(setting, next) })
++      .catch((error) => `Could not check this Mac: ${String(error)}`)
++    if (problem === "later") return
++    if (problem) return toast.show({ variant: "error", title: setting.title, message: problem, duration: 12000 })
++    await save(setting, next)
++  }
++
++  async function save(setting: Setting, next: unknown) {
++    const saved = await config
+       .update((draft) => {
+         const parent = setting.path.slice(0, -1).reduce<Record<string, unknown>>((result, key) => {
+           if (!result[key] || typeof result[key] !== "object") result[key] = {}
+@@ -529,7 +615,12 @@ export function DialogConfig(props: { current?: string }) {
+         }, draft)
+         parent[setting.path.at(-1)!] = next
+       })
+-      .catch(toast.error)
++      .then(() => true)
++      .catch((error) => {
++        toast.error(error)
++        return false
++      })
++    if (saved && setting.changed) toast.show({ variant: "info", message: setting.changed(next), duration: 6000 })
+   }
+ 
+   return (
+diff --git a/packages/tui/src/component/dialog-localcode-model.tsx b/packages/tui/src/component/dialog-localcode-model.tsx
+index 0923301ff2..e701af84b1 100644
+--- a/packages/tui/src/component/dialog-localcode-model.tsx
++++ b/packages/tui/src/component/dialog-localcode-model.tsx
+@@ -906,7 +906,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+     let shown = started
+     let ready = 0
+     let silent = 0
+-    // What the download left out (a drafter, image support), said once the model is loaded.
++    // What the download left out (a drafter, image support), or LocalCode's engine cannot do with this model.
+     let missing = ""
+     const timer = setInterval(async () => {
+       if (ready) {
+@@ -964,7 +964,7 @@ export function DialogLocalcodeQuant(props: { group: Group; onBack?: () => void;
+           return
+         }
+         ready = Date.now()
+-        missing = st.detail ?? ""
++        missing = [st.detail, st.engine_note].filter(Boolean).join(" ")
+         return
+       }
+       if (st.state === "error") {
+diff --git a/packages/tui/src/util/localcode.ts b/packages/tui/src/util/localcode.ts
+index 59cca79751..1b2833f50b 100644
+--- a/packages/tui/src/util/localcode.ts
++++ b/packages/tui/src/util/localcode.ts
+@@ -23,6 +23,10 @@ export type Status = {
+   bench_running?: boolean
+   /** One-time pointer to /import, set by the supervisor the first time other agents' settings are seen. */
+   import_hint?: string | null
++  /** LocalCode's engine failed on a model and llama.cpp took over; kept until the next such failure. */
++  engine_notice?: string
++  /** Why the loaded model runs on llama.cpp with the engine on, or what the engine cannot do with it; "" otherwise. */
++  engine_note?: string
+   /** A model download running in the background, apart from the loaded model. */
+   download?: Download | null
+ }
+diff --git a/packages/tui/test/localcode-settings.test.ts b/packages/tui/test/localcode-settings.test.ts
+index 8cceb5f05a..e8d5751ae8 100644
+--- a/packages/tui/test/localcode-settings.test.ts
++++ b/packages/tui/test/localcode-settings.test.ts
+@@ -1,5 +1,5 @@
+-import { expect, test } from "bun:test"
+-import { settings } from "../src/component/dialog-config"
++import { describe, expect, test } from "bun:test"
++import { checkEngine, settings } from "../src/component/dialog-config"
+ 
+ test("setting titles are unique, so a filtered list never shows two rows with one name", () => {
+   const titles = settings.map((setting) => setting.title)
+@@ -21,7 +21,7 @@ test("web search is on the recommended services unless changed, and says who get
+   const row = settings.find((setting) => setting.path.join(".") === "session.websearch")!
+   expect(row.values).toEqual(["recommended", "duckduckgo", "off"])
+   expect(row.default).toBe("recommended")
+-  expect(row.description).toContain("Exa")
++  expect(row.description).toContain("Parallel")
+ })
+ 
+ test("rarely used settings sit last under their own heading", () => {
+@@ -30,3 +30,79 @@ test("rarely used settings sit last under their own heading", () => {
+   expect(more.at(0)!.index + more.length).toBe(settings.length)
+   expect(more.map((item) => item.setting.title)).toContain("Scroll on send")
+ })
++
++test("LocalCode's engine is off by default and says what it needs", () => {
++  const row = settings.find((setting) => setting.path.join(".") === "experimental.engine")!
++  expect(row.category).toBe("Experimental")
++  expect(row.default).toBe(false)
++  expect(row.description).toContain("macOS 26.4")
++  expect(row.check).toBeDefined()
++})
++
++describe("switching LocalCode's engine on", () => {
++  // Answers of the supervisor's /engine, one per request, and what the person was shown.
++  async function run(answers: object[], agrees = false) {
++    const shown: string[] = []
++    const asked: string[] = []
++    let saved = 0
++    const real = globalThis.fetch
++    globalThis.fetch = (async (url: unknown) => {
++      asked.push(new URL(String(url)).pathname)
++      return Response.json(answers.shift())
++    }) as unknown as typeof fetch
++    process.env.LOCALCODE_CONTROL_URL ??= "http://127.0.0.1:1"
++    process.env.LOCALCODE_CONTROL_TOKEN ??= "t"
++    try {
++      const context = {
++        toast: { show: (item: { message: string }) => void shown.push(item.message) },
++        save: async () => void saved++,
++      }
++      const result = await checkEngine(true, context as never, 1, (install) => {
++        if (agrees) return install()
++      })
++      return { result, shown, asked, saved }
++    } finally {
++      globalThis.fetch = real
++    }
++  }
++
++  test("a Mac that cannot run it gets the reason and no download", async () => {
++    expect(await run([{ problem: "too old" }])).toMatchObject({ result: "too old", saved: 0, asked: ["/engine"] })
++  })
++
++  test("nothing is downloaded before the person agrees", async () => {
++    expect(await run([{ problem: "", download_mb: 118 }])).toMatchObject({
++      result: "later",
++      saved: 0,
++      asked: ["/engine"],
++    })
++  })
++
++  test("after agreeing it shows progress and switches on only when installed", async () => {
++    const got = await run(
++      [
++        { problem: "", download_mb: 118 },
++        { problem: "", download_mb: 118, installing: true, pct: 40 },
++        { problem: "" },
++      ],
++      true,
++    )
++    expect(got).toMatchObject({
++      saved: 1,
++      asked: ["/engine", "/engine/install", "/engine"],
++      shown: ["Downloading: 40%"],
++    })
++  })
++
++  test("a failed download says why and stays off", async () => {
++    const got = await run(
++      [
++        { problem: "", download_mb: 118 },
++        { problem: "", download_mb: 118, installing: true, pct: 3 },
++        { problem: "", download_mb: 118, installing: false, error: "no disk" },
++      ],
++      true,
++    )
++    expect(got).toMatchObject({ saved: 0, shown: ["Downloading: 3%", "no disk"] })
++  })
++})

@@ -390,6 +390,8 @@ class Supervisor:
             return {"vision": False, "vision_available": False, "vision_size_gb": 0.0}
         from localcode.ui.server_cmd import catalog_choice, mmproj_for
         choice = catalog_choice(str(self._model_path(self.current)))
+        if getattr(self, "engine", "") == "localcode" and getattr(self, "_engine_blind", False):
+            return {"vision": False, "vision_available": False, "vision_size_gb": 0.0}
         ready = mmproj_for(str(self._model_path(self.current))) is not None
         # Downloaded, but the running server started without it.
         on = ready and getattr(self, "_vision_waits", None) != self.current
@@ -740,7 +742,99 @@ class Supervisor:
         except RuntimeError:
             pass  # The supervisor is shutting down.
 
-    def start(self, alias: str, *, prepared: list[str] | None = None) -> bool:
+    def _own_engine(self, cmd: list[str], gguf: Path) -> list[str] | None:
+        """LocalCode's own engine for this launch (localcode.engine), or None for llama.cpp."""
+        try:
+            from localcode import engine
+            self.engine_note = ""
+            self._engine_on = engine.enabled()
+            if not self._engine_on:
+                return None
+            meta = self._gguf_meta(gguf)
+            self.engine_note = engine.problem(cmd, Path(self.models_dir), meta)
+            if self.engine_note:
+                return None
+            self._engine_blind = "--mmproj" in cmd and not engine.model_for(meta).images
+            if self._engine_blind:
+                self.engine_note = "This model cannot read images on LocalCode's engine yet. To use images, switch the engine off in /settings."
+                self.engine_notice = self.engine_note
+            return engine.command(cmd, gguf, Path(self.models_dir), meta)
+        except Exception as e:  # noqa: BLE001 - choosing the faster engine must never stop a load
+            log(f"supervisor: own engine skipped: {type(e).__name__}")
+            self.engine_note = "LocalCode's engine could not be checked. The details are in the log."
+            return None
+
+    def _engine_switched(self) -> bool:
+        """The LocalCode engine switch changed since the loaded model started, in a way that changes what runs it."""
+        try:
+            from localcode import engine
+            on = engine.enabled()
+            return on != getattr(self, "_engine_on", on) and (not on or not engine.mac_problem())
+        except Exception:  # noqa: BLE001 - without an answer the loaded model stays
+            return False
+
+    def engine_reload(self, with_drafter: bool = False) -> dict:
+        """Restart the loaded model on the engine /settings now asks for, so nobody has to choose it again.
+        ``model`` with its ``state`` when it restarts or already runs where it should; ``waiting`` while a load or a
+        reply has to finish first (the caller asks again); ``drafter_gb`` when the engine needs a drafter that is not
+        here, fetched once the person agreed (``with_drafter``); else ``message`` says why it stays, "" when nothing
+        is loaded."""
+        from localcode import engine
+        if self.state["state"] in ("loading", "downloading"):
+            return {"waiting": "load"}
+        group = self._current_group()
+        if group is None or self.state["state"] != "ready":
+            return {"message": ""}
+        if not self._engine_switched():
+            return {"model": self.current, "state": "ready"}
+        path = self._model_path(self.current)
+        if engine.enabled():
+            if engine.model_for(self._gguf_meta(path)) is None:
+                return {"message": "On. LocalCode's engine does not support the loaded model yet, so it stays on llama.cpp."}
+            if not with_drafter and engine.missing_draft(Path(self.models_dir), self._gguf_meta(path)):
+                if missing := self._engine_draft(group, path.name):
+                    return {"model": self.current, "drafter_gb": missing.size_gb}
+                return {"message": "On. This Mac has no memory left for the loaded model's drafter, so it stays on llama.cpp."}
+        elif getattr(self, "engine", "") != "localcode":
+            return {"message": ""}
+        got = self.select(group.key, path.name, **({"with_drafter": True} if with_drafter else {}))
+        if got.get("force_required"):
+            return {"waiting": "reply"}
+        if "error" in got:
+            return {"message": f"Saved, but the loaded model was not restarted: {got['error']}"}
+        return {"model": got["model"], "state": got.get("state")}
+
+    @staticmethod
+    def _gguf_meta(gguf: Path) -> dict | None:
+        from localcode.config import load_config
+        from localcode.runtime import LocalCodeRuntimeGateway
+        return LocalCodeRuntimeGateway(load_config().runtime)._gguf_kv_meta(str(gguf))
+
+    def _engine_draft(self, group, filename: str):
+        """The drafter LocalCode's engine would run this installed model with but does not have (engine.Model)."""
+        try:
+            from localcode import engine
+            if not engine.enabled():
+                return None
+            model = engine.missing_draft(Path(self.models_dir), self._gguf_meta(self.models_dir / filename))
+            return model if model and self._drafter_fits(group, filename, model) else None
+        except Exception as e:  # noqa: BLE001 - only an offer in the picker depends on it
+            log(f"supervisor: engine drafter not offered: {type(e).__name__}")
+            return None
+
+    def _engine_ctx_too_small(self, llama_cmd: list[str]) -> bool:
+        """LocalCode's engine serves the chat its memory plan holds. One too short to work in is not worth its speed
+        where llama.cpp fits a longer one."""
+        from localcode.model_config import MIN_USABLE_CTX
+        return self.ctx < min(MIN_USABLE_CTX, int(llama_cmd[llama_cmd.index("--ctx-size") + 1]) // max(self.slots, 1))
+
+    def _engine_failed(self, alias: str, what: str) -> None:
+        """LocalCode's engine let this model down: llama.cpp runs it instead, and the person is told."""
+        self.engine_note = f"LocalCode's engine {what}, so it runs on llama.cpp for now."
+        self.engine_notice = f"{alias}: {self.engine_note}"
+        log(f"supervisor: {self.engine_notice}")
+
+    def start(self, alias: str, *, prepared: list[str] | None = None, own_engine: bool = True) -> bool:
         """Launch llama-server for ``alias`` and wait while the load progresses.
 
         There is no fixed deadline: a large or SSD-streamed model and a cold
@@ -773,7 +867,10 @@ class Supervisor:
             except Exception as e:  # noqa: BLE001
                 log(f"supervisor: prompt cache left at its launch size: {e}")
             self.ctx = self.ctx_total = int(cmd[cmd.index("--ctx-size") + 1])
+            llama_cmd, own = cmd, self._own_engine(cmd, gguf) if own_engine else None
             self.slots = int(cmd[cmd.index("--parallel") + 1]) if "--parallel" in cmd else 1
+            cmd = own or cmd
+            self.engine = "localcode" if own else "llama.cpp"
             from localcode.ui.auth import redact_command
             self._rotate_server_log()
             self.log.write(f"\n=== {time.ctime()} {' '.join(redact_command(cmd))}\n".encode())
@@ -801,6 +898,9 @@ class Supervisor:
                 self.load_failure = LOAD_CANCELLED
                 return False
             if process.poll() is not None:
+                if own:
+                    self._engine_failed(alias, "could not load this model")
+                    return self.start(alias, prepared=llama_cmd, own_engine=False)
                 self.load_failure = self._explain_load_failure(alias, gguf, launch_offset, stalled=False)
                 return False
             if self.healthy():
@@ -809,6 +909,12 @@ class Supervisor:
                 # the UI builds the model's entry when the alias first appears in /status and
                 # does not rebuild it for a later change to the levels alone.
                 self._probe_props(alias)
+                if own and self._engine_ctx_too_small(llama_cmd):
+                    with self._process_lock:
+                        if self.proc is process:
+                            self.stop()
+                    self._engine_failed(alias, "has room for only a very short chat with this model on this Mac")
+                    return self.start(alias, prepared=llama_cmd, own_engine=False)
                 self.current = alias
                 self._current_path = gguf.absolute()
                 self._vision_waits = self._updated_alias = None   # this launch uses the files on disk now
@@ -825,6 +931,9 @@ class Supervisor:
             with self._process_lock:
                 if self.proc is process:
                     self.stop()
+            if own:
+                self._engine_failed(alias, "stopped responding while loading this model")
+                return self.start(alias, prepared=llama_cmd, own_engine=False)
             self.load_failure = self._explain_load_failure(alias, gguf, launch_offset, stalled=True)
         return False
 
@@ -890,7 +999,8 @@ class Supervisor:
     def _start_warmup(self, alias: str) -> None:
         self._context_ready = False
         from localcode.ui import warmup
-        if not warmup.enabled():
+        # The own engine keeps its prompt cache on disk itself, so the prefix is already there.
+        if not warmup.enabled() or getattr(self, "engine", "") == "localcode":
             self._warm_status = "disabled"
             return
         self._warm_status = "checking"
@@ -1203,7 +1313,10 @@ class Supervisor:
                 self.cancel.clear()
                 log(f"supervisor: {failure['detail'].split('. ')[0]}; restarting {alias} once")
                 self.state = {"state": "loading", "model": alias, "detail": "restarting after a crash", "pct": None}
-                if self.start(alias):
+                crashed_own = getattr(self, "engine", "") == "localcode"
+                if crashed_own:   # the same launch could end the same way; llama.cpp also runs every model it does
+                    self._engine_failed(alias, "crashed on this model")
+                if self.start(alias, **({"own_engine": False} if crashed_own else {})):
                     self.state = {"state": "ready", "model": alias, "detail": "", "pct": None}
                     log(f"supervisor: {alias} restarted after a crash")
                 else:
@@ -1241,6 +1354,8 @@ class Supervisor:
         return dict(state, server_running=running, server_ready=ready,
                     sleeping=sleep == "asleep", waking=sleep == "waking",
                     version=localcode.__version__, process_id=getattr(process, "pid", None),
+                    engine=getattr(self, "engine", "") if running else "",
+                    engine_note=getattr(self, "engine_note", ""), engine_notice=getattr(self, "engine_notice", ""),
                     warmup=getattr(self, "_warm_status", "idle"))
 
     def server_action(self, action: str, *, force: bool = False) -> dict:
@@ -1828,6 +1943,8 @@ class Supervisor:
     def _missing_drafter_gb(self, q, group) -> float:
         """Size, to one decimal, of the drafter an installed version would use but does not have (0 when none)."""
         try:
+            if model := self._engine_draft(group, q.filename):   # it runs with this one instead of the catalog's
+                return max(0.1, round(model.size_gb, 1))
             from localcode.models_catalog import drafter_for
             shards = getattr(q, "shards", ()) or ()
             drafter = drafter_for(group, q.filename, shards[0][0] if shards else None)
@@ -2023,14 +2140,15 @@ class Supervisor:
                 self.lock.release()
 
     def _reload_wanted(self, g, filename: str, alias: str, *, vision: bool, with_drafter: bool) -> bool:
-        """The loaded model must load again: its file was updated, or the user agreed to a drafter or image
-        support it lacks. Never when its weights are not here: that would download them again."""
-        if getattr(self, "_updated_alias", None) != alias and not vision and not with_drafter:
+        """The loaded model must load again: its file was updated, the engine was switched in /settings, or the
+        user agreed to a drafter or image support it lacks. Never when its weights are not here: that would download them again."""
+        switched = self._engine_switched()
+        if getattr(self, "_updated_alias", None) != alias and not vision and not with_drafter and not switched:
             return False
         quant = self._quant_for(g, filename)
         if not self._model_ready(filename, quant if is_shard(filename) else None):
             return False
-        if getattr(self, "_updated_alias", None) == alias or (vision and self._vision_missing(g, alias)):
+        if switched or getattr(self, "_updated_alias", None) == alias or (vision and self._vision_missing(g, alias)):
             return True
         if quant is None:
             from types import SimpleNamespace
@@ -2483,13 +2601,18 @@ class Supervisor:
             from localcode.models_catalog import drafter_for
             files = self._repo_files(g, filename)
             drafter = drafter_for(g, filename, files[0][0] if files else None)
-            if (drafter is not None and self._drafter_fits(g, filename, drafter)
-                    and (download_requested or with_drafter)
-                    and installed_drafter_path(drafter) is None):
+            own = self._engine_draft(g, filename) if with_drafter and not download_requested else None
+            if own or (drafter is not None and self._drafter_fits(g, filename, drafter)
+                       and (download_requested or with_drafter)
+                       and installed_drafter_path(drafter) is None):
                 def on_draft_progress(msg: str) -> None:
                     self.state = {"state": "downloading", "model": alias, "detail": f"drafter: {msg}",
                                   "pct": combined.pct("drafter: ", _msg_pct(msg))}
-                ok, res = bootstrap.download_drafter(choice_for_quant(g, filename, 0.0, files), on_progress=on_draft_progress, cancel_event=self.cancel)
+                if own:
+                    from localcode import engine
+                    ok, res = engine.download_draft(Path(self.models_dir), own, on_draft_progress, self.cancel)
+                else:
+                    ok, res = bootstrap.download_drafter(choice_for_quant(g, filename, 0.0, files), on_progress=on_draft_progress, cancel_event=self.cancel)
                 if self.cancel.is_set():
                     self._operation_cancelled(previous_process)
                     return
@@ -3100,8 +3223,8 @@ def make_handler(sup: Supervisor):
                                        bench_running=sup.bench_status().get("state") == "running",
                                        **sup.context_info(), **sup.vision_info(), **sup.thinking_info()))
             if u.path == "/plugins":
-                from localcode.hf_community import enabled as experimental_enabled
-                return self._json(sup.plugins.listing() if experimental_enabled() else {"plugins": []})
+                from localcode.hf_community import experiment_on
+                return self._json(sup.plugins.listing() if experiment_on("computer") else {"plugins": []})
             if u.path == "/server":
                 from localcode.ui.ports import preferred_port
                 from localcode.ui.diagnostics import machine_observations, timing_summary
@@ -3117,6 +3240,9 @@ def make_handler(sup: Supervisor):
                                        **sup.context_info(),
                                        performance=timing_summary(sup._timing.samples if sup._timing else []),
                                        machine=machine_observations()))
+            if u.path == "/engine":   # /settings asks before it switches LocalCode's engine on
+                from localcode import engine
+                return self._json(engine.status())
             if u.path == "/models_dir":
                 return self._json(sup.models_dir_info())
             if u.path == "/voice/status":
@@ -3149,9 +3275,9 @@ def make_handler(sup: Supervisor):
             except json.JSONDecodeError:
                 return self._json({"error": "bad json"}, 400)
             if u.path in ("/plugins/install", "/plugins/permissions", "/plugins/enable"):
-                from localcode.hf_community import enabled as experimental_enabled
-                if not experimental_enabled() and not (u.path == "/plugins/enable" and isinstance(body, dict) and body.get("on") is False):
-                    return self._json({"error": "Enable Experimental features in Settings first."}, 409)
+                from localcode.hf_community import experiment_on
+                if not experiment_on("computer") and not (u.path == "/plugins/enable" and isinstance(body, dict) and body.get("on") is False):
+                    return self._json({"error": "Turn on Computer use in /settings first."}, 409)
             if u.path in ("/plugins/install", "/plugins/remove"):
                 result = sup.plugins.start(body, u.path.rsplit("/", 1)[1])
                 return self._json(result, 409 if "error" in result else 200)
@@ -3225,6 +3351,11 @@ def make_handler(sup: Supervisor):
                 if not pid:
                     return self._json({"error": "pid required"}, 400)
                 return self._json({"ok": True, "remaining": sup.windows.detach(pid)})
+            if u.path == "/engine/install":   # the person agreed to the download in /settings
+                from localcode import engine
+                return self._json(engine.install())
+            if u.path == "/engine/reload":    # the switch in /settings was just changed
+                return self._json(sup.engine_reload(isinstance(body, dict) and body.get("with_drafter") is True))
             if u.path == "/select":
                 if not isinstance(body, dict):
                     return self._json({"error": "Expected a JSON object"}, 400)

@@ -118,6 +118,10 @@ class Runtime:
         self.links = links = self.home / ".local/share/localcode/models"; links.mkdir(parents=True)
         for f in MODELS_DIR.glob("*.gguf"):
             if f.is_file(): (links / f.name).symlink_to(f)
+        if (MODELS_DIR / "drafts").is_dir():   # the own engine's drafters (localcode.engine)
+            (links / "drafts").symlink_to(MODELS_DIR / "drafts")
+            (self.home / ".config/localcode-agent").mkdir(parents=True)   # and its switch in /settings
+            (self.home / ".config/localcode-agent/cli.json").write_text('{"experimental": {"engine": true}}')
         # Browser builds already on this machine are shared the same way; none is fetched.
         browsers = Path.home() / "Library/Caches/ms-playwright"
         if browsers.is_dir():

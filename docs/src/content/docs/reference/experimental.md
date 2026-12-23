@@ -9,14 +9,15 @@ between releases.
 
 ## Switch them on
 
-Open `/settings` and switch on **Experimental features**.
+Open `/settings` and go to **Experimental**. Each feature has its own switch.
 
 ## What is experimental now
 
 | Feature | What it does |
 | --- | --- |
-| Remote control from your phone (`/remote`) | Use LocalCode on your Mac from your iPhone over Tailscale. See [Control it from your iPhone](/localcode/guides/iphone/). It shows in `/` only after you switch on Experimental features. |
-| Computer use | The model can see and use your Mac's apps, asking you first. With Experimental features on, install it from `/plugins`. It starts off, and every click and keystroke asks first. |
+| Remote control from your phone (`/remote`) | Use LocalCode on your Mac from your iPhone over Tailscale. See [Control it from your iPhone](/localcode/guides/iphone/). It shows in `/` only after you switch on Remote control. |
+| Computer use | The model can see and use your Mac's apps, asking you first. With Computer use on, install it from `/plugins`. It starts off, and every click and keystroke asks first. |
+| LocalCode engine | Faster replies on supported models. Needs an M3 or newer and macOS 26.4 or newer. |
 
 ## Tell us how it goes
 

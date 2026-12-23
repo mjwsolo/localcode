@@ -184,7 +184,7 @@ export async function control(input: ControlInput, host: ControlHost): Promise<s
   if (action === "permissions") {
     const auto = /^auto/i.test(name);
     if (!auto && !/^(ask|prompt)$/i.test(name)) throw new Error("permissions is ask or auto.");
-    if (auto) await host.ask("Auto-accept permission requests (no more questions before most actions)");
+    if (auto) await host.ask("Auto-accept every permission request (no more questions, even outside the project or the sandbox)");
     const data = readJson(cli);
     writeJson(cli, { ...data, session: { ...(isObject(data.session) ? data.session : {}), permissions: auto ? "autoaccept" : "prompt" } });
     return `Permissions: ${auto ? "auto" : "ask"}.`;

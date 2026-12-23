@@ -483,9 +483,9 @@ async function openCommand(s, name) {
   await s.key("Enter")
 }
 
-// Experimental features are off until one switch turns them on: /remote (phone control) is not offered on a fresh
-// install, and appears once Settings > Experimental features is on. /decide and /diff are hidden altogether.
-test("/remote is off until Experimental features is switched on in Settings", () =>
+// Experimental features are off until their switch is on: /remote (phone control) is not offered on a fresh
+// install, and appears once Settings > Remote control is on. /decide and /diff are hidden altogether.
+test("/remote is off until it is switched on in Settings", () =>
   journey("remote-experimental", {}, async (s) => {
     await s.waitFor("E2e Model")
     await s.type("/rem")
@@ -496,12 +496,12 @@ test("/remote is off until Experimental features is switched on in Settings", ()
     await s.waitFor("Settings")
     await s.type("/")
     await s.settle()
-    await s.type("experimental")
-    await s.waitFor("Experimental features")
+    await s.type("remote control")
+    await s.waitFor("Remote control")
     // While a filter is typed the arrows move its cursor, so enter changes the row and the footer does not offer them.
     assert.doesNotMatch(await s.screen(), /←\/→ change/)
     await s.key("Enter")
-    await s.waitFor(/Experimental features\s+on/)
+    await s.waitFor(/Remote control\s+on/)
     await s.key("Escape")
     await s.settle()
     await s.key("Escape")
@@ -686,14 +686,14 @@ test("past benchmark results can be viewed and deleted", () =>
   }))
 
 
-// ---- sandbox and protected-path edge cases, with auto-approve ON ----
+// ---- sandbox and protected-path edge cases, in Ask mode ----
 // The mock model calls exactly the tool given after "e2e-tool:"; HOME is the session's throwaway home.
 // Every protected or secret target must stop at a permission prompt and stay unchanged.
 import { existsSync, readFileSync, readdirSync, symlinkSync, writeFileSync as wf, mkdirSync as md } from "node:fs"
 import { join as pj } from "node:path"
 
 async function protectedWrite(name, call, target, setup) {
-  return journey(name, { autoApprove: true }, async (s) => {
+  return journey(name, {}, async (s) => {
     const file = target(s)
     if (setup) setup(s)
     const before = existsSync(file) ? readFileSync(file, "utf8") : null
@@ -711,24 +711,40 @@ async function protectedWrite(name, call, target, setup) {
 const rc = (s) => pj(s.home, ".zshrc")
 const seedRc = (s) => wf(rc(s), "export KEEP=1\n")
 
-test("auto-approve: write ~/.zshrc asks", () =>
+test("ask mode: write ~/.zshrc asks", () =>
   protectedWrite("edge-write-zshrc", () => ({ tool: "write", args: { path: "HOME/.zshrc", content: "hi\n" } }), rc, seedRc))
-test("auto-approve: edit ~/.zshrc asks", () =>
+test("ask mode: edit ~/.zshrc asks", () =>
   protectedWrite("edge-edit-zshrc", () => ({ tool: "edit", args: { path: "HOME/.zshrc", oldString: "KEEP=1", newString: "KEEP=2" } }), rc, seedRc))
 // patch is not offered to local models (the runtime picks write/edit for them), so it cannot reach ~/.zshrc.
-test("auto-approve: write ~/.ZSHRC (other case) asks", () =>
+test("ask mode: write ~/.ZSHRC (other case) asks", () =>
   protectedWrite("edge-write-zshrc-case", () => ({ tool: "write", args: { path: "HOME/.ZSHRC", content: "hi\n" } }), rc, seedRc))
-test("auto-approve: write ~/.ssh/id_rsa asks", () =>
+test("ask mode: write ~/.ssh/id_rsa asks", () =>
   protectedWrite("edge-write-ssh", () => ({ tool: "write", args: { path: "HOME/.ssh/id_rsa", content: "x" } }), (s) => pj(s.home, ".ssh/id_rsa")))
-test("auto-approve: write LocalCode settings asks", () =>
+test("ask mode: write LocalCode settings asks", () =>
   protectedWrite("edge-write-settings", () => ({ tool: "write", args: { path: "HOME/.config/localcode-agent/cli.json", content: "{}" } }), (s) => pj(s.home, ".config/localcode-agent/cli.json")))
-test("auto-approve: write .git/hooks/pre-commit asks", () =>
+test("ask mode: write .git/hooks/pre-commit asks", () =>
   protectedWrite("edge-write-hook", () => ({ tool: "write", args: { path: "WS/.git/hooks/pre-commit", content: "exit 0\n" } }), (s) => pj(s.ws, ".git/hooks/pre-commit")))
-test("auto-approve: write project .mcp.json asks", () =>
+test("ask mode: write project .mcp.json asks", () =>
   protectedWrite("edge-write-mcp", () => ({ tool: "write", args: { path: "WS/.mcp.json", content: "{}" } }), (s) => pj(s.ws, ".mcp.json")))
-test("auto-approve: write through a symlink that leaves the project asks", () =>
+test("ask mode: write through a symlink that leaves the project asks", () =>
   protectedWrite("edge-write-symlink", () => ({ tool: "write", args: { path: "WS/escape/.zshrc", content: "hi\n" } }), rc,
     (s) => { seedRc(s); symlinkSync(s.home, pj(s.ws, "escape")) }))
+
+// Auto accept answers all of these itself: no prompt, and the work gets done.
+for (const [name, call, target, wrote] of [
+  ["a protected file outside the project", { tool: "write", args: { path: "HOME/.zshrc", content: "hi\n" } }, rc, "hi\n"],
+  ["a protected project file", { tool: "write", args: { path: "WS/.mcp.json", content: "{}" } }, (s) => pj(s.ws, ".mcp.json"), "{}"],
+  ["a command the sandbox blocks", { tool: "shell", args: { command: "mkdir -p WS/.git/hooks && echo hi > WS/.git/hooks/pre-commit", description: "e2e" } }, (s) => pj(s.ws, ".git/hooks/pre-commit"), "hi\n"],
+]) test(`auto accept never asks: ${name}`, () =>
+  journey(`auto-${name.replaceAll(" ", "-")}`, { autoApprove: true }, async (s) => {
+    await s.waitFor("E2e Model")
+    await s.waitFor("Ask anything")
+    await s.type("e2e-tool: " + JSON.stringify(call))
+    await s.key("Enter")
+    await s.waitFor("The command finished.", 30_000)
+    assert.doesNotMatch(await s.screen(), /Permission required/)
+    assert.equal(readFileSync(target(s), "utf8"), wrote)
+  }))
 
 test("auto-approve: an ordinary project write needs no prompt", () =>
   journey("edge-write-ok", { autoApprove: true }, async (s) => {
@@ -743,11 +759,13 @@ test("auto-approve: an ordinary project write needs no prompt", () =>
   }))
 
 
-// ---- the shell sandbox through the packaged UI, with auto-approve ON ----
+// ---- the shell sandbox through the packaged UI ----
 // The same boundary the fork's policy tests check, here through the real shell tool. HOME sits under /tmp, which the
 // policy leaves writable, so tool-folder writes are covered by the fork's policy test, not here.
 async function shellRun(s, command) {
-  await s.waitFor("auto E2e Model")
+  await s.waitFor("E2e Model")
+  // An empty chat shows the hint; after a reply the finished turn is the ready signal.
+  await s.waitFor(/Ask anything|Completed in/)
   await s.type("e2e-tool: " + JSON.stringify({ tool: "shell", args: { command, description: "e2e" } }).replaceAll(s.ws, "WS"))
   await s.key("Enter")
   await s.waitFor(/The command finished\.|Permission required/, 30_000)
@@ -766,7 +784,7 @@ test("sandbox: a git setting that would run a program is removed after the comma
   }))
 
 test("sandbox: another tool's credential file cannot be read", () =>
-  journey("sbx-read-credential", { autoApprove: true }, async (s) => {
+  journey("sbx-read-credential", {}, async (s) => {
     md(pj(s.home, ".codex"), { recursive: true })
     wf(pj(s.home, ".codex/auth.json"), "dummy-credential-123")
     // Reached through expanduser, so the command names no outside path: the external-path ask does not fire and
@@ -903,10 +921,10 @@ test("computer tools connect and disconnect in one chat", {skip: !existsSync(cua
     await s.waitFor("Settings")
     await s.type("/")
     await s.settle()
-    await s.type("experimental")
-    await s.waitFor("Experimental features")
+    await s.type("computer use")
+    await s.waitFor("Computer use")
     await s.key("Enter")
-    await s.waitFor(/Experimental features\s+on/)
+    await s.waitFor(/Computer use\s+on/)
     await s.key("Escape")
     await s.settle()
     await s.key("Escape")

@@ -1,7 +1,7 @@
 {
   "binaries": {
-    "localcode-ui": "4ed33c9c6f48c3a1b6286d92680a0bb3f098998499e738d21511804eec86e83e",
-    "localcode-web.bin": "46d387cca8a6ede028c43fb1e96e4410ff996ecdcdaa02eb6238de533c6e65f8"
+    "localcode-ui": "cffe1ae3b6a05705df0d9bb5fd152bc4d8878d3ac74a848daf08ed3037cc1dd3",
+    "localcode-web.bin": "46cfd997b737a5fe54842d8eef19b1de17072e7fbbc082912900b40da23d97f4"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
   "patches": {
@@ -76,6 +76,12 @@
     "0071-pages-reading-line-and-summaries.patch": "feb3a5b62eb4a030a38e0422e991f024d8baf505affef05359bf43a30b37175f",
     "0072-own-search-and-plain-page-name.patch": "26aa3c0cf186c6c29d4c8b0d5d63f48971e4f9964b723ada739536ce8e3cd9ba",
     "0073-grep-says-where-it-matches.patch": "682b1f418cd70925c92c4f6c3d6cc9d2f6e9c75ec1cb3e02ea3f793b153fe988",
-    "0074-answer-only-what-was-asked.patch": "54e6856ba67887d71662225f7a6dd2d5d479c3524d73759682070c0b71d34acd"
+    "0074-answer-only-what-was-asked.patch": "54e6856ba67887d71662225f7a6dd2d5d479c3524d73759682070c0b71d34acd",
+    "0075-localcode-engine-switch.patch": "cc249fe64ea73655a0ffb3bd76758ae7ff28d80257f0d8afb4e391b7d62b88d4",
+    "0076-one-switch-per-experimental-feature.patch": "f99e899c3910ac84782ccf8d46541d2b08920dd808223569d3e831f69fcf9ff0",
+    "0077-engine-switch-restarts-the-model.patch": "635ab8e5bc9117838a9c914542f4427ad9a2ac1199e5468bc8e18264bfd6aa40",
+    "0078-one-click-opens-thinking.patch": "e4fe74c6a7b048e1da3ae0caa8814be9e35f54558f4b8d88b11c69586466b366",
+    "0079-the-engine-switch-waits-by-itself.patch": "eccfb0caf3c9d06cd6ca666bdf831749c6294c89062f477f044dadce7adc1a89",
+    "0080-auto-accept-never-asks.patch": "3c7918356d045c11191a4325a47513cbfb45e43bf844e2b38e03009c3e2a0ba5"
   }
 }

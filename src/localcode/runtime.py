@@ -896,7 +896,7 @@ class LocalCodeRuntimeGateway:
                         wanted = (
                             ".block_count", ".attention.head_count_kv",
                             ".attention.head_count", ".attention.key_length", ".attention.value_length",
-                            ".embedding_length", ".nextn_predict_layers",
+                            ".embedding_length", ".nextn_predict_layers", ".context_length",
                         )
                         for _ in range(n_kv):
                             k = _rs()
@@ -967,6 +967,7 @@ class LocalCodeRuntimeGateway:
                                 "head_dim": head_dim,
                                 "value_head_dim": found.get(".attention.value_length", head_dim),
                                 "architecture": architecture,
+                                "n_ctx_train": found.get(".context_length", 0),
                                 # Multi-token-prediction heads shipped inside
                                 # the GGUF (Qwen 3.6+/3.8 `nextn_predict_layers`).
                                 "n_mtp_layers": found.get(".nextn_predict_layers", 0),
