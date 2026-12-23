@@ -764,7 +764,8 @@ test("auto-approve: an ordinary project write needs no prompt", () =>
 // policy leaves writable, so tool-folder writes are covered by the fork's policy test, not here.
 async function shellRun(s, command) {
   await s.waitFor("E2e Model")
-  await s.waitFor("Ask anything")
+  // An empty chat shows the hint; after a reply the finished turn is the ready signal.
+  await s.waitFor(/Ask anything|Completed in/)
   await s.type("e2e-tool: " + JSON.stringify({ tool: "shell", args: { command, description: "e2e" } }).replaceAll(s.ws, "WS"))
   await s.key("Enter")
   await s.waitFor(/The command finished\.|Permission required/, 30_000)
