@@ -483,9 +483,9 @@ async function openCommand(s, name) {
   await s.key("Enter")
 }
 
-// Experimental features are off until one switch turns them on: /remote (phone control) is not offered on a fresh
-// install, and appears once Settings > Experimental features is on. /decide and /diff are hidden altogether.
-test("/remote is off until Experimental features is switched on in Settings", () =>
+// Experimental features are off until their switch is on: /remote (phone control) is not offered on a fresh
+// install, and appears once Settings > Remote control is on. /decide and /diff are hidden altogether.
+test("/remote is off until it is switched on in Settings", () =>
   journey("remote-experimental", {}, async (s) => {
     await s.waitFor("E2e Model")
     await s.type("/rem")
@@ -496,12 +496,12 @@ test("/remote is off until Experimental features is switched on in Settings", ()
     await s.waitFor("Settings")
     await s.type("/")
     await s.settle()
-    await s.type("experimental")
-    await s.waitFor("Experimental features")
+    await s.type("remote control")
+    await s.waitFor("Remote control")
     // While a filter is typed the arrows move its cursor, so enter changes the row and the footer does not offer them.
     assert.doesNotMatch(await s.screen(), /←\/→ change/)
     await s.key("Enter")
-    await s.waitFor(/Experimental features\s+on/)
+    await s.waitFor(/Remote control\s+on/)
     await s.key("Escape")
     await s.settle()
     await s.key("Escape")
@@ -903,10 +903,10 @@ test("computer tools connect and disconnect in one chat", {skip: !existsSync(cua
     await s.waitFor("Settings")
     await s.type("/")
     await s.settle()
-    await s.type("experimental")
-    await s.waitFor("Experimental features")
+    await s.type("computer use")
+    await s.waitFor("Computer use")
     await s.key("Enter")
-    await s.waitFor(/Experimental features\s+on/)
+    await s.waitFor(/Computer use\s+on/)
     await s.key("Escape")
     await s.settle()
     await s.key("Escape")

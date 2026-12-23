@@ -346,8 +346,8 @@ ACTION_TOOLS = ("launch_app", "click", "double_click", "right_click", "type_text
 
 
 def computer_active() -> bool:
-    from localcode.hf_community import enabled as experimental_enabled
-    return experimental_enabled() and enabled()
+    from localcode.hf_community import experiment_on
+    return experiment_on("computer") and enabled()
 
 
 def mcp_server(*, register: bool = False) -> dict | None:

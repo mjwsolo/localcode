@@ -21,10 +21,10 @@ Type `/` in the prompt to open the command palette. Text that starts with `/` is
 | `/rename` | Rename the chat (`/rename My title`, or empty to name it from the chat) |
 | `/resume` | Switch to another chat |
 | `/server` | The model server: status, speed, start or stop, API address and port |
-| `/settings` | Settings, including the shell sandbox, Project context (LOCALCODE.md), a support report and Experimental features |
+| `/settings` | Settings, including the shell sandbox, Project context (LOCALCODE.md), a support report and experimental features |
 | `/skills` | Skills: switch them on or off, import from other agents. Use one by typing `@` and its name |
 | `/thinking` | How long the model thinks before answering: a slider from off to its highest level |
-| `/remote` | Control LocalCode from your iPhone. [Experimental](/localcode/reference/experimental/): shown once Experimental features is on in `/settings`. See [Control it from your iPhone](/localcode/guides/iphone/) |
+| `/remote` | Control LocalCode from your iPhone. [Experimental](/localcode/reference/experimental/): shown once Remote control is on in `/settings`. See [Control it from your iPhone](/localcode/guides/iphone/) |
 
 ## Shell commands
 

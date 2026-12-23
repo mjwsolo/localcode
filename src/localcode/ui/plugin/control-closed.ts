@@ -31,7 +31,7 @@ try {
     },
     async computerUse(on) {
       const code = "import sys\nfrom localcode import addons, hf_community\non = sys.argv[1] == '1'\n" +
-        "if on and not hf_community.enabled(): sys.exit('Enable Experimental features in Settings first.')\n" +
+        "if on and not hf_community.experiment_on('computer'): sys.exit('Turn on Computer use in /settings first.')\n" +
         "try: addons.set_enabled(addons.ADDONS['computer-use'], on)\nexcept ValueError as e: sys.exit(str(e))";
       const run = Bun.spawn([python, "-c", code, on ? "1" : "0"], { stdout: "ignore", stderr: "pipe" });
       const error = await new Response(run.stderr).text();

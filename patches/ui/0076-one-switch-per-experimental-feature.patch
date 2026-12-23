@@ -1,0 +1,233 @@
+diff --git a/packages/app/src/localcode/plugins-dialog.tsx b/packages/app/src/localcode/plugins-dialog.tsx
+index d0e0a1bd3f..5e1d7bf1fc 100644
+--- a/packages/app/src/localcode/plugins-dialog.tsx
++++ b/packages/app/src/localcode/plugins-dialog.tsx
+@@ -32,8 +32,8 @@ export function DialogPlugins() {
+           </Show>
+           <Show when={settings() && !experimental()}>
+             <SettingsRow
+-              title="Experimental features"
+-              description="Plugins such as Computer use are experimental. Turn this on to use them. Same switch as on the Mac."
++              title="Allow computer use"
++              description="Experimental. The model can see and use your Mac's apps, asking first. Same switch as on the Mac."
+             >
+               <Switch checked={false} onChange={(on) => void turn(on)} />
+             </SettingsRow>
+diff --git a/packages/app/src/localcode/settings-rows.tsx b/packages/app/src/localcode/settings-rows.tsx
+index 0d112d6a8e..cc5b3a9fcd 100644
+--- a/packages/app/src/localcode/settings-rows.tsx
++++ b/packages/app/src/localcode/settings-rows.tsx
+@@ -229,8 +229,8 @@ export function LocalCodePermissions(props: { fallback: JSX.Element }) {
+             </Show>
+             <Show when={s().experimental !== undefined}>
+               <SettingsRow
+-                title="Experimental features"
+-                description="Features still being tested, such as Computer use. They may change. Same switch as on the Mac."
++                title="Allow computer use"
++                description="Experimental. The model can see and use your Mac's apps, asking first. Same switch as on the Mac."
+               >
+                 <div data-action="localcode-experimental">
+                   <Switch checked={s().experimental === true} onChange={(on) => change({ experimental: on })} />
+diff --git a/packages/app/src/localcode/sheet.tsx b/packages/app/src/localcode/sheet.tsx
+index 6c39309e46..dd87e63a17 100644
+--- a/packages/app/src/localcode/sheet.tsx
++++ b/packages/app/src/localcode/sheet.tsx
+@@ -1156,6 +1156,7 @@ export type PhoneSettings = {
+   disabled_skills: string[]
+   reasoning?: string
+   project_context?: boolean
++  /** The Computer use switch in /settings. */
+   experimental?: boolean
+ }
+ 
+diff --git a/packages/cli/src/services/remote-host.ts b/packages/cli/src/services/remote-host.ts
+index 35b6202db5..7059f5d339 100644
+--- a/packages/cli/src/services/remote-host.ts
++++ b/packages/cli/src/services/remote-host.ts
+@@ -47,7 +47,7 @@ export function phoneSettings(info: any): RemoteAccess.PhoneSettings {
+     disabled_skills: Array.isArray(session.disabled_skills) ? session.disabled_skills : [],
+     reasoning: RemoteAccess.THINKING.includes(session.reasoning) ? session.reasoning : "off",
+     project_context: session.project_context !== false,
+-    experimental: info?.experimental?.enabled === true,
++    experimental: (info?.experimental?.computer ?? info?.experimental?.enabled) === true,
+   }
+ }
+ 
+@@ -60,8 +60,8 @@ export function settingsAccess(config: { get: () => Promise<any>; update: (fn: (
+         .update((draft) => {
+           const session = ((draft as any).session ??= {})
+           for (const [key, value] of Object.entries(change)) {
+-            // The one Experimental features switch lives outside the session settings, as on the Mac.
+-            if (key === "experimental") ((draft as any).experimental ??= {}).enabled = value
++            // Computer use, the experimental switch the phone shows, lives outside the session settings, as on the Mac.
++            if (key === "experimental") ((draft as any).experimental ??= {}).computer = value
+             else if (key === "disabled_skills" && Array.isArray(value) && value.length === 0) delete session[key]
+             else session[key] = value
+           }
+diff --git a/packages/tui/src/app.tsx b/packages/tui/src/app.tsx
+index 3c290aeb0e..e988b28160 100644
+--- a/packages/tui/src/app.tsx
++++ b/packages/tui/src/app.tsx
+@@ -24,6 +24,7 @@ import {
+ } from "@opentui/core"
+ import { RouteProvider, useRoute } from "./context/route"
+ import { levelNote, thinkingLevel } from "./util/thinking-level"
++import { experimentOn } from "./util/localcode-menu"
+ import { canTurnThinkingOff } from "./util/localcode"
+ import {
+   Switch,
+@@ -516,7 +517,7 @@ function App() {
+   const startup = useTuiStartup()
+   const config = useConfig()
+   const devtools = createMemo(() => config.data.debug?.devtools ?? app.channel === "local")
+-  const remoteEnabled = () => config.data.experimental?.enabled === true
++  const remoteEnabled = () => experimentOn(config.data.experimental, "remote")
+   const route = useRoute()
+   const dimensions = useTerminalDimensions()
+   const renderer = useRenderer()
+@@ -543,7 +544,7 @@ function App() {
+     const target = location.ref ?? data.location.default()
+     const directory = target.directory
+     const state = data.location.mcp.server.list(target)?.find((s) => s.name === "computer")?.status.status
+-    const wanted = config.data.experimental?.enabled === true && enabled
++    const wanted = experimentOn(config.data.experimental, "computer") && enabled
+     if (!state || state === "pending" || pendingComputer.has(directory)) return
+     if ((wanted && state === "connected") || (!wanted && state === "disabled")) {
+       attempted.delete(directory)
+@@ -1210,7 +1211,7 @@ function App() {
+         name: "server.pair",
+         title: "Remote control from your phone (experimental)",
+         slash: { name: "remote" },
+-        // Experimental: off until Experimental features is switched on in /settings.
++        // Experimental: off until it is switched on in /settings.
+         enabled: remoteEnabled,
+         run: () => {
+           dialog.replace(() => <DialogRemote />)
+diff --git a/packages/tui/src/component/dialog-config.tsx b/packages/tui/src/component/dialog-config.tsx
+index 5383e601ac..abece73e7c 100644
+--- a/packages/tui/src/component/dialog-config.tsx
++++ b/packages/tui/src/component/dialog-config.tsx
+@@ -10,6 +10,7 @@ import { DialogProjectContext } from "./dialog-project-context"
+ import { loadProjectContext } from "../util/project-context"
+ import { useData } from "../context/data"
+ import { getJSON, postJSON } from "../util/localcode"
++import { experimentOn } from "../util/localcode-menu"
+ import { Keymap } from "../context/keymap"
+ 
+ type CheckContext = { dialog: DialogContext; toast: ReturnType<typeof useToast>; save: () => Promise<void> }
+@@ -367,15 +368,25 @@ export const settings: Setting[] = [
+       ),
+   },
+   {
+-    title: "Experimental features",
++    title: "Remote control",
+     category: "Experimental",
+-    path: ["experimental", "enabled"],
+-    description: "Features still being tested, such as remote control from your phone (/remote). They may change.",
++    path: ["experimental", "remote"],
++    description: "Use LocalCode on this Mac from your iPhone. Adds /remote, where you pair the phone.",
+     default: false,
+     values: [false, true],
+     labels: ["off", "on"],
+     keywords: ["experimental", "labs", "beta", "remote", "phone", "iphone", "preview"],
+   },
++  {
++    title: "Computer use",
++    category: "Experimental",
++    path: ["experimental", "computer"],
++    description: "The model can see and use your Mac's apps, asking you first. Install it from /plugins.",
++    default: false,
++    values: [false, true],
++    labels: ["off", "on"],
++    keywords: ["experimental", "labs", "beta", "computer", "apps", "screen", "plugin", "preview"],
++  },
+   {
+     title: "LocalCode engine",
+     category: "Experimental",
+@@ -555,6 +566,8 @@ export function DialogConfig(props: { current?: string }) {
+       return (result as Record<string, unknown>)[key]
+     }, config.data)
+     if (setting.path.join(".") === "theme.name") return current ?? themes.selected
++    if (setting.path[0] === "experimental" && (setting.path[1] === "remote" || setting.path[1] === "computer"))
++      return experimentOn(config.data.experimental, setting.path[1])
+     return current ?? setting.default
+   }
+   const values = (setting: Setting) =>
+diff --git a/packages/tui/src/feature-plugins/system/plugins.tsx b/packages/tui/src/feature-plugins/system/plugins.tsx
+index 7964b5831a..3ed072af13 100644
+--- a/packages/tui/src/feature-plugins/system/plugins.tsx
++++ b/packages/tui/src/feature-plugins/system/plugins.tsx
+@@ -9,6 +9,7 @@ import { DialogSelect, type DialogSelectOption } from "../../ui/dialog-select"
+ import { useDialog } from "../../ui/dialog"
+ import { errorMessage } from "../../util/error"
+ import { useConfig } from "../../config"
++import { experimentOn } from "../../util/localcode-menu"
+ import { controlUrl, postJSON, refreshSupervisor } from "../../util/localcode"
+ import {
+   DialogLocalcodePlugin,
+@@ -49,7 +50,7 @@ export function PluginsDialog(props: { context: Plugin.Context; plugins: ReturnT
+   const [available, { refetch: refetchOffered }] = createResource(() =>
+     controlUrl() ? localcodePlugins() : Promise.resolve(undefined),
+   )
+-  const offered = createMemo(() => available()?.filter((p) => !p.experimental || config.data.experimental?.enabled === true))
++  const offered = createMemo(() => available()?.filter((p) => !p.experimental || experimentOn(config.data.experimental, "computer")))
+   const focusedOffered = createMemo(() => offered()?.find((p) => `localcode:${p.key}` === focused()))
+   const pluginFooterForFocus = () => {
+     const p = focusedOffered()
+diff --git a/packages/tui/src/util/localcode-menu.ts b/packages/tui/src/util/localcode-menu.ts
+index 0d6b50367a..4a62b92bac 100644
+--- a/packages/tui/src/util/localcode-menu.ts
++++ b/packages/tui/src/util/localcode-menu.ts
+@@ -50,18 +50,24 @@ export function menuSlash(command: MenuCommand) {
+ }
+ 
+ /**
+- * Experimental commands: out of the menu until the one "Experimental features" switch is on in /settings
+- * (`experimental.enabled` in cli.json). New experimental commands join this list rather than adding switches.
++ * Experimental commands: out of the menu until the switch of the same name is on in /settings
++ * (`experimental.remote` in cli.json).
+  */
+ export const EXPERIMENTAL_COMMANDS: ReadonlySet<string> = new Set(["remote"])
+ 
++/** Whether an experimental feature is on. One switch (`experimental.enabled`) used to cover remote control and
++ * computer use: it still counts until the feature's own switch has been used. */
++export function experimentOn(experimental: Readonly<Record<string, boolean>> | undefined, name: "remote" | "computer") {
++  return (experimental?.[name] ?? experimental?.enabled) === true
++}
++
+ /** The names of this command LocalCode offers (empty: not in the menu). */
+ export function offeredNames(command: MenuCommand, experimental?: Readonly<Record<string, boolean>>): string[] {
+   const slash = menuSlash(command)
+   if (!slash?.name) return []
+   return [slash.name, ...(slash.aliases ?? [])].filter(
+     (name) =>
+-      LOCALCODE_MENU.has(name) && (!EXPERIMENTAL_COMMANDS.has(name) || experimental?.enabled === true),
++      LOCALCODE_MENU.has(name) && (!EXPERIMENTAL_COMMANDS.has(name) || experimentOn(experimental, "remote")),
+   )
+ }
+ 
+diff --git a/packages/tui/test/localcode-settings.test.ts b/packages/tui/test/localcode-settings.test.ts
+index e8d5751ae8..5672010603 100644
+--- a/packages/tui/test/localcode-settings.test.ts
++++ b/packages/tui/test/localcode-settings.test.ts
+@@ -1,5 +1,6 @@
+ import { describe, expect, test } from "bun:test"
+ import { checkEngine, settings } from "../src/component/dialog-config"
++import { experimentOn } from "../src/util/localcode-menu"
+ 
+ test("setting titles are unique, so a filtered list never shows two rows with one name", () => {
+   const titles = settings.map((setting) => setting.title)
+@@ -106,3 +107,13 @@ describe("switching LocalCode's engine on", () => {
+     expect(got).toMatchObject({ saved: 0, shown: ["Downloading: 3%", "no disk"] })
+   })
+ })
++
++test("each experimental feature has its own switch, and the old shared one still counts until it is used", () => {
++  const rows = settings.filter((setting) => setting.category === "Experimental").map((setting) => setting.path.join("."))
++  expect(rows).toEqual(["experimental.remote", "experimental.computer", "experimental.engine"])
++  expect(experimentOn(undefined, "remote")).toBe(false)
++  expect(experimentOn({ remote: true }, "remote")).toBe(true)
++  expect(experimentOn({ remote: true }, "computer")).toBe(false)
++  expect(experimentOn({ enabled: true }, "computer")).toBe(true)
++  expect(experimentOn({ enabled: true, computer: false }, "computer")).toBe(false)
++})

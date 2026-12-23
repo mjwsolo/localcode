@@ -127,7 +127,7 @@ def test_agent_config_gets_narrowed_tools_and_asks_before_actions(env, tmp_path,
     assert json.loads(cfg_path.read_text())["mcp"]["servers"]["computer"]["disabled"] is True
     from localcode import hf_community
     monkeypatch.setattr(hf_community, "config_dir", lambda: tmp_path)
-    (tmp_path / "cli.json").write_text('{"experimental":{"enabled":true}}')
+    (tmp_path / "cli.json").write_text('{"experimental":{"computer":true}}')
     addons.install(addon, confirmed=True)
     launch.write_config(cfg_path, port=1, ctx=32768, alias=None)
     cfg = json.loads(cfg_path.read_text())
@@ -231,7 +231,7 @@ def test_experimental_switch_gates_driver_without_losing_install(env, tmp_path, 
     addons.install(addon, confirmed=True)
     assert addons.enabled() and not addons.computer_active()
     for on in (True, False, True):
-        (tmp_path / "cli.json").write_text(json.dumps({"experimental": {"enabled": on}}))
+        (tmp_path / "cli.json").write_text(json.dumps({"experimental": {"computer": on}}))
         assert addons.computer_active() is on
         assert addons.mcp_server(register=True)["disabled"] is not on
     addons.set_enabled(addon, False)

@@ -72,11 +72,13 @@ def config_dir() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "localcode-agent"
 
 
-def enabled() -> bool:
-    """The one Experimental features switch in /settings (cli.json experimental.enabled)."""
+def experiment_on(name: str) -> bool:
+    """An experimental feature's switch in /settings: "remote" or "computer" (cli.json experimental.<name>). One
+    switch, experimental.enabled, used to cover both: it counts until the feature's own switch has been used."""
     try:
         cli = json.loads((config_dir() / "cli.json").read_text())
-        return (cli.get("experimental") or {}).get("enabled") is True
+        switches = cli.get("experimental") or {}
+        return switches.get(name, switches.get("enabled")) is True
     except (OSError, ValueError, AttributeError):
         return False
 

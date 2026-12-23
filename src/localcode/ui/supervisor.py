@@ -3180,8 +3180,8 @@ def make_handler(sup: Supervisor):
                                        bench_running=sup.bench_status().get("state") == "running",
                                        **sup.context_info(), **sup.vision_info(), **sup.thinking_info()))
             if u.path == "/plugins":
-                from localcode.hf_community import enabled as experimental_enabled
-                return self._json(sup.plugins.listing() if experimental_enabled() else {"plugins": []})
+                from localcode.hf_community import experiment_on
+                return self._json(sup.plugins.listing() if experiment_on("computer") else {"plugins": []})
             if u.path == "/server":
                 from localcode.ui.ports import preferred_port
                 from localcode.ui.diagnostics import machine_observations, timing_summary
@@ -3232,9 +3232,9 @@ def make_handler(sup: Supervisor):
             except json.JSONDecodeError:
                 return self._json({"error": "bad json"}, 400)
             if u.path in ("/plugins/install", "/plugins/permissions", "/plugins/enable"):
-                from localcode.hf_community import enabled as experimental_enabled
-                if not experimental_enabled() and not (u.path == "/plugins/enable" and isinstance(body, dict) and body.get("on") is False):
-                    return self._json({"error": "Enable Experimental features in Settings first."}, 409)
+                from localcode.hf_community import experiment_on
+                if not experiment_on("computer") and not (u.path == "/plugins/enable" and isinstance(body, dict) and body.get("on") is False):
+                    return self._json({"error": "Turn on Computer use in /settings first."}, 409)
             if u.path in ("/plugins/install", "/plugins/remove"):
                 result = sup.plugins.start(body, u.path.rsplit("/", 1)[1])
                 return self._json(result, 409 if "error" in result else 200)
