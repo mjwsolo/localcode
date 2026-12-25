@@ -78,6 +78,15 @@ def test_dry_run_prints_every_step_in_order_and_changes_nothing(repo, tmp_path):
     assert git(repo, "ls-remote", "--tags", "origin") == ""
 
 
+def test_hold_runs_every_check_and_stops_before_promotion(repo, tmp_path):
+    full = release(repo, tmp_path, "0.5.41", "--model", "m", "--work", str(tmp_path / "w"), "--dry-run").stdout
+    held = release(repo, tmp_path, "0.5.41", "--model", "m", "--work", str(tmp_path / "w"), "--dry-run", "--hold")
+    assert held.returncode == 0, held.stdout + held.stderr
+    before = full.index("== 5. all checks passed")
+    assert held.stdout.startswith(full[:before].rstrip()), "the same checks run, in the same order"
+    assert "+ gh workflow run release.yml" not in held.stdout and "on hold" in held.stdout
+
+
 @pytest.mark.parametrize("prepared", [False, True])
 def test_release_pushes_candidate_preserving_installed_version_lookup(repo, tmp_path, prepared):
     git(repo, "config", "user.name", "Release tests")

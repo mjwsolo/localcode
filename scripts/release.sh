@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-command release, run by the owner on the Mac that has the models.
 #
-#   scripts/release.sh <version> --model <name> [--dry-run] [--work DIR] [--wait-minutes N]
+#   scripts/release.sh <version> --model <name> [--hold] [--dry-run] [--work DIR] [--wait-minutes N]
 #
 # 1. checks: clean tree, on main (or a release/* branch) and up to date with origin,
 #    no llama-server running, CHANGELOG has a "## <version>" section, v<version> unused
@@ -20,6 +20,8 @@
 # 6. if a check fails it stops before promotion, says which one and where its log is,
 #    and leaves the candidate published as a pre-release
 #
+# --hold stops after step 4: every check has run and both statuses are posted, and the owner
+# promotes the tested candidate later by dispatching release.yml, which re-checks the statuses.
 # --dry-run prints every step and command and does not tag, push, install or run a model.
 # Needs: git, gh (logged in), python3, node, `inspect` on PATH (pip install -e evals).
 set -eu
@@ -27,14 +29,15 @@ ROOT="${RELEASE_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 PY="${RELEASE_PYTHON:-python3}"
 cd "$ROOT"
 
-VERSION="" MODEL="" DRY=0 WORK="" WAIT_MIN=60
+VERSION="" MODEL="" DRY=0 HOLD=0 WORK="" WAIT_MIN=60
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) MODEL="$2"; shift 2 ;;
     --work) WORK="$2"; shift 2 ;;
     --wait-minutes) WAIT_MIN="$2"; shift 2 ;;
     --dry-run) DRY=1; shift ;;
-    -h|--help) sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --hold) HOLD=1; shift ;;
+    -h|--help) sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "unknown option $1" >&2; exit 2 ;;
     *) VERSION="$1"; shift ;;
   esac
@@ -203,6 +206,13 @@ check model-gate "$VENV/bin/python" "$ROOT/scripts/verify_models.py" --installed
 post_status "release eval" pending "Release eval running against the previous release"
 check release-eval "$ROOT/scripts/release_eval.sh" --model "$MODEL" --candidate-venv "$VENV" --work "$WORK/release-eval"
 post_status "release eval" success "Candidate matches the previous release on the fixed Harness-Bench subset"
+
+if [ "$HOLD" = 1 ]; then
+  say ""; say "== all checks passed: $RC is ready and on hold =="
+  say "Nothing was promoted. To release this exact commit as $VERSION:"
+  say "  gh workflow run release.yml --ref main -f candidate=$RC"
+  exit 0
+fi
 
 # ---- 5. promote (the workflow does it) -------------------------------------------
 say ""; say "== 5. all checks passed: ask the release workflow to promote $RC to $VERSION =="

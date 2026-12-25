@@ -18,6 +18,7 @@ tree that matches `origin`, and with `CHANGELOG.md` holding a `## 0.5.41` or
 ```
 scripts/release.sh 0.5.41 --model <installed model name>
 scripts/release.sh 0.5.41 --model <name> --dry-run     # prints every step, runs nothing
+scripts/release.sh 0.5.41 --model <name> --hold        # runs every check, then stops before promotion
 ```
 
 It refuses to start if the tree is dirty, the branch is not `main` or `release/*`
@@ -57,6 +58,9 @@ changelog has no notes, or `v0.5.41` exists. Then:
    builds and publishes. The changelog may use a `## 0.5.41`, `## 0.5.41rcN` or
    `## Unreleased` heading for the release notes. A final tag on any other commit is
    refused. Ordinary version-bump releases work as before.
+   With `--hold` the script stops before this step. All the checks have run and both
+   statuses are posted; the owner promotes that candidate later with the same dispatch,
+   and `release.yml` checks everything again.
 5. **Post-publish checks** run automatically in `publish.yml` on macOS 15: the
    exact version is installed with pip and uv (including an upgrade from 0.4.9), and
    with pip into a fresh venv, where `localcode doctor` and the snapshot suite run
