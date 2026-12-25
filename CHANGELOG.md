@@ -3,6 +3,12 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- Models whose Hugging Face listing leaves out the chat template (AtomicChat's Qwen 4 uploads, for example) no longer show "Its chat template has no tool calling". The template inside the model file decides, and it is read before anything downloads.
+
 ## 0.6.0 - 2026-12-19
 
 Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc23 below have the details.

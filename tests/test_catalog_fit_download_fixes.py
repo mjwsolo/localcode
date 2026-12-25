@@ -134,13 +134,19 @@ def test_find_model_uses_the_catalog_pin(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- 6: every shard's header, range reads
 
-def _gguf(tensors, arch: str | None = "llama") -> bytes:
+TOOLS = "{% for t in tools %}{{ t }}{% endfor %}<tool_call>"
+
+
+def _gguf(tensors, arch: str | None = "llama", template: str | None = None) -> bytes:
     def s(text):
         raw = text.encode()
         return struct.pack("<Q", len(raw)) + raw
     kvs, n_kv = b"", 0
     if arch:
         kvs += s("general.architecture") + struct.pack("<I", 8) + s(arch)
+        n_kv += 1
+    if template is not None:
+        kvs += s("tokenizer.chat_template") + struct.pack("<I", 8) + s(template)
         n_kv += 1
     infos = b""
     for i, (name, type_id) in enumerate(tensors):
@@ -154,7 +160,7 @@ def test_check_file_reads_every_shard_of_a_split(monkeypatch):
     monkeypatch.setattr(hf_community, "support", lambda: {"archs": frozenset({"llama"}),
                                                           "types": {0: "F32", 1: "F16", 99: "TQ9"},
                                                           "metal": frozenset({"F32", "F16"})})
-    files = {"M-Q4-00001-of-00002.gguf": _gguf([("a.weight", 1)]),
+    files = {"M-Q4-00001-of-00002.gguf": _gguf([("a.weight", 1)], template=TOOLS),
              "M-Q4-00002-of-00002.gguf": _gguf([("b.weight", 99)], arch=None)}
     asked = []
 
@@ -166,6 +172,18 @@ def test_check_file_reads_every_shard_of_a_split(monkeypatch):
     v = hf_community.check_file("o/r", "main", "M-Q4-00001-of-00002.gguf", len(files["M-Q4-00001-of-00002.gguf"]))
     assert asked == list(files)
     assert v["arch"] == "llama" and v["cpu_types"] == ["TQ9"], "shard 2's CPU-only weights are seen"
+
+
+@pytest.mark.parametrize("template, ok", [(TOOLS, True), ("{{ messages }}", False), (None, False)])
+def test_check_file_reads_the_files_own_template(monkeypatch, template, ok):
+    """Hugging Face's metadata can omit the template; the file's own decides tool calling."""
+    monkeypatch.setattr(hf_community, "support", lambda: {"archs": frozenset({"llama"}), "types": {1: "F16"},
+                                                          "metal": frozenset({"F16"})})
+    data = _gguf([("a.weight", 1)], template=template)
+    monkeypatch.setattr(hf_community, "_range_fetch",
+                        lambda url: (SimpleNamespace(close=lambda: None), lambda a, b: data[a:b]))
+    v = hf_community.check_file("o/r", "main", "M-Q4.gguf", len(data))
+    assert v["ok"] is ok and (ok or "tool calling" in v["reason"])
 
 
 def test_range_fetch_stops_reading_when_a_server_ignores_range(monkeypatch):
