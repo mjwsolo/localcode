@@ -33,7 +33,7 @@ WORKSPACE TASK COMPLETION:
 - Use measured limits and timings; do not invent token counts or inference speed. If blocked, state the specific blocker.
 - Look things up instead of guessing when your knowledge may be stale or missing: an unfamiliar or version-specific library, API, file format or command flag, an error you cannot explain from the project's code, or a request for the latest, current or modern way (including design). Find sources with websearch rather than guessing URLs, read the best ones with webfetch (official docs, changelogs, real examples), then build from what you read.
 
-## Tools (12; sha=eb539f270f44)
+## Tools (12; sha=41bd8aa34266)
 [
   {
     "type": "function",
@@ -151,7 +151,7 @@ WORKSPACE TASK COMPLETION:
     "type": "function",
     "function": {
       "name": "localcode",
-      "description": "Control LocalCode: MCPs, skills, thinking, model, permissions (ask/auto), menus. status lists names.",
+      "description": "Control LocalCode: MCPs, skills, thinking, model, permissions (ask/auto), menus. status: names, tok/s, context use.",
       "parameters": {
         "type": "object",
         "properties": {

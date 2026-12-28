@@ -5,7 +5,7 @@
  */
 import { LocalcodeRpc, type Toast } from "./rpc";
 import { setupModes, type ModesContext } from "./modes";
-import { askOutside, control, NeedsConfirm, type Outside, installedModels, installedSkills, serverList, setComputerUse, switchIn, switchModel, canTurnThinkingOff, windowControl, type ControlHost, type ControlInput, type InstalledModel, type WindowContext } from "./control";
+import { askOutside, chatSize, control, NeedsConfirm, type Outside, installedModels, installedSkills, serverList, setComputerUse, switchIn, switchModel, canTurnThinkingOff, windowControl, type ControlHost, type ControlInput, type InstalledModel, type WindowContext } from "./control";
 import { runOutsideTask, type TaskContext, type TaskResult } from "./outside-task";
 import { existsSync, readdirSync } from "fs";
 import path from "path";
@@ -13,7 +13,7 @@ import { fileURLToPath } from "url";
 
 type Control = { id: string; sessionID: string; open?: string; thinking?: string; info?: boolean; model?: InstalledModel };
 type TuiContext = ModesContext & WindowContext & {
-  readonly client: { readonly mcp: { list(): Promise<unknown> }; rpc(definition: typeof LocalcodeRpc.Definition): {
+  readonly client: { readonly message: { list(input: { sessionID: string; limit?: number; order?: "asc" | "desc" }): Promise<{ data: any[] }> }; readonly mcp: { list(): Promise<unknown> }; rpc(definition: typeof LocalcodeRpc.Definition): {
     controlResult(input: { id: string; ok: boolean; message: string }): Promise<unknown>;
     events: {
       on(name: "toast", handler: (event: { data: Toast }) => void): () => void;
@@ -32,6 +32,15 @@ const switching = (context: TuiContext) => (model: InstalledModel) => void switc
   (variant, message) => context.ui.toast.show({ variant, message, title: "Model" }),
 );
 
+/** What the window answers; asked what it shows, also how full its chat is. */
+async function answer(context: TuiContext, request: Parameters<typeof windowControl>[1]) {
+  const result = windowControl(context, request, switching(context), await canTurnThinkingOff());
+  const sessionID = context.ui.router.current()?.sessionID;
+  if (!request.info || !sessionID) return result;
+  const messages = await context.client.message.list({ sessionID, limit: 50, order: "desc" }).catch(() => undefined);
+  return messages ? { ...result, message: `${result.message}\n${chatSize(messages.data)}` } : result;
+}
+
 /** Act on what the `localcode` tool asked, only in the window that shows its session. */
 export function setupControl(context: TuiContext): () => void {
   try {
@@ -40,7 +49,7 @@ export function setupControl(context: TuiContext): () => void {
       const request = event.data;
       if (!request?.id || context.ui.router.current()?.sessionID !== request.sessionID) return;
       let result: { ok: boolean; message: string };
-      try { result = windowControl(context, request, switching(context), await canTurnThinkingOff()); } catch (error) { result = { ok: false, message: String(error) }; }
+      try { result = await answer(context, request); } catch (error) { result = { ok: false, message: String(error) }; }
       void Promise.resolve(rpc.controlResult({ id: request.id, ...result })).catch(() => {});
     });
   } catch {
@@ -68,7 +77,7 @@ export function setupOutsideControl(context: TuiContext): () => void {
     return mine;
   };
   const act = async (id: string, request: ControlInput & Outside) => {
-    const window: ControlHost["window"] = async (wanted) => windowControl(context, wanted, switching(context), await canTurnThinkingOff());
+    const window: ControlHost["window"] = (wanted) => answer(context, wanted);
     try {
       const message = await control(request, {
         servers: async () => serverList(await context.client.mcp.list()),

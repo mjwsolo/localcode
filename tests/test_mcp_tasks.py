@@ -86,4 +86,6 @@ def test_measured_speed_is_of_replies_long_enough_to_time():
     table = TimingTable()
     assert table.speed() is None
     table.samples = [Sample(9, 5.0, 10, 900.0, 3), Sample(9, 2000.0, 5000, 50.0, 100), Sample(9, 1900.0, 4000, 60.0, 300), Sample(9, 2100.0, 4000, 55.0, 300)]
-    assert table.speed() == {"write": 55, "read": 2000}
+    assert table.speed() == {"write": 55, "read": 2000, "last": 55.0, "replies": 3}
+    table.samples = [Sample(9, 5.0, 10, 48.26, 20)]   # too short for a typical speed, long enough to report as the last
+    assert table.speed() == {"write": None, "read": None, "last": 48.3, "replies": 0}

@@ -2,7 +2,7 @@ import { beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { askOutside, control, ControlSchema, NeedsConfirm, SLOW_WINDOW, CONTROL_DESCRIPTION, savedServers, switchModel, mcpSpec, splitCommand, windowControl, type ControlHost } from "../../src/localcode/ui/plugin/control";
+import { askOutside, chatSize, control, ControlSchema, NeedsConfirm, SLOW_WINDOW, CONTROL_DESCRIPTION, savedServers, switchModel, mcpSpec, splitCommand, windowControl, type ControlHost } from "../../src/localcode/ui/plugin/control";
 
 const MODELS = ["Qwen-3.8-Q4", "Qwen-3.8-Q8", "gemma-4-12b-Q4"].map((alias) => ({ alias, title: alias, group: "g", filename: alias + ".gguf" }));
 let dir: string, asked: string[], allow: boolean, computer: boolean[], host: ControlHost;
@@ -198,4 +198,25 @@ test("a yes given in another app counts only for the question it answered", asyn
   await ask({ confirm: "client", confirmed: "A" })("A");
   await expect(ask({ confirm: "client", confirmed: "A" })("B")).rejects.toThrow("B");
   expect(here).toEqual(["A"]);
+});
+
+test("status says how fast the loaded model is, from how many replies, or that nothing is measured", async () => {
+  const status = async (models: any) => { host.models = async () => ({ models: MODELS, ...models }); return control({ action: "status" }, host); };
+  const measured = await status({ current: "Qwen-3.8-Q4", ctx: 131072, speed: { write: 55, read: 2000, last: 48.3, replies: 12 } });
+  expect(measured).toContain("Measured speed of Qwen-3.8-Q4: writes 55, reads 2000 tokens a second (writing: middle of 12 replies since it loaded)");
+  expect(measured).toContain("Last reply: 48.3 tokens a second");
+  expect(measured).toContain("Context limit of a chat: 131072 tokens");
+  expect(await status({ current: "Qwen-3.8-Q4", ctx: 131072, speed: null })).toContain("Speed of Qwen-3.8-Q4: not measured yet");
+  const short = await status({ current: "Qwen-3.8-Q4", speed: { write: null, read: null, last: 48.3, replies: 0 } });
+  expect(short).toContain("no typical speed yet");
+  expect(short).toContain("Last reply: 48.3");
+  expect(await status({ current: undefined })).toContain("Speed: nothing measured, because no model is loaded.");
+});
+
+test("a chat's size is what its latest reply counted, and unknown right after a summary", () => {
+  const reply = { type: "assistant", tokens: { input: 1000, output: 20, reasoning: 5, cache: { read: 11000, write: 0 } } };
+  const summary = { type: "compaction", status: "completed" };
+  expect(chatSize([{ type: "assistant" }, reply, { type: "user" }])).toContain("uses: 12025 tokens");
+  expect(chatSize([summary, reply])).toContain("not measured yet");
+  expect(chatSize([])).toContain("not measured yet");
 });
