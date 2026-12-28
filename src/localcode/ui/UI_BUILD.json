@@ -1,6 +1,6 @@
 {
   "binaries": {
-    "localcode-ui": "47fa48d1f0d41e17ca03ae1a5a7f5f35dbbf15be63662327d74bb7ec14df88d4",
+    "localcode-ui": "7acb6092ce0feded7c0e2ecc7c089d4c29bf20ac6126783efe8a75ca3199e2ff",
     "localcode-web.bin": "84115be7c0d3e4c1f48b8d6a97114b15da9d29eef9f78d9c055a2ba3674fd1ad"
   },
   "fork_commit": "7a3926d21d8936472609a0a7693fa7296463414a",
@@ -77,6 +77,6 @@
     "0072-own-search-and-plain-page-name.patch": "26aa3c0cf186c6c29d4c8b0d5d63f48971e4f9964b723ada739536ce8e3cd9ba",
     "0073-grep-says-where-it-matches.patch": "682b1f418cd70925c92c4f6c3d6cc9d2f6e9c75ec1cb3e02ea3f793b153fe988",
     "0074-answer-only-what-was-asked.patch": "54e6856ba67887d71662225f7a6dd2d5d479c3524d73759682070c0b71d34acd",
-    "0085-compact-chooses-when.patch": "7ef2a044cc8efb1c9d3bfa2c67db9790c3ccb4487dab54687fafae031dab005a"
+    "0085-compact-chooses-when.patch": "f73137453abccef0425f10da10471d69a09f917a2e9a5c656c9becb2ea36aa7b"
   }
 }

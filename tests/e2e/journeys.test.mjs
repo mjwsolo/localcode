@@ -592,6 +592,30 @@ test("/cd enters a selected directory immediately", () =>
     assert.doesNotMatch(await s.settle(), /\/cd sr/)
   }))
 
+test("/compact saves when chats are summarized, before and in a chat, and never reaches the model", () =>
+  journey("compact-setting", {}, async (s) => {
+    const sent = async (path) => (await s.posts()).filter((p) => p.endsWith(path)).length
+    await s.waitFor("E2e Model")
+    await s.type("/compact off")
+    await s.key("Enter")
+    await s.waitFor("Mock: summaries set to off.")
+    assert.equal(await sent("/chat/completions"), 0)
+    await s.gone("Mock: summaries set to off.")
+    await s.type("hello there")
+    await s.key("Enter")
+    await s.waitFor(/Completed in/)
+    const before = await sent("/chat/completions")
+    await s.type("/compact 120k")
+    await s.key("Enter")
+    await s.waitFor("Mock: summaries set to 120k.")
+    await s.gone("Mock: summaries set to 120k.")
+    await s.type("/compact 5k")
+    await s.key("Enter")
+    await s.waitFor("5,000 tokens is too small.")
+    assert.equal(await sent("/compaction"), 3)
+    assert.equal(await sent("/chat/completions"), before)
+  }))
+
 test("the first-launch hint points to /import once", () =>
   journey("import-hint", { mockArgs: ["--import-hint"] }, async (s) => {
     const screen = (await s.waitFor("Found settings from Claude Code (and Codex)")).replace(/\s+/g, " ")
