@@ -3,6 +3,16 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- `/compact` can choose when chats are summarized by themselves: `/compact off`, `/compact auto`, a size such as `/compact 120k`, and `/compact status` to see it. It works on the phone too, needs no model reload and stays after a restart. `/compact` alone summarizes now, as before.
+
+### Changed
+
+- A chat that no longer fits the model's context says to run `/compact` or start a new chat, instead of the server's error.
+
 ## 0.6.0 - 2026-12-19
 
 Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc23 below have the details.

@@ -1125,15 +1125,37 @@ class Supervisor:
         return dict(self._status_part("context", self._context_info))
 
     def _context_info(self) -> dict:
-        from localcode.ui import context_budget as cb
+        from localcode.ui import compaction_setting, context_budget as cb
         if not self.ctx:
             # No context yet (no model loaded): there is no budget to speak of (it would read as "1 tokens").
             return {"ctx": self.ctx, "ctx_total": self.ctx_total, "slots": self.slots}
         with self._budget_lock:
             self._read_timings()
             reserve = cb.step_reserve(self.ctx, cb.reply_reserve(self.ctx), cb.TOOL_RESULT_MAX_BYTES)
-            return {"ctx": self.ctx, "ctx_total": self.ctx_total, "slots": self.slots,
-                    "budget": cb.budget(self.ctx, reserve)}
+            chosen = compaction_setting.load()
+            budget = cb.budget(self.ctx, reserve, chosen)
+            return {"ctx": self.ctx, "ctx_total": self.ctx_total, "slots": self.slots, "budget": budget,
+                    "compact": chosen, "autocompact": chosen != "off"}
+
+    def set_compaction(self, text: str, chat: int = 0) -> dict:
+        """/compact with an argument: save when chats are summarized, or only say it ("status"). `chat` is
+        the asking chat's size in tokens. Returns the answer to show, or an error."""
+        from localcode.ui import compaction_setting, context_budget as cb
+        loaded = bool(self.current and self.state.get("state") == "ready" and self.ctx)
+        if text.strip().lower() != "status":
+            room = cb.budget(self.ctx, cb.step_reserve(self.ctx, cb.reply_reserve(self.ctx), cb.TOOL_RESULT_MAX_BYTES)) if loaded else 0
+            try:
+                value = compaction_setting.parse(text)
+                compaction_setting.check(value, room)
+                compaction_setting.save(value)
+            except ValueError as exc:
+                return {"error": str(exc)}
+            except OSError as exc:
+                return {"error": f"Could not save the setting: {exc.strerror or exc}"}
+            self._invalidate_status()
+        value = compaction_setting.load()
+        info = self.context_info() if loaded else {}
+        return {"compact": value, "message": compaction_setting.describe(value, ctx=self.ctx, budget=info.get("budget", 0), chat=chat)}
 
     def healthy(self) -> bool:
         try:
@@ -3187,6 +3209,12 @@ def make_handler(sup: Supervisor):
                     return self._json(sup.gateway.change(body["port"]))
                 except PortChangeError as exc:
                     return self._json({"error": str(exc)}, exc.status)
+            if u.path == "/compaction":
+                if not isinstance(body, dict) or not isinstance(body.get("set"), str) or len(body["set"]) > 100:
+                    return self._json({"error": "set must be off, auto, status or a number of tokens"}, 400)
+                chat = body.get("chat")
+                res = sup.set_compaction(body["set"], chat if type(chat) is int and chat > 0 else 0)
+                return self._json(res, 400 if "error" in res else 200)
             if u.path == "/decision":
                 from localcode.decision import DecisionError
                 try:

@@ -83,9 +83,11 @@ class TimingTable:
         self._pending.clear(); self._carry = ""; self.samples.clear()
 
 
-def budget(n_ctx: int, reserve: int) -> int:
-    """Prompt tokens a session may reach before compacting."""
-    return max(1, max(1, int(n_ctx)) - max(0, int(reserve)))
+def budget(n_ctx: int, reserve: int, chosen: str | int = "auto") -> int:
+    """Prompt tokens a session may reach before compacting: the window less one step, or a smaller
+    size `chosen` with /compact (ui/compaction_setting.py)."""
+    room = max(1, max(1, int(n_ctx)) - max(0, int(reserve)))
+    return min(room, chosen) if isinstance(chosen, int) else room
 
 
 def reply_reserve(n_ctx: int) -> int:
