@@ -44,8 +44,10 @@ RAM_SPARE_SHARE = 0.5
 # deleted and shrinks as the disk fills; the server re-checks before every write). One long chat is
 # several GB, so on a nearly full disk a smaller share could not hold even the chat in use.
 DISK_FREE_SHARE = 0.5
-# It never holds more than this share of the volume, however empty that is.
+# On a roomy disk it stops growing at this share of the volume ...
 DISK_MAX_SHARE = 0.05
+# ... unless this share of what is free above a tenth of the volume is more.
+DISK_ROOMY_SHARE = 0.25
 # Free space always left on the volume (macOS updates and swap need room): a share of its size, but
 # no more than the fixed amount. That need does not grow with the disk: a tenth of a 2 TB disk is
 # 186 GiB, which turned the tier off on Macs with plenty of room for it.
@@ -82,15 +84,29 @@ def disk_tier_mib(free_bytes: int, capacity_bytes: int, own_bytes: int = 0) -> t
     ``capacity_bytes``, where the tier already holds ``own_bytes`` (counted as reusable)."""
     keep_free = min(int(capacity_bytes * DISK_KEEP_FREE_SHARE), DISK_KEEP_FREE_MAX)
     room = max(0, free_bytes + own_bytes - keep_free)
-    limit = min(int(room * DISK_FREE_SHARE), int(capacity_bytes * DISK_MAX_SHARE))
+    roomy = max(0, free_bytes + own_bytes - int(capacity_bytes * DISK_KEEP_FREE_SHARE))
+    limit = max(min(int(room * DISK_FREE_SHARE), int(capacity_bytes * DISK_MAX_SHARE)),
+                int(roomy * DISK_ROOMY_SHARE))
     return limit // MIB, keep_free // MIB
 
 
 def resume_status(cmd: list[str]) -> dict:
-    """Whether chats are saved for a fast resume after this launch and, when they are not, why:
-    ``low_disk`` (with the free space it needs) or ``unavailable`` (this server or folder cannot)."""
+    """Whether the server started with ``cmd`` can save chats for a fast resume now and, when it cannot,
+    why: ``low_disk`` (with the free space it needs) or ``unavailable`` (this server or folder cannot).
+    The disk can fill after the launch: the server then skips saves, so that is measured here too."""
     if "--cache-disk" in cmd:
-        return {"on": True, "limit_mib": int(cmd[cmd.index("--cache-disk-max-size") + 1])}
+        d = Path(cmd[cmd.index("--cache-disk") + 1])
+        on = {"on": True, "limit_mib": int(cmd[cmd.index("--cache-disk-max-size") + 1])}
+        keep_free = int(cmd[cmd.index("--cache-disk-keep-free-mib") + 1])
+        try:
+            free = disk_space(d)[0]
+            room = (free + dir_bytes(d)) // MIB - keep_free
+        except OSError:
+            return on
+        if room >= DISK_MIN_MIB:
+            return on
+        return {"on": False, "reason": "low_disk", "free_mib": free // MIB,
+                "needs_free_mib": keep_free + DISK_MIN_MIB}
     try:
         free, capacity = disk_space(cache_root())
     except OSError:
@@ -202,6 +218,7 @@ def apply(cmd: list[str], *, footprint_bytes: int, ram_total_bytes: int, reserve
     try:
         if root.is_symlink() or d.is_symlink():
             return cmd
+        prune(d)   # before measuring: old launches' files must not be what keeps the tier off
         free_disk, capacity = disk_space(d)
         limit, keep_free = disk_tier_mib(free_disk, capacity, dir_bytes(d))
         if limit < DISK_MIN_MIB or not server_has_disk_tier(cmd[0]):
@@ -211,7 +228,6 @@ def apply(cmd: list[str], *, footprint_bytes: int, ram_total_bytes: int, reserve
         d.mkdir(mode=0o700, exist_ok=True)
         d.chmod(0o700)
         os.utime(d)
-        prune(d)
     except OSError:
         return cmd
     cmd += ["--cache-disk", str(d), "--cache-disk-max-size", str(limit),

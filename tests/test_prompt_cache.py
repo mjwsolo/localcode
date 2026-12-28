@@ -65,8 +65,10 @@ def test_disk_tier_keeps_a_floor_and_takes_a_share_above_it():
     assert (limit, keep) == (10 * 1024, 20 * 1024)
     # a small disk keeps a tenth free, less than the fixed amount
     assert pc.disk_tier_mib(40 * GiB, 120 * GiB)[1] == 12 * 1024
-    # an empty disk: never more than a twentieth of it
-    assert pc.disk_tier_mib(900 * GiB, 1000 * GiB)[0] == 50 * 1024
+    # 1 TB disk, 200 GB free: capped at a twentieth of it
+    assert pc.disk_tier_mib(200 * GiB, 1000 * GiB)[0] == 50 * 1024
+    # a roomy disk: a quarter of what is free above a tenth of it
+    assert pc.disk_tier_mib(900 * GiB, 1000 * GiB)[0] == 200 * 1024
 
 
 def test_a_large_disk_that_is_nearly_full_still_holds_a_long_chat():
@@ -82,6 +84,29 @@ def test_disk_tier_shrinks_as_the_disk_fills_and_counts_its_own_files():
     assert pc.disk_tier_mib(22 * GiB, 1000 * GiB, own_bytes=8 * GiB)[0] == 5 * 1024
 
 
+@pytest.mark.parametrize("free, capacity", [(300, 460), (150, 228), (60, 119), (900, 1000), (31, 1858)])
+def test_no_disk_gets_a_smaller_tier_than_before(free, capacity):
+    before = max(0, free * GiB - capacity * GiB // 10) // 4 // MiB
+    assert pc.disk_tier_mib(free * GiB, capacity * GiB)[0] >= before
+
+
+def test_old_launches_files_do_not_keep_the_tier_off(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setattr(pc, "free_ram_bytes", lambda: 8 * GiB)
+    monkeypatch.setattr(pc, "server_has_disk_tier", lambda _: True)
+    old = [pc.launch_dir(s) for s in ("x", "y", "z")]
+    for i, d in enumerate(old):
+        d.mkdir(parents=True)
+        os.utime(d, (1000 + i, 1000 + i))
+    # each old folder holds 10 GB of a disk with 20.2 GB free
+    monkeypatch.setattr(pc, "disk_space",
+                        lambda p: (int(20.2 * GiB) + 10 * GiB * sum(not d.exists() for d in old), 1000 * GiB))
+    cmd = pc.apply(["server"], footprint_bytes=GiB, ram_total_bytes=16 * GiB, reserve_bytes=3 * GiB,
+                   min_state_bytes=MiB, signature="new")
+    assert "--cache-disk" in cmd
+    assert [d.exists() for d in old] == [False, False, True]
+
+
 def test_free_space_is_what_the_server_sees_before_a_write(tmp_path):
     import shutil
     free, capacity = pc.disk_space(tmp_path / "not" / "there")
@@ -90,8 +115,12 @@ def test_free_space_is_what_the_server_sees_before_a_write(tmp_path):
 
 
 def test_resume_status_says_why_it_is_off(monkeypatch):
-    on = pc.resume_status(["server", "--cache-disk", "/c", "--cache-disk-max-size", "4096"])
-    assert on == {"on": True, "limit_mib": 4096}
+    launched = ["server", "--cache-disk", "/c", "--cache-disk-max-size", "4096", "--cache-disk-keep-free-mib", "20480"]
+    monkeypatch.setattr(pc, "disk_space", lambda p: (30 * GiB, 1000 * GiB))
+    assert pc.resume_status(launched) == {"on": True, "limit_mib": 4096}
+    monkeypatch.setattr(pc, "disk_space", lambda p: (15 * GiB, 1000 * GiB))   # the disk filled after the launch
+    assert pc.resume_status(launched) == {"on": False, "reason": "low_disk", "free_mib": 15 * 1024,
+                                          "needs_free_mib": 20 * 1024 + pc.DISK_MIN_MIB}
     monkeypatch.setattr(pc, "disk_space", lambda p: (15 * GiB, 1000 * GiB))
     off = pc.resume_status(["server"])
     assert off == {"on": False, "reason": "low_disk", "free_mib": 15 * 1024, "needs_free_mib": 21 * 1024}
@@ -112,7 +141,7 @@ def test_apply_sets_both_tiers_in_a_private_folder_per_launch(tmp_path, monkeypa
     assert d.startswith(str(tmp_path / "data" / "localcode-agent" / "prompt-cache"))
     assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
     assert stat.S_IMODE(os.stat(pc.cache_root()).st_mode) == 0o700
-    assert int(cmd[cmd.index("--cache-disk-max-size") + 1]) == 50 * 1024
+    assert int(cmd[cmd.index("--cache-disk-max-size") + 1]) == 100 * 1024
     assert "--cache-disk-mib" not in cmd
     assert int(cmd[cmd.index("--cache-disk-keep-free-mib") + 1]) == 20 * 1024
     # applying again replaces the values instead of adding flags
