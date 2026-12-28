@@ -3,6 +3,12 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Fixed
+
+- Fast resume no longer turns itself off on a large disk that is nearly full. It kept a tenth of the disk free, 186 GB on a 2 TB Mac, and saved nothing below that. It now leaves no more than 20 GB free, uses up to half of the space above that, and says in the log why when it is off. Old cache folders are cleared before the space is measured.
+
 ## 0.6.0 - 2026-12-19
 
 Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc23 below have the details.
