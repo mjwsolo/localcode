@@ -502,7 +502,7 @@ index 93b0301b65..d3c1678e5a 100644
      // Know the loaded model before the first request (readStatus times out after 1.5 s), then a
      // short poll of the local supervisor keeps the model list in step with the picker.
 diff --git a/packages/core/src/session/compaction.ts b/packages/core/src/session/compaction.ts
-index 0e9657ce1d..232bf8a03c 100644
+index 0e9657ce1d..cd17a5ef85 100644
 --- a/packages/core/src/session/compaction.ts
 +++ b/packages/core/src/session/compaction.ts
 @@ -71,6 +71,8 @@ export type Outcome =
@@ -514,7 +514,38 @@ index 0e9657ce1d..232bf8a03c 100644
    readonly compact: (trigger: Trigger) => Effect.Effect<Outcome>
    /**
     * Starts a background summary when the context nears the threshold. Never waits for it. Loads `context` only when
-@@ -338,10 +340,11 @@ export const layer = Layer.effect(
+@@ -102,8 +104,10 @@ type Prepared = Effect.Success<ReturnType<SessionModelRequest.Interface["compact
+ 
+ type Streamed = {
+   readonly text: string
+-  /** The reply reached the output limit, or only repeated itself and was stopped. */
++  /** The reply only repeated itself and was stopped. What came before that is a whole summary. */
+   readonly cut?: boolean
++  /** The reply ran out of room, so what it had yet to say is missing: it never replaces the chat. */
++  readonly full?: boolean
+ }
+ 
+ /** A summary run off the critical path: it covers only `messages`, streams no deltas, and bills into `usage`. */
+@@ -182,6 +186,8 @@ const LOCAL_PROVIDER = "localcode"
+  * budget of a 16k window, so a compaction freed almost nothing and the next one followed a few steps later.
+  */
+ const LOCAL_KEEP_SHARE = 0.2
++/** Share of the room for a local summary request that a size estimated from characters may fill. */
++const ESTIMATE_SHARE = 0.85
+ /** Failed background summaries after which no new one starts until the next compaction. */
+ const PRECOMPUTE_MAX_FAILURES = 2
+ 
+@@ -271,6 +277,9 @@ export const buildPrompt = (update: boolean, legacy = false) => {
+ const NUDGE =
+   "The previous response did not fill in the required summary template. Do not call tools. Return the summary as text using the exact section headings from the template."
+ 
++export const SUMMARY_CUT = "The summary ran out of room before it was finished"
++const RAN_OUT: Failure = { error: { type: "compaction.failed", message: SUMMARY_CUT } }
++
+ /** Summaries written with the previous template carry this catch-all heading. */
+ const LEGACY_HEADING = "## Additional Context"
+ 
+@@ -338,10 +347,11 @@ export const layer = Layer.effect(
        const native = context.model.compaction?.type === "native"
        const model = yield* selectModel(context, settings.buffer, native)
        // The provider just rejected this context, so the estimate ran low; the first attempt already aims below it.
@@ -529,7 +560,7 @@ index 0e9657ce1d..232bf8a03c 100644
  
        const selected = model.context === context ? trigger : { ...trigger, context: model.context }
        // The runner opened the manual compaction's message when it delivered the `/compact` item. An automatic one
-@@ -353,7 +356,7 @@ export const layer = Layer.effect(
+@@ -353,7 +363,7 @@ export const layer = Layer.effect(
          ? Effect.succeed(swapped)
          : native
            ? compactNatively(selected, budget, settings.keep)
@@ -538,7 +569,7 @@ index 0e9657ce1d..232bf8a03c 100644
        return yield* compaction.pipe(
          Effect.matchEffect({
            onSuccess: (result) => publish(selected, result),
-@@ -500,6 +503,7 @@ export const layer = Layer.effect(
+@@ -500,6 +510,7 @@ export const layer = Layer.effect(
        budget: number,
        keep: number,
        background?: Background,
@@ -546,24 +577,46 @@ index 0e9657ce1d..232bf8a03c 100644
      ): Effect.fn.Return<Result, Failure> {
        const context = trigger.context
        const messages = background?.messages ?? context.messages
-@@ -570,17 +574,19 @@ export const layer = Layer.effect(
+@@ -545,6 +556,7 @@ export const layer = Layer.effect(
+             size && { ...size, estimated: size.estimated + Token.estimate(prompt) },
+           )
+           const reply = yield* stream(context, prompted, prepared.options, background)
++          if (filled(reply.text) && reply.full) return yield* Effect.fail(RAN_OUT)
+           if (filled(reply.text)) return { text: untemplated(reply.text) }
+ 
+           const nudged = fitOutput(
+@@ -553,6 +565,7 @@ export const layer = Layer.effect(
+             size && { ...size, estimated: size.estimated + Token.estimate(prompt) + Token.estimate(NUDGE) },
+           )
+           const retry = yield* stream(context, nudged, prepared.options, background)
++          if (filled(retry.text) && retry.full) return yield* Effect.fail(RAN_OUT)
+           if (filled(retry.text)) return { text: untemplated(retry.text) }
+           return yield* Effect.fail<Failure>({
+             error: {
+@@ -570,17 +583,25 @@ export const layer = Layer.effect(
        // which still reuses the cache for that shorter prefix, and as text otherwise. Dropping exchanges to make room
        // for the tail would leave them in neither the summary nor the tail. Where 15% of the window is under
        // `RESERVE_MIN`, the ceiling equals `summaryRoom`, so automatic compaction always takes this fallback.
+-      const fit =
+-        trigger.reason === "overflow"
 +      // A local budget can be a small size the user chose with `/compact 40k`: it says when to summarize, and what stays
 +      // word for word. The summary itself reads as much history as the loaded window takes.
-+      const target = local
-+        ? Math.min(Math.max(budget, localSummaryRoom(context.model.limit)), rejectedSize)
-+        : budget
-       const fit =
--        trigger.reason === "overflow"
--          ? budget
++      const room = localSummaryRoom(context.model.limit) || budget
++      // Shortened history is sized by its characters, which run low for code. It aims 15% below the room, or further
++      // when the server counted this chat as larger still, so the summary always has its whole reply left.
++      const counted = local ? measuredPrompt({ ...context, messages }) : undefined
++      const share = counted ? estimateRequest(prepared.request) / total(counted) : 1
++      const target = local ? Math.min(Math.floor(room * Math.min(ESTIMATE_SHARE, share)), rejectedSize) : budget
++      const fit = local
++        ? measured
++          ? room
++          : target
++        : trigger.reason === "overflow"
+           ? budget
 -          : Math.max(
 -              budget,
 -              local ? localSummaryRoom(context.model.limit) : summaryRoom(context.model.limit, prepared.request.maxTokens),
 -            )
-+        local || trigger.reason === "overflow"
-+          ? target
 +          : Math.max(budget, summaryRoom(context.model.limit, prepared.request.maxTokens))
        const result = yield* deliver(
          trigger,
@@ -573,7 +626,54 @@ index 0e9657ce1d..232bf8a03c 100644
          send,
          {
            fit: fit - overhead,
-@@ -994,6 +1000,7 @@ export const layer = Layer.effect(
+@@ -588,6 +609,7 @@ export const layer = Layer.effect(
+           measured,
+           // The provider just rejected this conversation, so sending it unchanged again would be rejected too.
+           text: trigger.reason === "overflow",
++          oversized: local && measured !== undefined && total(measured) > fit - overhead,
+         },
+         background,
+       )
+@@ -671,6 +693,8 @@ export const layer = Layer.effect(
+         readonly history: LLMRequest
+         readonly measured?: Estimate
+         readonly text?: boolean
++        /** The provider's own count says the unchanged request leaves no room for a reply. */
++        readonly oversized?: boolean
+       } = {
+         fit: target,
+         history: prepared.request,
+@@ -700,7 +724,7 @@ export const layer = Layer.effect(
+           flattenAndDropOldest(shrink.history, context, target) ??
+           (rejections > 0
+             ? undefined
+-            : asText
++            : asText || shrink.oversized
+               ? flattenAndDropOldest(shrink.history, context, Number.POSITIVE_INFINITY)
+               : shrink.history)
+         if (!request) {
+@@ -874,7 +898,7 @@ export const layer = Layer.effect(
+                   new AIError({ reason: new UnknownProviderError({ message: "Compaction generation failed" }) }),
+                 )
+               case "length":
+-                return Effect.succeed({ ...streamed, cut: true })
++                return Effect.succeed(streamed.cut ? streamed : { ...streamed, full: true })
+               case "content-filter":
+                 return Effect.fail<Failure>({
+                   error: contentFilterError("Compaction summary was blocked by the provider", event.reason),
+@@ -884,9 +908,8 @@ export const layer = Layer.effect(
+             }
+           },
+         ),
+-        // What was written of a summary that ran into the limit is used, up to its last whole line.
+-        Effect.map(({ text, cut }) => {
+-          if (!cut) return { text }
++        Effect.map(({ text, cut, full }) => {
++          if (!cut) return { text, full }
+           const written = Repetition.withoutRepeats(text)
+           return { text: written.slice(0, written.lastIndexOf("\n") + 1).trimEnd() }
+         }),
+@@ -994,6 +1017,7 @@ export const layer = Layer.effect(
      return Service.of({
        transform: state.transform,
        reload: state.reload,
@@ -775,10 +875,47 @@ index 0000000000..a5499183c1
 +  40_000,
 +)
 diff --git a/packages/core/test/session-compaction.test.ts b/packages/core/test/session-compaction.test.ts
-index 809be66e43..88839cdf76 100644
+index 809be66e43..e3bff3247a 100644
 --- a/packages/core/test/session-compaction.test.ts
 +++ b/packages/core/test/session-compaction.test.ts
-@@ -1632,6 +1632,24 @@ it.effect("a local summary past the budget is sent unchanged while the loaded wi
+@@ -1617,13 +1617,34 @@ const userMessages = (sizes: number[]) =>
+     }),
+   )
+ 
++/** A reply after which the server counted the whole chat as `tokens`. */
++const localReply = (text: string, tokens?: number, outputs: string[] = []) =>
++  Schema.decodeUnknownSync(SessionMessage.Assistant)({
++    id: SessionMessage.ID.create(),
++    type: "assistant",
++    agent: Agent.defaultID,
++    model: { id: "local-model", providerID: "localcode" },
++    content: [
++      { type: "text", text },
++      ...outputs.map((output, index) => ({
++        type: "tool",
++        id: `call_${index}`,
++        name: "read",
++        state: { status: "completed", input: {}, content: [{ type: "text", text: output }] },
++        time: { created: 0 },
++      })),
++    ],
++    ...(tokens && { tokens: { input: tokens, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }),
++    time: { created: 0, completed: 0 },
++  })
++
+ it.effect("a local summary past the budget is sent unchanged while the loaded window fits it", () =>
+   Effect.gen(function* () {
+     requests = []
+     const session = yield* insertSession(Session.ID.make("ses_local_summary_unchanged"))
+-    const messages = userMessages([7_000, 7_000, 9_000])
++    const messages = userMessages([7_000, 7_000, 8_500])
+     const compaction = yield* SessionCompaction.Service
+-    const context = localContext(session, messages, 32_768, 21_845)
++    const context = localContext(session, [...messages, localReply("Read", 22_600)], 32_768, 21_845)
+     expect(yield* compaction.compact({ reason: "auto", context })).toEqual({ status: "completed" })
+     expect(requests).toHaveLength(1)
+     expect(requests[0].messages.slice(0, 3).map((message) => message.content)).toEqual(
+@@ -1632,6 +1653,53 @@ it.effect("a local summary past the budget is sent unchanged while the loaded wi
    }),
  )
  
@@ -800,11 +937,40 @@ index 809be66e43..88839cdf76 100644
 +  }),
 +)
 +
++for (const [name, reason, budget] of [
++  ["/compact off, summarized by hand", "manual", 97_280],
++  ["a chosen size", "auto", 40_000],
++  ["auto", "auto", 97_280],
++] as const)
++  it.effect(`a local chat measured larger than it looks leaves the summary its whole reply (${name})`, () =>
++    Effect.gen(function* () {
++      requests = []
++      const session = yield* insertSession(Session.ID.make(`ses_local_summary_measured_${reason}_${budget}`))
++      // One long exchange of 118K tokens by its characters, which the server counted as 127K.
++      const messages: SessionMessage.Info[] = [
++        ...userMessages([2_000]),
++        localReply("y".repeat(38_000 * 4), undefined, Array.from({ length: 39 }, () => "z".repeat(8_000))),
++        localReply("Done", 127_000),
++      ]
++      yield* storeMessages(session.id, messages)
++      const compaction = yield* SessionCompaction.Service
++      const context = localContext(session, messages, 131_072, budget)
++      const trigger = reason === "manual" ? { reason, context, inputID: SessionMessage.ID.create() } : { reason, context }
++      expect(yield* compaction.compact(trigger)).toEqual({ status: "completed" })
++      expect(requests).toHaveLength(1)
++      const sent = JSON.stringify(requests[0].messages).length / 4
++      expect((sent * 127) / 118).toBeLessThanOrEqual(131_072 - 8_192)
++      // As much of the chat as fits is still read, not only what fits the chosen size.
++      expect(sent).toBeGreaterThan(50_000)
++      expect(requests[0].maxTokens).toBe(8_192)
++    }),
++  )
++
  it.effect("a local compaction keeps at most a fifth of the budget word for word", () =>
    Effect.gen(function* () {
      requests = []
 diff --git a/packages/core/test/session-runner.test.ts b/packages/core/test/session-runner.test.ts
-index 229cdddc86..7155eb1c29 100644
+index 229cdddc86..639a0d178d 100644
 --- a/packages/core/test/session-runner.test.ts
 +++ b/packages/core/test/session-runner.test.ts
 @@ -41,6 +41,7 @@ import { Session } from "@opencode/core/session"
@@ -815,7 +981,33 @@ index 229cdddc86..7155eb1c29 100644
  import { SessionInbox } from "@opencode/core/session/inbox"
  import { SessionMessage } from "@opencode/core/session/message"
  import { SessionModelTransport } from "@opencode/core/session/model-transport"
-@@ -3808,6 +3809,20 @@ describe("SessionRunnerLLM", () => {
+@@ -3248,7 +3249,7 @@ describe("SessionRunnerLLM", () => {
+     })
+   }
+ 
+-  scenario("uses a compaction summary that reached the output limit up to its last whole line", function* (s) {
++  scenario("a compaction summary that reached the output limit never replaces the chat", function* (s) {
+     yield* s.llm.push(TestLLM.text("Earlier answer", "history"))
+     yield* s.runPrompt("Earlier question")
+     yield* s.llm.push(
+@@ -3260,12 +3261,13 @@ describe("SessionRunnerLLM", () => {
+     const compaction = yield* s.session.compact({ sessionID })
+     yield* s.resume
+     expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({
+-      status: "completed",
+-      summary: "## Objective\n- Whole line\n\n## Findings",
++      status: "failed",
++      error: { message: SessionCompaction.SUMMARY_CUT },
+     })
+     yield* s.llm.push(TestLLM.text("Continued", "continued"))
+     yield* s.runPrompt("Continue")
+-    expect(userTexts(s.requests.at(-1)!)[0]).toContain("- Whole line")
++    expect(userTexts(s.requests.at(-1)!)).toContain("Earlier question")
++    expect(JSON.stringify(s.requests.at(-1)!)).not.toContain("Whole line")
+   })
+ 
+   for (const response of ["content-filter"] as const) {
+@@ -3808,8 +3810,23 @@ describe("SessionRunnerLLM", () => {
      }
      s.requests.length = 0
    })
@@ -835,7 +1027,35 @@ index 229cdddc86..7155eb1c29 100644
 +  })
    const compactions = (s: Scenario) =>
      s.messages.pipe(Effect.map((messages) => messages.filter((message) => message.type === "compaction")))
++  const SUMMARY_CUT = "The summary ran out of room before it was finished"
    const loop = "- The same finding, word for word, once more.\n"
+   const summary = "## Objective\n- Ship the parser\n\n## Findings\n- It has 12 rules\n"
+ 
+@@ -3819,7 +3836,6 @@ describe("SessionRunnerLLM", () => {
+   ]) {
+     const window = `at ${limit.context} tokens`
+     for (const [name, events, expected] of [
+-      ["reaches its limit", [LLMEvent.textDelta({ id: "s", text: summary + "- half a li" })], summary.trimEnd()],
+       [
+         "only repeats itself",
+         Array.from({ length: 400 }, (_, index) => LLMEvent.textDelta({ id: "s", text: index ? loop : summary + loop })),
+@@ -3849,6 +3865,16 @@ describe("SessionRunnerLLM", () => {
+       })
+ 
+     for (const [name, replies, reason] of [
++      [
++        "it reaches its limit",
++        [
++          TestLLM.complete(
++            { reason: { normalized: "length" } },
++            LLMEvent.textDelta({ id: "s", text: summary + "- half a li" }),
++          ),
++        ],
++        SUMMARY_CUT,
++      ],
+       ["the model fails", [TestLLM.failAfter(providerRejected({ message: "model crashed" }))], "model crashed"],
+       ["it stays empty", [TestLLM.stop(), TestLLM.stop()], "Compaction produced no summary"],
+       [
 diff --git a/packages/plugin/src/tui/context.ts b/packages/plugin/src/tui/context.ts
 index a0225d8b22..0b7c3f10e8 100644
 --- a/packages/plugin/src/tui/context.ts
