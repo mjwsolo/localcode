@@ -981,11 +981,24 @@ index a0225d8b22..0b7c3f10e8 100644
    /** Promotes the command in discovery UI. */
    readonly suggested?: boolean | (() => boolean)
 diff --git a/packages/tui/src/component/prompt/autocomplete.tsx b/packages/tui/src/component/prompt/autocomplete.tsx
-index 81155701d3..5d478c10de 100644
+index 81155701d3..d4cd6de344 100644
 --- a/packages/tui/src/component/prompt/autocomplete.tsx
 +++ b/packages/tui/src/component/prompt/autocomplete.tsx
-@@ -496,7 +496,7 @@ export function Autocomplete(props: {
+@@ -51,6 +51,8 @@ export type AutocompleteRef = {
+ }
+ 
+ export type AutocompleteOption = {
++  /** Left out of the full list; shown once its name is typed. */
++  unlisted?: boolean
+   display: string
+   value?: string
+   aliases?: string[]
+@@ -494,9 +496,11 @@ export function Autocomplete(props: {
+       if (!slash?.name) return []
+       return offeredNames(command, config.experimental).map((name) => ({
          display: `/${name}`,
++        // Before a chat /compact only sets a choice: found by typing it, not taking a row of the list.
++        unlisted: command.id === "localcode.compact",
          aliases: [...otherNames(name)],
          description: command.description ?? command.title,
 -        onSelect: slash.arguments ? () => insertSlash(name) : command.run,
@@ -993,6 +1006,15 @@ index 81155701d3..5d478c10de 100644
        }))
      })
      const commandNames = new Set<string>()
+@@ -566,7 +570,7 @@ export function Autocomplete(props: {
+           : []
+ 
+     if (!searchValue) {
+-      return [...nonFileOptions, ...fileOptions]
++      return [...nonFileOptions.filter((item) => !item.unlisted), ...fileOptions]
+     }
+ 
+     const fuzziedNonFiles = fuzzysort
 diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
 index b90766c6a4..fb0afdde9e 100644
 --- a/packages/tui/src/component/prompt/index.tsx
@@ -1110,10 +1132,10 @@ index 0d6b50367a..9012dcb2d1 100644
  
  /** The command's slash names; palette actions without one are named from their title. */
 diff --git a/packages/tui/test/compact-admission.test.tsx b/packages/tui/test/compact-admission.test.tsx
-index 04b51055a5..5dd8d231e4 100644
+index 04b51055a5..2a7abff170 100644
 --- a/packages/tui/test/compact-admission.test.tsx
 +++ b/packages/tui/test/compact-admission.test.tsx
-@@ -235,3 +235,96 @@ test.each(["first", "second"])(
+@@ -235,3 +235,103 @@ test.each(["first", "second"])(
      }
    },
  )
@@ -1193,6 +1215,13 @@ index 04b51055a5..5dd8d231e4 100644
 +    setup.mockInput.pressEnter()
 +    await setup.waitForFrame((frame) => frame.includes("5 tokens is too small"))
 +    if (screen === "home") {
++      // Not in the list "/" opens, where it would push others out of view; typing its name finds it.
++      await setup.mockInput.typeText("/")
++      const list = await setup.waitForFrame((frame) => frame.includes("/cd"))
++      expect(list).not.toContain("/compact")
++      await setup.mockInput.typeText("comp")
++      await setup.waitForFrame((frame) => frame.includes("Type when: /compact off"))
++      for (let i = 0; i < 5; i++) setup.mockInput.pressBackspace()
 +      await setup.mockInput.typeText("/compact ")
 +      setup.mockInput.pressEnter()
 +      await setup.waitForFrame((frame) => frame.includes("Nothing to summarize yet"))
