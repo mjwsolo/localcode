@@ -7,7 +7,7 @@ All notable changes to LocalCode will be documented here. The format follows
 
 ### Added
 
-- `/compact` can choose when chats are summarized by themselves: `/compact off`, `/compact auto`, a size such as `/compact 120k`, and `/compact status` to see it. It works on the phone too, needs no model reload and stays after a restart. `/compact` alone summarizes now, as before.
+- `/compact` can choose when chats are summarized by themselves: `/compact off`, `/compact auto`, a size such as `/compact 120k`, and `/compact status` to see it. It works on the phone too, needs no model reload and stays after a restart. `/compact` alone summarizes now, as before. With `off`, `/goal` pauses instead of summarizing, and a task from `localcode run` or another app that fills the context fails with advice that fits it.
 
 ### Changed
 

@@ -111,3 +111,11 @@ test("progress says the current step, a waiting question and the context used", 
   context.client.permission = { list: async () => [{}] };
   expect((await taskProgress(context, "new")).text).toBe("step 2: waiting for your approval in LocalCode");
 });
+
+test("a task that outgrew the model's context gets advice the other app can follow", () => {
+  const full = "This chat no longer fits the model's context. Run /compact to summarize it and go on, or start a new chat with /new.";
+  for (const messages of [[{ type: "idle", error: { message: full } }], [{ type: "assistant", error: { type: "x", message: full } }]]) {
+    expect(() => taskAnswer(messages)).toThrow("Give a smaller task");
+    expect(() => taskAnswer(messages)).not.toThrow("/new");
+  }
+});

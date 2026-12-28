@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -125,3 +127,13 @@ def test_the_route_needs_the_token_and_a_setting(make):
     assert code == 400 and "97,280" in answer["error"]
     code, answer = post({"set": "90k", "chat": 1000})
     assert code == 200 and answer["compact"] == 90000 and "1,000 tokens" in answer["message"]
+
+
+def test_tasks_say_the_same_about_a_full_context_as_the_ui():
+    """`localcode run` gets its text from the UI patch, tasks from other apps from the plugin."""
+    root = Path(__file__).resolve().parents[1]
+    patch = (root / "patches/ui/0085-compact-chooses-when.patch").read_text()
+    plugin = (root / "src/localcode/ui/plugin/outside-task.ts").read_text()
+    for name in ("CHAT_FULL", "TASK_FULL"):
+        text = re.search(rf'const {name} = "(.+?)";', plugin)
+        assert text and f'"{text[1]}"' in patch
