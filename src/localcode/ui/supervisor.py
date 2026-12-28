@@ -772,6 +772,7 @@ class Supervisor:
                 LocalCodeRuntimeGateway(load_config().runtime).apply_prompt_cache(cmd, str(gguf), signature=self._launch_sig)
             except Exception as e:  # noqa: BLE001
                 log(f"supervisor: prompt cache left at its launch size: {e}")
+            self.fast_resume = self._fast_resume(cmd)
             self.ctx = self.ctx_total = int(cmd[cmd.index("--ctx-size") + 1])
             self.slots = int(cmd[cmd.index("--parallel") + 1]) if "--parallel" in cmd else 1
             from localcode.ui.auth import redact_command
@@ -1119,6 +1120,18 @@ class Supervisor:
             else:
                 self._bench_intervals.discard(token)
 
+    @staticmethod
+    def _fast_resume(cmd: list[str]) -> dict:
+        """Whether this launch saves chats for a fast resume (localcode.prompt_cache), logged when not."""
+        from localcode import prompt_cache
+        status = prompt_cache.resume_status(cmd)
+        if status.get("reason") == "low_disk":
+            log("supervisor: fast resume is off: low disk space "
+                f"({status['free_mib'] / 1024:.0f} GB free, needs {status['needs_free_mib'] / 1024:.0f} GB)")
+        elif not status["on"]:
+            log("supervisor: fast resume is off: this model server or its cache folder does not support it")
+        return status
+
     def context_info(self) -> dict:
         """Return per-slot context and the timing-based budget for real work (reused for
         STATUS_CACHE_S between state changes: every /status poll would read server.log)."""
@@ -1133,7 +1146,8 @@ class Supervisor:
             self._read_timings()
             reserve = cb.step_reserve(self.ctx, cb.reply_reserve(self.ctx), cb.TOOL_RESULT_MAX_BYTES)
             return {"ctx": self.ctx, "ctx_total": self.ctx_total, "slots": self.slots,
-                    "budget": cb.budget(self.ctx, reserve)}
+                    "budget": cb.budget(self.ctx, reserve),
+                    **({"fast_resume": self.fast_resume} if getattr(self, "fast_resume", None) else {})}
 
     def healthy(self) -> bool:
         try:

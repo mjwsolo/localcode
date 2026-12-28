@@ -60,18 +60,44 @@ def test_ram_tier_follows_the_measured_state_size():
 
 
 def test_disk_tier_keeps_a_floor_and_takes_a_share_above_it():
-    # 1 TB disk, 300 GB free: 100 GB always free, a quarter of the other 200 GB
-    limit, keep = pc.disk_tier_mib(300 * 1000 * MiB, 1000 * 1000 * MiB)
-    assert keep == 100 * 1000
-    assert limit == 50 * 1000
+    # 256 GB disk, 40 GB free: 20 GB always free, half of the other 20 GB
+    limit, keep = pc.disk_tier_mib(40 * GiB, 256 * GiB)
+    assert (limit, keep) == (10 * 1024, 20 * 1024)
+    # a small disk keeps a tenth free, less than the fixed amount
+    assert pc.disk_tier_mib(40 * GiB, 120 * GiB)[1] == 12 * 1024
+    # an empty disk: never more than a twentieth of it
+    assert pc.disk_tier_mib(900 * GiB, 1000 * GiB)[0] == 50 * 1024
+
+
+def test_a_large_disk_that_is_nearly_full_still_holds_a_long_chat():
+    # 1.8 TB disk with 31 GB free: a tenth of it as the floor turned the tier off
+    limit, keep = pc.disk_tier_mib(31 * GiB, 1858 * GiB)
+    assert keep == 20 * 1024
+    assert limit * MiB > 240_000 * 9.9 * 1024 + 16 * 82 * MiB   # a 240K-token chat and every checkpoint
 
 
 def test_disk_tier_shrinks_as_the_disk_fills_and_counts_its_own_files():
-    full, _ = pc.disk_tier_mib(90 * 1000 * MiB, 1000 * 1000 * MiB)
-    assert full == 0                                   # below the floor: nothing is written
+    assert pc.disk_tier_mib(19 * GiB, 1000 * GiB)[0] == 0      # below the floor: nothing is written
     # its own files are reusable room: the tier does not starve itself as it fills
-    limit, _ = pc.disk_tier_mib(110 * 1000 * MiB, 1000 * 1000 * MiB, own_bytes=8 * 1000 * MiB)
-    assert limit == (18 * 1000) // 4
+    assert pc.disk_tier_mib(22 * GiB, 1000 * GiB, own_bytes=8 * GiB)[0] == 5 * 1024
+
+
+def test_free_space_is_what_the_server_sees_before_a_write(tmp_path):
+    import shutil
+    free, capacity = pc.disk_space(tmp_path / "not" / "there")
+    seen = shutil.disk_usage(tmp_path)
+    assert capacity == seen.total and abs(free - seen.free) < GiB
+
+
+def test_resume_status_says_why_it_is_off(monkeypatch):
+    on = pc.resume_status(["server", "--cache-disk", "/c", "--cache-disk-max-size", "4096"])
+    assert on == {"on": True, "limit_mib": 4096}
+    monkeypatch.setattr(pc, "disk_space", lambda p: (15 * GiB, 1000 * GiB))
+    off = pc.resume_status(["server"])
+    assert off == {"on": False, "reason": "low_disk", "free_mib": 15 * 1024, "needs_free_mib": 21 * 1024}
+    assert pc.disk_tier_mib(off["needs_free_mib"] * MiB, 1000 * GiB)[0] >= pc.DISK_MIN_MIB
+    monkeypatch.setattr(pc, "disk_space", lambda p: (500 * GiB, 1000 * GiB))
+    assert pc.resume_status(["server"]) == {"on": False, "reason": "unavailable"}
 
 
 def test_apply_sets_both_tiers_in_a_private_folder_per_launch(tmp_path, monkeypatch):
@@ -86,9 +112,9 @@ def test_apply_sets_both_tiers_in_a_private_folder_per_launch(tmp_path, monkeypa
     assert d.startswith(str(tmp_path / "data" / "localcode-agent" / "prompt-cache"))
     assert stat.S_IMODE(os.stat(d).st_mode) == 0o700
     assert stat.S_IMODE(os.stat(pc.cache_root()).st_mode) == 0o700
-    assert int(cmd[cmd.index("--cache-disk-max-size") + 1]) == (400 * GiB // 4) // MiB
+    assert int(cmd[cmd.index("--cache-disk-max-size") + 1]) == 50 * 1024
     assert "--cache-disk-mib" not in cmd
-    assert int(cmd[cmd.index("--cache-disk-keep-free-mib") + 1]) == 100 * GiB // MiB
+    assert int(cmd[cmd.index("--cache-disk-keep-free-mib") + 1]) == 20 * 1024
     # applying again replaces the values instead of adding flags
     pc.apply(cmd, footprint_bytes=4 * GiB, ram_total_bytes=16 * GiB, reserve_bytes=3 * GiB,
              min_state_bytes=100 * MiB, signature="sig-a")

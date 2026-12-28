@@ -41,10 +41,18 @@ MIB = 1024 * 1024
 # rest stays free for the apps the user opens later.
 RAM_SPARE_SHARE = 0.5
 # The disk tier may hold this share of the free space above the floor (it grows back as states are
-# deleted and shrinks as the disk fills; the server re-checks before every write).
-DISK_FREE_SHARE = 0.25
-# Free space always left on the volume, as a share of its size (macOS updates and swap need room).
+# deleted and shrinks as the disk fills; the server re-checks before every write). One long chat is
+# several GB, so on a nearly full disk a smaller share could not hold even the chat in use.
+DISK_FREE_SHARE = 0.5
+# It never holds more than this share of the volume, however empty that is.
+DISK_MAX_SHARE = 0.05
+# Free space always left on the volume (macOS updates and swap need room): a share of its size, but
+# no more than the fixed amount. That need does not grow with the disk: a tenth of a 2 TB disk is
+# 186 GiB, which turned the tier off on Macs with plenty of room for it.
 DISK_KEEP_FREE_SHARE = 0.10
+DISK_KEEP_FREE_MAX = 20 * 1024 * MIB
+# Below this the tier is off: it could not hold one ordinary chat.
+DISK_MIN_MIB = 512
 # Cache folders kept: the current launch and the one before it (switching between two models).
 KEEP_LAUNCHES = 2
 
@@ -72,10 +80,26 @@ def ram_tier_mib(free_bytes: int, footprint_bytes: int, reserve_bytes: int, min_
 def disk_tier_mib(free_bytes: int, capacity_bytes: int, own_bytes: int = 0) -> tuple[int, int]:
     """(--cache-disk-max-size, --cache-disk-keep-free-mib) for a volume with ``free_bytes`` free of
     ``capacity_bytes``, where the tier already holds ``own_bytes`` (counted as reusable)."""
-    keep_free = int(capacity_bytes * DISK_KEEP_FREE_SHARE)
+    keep_free = min(int(capacity_bytes * DISK_KEEP_FREE_SHARE), DISK_KEEP_FREE_MAX)
     room = max(0, free_bytes + own_bytes - keep_free)
-    limit = int(room * DISK_FREE_SHARE)
+    limit = min(int(room * DISK_FREE_SHARE), int(capacity_bytes * DISK_MAX_SHARE))
     return limit // MIB, keep_free // MIB
+
+
+def resume_status(cmd: list[str]) -> dict:
+    """Whether chats are saved for a fast resume after this launch and, when they are not, why:
+    ``low_disk`` (with the free space it needs) or ``unavailable`` (this server or folder cannot)."""
+    if "--cache-disk" in cmd:
+        return {"on": True, "limit_mib": int(cmd[cmd.index("--cache-disk-max-size") + 1])}
+    try:
+        free, capacity = disk_space(cache_root())
+    except OSError:
+        return {"on": False, "reason": "unavailable"}
+    limit, keep_free = disk_tier_mib(free, capacity)
+    if limit < DISK_MIN_MIB:
+        return {"on": False, "reason": "low_disk", "free_mib": free // MIB,
+                "needs_free_mib": keep_free + int(DISK_MIN_MIB / DISK_FREE_SHARE)}
+    return {"on": False, "reason": "unavailable"}
 
 
 def free_ram_bytes() -> int | None:
@@ -95,9 +119,11 @@ def _existing(path: Path) -> Path:
 
 
 def disk_space(path: Path) -> tuple[int, int]:
-    """(free, capacity) bytes of the volume that holds ``path``."""
-    from .disk_space import usage
-    return usage(_existing(path))
+    """(free, capacity) bytes of the volume that holds ``path``. Free is what the server sees when it
+    checks the floor before a write: space macOS could still purge does not count, or this would
+    allow a tier whose every save the server then refuses."""
+    usage = shutil.disk_usage(_existing(path))
+    return usage.free, usage.total
 
 
 def dir_bytes(path: Path) -> int:
@@ -178,7 +204,7 @@ def apply(cmd: list[str], *, footprint_bytes: int, ram_total_bytes: int, reserve
             return cmd
         free_disk, capacity = disk_space(d)
         limit, keep_free = disk_tier_mib(free_disk, capacity, dir_bytes(d))
-        if limit <= 0 or not server_has_disk_tier(cmd[0]):
+        if limit < DISK_MIN_MIB or not server_has_disk_tier(cmd[0]):
             return cmd
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
         root.chmod(0o700)
