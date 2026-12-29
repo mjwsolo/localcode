@@ -105,6 +105,18 @@ def _catalog_sha(filename: str) -> str | None:
     return next((str(c.sha256).lower() for c in CHOICES if c.filename == filename and getattr(c, "sha256", None)), None)
 
 
+def _is_previous(path: Path) -> bool:
+    """An older upload of a catalog split under the same name (PREVIOUS_FIRST_PARTS), complete."""
+    from .models_catalog import PREVIOUS_FIRST_PARTS, QWEN4_SECOND_PART_BYTES
+    first_bytes, shas = PREVIOUS_FIRST_PARTS.get(path.name, (0, ()))
+    try:
+        if not first_bytes or path.stat().st_size != first_bytes:
+            return False
+    except OSError:
+        return False
+    return _size_matches(path, first_bytes + QWEN4_SECOND_PART_BYTES) and hf_blob_sha(path) in (None, *shas)
+
+
 def _hash_matches(path: Path, sha: str | None) -> bool:
     """False only for a Hugging Face cache file whose blob is another hash (an older upload of
     the same name and size). Any other file is checked by its size here, and its hash once
@@ -123,7 +135,8 @@ def _size_matches(path: Path, size_bytes: int) -> bool:
 def find_model(filename: str, models_dir: Path, size_bytes: int | None = None) -> Path | None:
     """A file named ``filename`` in the models dir or another app's model folder. When its exact
     size is known (``size_bytes``, else the catalog's pin), a same-named file of another size is
-    not it: an older upload under the same name, or another app's partial."""
+    not it: an older upload under the same name, or another app's partial. The older uploads LocalCode
+    itself installed still count (``_is_previous``), after the current one."""
     size_bytes = size_bytes or _catalog_size(filename)
     sha = _catalog_sha(filename)
     direct = models_dir / filename
@@ -131,5 +144,8 @@ def find_model(filename: str, models_dir: Path, size_bytes: int | None = None) -
         return direct
     if not size_bytes:
         return model_files(models_dir).get(filename)
-    return next((path for name, path in _walk(models_dir)
-                 if name == filename and _size_matches(path, size_bytes) and _hash_matches(path, sha)), None)
+    if direct.is_file() and _is_previous(direct):
+        return direct
+    named = [path for name, path in _walk(models_dir) if name == filename]
+    return next((path for path in named if _size_matches(path, size_bytes) and _hash_matches(path, sha)),
+                next((path for path in named if _is_previous(path)), None))

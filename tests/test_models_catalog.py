@@ -409,7 +409,7 @@ def test_qwen4_is_sharded_and_not_yet_a_default() -> None:
     assert group_for_filename("Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf").key == "qwen-4-35b-a3b"
     assert group_for_filename("Qwen3.6-35B-A3B-UD-IQ2_M.gguf").key == "qwen-3.6-35b-a3b"
     for key, fname in (("qwen4", "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"),
-                       ("qwen4-q2", "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf")):
+                       ("qwen4-q2", "Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf")):
         choice = by_filename(fname)
         assert choice.key == key
         assert choice.architecture == "qwen4exp"
@@ -428,9 +428,9 @@ def test_qwen4_is_unsloth_only() -> None:
     assert by_key("qwen4-ista-q2") is None
     c = by_key("qwen4-iq2xs")
     assert c.filename == "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf"
-    assert c.revision == "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
-    assert c.sha256 == "790e2aa968be66f52fd0a0c0d34d41f7f4c1695e63bdb6e72212027076a2b155"
-    assert c.shards == (("UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", 12954108000),
+    assert c.revision == "61e125a455b30ec3f2c024c3dc241c12587fad19"   # Dynamic v3.5
+    assert c.sha256 == "b8c795d710b3c5c52a2546948237c2816d2b968ac1555ff6e357e85b265fbbad"
+    assert c.shards == (("UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", 12999819360),
                         ("UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf", 11520258240))
     assert sum(b for _, b in c.shards) == c.size_bytes and abs(c.size_bytes / 1e9 - c.size_gb) < 0.05
     # Every UD quant's part 2 is the same per-layer table.
@@ -449,7 +449,7 @@ def test_qwen4_is_unsloth_only() -> None:
 
 
 def test_qwen4_iq2xs_drafts_with_its_own_head() -> None:
-    """Rev 3260a77d quants carry the retrained MTP head, so UD-IQ2_XS comes without the 2 GB file:
+    """Unsloth's quants since 2026-12-07 carry the retrained MTP head, so UD-IQ2_XS comes without the 2 GB file:
     not downloaded with it, not counted in its size, not loaded. Other quants keep the group's drafter."""
     from localcode.models_catalog import by_group, by_key, choice_for_quant, drafter_for
     g = by_group("qwen-4-35b-a3b")
