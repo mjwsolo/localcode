@@ -30,6 +30,14 @@ def _gguf_template(path: Path) -> str:
         return ""
 
 
+def _no_date_kwargs(template: str) -> dict:
+    """{"current_date": ""} for a template that fills in today's date itself when none is given and
+    leaves the line out when it is empty."""
+    own_date = re.search(r"current_date\s*\|\s*default\(\s*strftime_now\(", template or "")
+    optional = re.search(r"\{%-?\s*if current_date\s*-?%\}", template or "")
+    return {"current_date": ""} if own_date and optional else {}
+
+
 def _lowest_effort_kwargs(template: str) -> dict:
     """Template arguments for the least thinking, when the template has no way to turn it off.
 
@@ -162,13 +170,17 @@ def server_command(gguf: str, port: int, alias: str | None = None) -> list[str]:
         template = _community_template(Path(gguf), thinking=thinking_mode_on(mode))
         if template:
             cmd += ["--chat-template", template]
+    # Muse Glimmer writes today's date at the top of the prompt, so the first message after midnight
+    # changed the start of every open chat and the whole chat was read again. The app already gives
+    # the date inside the chat, so the template's own line is left out.
+    template_kwargs = _no_date_kwargs(_gguf_template(Path(gguf)))
     if control == "effort_low":
         # `--reasoning off --reasoning-budget 0` left NemoChonk at high effort with its thought cut at
         # zero tokens, so the thought leaked into the reply and looped ("written, authored, oriented,
         # ..."). Thinking off asks for "low"; the parser stays on so the short thought goes to
         # reasoning_content.
         if not thinking_mode_on(mode):
-            cmd += ["--chat-template-kwargs", json.dumps(lowest, separators=(",", ":"))]
+            template_kwargs.update(lowest)
         cmd += ["--reasoning-format", "auto"]
     if control == "reasoning_effort":
         # The template reads its own `reasoning_effort` (Inkling 2: "none" to
@@ -186,12 +198,14 @@ def server_command(gguf: str, port: int, alias: str | None = None) -> list[str]:
         # --reasoning-budget 0 looped on images, a logit ban on the thought
         # token broke tool calls.
         if not thinking_mode_on(mode):
-            cmd += ["--chat-template-kwargs", '{"reasoning_effort":"none"}']
+            template_kwargs["reasoning_effort"] = "none"
             cmd += ["--chat-template-file", str(Path(__file__).parent / "templates" / "inkling2-thinking-off.jinja")]
             # Do not ban its thought marker to stop the short thought it may still open: Inkling
             # thinks a line before every tool call, and with the marker banned it announced the call
             # in text and stopped without making it (release gate, 2026-12-14).
         cmd += ["--reasoning-format", "auto"]
+    if template_kwargs:
+        cmd += ["--chat-template-kwargs", json.dumps(template_kwargs, separators=(",", ":"))]
     # Vision: same rule as classic localcode (runtime.py) — pass --mmproj when the
     # catalog says this model ships a projector and the sidecar is on disk.
     mm = mmproj_for(gguf)
