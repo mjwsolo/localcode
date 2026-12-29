@@ -77,7 +77,11 @@ class TimingTable:
             return round(sorted(values)[len(values) // 2]) if values else None
         write = middle([s.tg_tps for s in self.samples if s.tg_tps and s.tg_n >= 64])
         read = middle([s.pp_tps for s in self.samples if s.pp_tps and s.pp_n >= 1024])
-        return {"write": write, "read": read} if write or read else None
+        replies = [s.tg_tps for s in self.samples if s.tg_tps and s.tg_n >= 16]
+        if not (write or read or replies):
+            return None
+        return {"write": write, "read": read, "last": round(replies[-1], 1) if replies else None,
+                "replies": sum(1 for s in self.samples if s.tg_tps and s.tg_n >= 64)}
 
     def clear(self) -> None:
         self._pending.clear(); self._carry = ""; self.samples.clear()

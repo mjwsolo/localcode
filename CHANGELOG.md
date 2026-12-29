@@ -3,6 +3,12 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Added
+
+- Ask LocalCode how fast it is or how full the chat is, in its chat or from another app: it answers with the loaded model's measured speed, the last reply's speed and the tokens used, or says that nothing is measured yet.
+
 ## 0.6.0 - 2026-12-19
 
 Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc23 below have the details.

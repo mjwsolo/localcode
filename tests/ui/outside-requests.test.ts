@@ -69,3 +69,24 @@ test("a window says why its model did not load, also when the service still name
   server.stop(true);
   expect(toasts.map((t) => t.message)).toEqual(["Not enough memory."]);
 });
+
+test("another app's status has the size of the chat on screen", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "outside-"));
+  process.env.OPENCODE_CONFIG_DIR = dir;
+  const s = service([{ id: "a", request: { action: "status" } }]);
+  const listed: any[] = [];
+  const stop = setupOutsideControl({
+    client: {
+      mcp: { list: async () => ({ data: [] }) },
+      message: { list: async (input: any) => { listed.push(input.sessionID); return { data: [{ type: "assistant", tokens: { input: 7, output: 3 } }] }; } },
+    },
+    keymap: { commands: () => [], dispatch: () => {} },
+    data: { session: { status: () => "idle" } },
+    ui: { router: { current: () => ({ type: "session", sessionID: "ses_1" }) }, toast: { show: () => {} }, model: { current: () => undefined, variant: { list: () => [], set: () => true } } },
+  } as any);
+  try {
+    await until(() => "a" in s.answers);
+    expect(s.answers.a.message).toContain("uses: 10 tokens");
+    expect(listed).toEqual(["ses_1"]);
+  } finally { stop(); s.stop(); rmSync(dir, { recursive: true, force: true }); }
+});

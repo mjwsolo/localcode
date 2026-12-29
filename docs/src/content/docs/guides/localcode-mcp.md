@@ -43,8 +43,10 @@ how much of the context is used.
 
 Notes that every task in a project should follow, such as build commands, go in a `LOCALCODE.md` in its folder.
 
-Ask for the status to see how much memory each downloaded model takes on your Mac, and the measured speed
-of the loaded one.
+Ask for the status to see how much memory each downloaded model takes on your Mac, and how the loaded one
+does: its measured writing and reading speed in tokens a second, how many replies that is based on, the last
+reply's speed, and how many tokens the chat on screen uses of its limit. In LocalCode's own chat, just ask
+"what's your tok/s?". Until the model has finished a reply long enough to time, it says that nothing is measured yet.
 
 ## What it can control
 

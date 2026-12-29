@@ -17,7 +17,7 @@ type Action = (typeof ACTIONS)[number];
 export type ControlInput = { action: Action; name?: string; value?: string };
 
 export const CONTROL_DESCRIPTION =
-  "Control LocalCode: MCPs, skills, thinking, model, permissions (ask/auto), menus. status lists names.";
+  "Control LocalCode: MCPs, skills, thinking, model, permissions (ask/auto), menus. status: names, tok/s, context use.";
 
 export const ControlSchema = {
   type: "object",
@@ -81,7 +81,8 @@ export function mcpSpec(value: string): Json {
 }
 
 export type InstalledModel = { alias: string; title: string; group: string; filename: string; memory_gb?: number; fit?: string };
-export type InstalledModels = { current?: string; models: InstalledModel[]; speed?: { write?: number | null; read?: number | null } | null };
+export type InstalledModels = { current?: string; models: InstalledModel[]; ctx?: number | null;
+  speed?: { write?: number | null; read?: number | null; last?: number | null; replies?: number } | null };
 
 /** A downloaded model with what it takes on this Mac. */
 const modelFacts = (m: InstalledModel, current?: string) => {
@@ -89,6 +90,28 @@ const modelFacts = (m: InstalledModel, current?: string) => {
     m.fit === "split" ? "partly on the CPU, slower" : ""].filter(Boolean);
   return m.alias + (facts.length ? ` (${facts.join(", ")})` : "");
 };
+
+/** What the service measured of the loaded model's own replies, or plainly that there is nothing yet. */
+function speedFacts({ current, speed, ctx }: InstalledModels): string[] {
+  if (!current) return ["Speed: nothing measured, because no model is loaded."];
+  const middle = [speed?.write ? `writes ${speed.write}` : "", speed?.read ? `reads ${speed.read}` : ""].filter(Boolean).join(", ");
+  const based = speed?.write && speed.replies ? ` (writing: middle of ${speed.replies} ${speed.replies === 1 ? "reply" : "replies"} since it loaded)` : "";
+  return [
+    middle ? `Measured speed of ${current}: ${middle} tokens a second${based}`
+      : `Speed of ${current}: ${speed?.last ? "no typical speed yet, its replies were too short" : "not measured yet, it has not finished a reply long enough to time"}.`,
+    ...(speed?.last ? [`Last reply: ${speed.last} tokens a second`] : []),
+    ...(ctx ? [`Context limit of a chat: ${ctx} tokens`] : []),
+  ];
+}
+
+type Counted = { type: string; status?: string; tokens?: { input?: number; output?: number; reasoning?: number; cache?: { read?: number; write?: number } } };
+/** How full a chat is, from its messages newest first. A summary makes the counts before it old. */
+export function chatSize(messages: readonly Counted[]): string {
+  const last = messages.find((m) => (m.type === "assistant" && m.tokens) || (m.type === "compaction" && m.status === "completed"));
+  const t = last?.type === "assistant" ? last.tokens : undefined;
+  const used = t ? (t.input ?? 0) + (t.output ?? 0) + (t.reasoning ?? 0) + (t.cache?.read ?? 0) + (t.cache?.write ?? 0) : 0;
+  return used ? `This chat (shown in LocalCode) uses: ${used} tokens` : "This chat (shown in LocalCode): size not measured yet";
+}
 
 export type ControlHost = {
   servers(): Promise<{ name: string; status: string; error?: string }[]>;
@@ -144,12 +167,13 @@ export async function control(input: ControlInput, host: ControlHost): Promise<s
     const off = new Set<string>(readJson(cli).session?.disabled_skills ?? []);
     const servers = await host.servers();
     const skills = host.skills();
-    const [info, { current, models, speed }] = [await host.window({ info: true }), await host.models(true)];
+    const [info, loaded] = [await host.window({ info: true }), await host.models(true)];
+    const { current, models } = loaded;
     return [
       `MCPs: ${servers.map((s) => `${s.name} (${s.status}${s.error ? ": " + s.error.slice(0, 120) : ""})`).join(", ") || "none"}`,
       `Skills: ${skills.map((s) => `${s} (${off.has(s) ? "off" : "on"})`).join(", ") || "none"}`,
       `Models: ${models.map((m) => modelFacts(m, current)).join(", ") || "none"}`,
-      ...(speed ? [`Measured speed of the loaded model: ${[speed.write ? `writes ${speed.write}` : "", speed.read ? `reads ${speed.read}` : ""].filter(Boolean).join(", ")} tokens a second`] : []),
+      ...speedFacts(loaded),
       ...(info ? [] : [`Thinking: ${readJson(cli).session?.reasoning ?? "off"}`]),
       permissionsNow(cli),
       info?.message ?? NO_WINDOW,
@@ -313,7 +337,7 @@ const service = async (path: string, body?: unknown): Promise<any> => {
 
 export async function installedModels(facts = false): Promise<InstalledModels> {
   const r = await service(`/control/models${facts ? "?facts=1" : ""}`);
-  return { current: r.current ?? undefined, models: r.models ?? [], speed: r.speed };
+  return { current: r.current ?? undefined, models: r.models ?? [], ctx: r.ctx, speed: r.speed };
 }
 
 type Notify = (variant: "info" | "success" | "error", message: string) => void;

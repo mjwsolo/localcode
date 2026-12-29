@@ -3077,7 +3077,8 @@ def make_handler(sup: Supervisor):
                 if parse_qs(u.query).get("facts"):
                     for row in models:
                         row.update(sup.model_facts(row["filename"], row["group"]))
-                return self._json({"current": current, "models": models, "speed": sup.measured_speed() if current else None})
+                return self._json({"current": current, "models": models, "ctx": sup.ctx if current else None,
+                                   "speed": sup.measured_speed() if current else None})
             if u.path == "/catalog":
                 return self._json(sup.catalog())
             if u.path == "/quants":
