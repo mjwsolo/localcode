@@ -556,20 +556,6 @@
         "experimental": false
       },
       {
-        "name": "Qwen 4 35B-A3B (Q2)",
-        "base": "Qwen 4 35B-A3B",
-        "quant": "Q2",
-        "total": "35B",
-        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
-        "kind": "MoE",
-        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
-        "file": "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
-        "size": 26.6,
-        "maker": "Alibaba",
-        "logo": "qwen",
-        "experimental": false
-      },
-      {
         "name": "Gemma 4 26B-A4B (Q8)",
         "base": "Gemma 4 26B-A4B",
         "quant": "Q8",
@@ -581,6 +567,20 @@
         "size": 27.64,
         "maker": "Google",
         "logo": "gemma",
+        "experimental": false
+      },
+      {
+        "name": "Qwen 4 35B-A3B (Q2)",
+        "base": "Qwen 4 35B-A3B",
+        "quant": "Q2",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf",
+        "size": 27.7,
+        "maker": "Alibaba",
+        "logo": "qwen",
         "experimental": false
       },
       {
@@ -802,20 +802,6 @@
         "experimental": false
       },
       {
-        "name": "Qwen 4 35B-A3B (Q2)",
-        "base": "Qwen 4 35B-A3B",
-        "quant": "Q2",
-        "total": "35B",
-        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
-        "kind": "MoE",
-        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
-        "file": "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
-        "size": 26.6,
-        "maker": "Alibaba",
-        "logo": "qwen",
-        "experimental": false
-      },
-      {
         "name": "Gemma 4 26B-A4B (Q8)",
         "base": "Gemma 4 26B-A4B",
         "quant": "Q8",
@@ -827,6 +813,20 @@
         "size": 27.64,
         "maker": "Google",
         "logo": "gemma",
+        "experimental": false
+      },
+      {
+        "name": "Qwen 4 35B-A3B (Q2)",
+        "base": "Qwen 4 35B-A3B",
+        "quant": "Q2",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf",
+        "size": 27.7,
+        "maker": "Alibaba",
+        "logo": "qwen",
         "experimental": false
       },
       {
@@ -866,7 +866,7 @@
         "kind": "MoE",
         "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
         "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-        "size": 36.2,
+        "size": 36.6,
         "maker": "Alibaba",
         "logo": "qwen",
         "experimental": false
@@ -1104,20 +1104,6 @@
         "experimental": false
       },
       {
-        "name": "Qwen 4 35B-A3B (Q2)",
-        "base": "Qwen 4 35B-A3B",
-        "quant": "Q2",
-        "total": "35B",
-        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
-        "kind": "MoE",
-        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
-        "file": "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
-        "size": 26.6,
-        "maker": "Alibaba",
-        "logo": "qwen",
-        "experimental": false
-      },
-      {
         "name": "Gemma 4 26B-A4B (Q8)",
         "base": "Gemma 4 26B-A4B",
         "quant": "Q8",
@@ -1129,6 +1115,20 @@
         "size": 27.64,
         "maker": "Google",
         "logo": "gemma",
+        "experimental": false
+      },
+      {
+        "name": "Qwen 4 35B-A3B (Q2)",
+        "base": "Qwen 4 35B-A3B",
+        "quant": "Q2",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf",
+        "size": 27.7,
+        "maker": "Alibaba",
+        "logo": "qwen",
         "experimental": false
       },
       {
@@ -1168,7 +1168,7 @@
         "kind": "MoE",
         "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
         "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-        "size": 36.2,
+        "size": 36.6,
         "maker": "Alibaba",
         "logo": "qwen",
         "experimental": false
@@ -1462,20 +1462,6 @@
         "experimental": false
       },
       {
-        "name": "Qwen 4 35B-A3B (Q2)",
-        "base": "Qwen 4 35B-A3B",
-        "quant": "Q2",
-        "total": "35B",
-        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
-        "kind": "MoE",
-        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
-        "file": "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
-        "size": 26.6,
-        "maker": "Alibaba",
-        "logo": "qwen",
-        "experimental": false
-      },
-      {
         "name": "Gemma 4 26B-A4B (Q8)",
         "base": "Gemma 4 26B-A4B",
         "quant": "Q8",
@@ -1487,6 +1473,20 @@
         "size": 27.64,
         "maker": "Google",
         "logo": "gemma",
+        "experimental": false
+      },
+      {
+        "name": "Qwen 4 35B-A3B (Q2)",
+        "base": "Qwen 4 35B-A3B",
+        "quant": "Q2",
+        "total": "35B",
+        "active": "3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
+        "kind": "MoE",
+        "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
+        "file": "Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf",
+        "size": 27.7,
+        "maker": "Alibaba",
+        "logo": "qwen",
         "experimental": false
       },
       {
@@ -1526,7 +1526,7 @@
         "kind": "MoE",
         "detail": "35B total MoE, top-8 of 256 experts + 1 shared",
         "file": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-        "size": 36.2,
+        "size": 36.6,
         "maker": "Alibaba",
         "logo": "qwen",
         "experimental": false

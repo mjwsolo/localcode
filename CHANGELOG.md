@@ -3,6 +3,14 @@
 All notable changes to LocalCode will be documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased
+
+### Changed
+
+- Qwen 4 uses Unsloth's Dynamic v3.5 files (UD-Q4_K_XL, 36.6 GB, and UD-IQ2_XS, 24.5 GB). Unsloth reports higher accuracy and 10 to 20% less reasoning than other quants; LocalCode has not measured this.
+- The smaller Qwen 4 pick (`qwen4-q2`) is now UD-Q2_K_XL (27.7 GB) instead of UD-IQ2_M, which Unsloth did not update. An installed UD-IQ2_M keeps working, also as `--model qwen4-q2`.
+- An older Qwen 4 download keeps working, offline too. `/models` offers the new version as an update, which downloads only the part that changed (25.1 GB for UD-Q4_K_XL, 13.0 GB for UD-IQ2_XS).
+
 ## 0.6.0 - 2026-12-19
 
 Everything new since 0.5.49. The sections for 0.6.0rc3 to 0.6.0rc23 below have the details.

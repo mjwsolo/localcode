@@ -392,19 +392,57 @@ FLINT_1_1_NOTES = (
 # Qwen4 35B-A3B (Alibaba, 2026-12-03): new qwen4exp architecture (hybrid attention + SSM,
 # hyper-connections, a sparse-attention indexer, per-layer n-gram embeddings). Unsloth ships every
 # quant as two files; the second is the same 11.5 GB per-layer embedding table for every quant.
-QWEN4_REVISION = "85a51187d937d87d799be9a10fa30732ee31432c"
+# Pinned at Unsloth's Dynamic v3.5 upload of 2026-12-28.
+QWEN4_REVISION = "61e125a455b30ec3f2c024c3dc241c12587fad19"
 QWEN4_NOTES = (
     "Alibaba's Qwen4, Dec 2026: a 35B MoE with about 3B active per token "
     "(top-8 of 256 experts + 1 shared), hybrid attention and SSM layers, a "
     "sparse-attention indexer and 1M native context. Image input with the "
     "F16 mmproj. Every quant includes an 11.5 GB per-layer embedding table, "
-    "so even the smallest is a 21 GB download. Apache 2.0."
+    "so even the smallest is a 22 GB download. Apache 2.0."
 )
-# Unsloth re-uploaded the first part of every quant on 2026-12-07 ("Official Qwen4 MTP update": the
-# built-in MTP layer, same sizes, new sha256) and added DFlash files on 2026-12-09. The Q4 and IQ2_M
-# entries stay on the revision they were measured at (still served, same bytes as before); UD-IQ2_XS
-# is pinned at the current one.
-QWEN4_MTP_REVISION = "3260a77d6f04ad2a5b227b1915b6a1d148140fad"
+# Unsloth replaced the first part of these quants under the same names: on 2026-12-07 ("Official Qwen4
+# MTP update": the retrained built-in MTP layer, same sizes) and on 2026-12-28 (Dynamic v3.5). A Mac
+# that has an older one keeps using it, and /models offers the new one (bootstrap.is_previous_upload).
+# Per file: the part's bytes before v3.5, and the sha256 of the 2026-12-03 and 2026-12-07 uploads. The second
+# part never changed, so an update fetches the first only.
+# UD-IQ2_M has no v3.5 version: UD-Q2_K_XL replaces it as the smaller pick (same Macs, 1.1 GB more).
+QWEN4_SECOND_PART_BYTES = 11520258240
+PREVIOUS_FIRST_PARTS: dict[str, tuple[int, tuple[str, ...]]] = {
+    "Qwen4-35B-A3B-UD-IQ1_M-00001-of-00002.gguf": (10825818208, (
+        "0e9808d380980e82a8bee74e3c5df7d009b0c2534d9649f277a6cb22d1e3a7bf",
+        "0853d8fb30bf39283ae641ace1a882db3525618c7a3e08c0dd56c9d4655810fe")),
+    "Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf": (9752076384, (
+        "83f6df72874c45d9340bb44a4de493a20484422035cb1c9b25cbf36d807a9a96",
+        "4356054864a5999aabbf931e13198f0c05bc3e9a65f95ab625caa412a2ce25ee")),
+    "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf": (12954108000, (
+        "cce1a248ac223b741c02c8acb73d50686ce45b9fd2f6ee803a97900217272569",
+        "790e2aa968be66f52fd0a0c0d34d41f7f4c1695e63bdb6e72212027076a2b155")),
+    "Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf": (11876524128, (
+        "514843cfeff9b3d621db01b91ede4607b8796b2a3ad84a22120914bbc1cfa295",
+        "a3279790ac5ed52479275f9d7877f473f98261620541184d51a46d4414e2cc3b")),
+    "Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf": (18288935008, (
+        "63ad2e3c3a7c34cc35d68f94e57a9de3b809831f869510fc2a31663874f21f74",
+        "f90fbe8b2910dab37fb5302320f68282c760370834011f3b914f07641f02380b")),
+    "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf": (17214963808, (
+        "5dd9d1b30830d9573649aa1d2d2e5a6533e2f6c8eba27bd6e042c6a2adb50ecb",
+        "baf836c679dd4613b4a91948a70e9aa7ca7ce4f5195083f9e46b60b6c0cd9f30")),
+    "Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf": (16161538144, (
+        "3f2281d1735242bfc7d44d28f151e54a3b3d963c2796b320a2621eca7ef0f75a",
+        "f24fad17c2c44302e95b501338790ab60b71da283e91460c4222a420cf01d406")),
+    "Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf": (19360743520, (
+        "3ecae346a732f093669d01389afa4f2c3a2cf5cc0642a4fc58e4cc2733050967",
+        "8f74f0d5a9dda914c5dc2046249002d529cdbb84155559514921779d68b61810")),
+    "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf": (24719106144, (
+        "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",
+        "df7f699db92f4950ec820c89925eb40d912ea6a4c3f0388610b37ffe8a9421e6")),
+    "Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf": (29186981984, (
+        "51a62faf719e54096d462a20aa7cb8061213bc5a875c6ba59697461ad3cf52f4",
+        "7a514ffeccea084e8e3713aac9b63f0df1d14c39b2aa806b845ae2645d4d550a")),
+    "Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf": (40530169952, (
+        "fd55f4db710a8b485d1cbc9fdf251e3e66291c23b97c7215cd97f327687fa9c7",
+        "30782cc438e6bf541166a1794252426276413fcb038ad1acd742ebc543011ee8")),
+}
 # The BF16 projector an earlier release downloaded with Qwen 4 (0.6.0's ISTA-DASLab quants): the same
 # vision encoder, so a Mac that has it keeps image input without downloading the F16 one.
 QWEN4_MMPROJ_PREVIOUS = ("mmproj-Qwen4-35B-A3B-BF16.gguf",)
@@ -763,12 +801,12 @@ CHOICES: list[ModelChoice] = [
         key="qwen4",
         revision=QWEN4_REVISION,
         # sha256 is the first shard (the header llama-server reads); every shard is size-checked.
-        sha256="c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",
-        size_bytes=36239364384,
+        sha256="a890a0e126b81d9718d67d35f848c6e92d63d25e34984d4d2d663cedb40fd9ce",
+        size_bytes=36616810784,
         name="Qwen 4 35B-A3B (Q4)",
         hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
         filename="Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
-        size_gb=36.2,
+        size_gb=36.6,
         active_params="3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
         architecture="qwen4exp",
         license="Apache 2.0",
@@ -779,7 +817,7 @@ CHOICES: list[ModelChoice] = [
         mmproj_hf_filename="mmproj-F16.gguf",
         mmproj_previous=QWEN4_MMPROJ_PREVIOUS,
         shards=(
-            ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 24719106144),
+            ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 25096552544),
             ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", 11520258240),
         ),
         # The server's --reasoning off sets enable_thinking=false, which the template maps to effort "off".
@@ -788,32 +826,32 @@ CHOICES: list[ModelChoice] = [
     ModelChoice(
         key="qwen4-q2",
         revision=QWEN4_REVISION,
-        sha256="01099c649b59bf60a5560403b198c0b95267fa631393d108e8ad2580b130be38",
-        size_bytes=26612994336,
+        sha256="ba1ed0ef5fb65487e798b3cda07960e525329a6de4f99370507962f0cf124e70",
+        size_bytes=27681796384,
         name="Qwen 4 35B-A3B (Q2)",
         hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
-        filename="Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
-        size_gb=26.6,
+        filename="Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf",
+        size_gb=27.7,
         active_params="3B active (35B total MoE, top-8 of 256 experts + 1 shared)",
         architecture="qwen4exp",
         license="Apache 2.0",
         humaneval_pass_at_1=None,
-        notes=QWEN4_NOTES + " UD-IQ2_M: the smaller pick.",
+        notes=QWEN4_NOTES + " UD-Q2_K_XL: the smaller pick.",
         mmproj_filename="mmproj-Qwen4-35B-A3B-F16.gguf",
         mmproj_size_gb=0.9,
         mmproj_hf_filename="mmproj-F16.gguf",
         mmproj_previous=QWEN4_MMPROJ_PREVIOUS,
         shards=(
-            ("UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf", 15092736096),
-            ("UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00002-of-00002.gguf", 11520258240),
+            ("UD-Q2_K_XL/Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf", 16161538144),
+            ("UD-Q2_K_XL/Qwen4-35B-A3B-UD-Q2_K_XL-00002-of-00002.gguf", 11520258240),
         ),
         drafter=DRAFTER_QWEN4,
     ),
     ModelChoice(
         key="qwen4-iq2xs",
-        revision=QWEN4_MTP_REVISION,
-        sha256="790e2aa968be66f52fd0a0c0d34d41f7f4c1695e63bdb6e72212027076a2b155",
-        size_bytes=24474366240,
+        revision=QWEN4_REVISION,
+        sha256="b8c795d710b3c5c52a2546948237c2816d2b968ac1555ff6e357e85b265fbbad",
+        size_bytes=24520077600,
         name="Qwen 4 35B-A3B (IQ2_XS)",
         hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
         filename="Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
@@ -828,10 +866,10 @@ CHOICES: list[ModelChoice] = [
         mmproj_hf_filename="mmproj-F16.gguf",
         mmproj_previous=QWEN4_MMPROJ_PREVIOUS,
         shards=(
-            ("UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", 12954108000),
+            ("UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", 12999819360),
             ("UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf", 11520258240),
         ),
-        # No separate drafter: this revision carries Unsloth's retrained MTP head inside the quant, and
+        # No separate drafter: since 2026-12-07 Unsloth's retrained MTP head is inside the quant, and
         # the 2 GB file added nothing over it (measured 2026-12-17 on the bundled server, 3 prompts,
         # greedy, 4 draft tokens: 223/298 drafts accepted with the built-in head vs 226/286 with the
         # file; all on the GPU 110/119/75 vs 137/108/70 tok/s for code/edit/prose, 64/57/63 without
@@ -1360,6 +1398,11 @@ def by_key(key: str) -> ModelChoice | None:
         if c.key == key:
             return c
     return None
+
+
+# A key whose file was replaced by another quant: the file an older install has under that key.
+# `localcode --model qwen4-q2` still opens it when the new one is not on this Mac.
+REPLACED_FILES: dict[str, str] = {"qwen4-q2": "Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf"}
 
 
 def by_filename(filename: str) -> ModelChoice | None:

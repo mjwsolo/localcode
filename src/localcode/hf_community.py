@@ -950,21 +950,29 @@ def update_for(repo: str, files: list[tuple[str, str]]) -> dict | None:
     return {"revision": head[0], "files": changed, "bytes": sum(n for *_, n in changed)}
 
 
-def download_update(repo: str, update: dict, directory: Path, all_files: list[str], on_progress=None, cancel=None) -> None:
+def download_update(repo: str, update: dict, directory: Path, all_files: list[str], on_progress=None, cancel=None,
+                    catalog: bool = False) -> None:
     """Fetch the changed parts at the new commit, verify each against its sha256, then swap each in
     place (a loaded model keeps its open copy until it restarts). Raises on any failure, leaving
-    the installed files as they were."""
-    from .bootstrap import _sha256_file
+    the installed files as they were.
+
+    ``catalog``: the model is a pinned catalog entry. A part that is a link to another app's folder is
+    replaced by the new file (the other app's copy stays), and no community commit is recorded."""
+    from .bootstrap import _remember_verified, _sha256_file
     from .transfer import download
     revision = update["revision"]
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("Invalid revision")
     staged = []
+
+    def place(local: str) -> Path:
+        return directory / local if catalog else (directory / local).resolve()
+
     try:
         for local, path, sha, size in update["files"]:
             if not _SIDECAR_PATH_RE.fullmatch(path.replace(".gguf_file", ".gguf")) and not _safe_repo_file(path):
                 raise ValueError("Invalid file path")
-            dest = (directory / local).resolve()
+            dest = place(local)
             tmp = dest.with_name(f".{dest.name}.update")
             if tmp.is_symlink():
                 raise OSError("Refusing a symlink")
@@ -973,13 +981,16 @@ def download_update(repo: str, update: dict, directory: Path, all_files: list[st
             staged.append(tmp)
             if tmp.stat().st_size != size or _sha256_file(tmp) != sha:
                 raise ValueError(f"{local} failed its integrity check")
-        for (local, *_), tmp in zip(update["files"], staged):
-            os.replace(tmp, (directory / local).resolve())
+        for (local, _, sha, _), tmp in zip(update["files"], staged):
+            os.replace(tmp, place(local))
+            if catalog:
+                _remember_verified(place(local), sha, True)
         staged = []
     finally:
         for tmp in staged:
             tmp.unlink(missing_ok=True)
-    _record_revision(all_files, revision)
+    if not catalog:
+        _record_revision(all_files, revision)
 
 
 def _record_revision(filenames: list[str], revision: str) -> None:

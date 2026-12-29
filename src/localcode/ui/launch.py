@@ -94,7 +94,7 @@ def _same_file(a: Path, b: Path) -> bool:
 def _model_alias(model: str | None, directory: Path) -> str | None:
     if not model:
         return None
-    from localcode.models_catalog import by_key
+    from localcode.models_catalog import REPLACED_FILES, by_key
     from localcode.model_files import find_model
     raw = model.strip()
     choice = by_key(raw)
@@ -104,6 +104,8 @@ def _model_alias(model: str | None, directory: Path) -> str | None:
     explicit = Path(raw).expanduser()
     from localcode.split_gguf import display_alias, is_shard, link_split, resolve_model_path
     existing = explicit if explicit.is_file() else find_model(filename, directory)
+    if existing is None and raw in REPLACED_FILES:
+        existing = find_model(REPLACED_FILES[raw], directory)
     if existing is None:
         # A split quant is named by its alias (flint-BF16); load its first shard.
         split = resolve_model_path(directory, filename.removesuffix('.gguf'))

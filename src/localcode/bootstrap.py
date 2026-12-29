@@ -150,6 +150,55 @@ def _matches_pinned_sha(path: Path, sha256: str) -> bool:
     return ok
 
 
+def recorded_sha(path: Path) -> str | None:
+    """The sha256 ``path`` is already known to have (its Hugging Face blob name, or the receipt of an
+    earlier check), or None. Never reads the weights."""
+    from .model_files import hf_blob_sha
+    blob = hf_blob_sha(path)
+    if blob is not None:
+        return blob
+    stamp = _verified_stamp(path, "")
+    if stamp is None:
+        return None
+    try:
+        seen = json.loads(_verified_cache_path().read_text()).get(stamp[0])
+    except (OSError, ValueError, AttributeError):
+        return None
+    if isinstance(seen, list) and len(seen) == 4 and seen[:2] == stamp[1][:2] and seen[3]:
+        return str(seen[2])
+    return None
+
+
+def _matches_one_of(path: Path, shas: tuple[str, ...]) -> bool:
+    """True when ``path`` hashes to one of ``shas``. The receipt keeps the hash the file really has, so
+    a file with several accepted uploads is read once."""
+    known = recorded_sha(path)
+    if known is None:
+        try:
+            known = _sha256_file(path)
+        except OSError:
+            return False
+        _remember_verified(path, known, True)
+    return known in shas
+
+
+def is_previous_upload(first: Path, choice) -> bool:
+    """``first`` is known to be an older upload of ``choice``'s first part: by its size, or by its
+    recorded hash when the new upload has the same size. False when unknown; never reads the weights."""
+    from .models_catalog import PREVIOUS_FIRST_PARTS
+    previous = PREVIOUS_FIRST_PARTS.get(first.name)
+    shards = getattr(choice, "shards", ())
+    if previous is None or not shards or getattr(choice, "sha256", None) in (None, "", *previous[1]):
+        return False
+    try:
+        size = first.stat().st_size
+    except OSError:
+        return False
+    if size != previous[0]:
+        return False
+    return size != int(shards[0][1]) or recorded_sha(first) in previous[1]
+
+
 def _is_complete_download(p: Path, catalog_entry) -> bool:
     """Is ``p`` the whole model file ``catalog_entry`` describes?
 
@@ -166,6 +215,10 @@ def _is_complete_download(p: Path, catalog_entry) -> bool:
         if not _has_every_shard(p, catalog_entry):
             return False
         # The pinned hash is the first shard's (what _download_split verifies).
+        from .models_catalog import PREVIOUS_FIRST_PARTS
+        previous = PREVIOUS_FIRST_PARTS.get(p.name)
+        if sha and previous:
+            return _matches_one_of(p, (str(sha).lower(), *previous[1]))
         return not sha or _matches_pinned_sha(p, sha)
     try:
         size = p.stat().st_size
@@ -196,8 +249,18 @@ def _has_every_shard(p: Path, choice) -> bool:
     shards = getattr(choice, "shards", ())
     if not shards:
         return True
-    from .split_gguf import shard_names, split_complete
-    return split_complete(p, {name: n for name, (_, n) in zip(shard_names(p.name), shards)})
+    from .split_gguf import shard_names
+    return split_ready(p, {name: n for name, (_, n) in zip(shard_names(p.name), shards)})
+
+
+def split_ready(first: Path, sizes: dict[str, int]) -> bool:
+    """Every shard is beside ``first`` at its size, where the first may also be the older upload of
+    the same file (PREVIOUS_FIRST_PARTS): an installed model stays usable when its pin moves."""
+    from .models_catalog import PREVIOUS_FIRST_PARTS
+    from .split_gguf import split_complete
+    previous = PREVIOUS_FIRST_PARTS.get(first.name)
+    return split_complete(first, sizes) or bool(
+        previous and sizes and split_complete(first, {**sizes, first.name: previous[0]}))
 
 
 def _verify_download_integrity(choice, path: Path, on_progress=None) -> tuple[bool, str]:
@@ -501,6 +564,8 @@ def _download_split(
             return False, f"Download of {dest.name} was incomplete; retry the selection."
         done_bytes += n
     first = model_dir / local_name(shards[0][0])
+    if all(dest != first for _, _, dest in pending) and _is_complete_download(first, choice):
+        return True, str(first)   # it was here already, maybe as an older upload of the same size: keep it
     ok, reason = _verify_download_integrity(choice, first, on_progress)
     if not ok:
         return False, reason

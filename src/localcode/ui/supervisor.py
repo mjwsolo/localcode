@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -47,7 +48,7 @@ from urllib.parse import parse_qs, urlparse
 import localcode
 from localcode import bootstrap
 from localcode.model_files import model_files, find_model
-from localcode.split_gguf import display_alias, is_shard, link_split, parse_shard, resolve_model_path, split_complete, total_bytes
+from localcode.split_gguf import display_alias, is_shard, link_split, parse_shard, resolve_model_path, total_bytes
 from localcode.fit import comfortable, free_gb
 from localcode.hf_quants import fetch_quants
 from localcode.models_catalog import (
@@ -711,7 +712,8 @@ class Supervisor:
                 return False
         from localcode.hf_quants import local_name
         sizes = {local_name(p): n for p, n in (getattr(quant, "shards", None) or ())}
-        return split_complete(target, sizes)
+        from localcode.bootstrap import split_ready
+        return split_ready(target, sizes)
 
     def _upgrade_drafter(self, gguf: Path, cmd: list[str]) -> None:
         """Prepare, from files already on this Mac, the built-in head of the small Qwen 3.8 size for the next
@@ -1672,9 +1674,9 @@ class Supervisor:
                 "loaded": loaded and _alias(q.filename) == self.current,
                 "downloading": self.downloading(q.filename),
                 "pct": self.download.get("pct") if self.downloading(q.filename) else None,
-                # A community file re-uploaded on Hugging Face since it was downloaded: GB to fetch.
+                # A file re-uploaded on Hugging Face since it was downloaded: GB to fetch.
                 **({"update_gb": max(0.1, round(update["bytes"] / 1e9, 1))}
-                   if downloaded and (update := self._community_update(g, q)) else {}),
+                   if downloaded and (update := self._community_update(g, q) or self._catalog_update(g, q, installed.get(q.filename))) else {}),
             })
         return {"group": g.key, "display_name": g.display_name, "maker": g.maker,
                 "drafting": _drafting_label(g),
@@ -1764,11 +1766,25 @@ class Supervisor:
             self.__dict__.setdefault("_updates", {})[(g.key, q.filename)] = (update, [f for f, _ in files])
         return update
 
+    def _catalog_update(self, g, q, installed: Path | None) -> dict | None:
+        """The new upload of an installed catalog split (models_catalog.PREVIOUS_FIRST_PARTS): only its
+        first part changed. No network and no hashing: a copy that cannot be told apart gets no offer."""
+        if getattr(g, "community", False) or installed is None or self.downloading(q.filename):
+            return None
+        from localcode.bootstrap import is_previous_upload
+        choice = choice_for_quant(g, q.filename, q.size_gb, getattr(q, "shards", ()), getattr(q, "sha256", "") or None)
+        if not is_previous_upload(installed, choice) or not re.fullmatch(r"[0-9a-f]{40}", choice.revision or ""):
+            return None
+        path, size = choice.shards[0]
+        update = {"revision": choice.revision, "files": [(q.filename, path, choice.sha256, size)], "bytes": size}
+        self.__dict__.setdefault("_updates", {})[(g.key, q.filename)] = (update, [q.filename])
+        return update
+
     def update_model(self, key: str, filename: str) -> dict:
-        """User-confirmed: download the new copy of a re-uploaded community file (the GB the picker
+        """User-confirmed: download the new copy of a re-uploaded file (the GB the picker
         showed), verify it and swap it in. The installed copy keeps serving until then."""
         g = self._group(key)
-        if g is None or not getattr(g, "community", False) or not _safe_filename(filename):
+        if g is None or not _safe_filename(filename):
             return {"error": "No update for this model."}
         found = self.__dict__.get("_updates", {}).get((g.key, filename))
         if found is None:
@@ -1793,7 +1809,12 @@ class Supervisor:
                         pct = None
                 self.download = {**self.download, "detail": "update: " + msg, "pct": pct}
             try:
-                hf_community.download_update(g.hf_repo, update, self.models_dir, files, on_progress, self.download_cancel)
+                catalog = not getattr(g, "community", False)
+                if catalog and not (self.models_dir / filename).is_file():
+                    # Found in another app's folder: link its parts here, then replace the changed one.
+                    link_split(self._installed_models()[filename], self.models_dir)
+                hf_community.download_update(g.hf_repo, update, self.models_dir, files, on_progress, self.download_cancel,
+                                             **({"catalog": True} if catalog else {}))
                 state, detail = "done", "updated"
                 if alias == getattr(self, "current", None):
                     self._updated_alias = alias   # the server still runs the old copy: select() reloads it
