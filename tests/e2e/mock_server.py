@@ -401,6 +401,11 @@ class H(http.server.BaseHTTPRequestHandler):
             with open(_plugin_marker(), "w") as f:
                 json.dump(marker, f)
             return self._json(plugins()["plugins"][0])
+        if self.path == "/compaction":   # /compact off, auto, a size or status
+            choice = json.loads(raw or b"{}").get("set")
+            if choice == "5k":
+                return self._json({"error": "5,000 tokens is too small."}, 400)
+            return self._json({"compact": choice, "message": f"Mock: summaries set to {choice}."})
         if self.path == "/support/report":
             # A path that does not exist, so revealing it in Finder does nothing during tests.
             return self._json({"ok": True, "path": "/nonexistent/localcode-support-e2e.txt",

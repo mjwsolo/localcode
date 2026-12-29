@@ -1,0 +1,1293 @@
+diff --git a/packages/app/src/composer/client-slash-command.test.ts b/packages/app/src/composer/client-slash-command.test.ts
+index 2206fa184a..6e780159ba 100644
+--- a/packages/app/src/composer/client-slash-command.test.ts
++++ b/packages/app/src/composer/client-slash-command.test.ts
+@@ -3,6 +3,7 @@ import { parseClientSlashCommand } from "./client-slash-command"
+ 
+ const options = [
+   { id: "btw.ask", trigger: "btw", arguments: true, type: "builtin" as const },
++  { id: "session.compact", trigger: "compact", arguments: "optional" as const, type: "builtin" as const },
+   { id: "custom.btw", trigger: "custom", type: "custom" as const },
+   { id: "model.choose", trigger: "model", type: "builtin" as const },
+ ]
+@@ -11,6 +12,8 @@ test.each([
+   { text: "/btw why this approach?", result: { id: "btw.ask", input: "why this approach?" } },
+   { text: "/btw\nwhy this approach?", result: { id: "btw.ask", input: "why this approach?" } },
+   { text: "/btw", result: { id: "btw.ask", input: "" } },
++  { text: "/compact", result: { id: "session.compact", input: "" } },
++  { text: "/compact 120k", result: { id: "session.compact", input: "120k" } },
+   { text: "/btwx nope", result: undefined },
+   { text: "/custom nope", result: undefined },
+   { text: "/model opus", result: undefined },
+diff --git a/packages/app/src/composer/client-slash-command.ts b/packages/app/src/composer/client-slash-command.ts
+index e85356a4f6..ea22045e11 100644
+--- a/packages/app/src/composer/client-slash-command.ts
++++ b/packages/app/src/composer/client-slash-command.ts
+@@ -1,7 +1,7 @@
+ type ClientSlashCommand = {
+   id: string
+   trigger: string
+-  arguments?: boolean
++  arguments?: boolean | "optional"
+   type: "builtin" | "custom"
+ }
+ 
+diff --git a/packages/app/src/composer/commands.tsx b/packages/app/src/composer/commands.tsx
+index 8d721c1dbf..507f645efe 100644
+--- a/packages/app/src/composer/commands.tsx
++++ b/packages/app/src/composer/commands.tsx
+@@ -1,3 +1,4 @@
++import { runCompact } from "@/localcode/compaction"
+ import { useCommand, type CommandOption } from "@/shell/commands/command"
+ import { useLanguage } from "@/runtime/i18n/language"
+ import { DialogSelectModel } from "@/providers/models/select-dialog"
+@@ -135,6 +136,16 @@ export const useComposerCommands = (input: { model?: ModelSelection } = {}) => {
+       disabled: !localcode(),
+       onSelect: () => openLocalCode("models"),
+     }),
++    // Before a chat only the choice of when to summarize can be made; inside one, the session's /compact does both.
++    modelCommand({
++      id: "localcode.compact",
++      title: "Choose when chats are summarized",
++      description: "Type when: /compact off, auto, 120k or status",
++      slash: "compact",
++      slashArguments: true,
++      disabled: !!params.id,
++      onSelect: (_source, input) => void runCompact(input, { messages: [], show: showToast }),
++    }),
+     // Inside a chat /mcps comes from the session's commands; before one, the same screen opens from here, as on the Mac.
+     modelCommand({
+       id: "localcode.mcps",
+diff --git a/packages/app/src/composer/model.ts b/packages/app/src/composer/model.ts
+index 7911273f7f..e7daf57549 100644
+--- a/packages/app/src/composer/model.ts
++++ b/packages/app/src/composer/model.ts
+@@ -1,6 +1,6 @@
+ import { canTurnOff } from "@/localcode/thinking"
+ import { ImagePreview } from "@opencode/ui/image-preview"
+-import { HIDDEN_SERVER_COMMANDS, macOnlyNotice, PHONE_MENU } from "@/localcode/menu"
++import { HIDDEN_SERVER_COMMANDS, PHONE_MENU, unavailableNotice } from "@/localcode/menu"
+ import { useDialog } from "@opencode/ui/context/dialog"
+ import type { ReferenceInfo } from "@opencode/client/promise"
+ import type { Links, MountedSession } from "@opencode/plugin/gui"
+@@ -344,9 +344,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+         const typed = parseSlashCommand(text)
+ 
+         if (!typed || slashCommands().some((item) => item.trigger === typed.name)) return
+-        const notice =
+-          macOnlyNotice(typed.name) ??
+-          (PHONE_MENU.has(typed.name) && !typed.input ? `/${typed.name} is not available here right now.` : undefined)
++        const notice = unavailableNotice(typed)
+ 
+         if (!notice) return
+ 
+@@ -482,7 +480,7 @@ export function createComposerModel(adapter: ComposerAdapter, options?: { queue?
+ 
+       if (!selected || selected.type === "custom") return
+ 
+-      if (selected.arguments) return
++      if (selected.arguments && selected.arguments !== "optional") return
+ 
+       return () => command.trigger(selected.id, "slash")
+     },
+diff --git a/packages/app/src/localcode/compaction.test.ts b/packages/app/src/localcode/compaction.test.ts
+new file mode 100644
+index 0000000000..a1b741c0e6
+--- /dev/null
++++ b/packages/app/src/localcode/compaction.test.ts
+@@ -0,0 +1,56 @@
++import { afterEach, expect, test } from "bun:test"
++import { chatTokens, runCompact, setCompaction } from "./compaction"
++
++const real = globalThis.fetch
++afterEach(() => {
++  globalThis.fetch = real
++})
++
++test("the chat's size is what its latest reply measured", () => {
++  const tokens = { input: 10, output: 2, reasoning: 1, cache: { read: 100, write: 0 } }
++  expect(chatTokens([{ type: "assistant", tokens }, { type: "user" }] as never)).toBe(113)
++  expect(chatTokens([{ type: "user" }] as never)).toBeUndefined()
++})
++
++test("a summary makes the size before it old news, and so does going back in the chat", () => {
++  const reply = (id: string, input: number) =>
++    // SAFETY: the size reads only the id, type, status and tokens of a message.
++    ({ id, type: "assistant", tokens: { input, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }) as never
++  const summary = { id: "c", type: "compaction", status: "completed" } as never
++  expect(chatTokens([reply("a", 100_000), summary])).toBeUndefined()
++  expect(chatTokens([reply("a", 100_000), summary, reply("b", 12_000)])).toBe(12_000)
++  expect(chatTokens([reply("a", 5_000), reply("b", 12_000)], "b")).toBe(5_000)
++})
++
++test("/compact with a choice is saved before a chat has messages; alone it says there is nothing to summarize", async () => {
++  const sent: unknown[] = []
++  globalThis.fetch = (async (_url: string, init: RequestInit) => {
++    sent.push(JSON.parse(String(init.body)))
++    return Response.json({ message: "Automatic summaries are off." })
++  }) as unknown as typeof fetch
++  const shown: unknown[] = []
++  const show = (toast: unknown) => void shown.push(toast)
++  await runCompact("off", { messages: [], show })
++  await runCompact("", { messages: [], show })
++  let summarized = 0
++  await runCompact(" ", { messages: [{ type: "user" } as never], show, summarize: () => void summarized++ })
++  expect(sent).toEqual([{ set: "off" }])
++  expect(shown).toEqual([
++    { title: "Compact", description: "Automatic summaries are off." },
++    { title: "Compact", description: expect.stringContaining("Nothing to summarize yet") },
++  ])
++  expect(summarized).toBe(1)
++})
++
++test("the Mac's answer is shown, and its refusal is an error", async () => {
++  const sent: unknown[] = []
++  let answer = Response.json({ message: "Chats are summarized at 120,000 tokens." })
++  globalThis.fetch = (async (url: string, init: RequestInit) => {
++    sent.push([url, JSON.parse(String(init.body))])
++    return answer
++  }) as unknown as typeof fetch
++  expect(await setCompaction("120k", 113)).toBe("Chats are summarized at 120,000 tokens.")
++  expect(sent).toEqual([["/localcode/compaction", { set: "120k", chat: 113 }]])
++  answer = Response.json({ error: "5 tokens is too small. Choose at least 40,000." }, { status: 400 })
++  await expect(setCompaction("5")).rejects.toThrow("too small")
++})
+diff --git a/packages/app/src/localcode/compaction.ts b/packages/app/src/localcode/compaction.ts
+new file mode 100644
+index 0000000000..763355a9b6
+--- /dev/null
++++ b/packages/app/src/localcode/compaction.ts
+@@ -0,0 +1,53 @@
++// /compact with an argument on the phone, as on the Mac: when chats are summarized by themselves (off, auto, a size
++// such as 120k, or status to read it). LocalCode's service on the Mac keeps the choice and writes the answer.
++import type { SessionMessageInfo } from "@opencode/client/promise"
++import { lastAssistantWithUsage } from "@opencode/client/solid"
++import { friendlyError, UNREACHABLE } from "@/localcode/errors"
++
++/**
++ * The chat's size as its latest reply measured it. Undefined before the first one, and right after a summary, which
++ * makes the size before it old news. `revert` is the message the chat went back to, if any.
++ */
++export function chatTokens(messages: readonly SessionMessageInfo[], revert?: string) {
++  const used = lastAssistantWithUsage(messages, revert)?.tokens
++  if (!used) return undefined
++  return used.input + used.output + used.reasoning + used.cache.read + used.cache.write || undefined
++}
++
++/** The answer to show; throws with what went wrong. */
++export async function setCompaction(value: string, chat?: number): Promise<string> {
++  const res = await fetch("/localcode/compaction", {
++    method: "POST",
++    credentials: "same-origin",
++    headers: { "content-type": "application/json" },
++    body: JSON.stringify({ set: value, chat }),
++  }).catch(() => undefined)
++  if (!res) throw new Error(UNREACHABLE)
++  const out = (await res.json().catch(() => ({}))) as { error?: string; message?: string }
++  if (!res.ok || !out.message) throw new Error(friendlyError(out.error ?? `error ${res.status}`))
++  return out.message
++}
++
++/** `/compact` in a chat, an empty one or before one: with a choice it is saved; alone it summarizes what is there. */
++export async function runCompact(
++  input: string | undefined,
++  chat: {
++    messages: readonly SessionMessageInfo[]
++    revert?: string
++    summarize?: () => void
++    show: (toast: { variant?: "error"; title: string; description: string }) => void
++  },
++) {
++  const value = input?.trim()
++  if (value)
++    return setCompaction(value, chatTokens(chat.messages, chat.revert)).then(
++      (description) => chat.show({ title: "Compact", description }),
++      (cause: unknown) =>
++        chat.show({ variant: "error", title: "Compact", description: cause instanceof Error ? cause.message : String(cause) }),
++    )
++  if (chat.summarize && chat.messages.some((message) => message.type === "user")) return chat.summarize()
++  chat.show({
++    title: "Compact",
++    description: "Nothing to summarize yet. /compact off, auto, 120k or status sets or says when chats are summarized.",
++  })
++}
+diff --git a/packages/app/src/localcode/menu.test.ts b/packages/app/src/localcode/menu.test.ts
+index d98a2f6d95..93d0df8e5b 100644
+--- a/packages/app/src/localcode/menu.test.ts
++++ b/packages/app/src/localcode/menu.test.ts
+@@ -1,5 +1,5 @@
+ import { expect, test } from "bun:test"
+-import { MAC_MENU, macOnlyNotice, PHONE_MENU, PHONE_ONLY } from "./menu"
++import { MAC_MENU, macOnlyNotice, PHONE_MENU, PHONE_ONLY, unavailableNotice } from "./menu"
+ 
+ // The Mac's / menu (packages/tui/src/util/localcode-menu.ts with LocalCode's patches) minus /exit and /remote.
+ const MAC = ["bench", "cd", "compact", "export", "mcps", "models", "new", "permissions", "plugins", "rename", "resume", "server", "settings", "skills"]
+@@ -22,3 +22,11 @@ test("Mac-only commands say so on the phone", () => {
+ test("no em dashes in the phone's messages", () => {
+   for (const name of ["exit", "remote", "speak", "terminal", "restart", "themes"]) expect(macOnlyNotice(name)).not.toContain("\u2014")
+ })
++
++test("a menu command that cannot run now says so, and /compact never becomes a message, whatever follows it", () => {
++  expect(unavailableNotice({ name: "compact", input: "off" })).toContain("/compact")
++  expect(unavailableNotice({ name: "mcps", input: "" })).toContain("/mcps")
++  expect(unavailableNotice({ name: "exit", input: "" })).toContain("closes LocalCode")
++  expect(unavailableNotice({ name: "mcps", input: "are broken" })).toBeUndefined()
++  expect(unavailableNotice({ name: "tmp", input: "" })).toBeUndefined()
++})
+diff --git a/packages/app/src/localcode/menu.ts b/packages/app/src/localcode/menu.ts
+index 5bb8220b78..b1c421d530 100644
+--- a/packages/app/src/localcode/menu.ts
++++ b/packages/app/src/localcode/menu.ts
+@@ -51,3 +51,16 @@ export const MAC_ONLY: Readonly<Record<string, string>> = {
+ export function macOnlyNotice(name: string) {
+   return Object.hasOwn(MAC_ONLY, name) ? MAC_ONLY[name] : undefined
+ }
++
++/**
++ * What a typed menu command that cannot run now says instead of becoming a message. Words after the name usually mean
++ * a message that starts with a slash, but /compact takes a choice there, which the model must never get.
++ */
++export function unavailableNotice(typed: { name: string; input: string }) {
++  return (
++    macOnlyNotice(typed.name) ??
++    (PHONE_MENU.has(typed.name) && (!typed.input || typed.name === "compact")
++      ? `/${typed.name} is not available here right now.`
++      : undefined)
++  )
++}
+diff --git a/packages/app/src/session/commands/use-session-commands.tsx b/packages/app/src/session/commands/use-session-commands.tsx
+index cb6788d441..231c5b2199 100644
+--- a/packages/app/src/session/commands/use-session-commands.tsx
++++ b/packages/app/src/session/commands/use-session-commands.tsx
+@@ -7,6 +7,7 @@ import { previewSelectedLines } from "@opencode/session-ui/pierre/selection-brid
+ import { useFile, selectionFromLines, type FileSelection } from "@/workspaces/files/model"
+ import { useLanguage } from "@/runtime/i18n/language"
+ import { useComposerState } from "@/composer/persistence"
++import { runCompact } from "@/localcode/compaction"
+ import { useServerSDK } from "@/runtime/server/client"
+ import { useData, useServer } from "@/runtime/server/current"
+ import { formatServerError } from "@/runtime/server/errors"
+@@ -526,8 +527,19 @@ export const useSessionCommands = (actions: SessionCommandContext) => {
+       title: language.t("command.session.compact"),
+       description: language.t("command.session.compact.description"),
+       slash: "compact",
+-      disabled: !actions.session.identity.params.id || actions.session.history.visibleUserMessages().length === 0,
+-      onSelect: compact,
++      slashArguments: "optional",
++      // Also in an empty chat, where a choice can be made; before one, the composer's own /compact does that.
++      disabled: !actions.session.identity.params.id,
++      onSelect: (_source, input) => {
++        const sessionID = actions.session.identity.params.id
++        if (!sessionID) return
++        void runCompact(input, {
++          messages: data.session.message.list(sessionID),
++          revert: data.session.get(sessionID)?.revert?.messageID,
++          summarize: compact,
++          show: showToast,
++        })
++      },
+     }),
+     sessionCommand({
+       id: "session.background",
+diff --git a/packages/app/src/shell/commands/command.tsx b/packages/app/src/shell/commands/command.tsx
+index 7c916ee63a..6190c8d857 100644
+--- a/packages/app/src/shell/commands/command.tsx
++++ b/packages/app/src/shell/commands/command.tsx
+@@ -124,7 +124,8 @@ export interface CommandOption {
+   /** Command id whose custom keybind this command takes; Settings > Shortcuts lists only that command. */
+   follows?: string
+   slash?: string
+-  slashArguments?: boolean
++  /** "optional": picked from the menu it runs at once, and it also takes what is typed after it. */
++  slashArguments?: boolean | "optional"
+   /** Listed right after the option whose slash name this is, when one is registered. */
+   slashAfter?: string
+   suggested?: boolean
+diff --git a/packages/cli/src/run/noninteractive.ts b/packages/cli/src/run/noninteractive.ts
+index 6e7cd0f910..ed2cb605bc 100644
+--- a/packages/cli/src/run/noninteractive.ts
++++ b/packages/cli/src/run/noninteractive.ts
+@@ -13,6 +13,7 @@ import {
+   type SessionMessageInfo,
+ } from "@opencode/client/promise"
+ import { SessionMessage } from "@opencode/schema/session-message"
++import { LOCAL_CONTEXT_FULL, TASK_CONTEXT_FULL } from "@opencode/util/localcode-context-full"
+ import { EOL } from "node:os"
+ import { toolOutputText, type MiniToolPart } from "@opencode/tui/mini/tool"
+ import { UI } from "./ui"
+@@ -491,7 +492,9 @@ function renderer(input: Input) {
+ 
+   return {
+     error: (error: RunError) => {
+-      if (!emit("error", Date.now(), { error })) UI.error(error.message)
++      // The chat's own advice names commands nobody can type here.
++      const shown = error.message === LOCAL_CONTEXT_FULL ? { ...error, message: TASK_CONTEXT_FULL } : error
++      if (!emit("error", Date.now(), { error: shown })) UI.error(shown.message)
+     },
+ 
+     waiting: (jobs: Job[]) => {
+diff --git a/packages/cli/src/services/remote-access.ts b/packages/cli/src/services/remote-access.ts
+index dc1f6be9fb..727ee346b4 100644
+--- a/packages/cli/src/services/remote-access.ts
++++ b/packages/cli/src/services/remote-access.ts
+@@ -203,7 +203,7 @@ const ALLOWED_WRITES = [/^\/api\/experimental\/mcp\/[^/]+\/(connect|disconnect)$
+ const CONTROL_GET =
+   /^\/localcode\/(status|catalog|quants|hf\/search|progress|bench|bench\/history|import\/detect|server|plugins)$/
+ const CONTROL_POST =
+-  /^\/localcode\/(select|cancel|vision\/install|plugins\/(?:enable|install|cancel|permissions|remove)|bench|bench\/cancel|bench\/history\/delete|import\/apply|server\/start|server\/stop|server\/port|support\/report)$/
++  /^\/localcode\/(select|cancel|vision\/install|plugins\/(?:enable|install|cancel|permissions|remove)|bench|bench\/cancel|bench\/history\/delete|import\/apply|server\/start|server\/stop|server\/port|support\/report|compaction)$/
+ const CONTROL_BODY_LIMIT = 16 * 1024
+ 
+ /** The session switches the phone can read and change, as /permissions and /skills do on the Mac. */
+diff --git a/packages/cli/test/remote-access.test.ts b/packages/cli/test/remote-access.test.ts
+index 74088bd818..615540fc8b 100644
+--- a/packages/cli/test/remote-access.test.ts
++++ b/packages/cli/test/remote-access.test.ts
+@@ -631,6 +631,8 @@ describe("LocalCode model manager from the phone", () => {
+     expect(RemoteAccess.controlRoute("/localcode/server/port", "POST", "")).toBe("/server/port")
+     expect(RemoteAccess.controlRoute("/localcode/support/report", "POST", "")).toBe("/support/report")
+     expect(RemoteAccess.controlRoute("/localcode/support/report", "GET", "")).toBeUndefined()
++    expect(RemoteAccess.controlRoute("/localcode/compaction", "POST", "")).toBe("/compaction")
++    expect(RemoteAccess.controlRoute("/localcode/compaction", "GET", "")).toBeUndefined()
+     for (const [path, method] of [
+       ["/localcode/models_dir", "POST"],
+       ["/localcode/server/key", "GET"],
+diff --git a/packages/cli/test/run/noninteractive.test.ts b/packages/cli/test/run/noninteractive.test.ts
+index 9247db99ba..b351c8d5a1 100644
+--- a/packages/cli/test/run/noninteractive.test.ts
++++ b/packages/cli/test/run/noninteractive.test.ts
+@@ -9,6 +9,7 @@ import {
+   type SessionMessageAssistantTool,
+   type SessionMessageInfo,
+ } from "@opencode/client/promise"
++import { LOCAL_CONTEXT_FULL, TASK_CONTEXT_FULL } from "@opencode/util/localcode-context-full"
+ import { runNonInteractivePrompt } from "../../src/run/noninteractive"
+ 
+ type V2Event = EventSubscribeOutput
+@@ -553,6 +554,18 @@ describe("runNonInteractivePrompt", () => {
+     expect(output.exitCode).toBe(1)
+   })
+ 
++  test("a task that outgrew the model's context gets advice that fits a command, not a chat", async () => {
++    const output = await capture({
++      format: "json",
++      turn: () => [executionFailed(LOCAL_CONTEXT_FULL)],
++      messages: () => [],
++    })
++    expect(jsonLines(output.stdout)).toEqual([
++      expect.objectContaining({ type: "error", error: { type: "provider.transport", message: TASK_CONTEXT_FULL } }),
++    ])
++    expect(TASK_CONTEXT_FULL).not.toContain("/new")
++  })
++
+   test("waits for a terminal failure when idle wins before projection", async () => {
+     for (const promotedBeforeFailure of [true, false]) {
+       const output = await capture({
+diff --git a/packages/core/src/plugin/goal.ts b/packages/core/src/plugin/goal.ts
+index 13f8a7e353..5f2d084605 100644
+--- a/packages/core/src/plugin/goal.ts
++++ b/packages/core/src/plugin/goal.ts
+@@ -7,6 +7,8 @@ import { Goal } from "@opencode/schema/goal"
+ import { Session } from "@opencode/schema/session"
+ import { isExactRootFallback } from "@opencode/util/session-title-fallback"
+ import { Cause, Clock, DateTime, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
++import { SessionCompaction } from "../session/compaction.js"
++import type { PluginInternal } from "./internal.js"
+ import CONTINUATION from "./goal/continuation.txt"
+ import JUDGE from "./goal/judge.txt"
+ import KICKOFF from "./goal/kickoff.txt"
+@@ -35,11 +37,14 @@ const Verdict = Schema.Struct({
+ type Verdict = typeof Verdict.Type
+ const decodeVerdict = Schema.decodeUnknownOption(Schema.fromJsonString(Verdict))
+ 
++export const SUMMARY_NEEDED =
++  "This chat is too long for the goal reviewer, and automatic summaries are off. Run /compact, then /goal resume"
+ const USAGE = "Usage: /goal <objective> | pause | resume | clear"
+ 
+ export const Plugin = define({
+   id: "opencode.goal",
+   effect: Effect.fn(function* (ctx) {
++    const compaction = yield* SessionCompaction.Service
+     const read = Effect.fn("GoalPlugin.read")(function* (sessionID: string) {
+       return Option.getOrUndefined(decodeState(yield* ctx.storage.get(PREFIX + sessionID)))
+     })
+@@ -165,6 +170,9 @@ export const Plugin = define({
+       const latest = yield* read(sessionID)
+       if (latest?.id !== goal.id || latest.status !== "active") return
+       if (verdict === "overflow") {
++        // With `/compact off` only the user summarizes, so the goal waits for them.
++        if (!compaction.automatic())
++          return yield* settle(sessionID, latest, "paused", SUMMARY_NEEDED)
+         const key = `${latest.id}:${latest.rounds}`
+         if (compacted.get(sessionID) === key) {
+           compacted.delete(sessionID)
+@@ -435,7 +443,7 @@ export const Plugin = define({
+       })
+     })
+   }),
+-})
++} satisfies PluginInternal.InternalPlugin)
+ 
+ function continuation(goal: State, feedback: ReadonlyArray<string | undefined>) {
+   return render(CONTINUATION, {
+diff --git a/packages/core/src/plugin/provider/localcode.ts b/packages/core/src/plugin/provider/localcode.ts
+index 93b0301b65..d3c1678e5a 100644
+--- a/packages/core/src/plugin/provider/localcode.ts
++++ b/packages/core/src/plugin/provider/localcode.ts
+@@ -2,6 +2,7 @@ import { define } from "@opencode/plugin/effect/plugin"
+ import type { SessionHooks } from "@opencode/plugin/effect/session"
+ import { Duration, Effect, type JsonSchema } from "effect"
+ import { Model } from "../../model.js"
++import { SessionCompaction } from "../../session/compaction.js"
+ import { LocalContext } from "../../session/local-context.js"
+ import type { PluginInternal } from "../internal.js"
+ import { LocalCodeTools } from "./localcode-tools.js"
+@@ -18,6 +19,8 @@ export type Status = {
+   readonly vision?: boolean
+   readonly ctx?: number
+   readonly budget?: number
++  /** False after `/compact off` (ui/compaction_setting.py): only the user summarizes. */
++  readonly autocompact?: boolean
+   readonly thinking?: Thinking
+ }
+ 
+@@ -63,7 +66,13 @@ export function loaded(status: Status | undefined) {
+       ? Math.min(Math.floor(status.budget), context)
+       : undefined
+   const thinking = status.thinking && Array.isArray(status.thinking.levels) ? status.thinking : undefined
+-  return { alias: status.current, vision: status.vision === true, context, budget, thinking }
++  return {
++    alias: status.current,
++    vision: status.vision === true,
++    context,
++    budget,
++    thinking,
++  }
+ }
+ 
+ /** Only the ready, loaded model with a vision projector accepts images; every other alias is text-only. */
+@@ -204,11 +213,17 @@ export const LocalCodeProviderPlugin = define({
+     const state = {
+       status: undefined as ReturnType<typeof loaded>,
+       key: "",
++      // The last known `/compact` choice. It outlives `status`, which goes with a missed poll or while a model loads.
++      autocompact: true,
+       // Every alias this process has served stays selectable, so a resumed session's model resolves.
+       seen: new Set<string>(),
+     }
+ 
+     const supervised = controlURL() !== ""
++    const compaction = yield* SessionCompaction.Service
++    yield* compaction.transform((editor) => {
++      if (!state.autocompact) editor.configure({ auto: false })
++    })
+     yield* ctx.model.transform((models) => {
+       const configured = models.list(PROVIDER_ID)
+       const template = models.get(PROVIDER_ID, PENDING) ?? configured[0]
+@@ -307,12 +322,15 @@ export const LocalCodeProviderPlugin = define({
+       if (raw === undefined && state.status !== undefined && ++misses < 3) return
+       if (raw !== undefined) misses = 0
+       const status = loaded(raw)
+-      const key = JSON.stringify(status ?? null)
++      const autocompact = raw?.autocompact ?? state.autocompact
++      const key = JSON.stringify([status ?? null, autocompact])
+       if (key === state.key) return
+       state.key = key
+       state.status = status
++      state.autocompact = autocompact
+       if (status) state.seen.add(status.alias)
+       yield* ctx.model.reload()
++      yield* compaction.reload()
+     })
+     // Know the loaded model before the first request (readStatus times out after 1.5 s), then a
+     // short poll of the local supervisor keeps the model list in step with the picker.
+diff --git a/packages/core/src/session/compaction.ts b/packages/core/src/session/compaction.ts
+index 0e9657ce1d..9a03542553 100644
+--- a/packages/core/src/session/compaction.ts
++++ b/packages/core/src/session/compaction.ts
+@@ -71,6 +71,8 @@ export type Outcome =
+   | { readonly status: "failed"; readonly error: SessionError.Error }
+ 
+ export interface Interface extends State.Transformable<Editor> {
++  /** Whether chats are summarized by themselves. When not, only the user summarizes. */
++  readonly automatic: () => boolean
+   readonly compact: (trigger: Trigger) => Effect.Effect<Outcome>
+   /**
+    * Starts a background summary when the context nears the threshold. Never waits for it. Loads `context` only when
+@@ -182,6 +184,8 @@ const LOCAL_PROVIDER = "localcode"
+  * budget of a 16k window, so a compaction freed almost nothing and the next one followed a few steps later.
+  */
+ const LOCAL_KEEP_SHARE = 0.2
++/** Share of the room for a local summary request that a size estimated from characters may fill. */
++const ESTIMATE_SHARE = 0.85
+ /** Failed background summaries after which no new one starts until the next compaction. */
+ const PRECOMPUTE_MAX_FAILURES = 2
+ 
+@@ -338,10 +342,11 @@ export const layer = Layer.effect(
+       const native = context.model.compaction?.type === "native"
+       const model = yield* selectModel(context, settings.buffer, native)
+       // The provider just rejected this context, so the estimate ran low; the first attempt already aims below it.
+-      const budget =
++      const rejectedSize =
+         trigger.reason === "overflow"
+-          ? Math.min(model.cap, Math.floor(total(trigger.estimate ?? estimatePrompt(context)) * SHRINK_STEPS[0]))
+-          : model.cap
++          ? Math.floor(total(trigger.estimate ?? estimatePrompt(context)) * SHRINK_STEPS[0])
++          : undefined
++      const budget = Math.min(model.cap, rejectedSize ?? model.cap)
+ 
+       const selected = model.context === context ? trigger : { ...trigger, context: model.context }
+       // The runner opened the manual compaction's message when it delivered the `/compact` item. An automatic one
+@@ -353,7 +358,7 @@ export const layer = Layer.effect(
+         ? Effect.succeed(swapped)
+         : native
+           ? compactNatively(selected, budget, settings.keep)
+-          : summarize(selected, budget, settings.keep)
++          : summarize(selected, budget, settings.keep, undefined, rejectedSize)
+       return yield* compaction.pipe(
+         Effect.matchEffect({
+           onSuccess: (result) => publish(selected, result),
+@@ -500,6 +505,7 @@ export const layer = Layer.effect(
+       budget: number,
+       keep: number,
+       background?: Background,
++      rejectedSize = Number.POSITIVE_INFINITY,
+     ): Effect.fn.Return<Result, Failure> {
+       const context = trigger.context
+       const messages = background?.messages ?? context.messages
+@@ -570,17 +576,28 @@ export const layer = Layer.effect(
+       // which still reuses the cache for that shorter prefix, and as text otherwise. Dropping exchanges to make room
+       // for the tail would leave them in neither the summary nor the tail. Where 15% of the window is under
+       // `RESERVE_MIN`, the ceiling equals `summaryRoom`, so automatic compaction always takes this fallback.
+-      const fit =
+-        trigger.reason === "overflow"
++      // A local budget can be a small size the user chose with `/compact 40k`: it says when to summarize, and what stays
++      // word for word. The summary itself reads as much history as the loaded window takes.
++      const room = localSummaryRoom(context.model.limit) || budget
++      // Shortened history is sized by its characters, which run low for code. It aims 15% below the room, or further
++      // when the server counted this chat as larger still, so a summary of it has its whole reply left.
++      const counted = local ? measuredPrompt({ ...context, messages }) : undefined
++      const share = counted ? estimateRequest(prepared.request) / total(counted) : 1
++      const target = local ? Math.min(Math.floor(room * Math.min(ESTIMATE_SHARE, share)), rejectedSize) : budget
++      // Unchanged, the server reuses everything it has read, so it goes out like that while half the reply's room is
++      // left. Small windows start to summarize close to the whole reply's room (10,923 of 12,288 tokens in a 16k
++      // window), and holding out for all of it read those chats again nearly every time.
++      const fit = local
++        ? measured
++          ? localReuseRoom(context.model.limit) || budget
++          : target
++        : trigger.reason === "overflow"
+           ? budget
+-          : Math.max(
+-              budget,
+-              local ? localSummaryRoom(context.model.limit) : summaryRoom(context.model.limit, prepared.request.maxTokens),
+-            )
++          : Math.max(budget, summaryRoom(context.model.limit, prepared.request.maxTokens))
+       const result = yield* deliver(
+         trigger,
+         prepared,
+-        budget - overhead,
++        target - overhead,
+         send,
+         {
+           fit: fit - overhead,
+@@ -588,6 +605,7 @@ export const layer = Layer.effect(
+           measured,
+           // The provider just rejected this conversation, so sending it unchanged again would be rejected too.
+           text: trigger.reason === "overflow",
++          oversized: local && measured !== undefined && total(measured) > fit - overhead,
+         },
+         background,
+       )
+@@ -671,6 +689,8 @@ export const layer = Layer.effect(
+         readonly history: LLMRequest
+         readonly measured?: Estimate
+         readonly text?: boolean
++        /** The provider's own count says the unchanged request leaves too little room for a reply. */
++        readonly oversized?: boolean
+       } = {
+         fit: target,
+         history: prepared.request,
+@@ -700,7 +720,7 @@ export const layer = Layer.effect(
+           flattenAndDropOldest(shrink.history, context, target) ??
+           (rejections > 0
+             ? undefined
+-            : asText
++            : asText || shrink.oversized
+               ? flattenAndDropOldest(shrink.history, context, Number.POSITIVE_INFINITY)
+               : shrink.history)
+         if (!request) {
+@@ -994,6 +1014,7 @@ export const layer = Layer.effect(
+     return Service.of({
+       transform: state.transform,
+       reload: state.reload,
++      automatic: () => state.get().auto,
+       // A manual compaction settles through its `/compact` inbox item, which the runner owns.
+       compact: (trigger) =>
+         compact(trigger).pipe(
+@@ -1277,6 +1298,10 @@ const summaryRoom = (limit: SessionContext.Loaded["model"]["limit"], output = RE
+ const localSummaryRoom = (limit: SessionContext.Loaded["model"]["limit"]) =>
+   Math.max(0, limit.context - localReserve(limit))
+ 
++/** The largest local chat that goes out unchanged for a summary, which then has at least half its reply's room. */
++const localReuseRoom = (limit: SessionContext.Loaded["model"]["limit"]) =>
++  Math.max(0, limit.context - Math.floor(localReserve(limit) / 2))
++
+ /** Room the launcher keeps free for one reply (`reply_reserve` in context_budget.py), and the most a summary may take. */
+ const localReserve = (limit: SessionContext.Loaded["model"]["limit"]) =>
+   limit.context > 0 ? Math.min(8_192, Math.floor(limit.context / 4)) : 8_192
+diff --git a/packages/core/src/session/runner/step.ts b/packages/core/src/session/runner/step.ts
+index aa941a45a3..041358e5ad 100644
+--- a/packages/core/src/session/runner/step.ts
++++ b/packages/core/src/session/runner/step.ts
+@@ -1,5 +1,6 @@
+ export * as SessionStep from "./step.js"
+ 
++import { LOCAL_CONTEXT_FULL } from "@opencode/util/localcode-context-full"
+ import {
+   AIError,
+   InvalidProviderOutputError,
+@@ -223,7 +224,12 @@ export const make = Effect.gen(function* () {
+               })
+             : undefined
+         const llmFailure = streamFailure instanceof AIError ? streamFailure : unknownFinish
+-        const llmError = llmFailure && !recorded.providerFailed ? toSessionError(llmFailure) : undefined
++        const sessionError = llmFailure && !recorded.providerFailed ? toSessionError(llmFailure) : undefined
++        // Reached with `/compact off`, or when a summary did not make room: say what to do, not the server's numbers.
++        const llmError =
++          sessionError && input.model.ref.providerID === "localcode" && isContextOverflowFailure(llmFailure)
++            ? { ...sessionError, message: LOCAL_CONTEXT_FULL }
++            : sessionError
+         const tokens = recorded.finish?.usage
+         yield* Effect.annotateCurrentSpan({
+           ...(firstOutputAt === undefined ? {} : { "opencode.llm.first_output_ms": firstOutputAt - started }),
+diff --git a/packages/core/test/plugin/goal-watchdog.test.ts b/packages/core/test/plugin/goal-watchdog.test.ts
+index de2cb31f90..d6c1955e93 100644
+--- a/packages/core/test/plugin/goal-watchdog.test.ts
++++ b/packages/core/test/plugin/goal-watchdog.test.ts
+@@ -6,7 +6,9 @@ import type { CommandDefinition } from "@opencode/plugin/effect/command"
+ import { Event } from "@opencode/schema/event"
+ import { Goal } from "@opencode/schema/goal"
+ import { GoalPlugin } from "@opencode/core/plugin/goal"
++import { AIError, InvalidRequestError } from "@opencode/ai/effect"
+ import { Session } from "@opencode/core/session"
++import { SessionCompaction } from "@opencode/core/session/compaction"
+ import type { SessionEvent } from "@opencode/core/session/event"
+ import { it } from "../lib/effect"
+ import { host } from "./host"
+@@ -34,7 +36,9 @@ const step = (stepSessionID: Session.ID) =>
+   ({ type: "session.step.started", data: { sessionID: stepSessionID } }) as unknown as SessionEvent.Step.Started
+ 
+ /** Runs the goal plugin against stubbed domains: plugin storage in memory, and RPC that records what it publishes. */
+-const run = Effect.fnUntraced(function* (seed?: Goal.State) {
++const run = Effect.fnUntraced(function* (seed?: Goal.State, automatic = true) {
++  let idle: ((event: unknown) => Effect.Effect<void>) | undefined
++  let summaries = 0
+   const stored = new Map<string, Schema.Json>(seed ? [[`session:${sessionID}`, seed]] : [])
+   const changed: unknown[] = []
+   const handlers: { get?: (input: { sessionID: string }) => Effect.Effect<Goal.State | null> } = {}
+@@ -50,7 +54,16 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
+     }) as unknown as Session.Info
+   const session: Partial<Plugin.Context["session"]> = {
+     // SAFETY: these tests drive the plugin through events and commands, not its session hooks.
+-    hook: (() => Effect.void) as never,
++    hook: ((name: string, handler: typeof idle) =>
++      Effect.sync(() => {
++        if (name === "experimental.idle") idle = handler
++      })) as never,
++    // Every reviewer request is too long for the model.
++    generate: (() =>
++      Effect.fail(
++        new AIError({ reason: new InvalidRequestError({ message: "too long", classification: "context-overflow" }) }),
++      )) as never,
++    compact: (() => Effect.sync(() => void summaries++)) as never,
+     get: (input) => Effect.sync(() => info(input.sessionID)),
+     update: () => Effect.void,
+     synthetic: () => Effect.void as never,
+@@ -92,6 +105,17 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
+         reload: () => Effect.die("unused command.reload"),
+       },
+     }),
++  ).pipe(
++    Effect.provideService(
++      SessionCompaction.Service,
++      SessionCompaction.Service.of({
++        transform: () => Effect.die("unused compaction.transform"),
++        reload: () => Effect.void,
++        compact: () => Effect.succeed({ status: "skipped" }),
++        precompute: () => Effect.void,
++        automatic: () => automatic,
++      }),
++    ),
+   )
+   // Let the forked event watcher and startup sweep start.
+   yield* Effect.yieldNow
+@@ -99,6 +123,8 @@ const run = Effect.fnUntraced(function* (seed?: Goal.State) {
+     goal: () =>
+       Option.getOrUndefined(Schema.decodeUnknownOption(Goal.State)(stored.get(`session:${sessionID}`))),
+     changed,
++    summaries: () => summaries,
++    idle: () => idle?.({ sessionID, background: [] }) ?? Effect.die("the idle hook was not registered"),
+     get: () => handlers.get?.({ sessionID }) ?? Effect.die("the goal RPC was not registered"),
+     command: (text: string) =>
+       Effect.forEach(commands, (definition) =>
+@@ -209,4 +235,20 @@ describe("goal plugin waiting", () => {
+       ])
+     }),
+   )
++
++  it.effect("a reviewer request that is too long summarizes the chat, and with /compact off pauses the goal", () =>
++    Effect.gen(function* () {
++      const on = yield* run()
++      yield* on.command("Ship the release")
++      yield* on.idle()
++      expect(on.summaries()).toBe(1)
++      expect(on.goal()).toMatchObject({ status: "active" })
++
++      const off = yield* run(undefined, false)
++      yield* off.command("Ship the release")
++      yield* off.idle()
++      expect(off.summaries()).toBe(0)
++      expect(off.goal()).toMatchObject({ status: "paused", reason: GoalPlugin.SUMMARY_NEEDED })
++    }),
++  )
+ })
+diff --git a/packages/core/test/plugin/localcode-compaction.test.ts b/packages/core/test/plugin/localcode-compaction.test.ts
+new file mode 100644
+index 0000000000..a5499183c1
+--- /dev/null
++++ b/packages/core/test/plugin/localcode-compaction.test.ts
+@@ -0,0 +1,71 @@
++import { expect } from "bun:test"
++import { Effect } from "effect"
++import { LocalCodeProviderPlugin } from "@opencode/core/plugin/provider/localcode"
++import { SessionCompaction } from "@opencode/core/session/compaction"
++import { it } from "../lib/effect"
++import { host } from "./host"
++
++/** The runtime's compaction settings while LocalCode's service answers /status with `autocompact`. */
++const autoWith = (autocompact: boolean | undefined, later?: () => Response) =>
++  Effect.gen(function* () {
++    let polls = 0
++    const server = Bun.serve({
++      port: 0,
++      fetch: () =>
++        ++polls > 1 && later
++          ? later()
++          : Response.json({ current: "local", state: "ready", ctx: 131072, budget: 97280, autocompact }),
++    })
++    const before = process.env.LOCALCODE_CONTROL_URL
++    process.env.LOCALCODE_CONTROL_URL = `http://127.0.0.1:${server.port}`
++    yield* Effect.addFinalizer(() =>
++      Effect.promise(async () => {
++        if (before === undefined) delete process.env.LOCALCODE_CONTROL_URL
++        else process.env.LOCALCODE_CONTROL_URL = before
++        await server.stop(true)
++      }),
++    )
++    const edits: ((editor: SessionCompaction.Editor) => void)[] = []
++    const settings = { auto: true }
++    const registration = { dispose: Effect.void }
++    const compaction = SessionCompaction.Service.of({
++      transform: (edit) => Effect.sync(() => (edits.push(edit), registration)),
++      reload: () =>
++        Effect.sync(() => {
++          settings.auto = true
++          for (const edit of edits) edit({ configure: (update) => void Object.assign(settings, update) })
++        }),
++      compact: () => Effect.succeed({ status: "skipped" }),
++      precompute: () => Effect.void,
++      automatic: () => settings.auto,
++    })
++    yield* LocalCodeProviderPlugin.effect(
++      host({
++        // SAFETY: this test reads only the compaction settings; the provider's model list and request hooks are unused.
++        model: { transform: () => Effect.succeed(registration), reload: () => Effect.void } as never,
++        session: { hook: () => Effect.succeed(registration) } as never,
++        tool: { transform: () => Effect.succeed(registration), hook: () => Effect.succeed(registration) } as never,
++      }),
++    ).pipe(Effect.provideService(SessionCompaction.Service, compaction))
++    // One poll every two seconds; a status is dropped after three missed ones.
++    if (later) yield* Effect.promise(async () => { while (polls < 5) await Bun.sleep(100) })
++    return settings.auto
++  }).pipe(Effect.scoped)
++
++it.live("/compact off in LocalCode's service turns automatic compaction off, and nothing else does", () =>
++  Effect.gen(function* () {
++    expect(yield* autoWith(false)).toBe(false)
++    expect(yield* autoWith(true)).toBe(true)
++    expect(yield* autoWith(undefined)).toBe(true)
++  }),
++)
++
++it.live(
++  "/compact off stays while the service does not answer, or loads another model",
++  () =>
++    Effect.gen(function* () {
++      expect(yield* autoWith(false, () => new Response("busy", { status: 503 }))).toBe(false)
++      expect(yield* autoWith(false, () => Response.json({ state: "loading", ctx: 0 }))).toBe(false)
++    }),
++  40_000,
++)
+diff --git a/packages/core/test/session-compaction.test.ts b/packages/core/test/session-compaction.test.ts
+index 809be66e43..47624ff8d3 100644
+--- a/packages/core/test/session-compaction.test.ts
++++ b/packages/core/test/session-compaction.test.ts
+@@ -1617,13 +1617,34 @@ const userMessages = (sizes: number[]) =>
+     }),
+   )
+ 
++/** A reply after which the server counted the whole chat as `tokens`. */
++const localReply = (text: string, tokens?: number, outputs: string[] = []) =>
++  Schema.decodeUnknownSync(SessionMessage.Assistant)({
++    id: SessionMessage.ID.create(),
++    type: "assistant",
++    agent: Agent.defaultID,
++    model: { id: "local-model", providerID: "localcode" },
++    content: [
++      { type: "text", text },
++      ...outputs.map((output, index) => ({
++        type: "tool",
++        id: `call_${index}`,
++        name: "read",
++        state: { status: "completed", input: {}, content: [{ type: "text", text: output }] },
++        time: { created: 0 },
++      })),
++    ],
++    ...(tokens && { tokens: { input: tokens, output: 0, reasoning: 0, cache: { read: 0, write: 0 } } }),
++    time: { created: 0, completed: 0 },
++  })
++
+ it.effect("a local summary past the budget is sent unchanged while the loaded window fits it", () =>
+   Effect.gen(function* () {
+     requests = []
+     const session = yield* insertSession(Session.ID.make("ses_local_summary_unchanged"))
+-    const messages = userMessages([7_000, 7_000, 9_000])
++    const messages = userMessages([7_000, 7_000, 8_500])
+     const compaction = yield* SessionCompaction.Service
+-    const context = localContext(session, messages, 32_768, 21_845)
++    const context = localContext(session, [...messages, localReply("Read", 22_600)], 32_768, 21_845)
+     expect(yield* compaction.compact({ reason: "auto", context })).toEqual({ status: "completed" })
+     expect(requests).toHaveLength(1)
+     expect(requests[0].messages.slice(0, 3).map((message) => message.content)).toEqual(
+@@ -1632,6 +1653,102 @@ it.effect("a local summary past the budget is sent unchanged while the loaded wi
+   }),
+ )
+ 
++it.effect("a small /compact size decides when to summarize, not how much history the summary reads", () =>
++  Effect.gen(function* () {
++    const sizes = [30_000, 30_000, 30_000, 34_000]
++    const compaction = yield* SessionCompaction.Service
++    for (const reason of ["auto", "overflow"] as const) {
++      requests = []
++      const session = yield* insertSession(Session.ID.make(`ses_local_summary_small_${reason}`))
++      // 124K tokens in a 131K window, past what leaves room to answer, when the user chooses 40K.
++      const context = localContext(session, userMessages(sizes), 131_072, 40_000)
++      expect(yield* compaction.compact({ reason, context })).toEqual({ status: "completed" })
++      expect(requests).toHaveLength(1)
++      const sent = JSON.stringify(requests[0].messages).length / 4
++      expect(sent).toBeGreaterThan(80_000)
++      expect(sent).toBeLessThan(131_072 - 8_192)
++    }
++  }),
++)
++
++for (const [name, reason, budget] of [
++  ["/compact off, summarized by hand", "manual", 97_280],
++  ["a chosen size", "auto", 40_000],
++  ["auto", "auto", 97_280],
++] as const)
++  it.effect(`a local chat measured larger than it looks leaves the summary its whole reply (${name})`, () =>
++    Effect.gen(function* () {
++      requests = []
++      const session = yield* insertSession(Session.ID.make(`ses_local_summary_measured_${reason}_${budget}`))
++      // One long exchange of 118K tokens by its characters, which the server counted as 127K.
++      const messages: SessionMessage.Info[] = [
++        ...userMessages([2_000]),
++        localReply("y".repeat(38_000 * 4), undefined, Array.from({ length: 39 }, () => "z".repeat(8_000))),
++        localReply("Done", 127_000),
++      ]
++      yield* storeMessages(session.id, messages)
++      const compaction = yield* SessionCompaction.Service
++      const context = localContext(session, messages, 131_072, budget)
++      const trigger = reason === "manual" ? { reason, context, inputID: SessionMessage.ID.create() } : { reason, context }
++      expect(yield* compaction.compact(trigger)).toEqual({ status: "completed" })
++      expect(requests).toHaveLength(1)
++      const sent = JSON.stringify(requests[0].messages).length / 4
++      expect((sent * 127) / 118).toBeLessThanOrEqual(131_072 - 8_192)
++      // As much of the chat as fits is still read, not only what fits the chosen size.
++      expect(sent).toBeGreaterThan(50_000)
++      expect(requests[0].maxTokens).toBe(8_192)
++    }),
++  )
++
++it.effect("a local request that would leave the summary less than half its reply is never sent unchanged", () =>
++  Effect.gen(function* () {
++    const compaction = yield* SessionCompaction.Service
++    // 131,072 less 4,096 for the reply is 126,976, and the summary's instructions need part of that too.
++    for (const [name, tokens, size] of [
++      ["just over", 126_900, 118_000],
++      // Nothing in it can be shortened enough: it goes out as text rather than as it is.
++      ["cannot shrink", 127_000, 100],
++    ] as const) {
++      requests = []
++      const session = yield* insertSession(Session.ID.make(`ses_local_summary_starved_${tokens}`))
++      const messages = [...userMessages([size]), localReply("Done", tokens)]
++      yield* storeMessages(session.id, messages)
++      const context = localContext(session, messages, 131_072, 97_280)
++      yield* compaction.compact({ reason: "auto", context })
++      expect(requests.length, name).toBeGreaterThan(0)
++      for (const request of requests) {
++        expect(request.messages.filter((message) => message.role === "assistant"), name).toEqual([])
++        expect(request.maxTokens, name).toBe(8_192)
++      }
++    }
++  }),
++)
++
++it.effect("a local chat just past its summary point is sent unchanged, so the server does not read it again", () =>
++  Effect.gen(function* () {
++    const compaction = yield* SessionCompaction.Service
++    // The budgets are the launcher's own (context_budget.py). Each chat is one step past its budget.
++    for (const [window, budget, tokens, reply] of [
++      [16_384, 10_923, 12_000, 2_048],
++      [32_768, 21_846, 25_000, 4_096],
++      [131_072, 97_280, 122_800, 4_096],
++    ] as const) {
++      requests = []
++      const session = yield* insertSession(Session.ID.make(`ses_local_summary_reused_${window}`))
++      // One long exchange, so there is no newest part to leave out.
++      const messages = [...userMessages([Math.floor(tokens * 0.9)]), localReply("Done", tokens)]
++      yield* storeMessages(session.id, messages)
++      const context = localContext(session, messages, window, budget)
++      expect(yield* compaction.compact({ reason: "auto", context })).toEqual({ status: "completed" })
++      expect(requests).toHaveLength(1)
++      expect(requests[0].messages[0].content).toEqual([{ type: "text", text: messages[0].type === "user" ? messages[0].text : "" }])
++      expect(requests[0].messages[1].role).toBe("assistant")
++      expect(requests[0].maxTokens).toBeGreaterThanOrEqual(reply)
++      expect(requests[0].maxTokens! + tokens).toBeLessThan(window)
++    }
++  }),
++)
++
+ it.effect("a local compaction keeps at most a fifth of the budget word for word", () =>
+   Effect.gen(function* () {
+     requests = []
+diff --git a/packages/core/test/session-runner.test.ts b/packages/core/test/session-runner.test.ts
+index 229cdddc86..7155eb1c29 100644
+--- a/packages/core/test/session-runner.test.ts
++++ b/packages/core/test/session-runner.test.ts
+@@ -41,6 +41,7 @@ import { Session } from "@opencode/core/session"
+ import { Snapshot } from "@opencode/core/snapshot"
+ import { SessionEvent } from "@opencode/core/session/event"
+ import { SessionCompaction } from "@opencode/core/session/compaction"
++import { LOCAL_CONTEXT_FULL } from "@opencode/util/localcode-context-full"
+ import { SessionInbox } from "@opencode/core/session/inbox"
+ import { SessionMessage } from "@opencode/core/session/message"
+ import { SessionModelTransport } from "@opencode/core/session/model-transport"
+@@ -3808,6 +3809,20 @@ describe("SessionRunnerLLM", () => {
+     }
+     s.requests.length = 0
+   })
++  scenario("a full local context with /compact off ends with what to do, and keeps the chat", function* (s) {
++    const compaction = yield* SessionCompaction.Service
++    yield* compaction.transform((editor) => editor.configure({ auto: false }))
++    yield* overLocalBudget(s, { context: 16_384, input: 12_288, output: 16_384 })
++    yield* s.llm.push(
++      TestLLM.failAfter(providerRejected({ message: "exceeds the available context size", classification: "context-overflow" })),
++    )
++    expect(yield* s.runPrompt("One more question").pipe(Effect.flip)).toBeDefined()
++    expect(s.requests).toHaveLength(1)
++    const messages = yield* s.messages
++    expect(messages.filter((message) => message.type === "compaction")).toEqual([])
++    expect(messages.find((message) => message.type === "assistant")).toMatchObject({ error: { message: LOCAL_CONTEXT_FULL } })
++    expect(messages.filter((message) => message.type === "user")).toHaveLength(4)
++  })
+   const compactions = (s: Scenario) =>
+     s.messages.pipe(Effect.map((messages) => messages.filter((message) => message.type === "compaction")))
+   const loop = "- The same finding, word for word, once more.\n"
+diff --git a/packages/plugin/src/tui/context.ts b/packages/plugin/src/tui/context.ts
+index a0225d8b22..0b7c3f10e8 100644
+--- a/packages/plugin/src/tui/context.ts
++++ b/packages/plugin/src/tui/context.ts
+@@ -427,7 +427,7 @@ export interface KeymapCommand {
+     readonly name: string
+     readonly aliases?: string[]
+     /** Keeps the slash command in the prompt and passes its raw input to run. */
+-    readonly arguments?: true
++    readonly arguments?: true | "optional"
+   }
+   /** Promotes the command in discovery UI. */
+   readonly suggested?: boolean | (() => boolean)
+diff --git a/packages/tui/src/component/prompt/autocomplete.tsx b/packages/tui/src/component/prompt/autocomplete.tsx
+index 81155701d3..d4cd6de344 100644
+--- a/packages/tui/src/component/prompt/autocomplete.tsx
++++ b/packages/tui/src/component/prompt/autocomplete.tsx
+@@ -51,6 +51,8 @@ export type AutocompleteRef = {
+ }
+ 
+ export type AutocompleteOption = {
++  /** Left out of the full list; shown once its name is typed. */
++  unlisted?: boolean
+   display: string
+   value?: string
+   aliases?: string[]
+@@ -494,9 +496,11 @@ export function Autocomplete(props: {
+       if (!slash?.name) return []
+       return offeredNames(command, config.experimental).map((name) => ({
+         display: `/${name}`,
++        // Before a chat /compact only sets a choice: found by typing it, not taking a row of the list.
++        unlisted: command.id === "localcode.compact",
+         aliases: [...otherNames(name)],
+         description: command.description ?? command.title,
+-        onSelect: slash.arguments ? () => insertSlash(name) : command.run,
++        onSelect: slash.arguments && slash.arguments !== "optional" ? () => insertSlash(name) : command.run,
+       }))
+     })
+     const commandNames = new Set<string>()
+@@ -566,7 +570,7 @@ export function Autocomplete(props: {
+           : []
+ 
+     if (!searchValue) {
+-      return [...nonFileOptions, ...fileOptions]
++      return [...nonFileOptions.filter((item) => !item.unlisted), ...fileOptions]
+     }
+ 
+     const fuzziedNonFiles = fuzzysort
+diff --git a/packages/tui/src/component/prompt/index.tsx b/packages/tui/src/component/prompt/index.tsx
+index b90766c6a4..fb0afdde9e 100644
+--- a/packages/tui/src/component/prompt/index.tsx
++++ b/packages/tui/src/component/prompt/index.tsx
+@@ -37,6 +37,7 @@ import { type AutocompleteOption, type AutocompleteRef, Autocomplete } from "./a
+ import { useRenderer, useTerminalDimensions } from "@opentui/solid"
+ import { Locale } from "../../util/locale"
+ import { errorMessage } from "../../util/error"
++import { chooseCompaction } from "../../util/localcode-compaction"
+ import { createColors, createFrames } from "../../ui/spinner"
+ import { Goal } from "@opencode/schema/goal"
+ import { DialogSelect as GoalMenu } from "../../ui/dialog-select"
+@@ -286,6 +287,25 @@ export function Prompt(props: PromptProps) {
+     mode: "global",
+     enabled: !disabled(),
+     commands: [
++      // In a chat the session's own /compact does this and summarizes. Before one, only the choice can be made.
++      ...(props.sessionID
++        ? []
++        : [
++            {
++              id: "localcode.compact",
++              title: "Choose when chats are summarized",
++              description: "Type when: /compact off, auto, 120k or status",
++              slash: { name: "compact", arguments: true as const },
++              run: (input?: string) => {
++                if (input?.trim()) return void chooseCompaction(toast, input.trim())
++                toast.show({
++                  title: "Compact",
++                  message: "Nothing to summarize yet. /compact off, auto, 120k or status sets or says when chats are summarized.",
++                  variant: "info",
++                })
++              },
++            },
++          ]),
+       {
+         id: "session.cd",
+         title: "Change working directory",
+diff --git a/packages/tui/src/context/keymap.tsx b/packages/tui/src/context/keymap.tsx
+index 9921f2b787..946069c156 100644
+--- a/packages/tui/src/context/keymap.tsx
++++ b/packages/tui/src/context/keymap.tsx
+@@ -34,7 +34,8 @@ declare module "@opentui/keymap" {
+     slash?: {
+       name: string
+       aliases?: string[]
+-      arguments?: true
++      /** "optional": picked from the menu it runs at once, and it also takes what is typed after it. */
++      arguments?: true | "optional"
+     }
+   }
+ }
+diff --git a/packages/tui/src/routes/session/index.tsx b/packages/tui/src/routes/session/index.tsx
+index 79743c6701..10dee8c402 100644
+--- a/packages/tui/src/routes/session/index.tsx
++++ b/packages/tui/src/routes/session/index.tsx
+@@ -132,6 +132,8 @@ import { rowsAfter, rowsBefore, rowWeight } from "./mount-budget"
+ import { autoApproves } from "../../util/permission"
+ import { thinkingLevel } from "../../util/thinking-level"
+ import { canTurnThinkingOff } from "../../util/localcode"
++import { contextUsage } from "../../util/session"
++import { chooseCompaction } from "../../util/localcode-compaction"
+ export { InlineToolRow } from "./message-parts"
+ export { toolDisplay } from "./message-parts"
+ 
+@@ -949,12 +951,20 @@ export function Session(props: {
+     },
+     {
+       title: "Compact session",
++      description: "Summarize now. Or type when: /compact off, auto, 120k or status",
+       id: "session.compact",
+       group: "Session",
+       slash: {
+         name: "compact",
++        arguments: "optional" as const,
+       },
+-      run: () => {
++      run: (input?: string) => {
++        // With an argument it sets when chats are summarized by themselves (LocalCode's service keeps the choice).
++        if (input?.trim()) {
++          const chat = contextUsage(messages(), undefined, session()?.revert?.messageID)?.tokens
++          void chooseCompaction(toast, input.trim(), chat)
++          return
++        }
+         const selection = local.model.current()
+         void data.session
+           .compact({
+diff --git a/packages/tui/src/util/localcode-compaction.ts b/packages/tui/src/util/localcode-compaction.ts
+new file mode 100644
+index 0000000000..25831199f9
+--- /dev/null
++++ b/packages/tui/src/util/localcode-compaction.ts
+@@ -0,0 +1,10 @@
++import type { useToast } from "../ui/toast"
++import { errorMessage } from "./error"
++import { postJSON } from "./localcode"
++
++/** `/compact off`, `auto`, `120k` or `status`: LocalCode's service keeps the choice and writes the answer. */
++export function chooseCompaction(toast: Pick<ReturnType<typeof useToast>, "show">, set: string, chat?: number) {
++  return postJSON<{ message: string }>("/compaction", { set, chat })
++    .then((result) => toast.show({ title: "Compact", message: result.message, variant: "info", duration: 10_000 }))
++    .catch((error) => toast.show({ title: "Compact", message: errorMessage(error), variant: "error", duration: 10_000 }))
++}
+diff --git a/packages/tui/src/util/localcode-menu.ts b/packages/tui/src/util/localcode-menu.ts
+index 0d6b50367a..9012dcb2d1 100644
+--- a/packages/tui/src/util/localcode-menu.ts
++++ b/packages/tui/src/util/localcode-menu.ts
+@@ -32,7 +32,7 @@ export const LOCALCODE_MENU: ReadonlySet<string> = new Set([
+ type MenuCommand = {
+   title?: string
+   palette?: boolean
+-  slash?: { name: string; aliases?: readonly string[]; arguments?: boolean }
++  slash?: { name: string; aliases?: readonly string[]; arguments?: boolean | "optional" }
+ }
+ 
+ /** The command's slash names; palette actions without one are named from their title. */
+diff --git a/packages/tui/test/compact-admission.test.tsx b/packages/tui/test/compact-admission.test.tsx
+index 04b51055a5..2a7abff170 100644
+--- a/packages/tui/test/compact-admission.test.tsx
++++ b/packages/tui/test/compact-admission.test.tsx
+@@ -235,3 +235,103 @@ test.each(["first", "second"])(
+     }
+   },
+ )
++
++test.each(["session", "home"])("/compact with an argument (%s) sets when chats are summarized, without summarizing or messaging the model", async (screen) => {
++  await using state = await tmpdir()
++  const posts: unknown[] = []
++  const control = Bun.serve({
++    port: 0,
++    fetch: async (request) => {
++      const path = new URL(request.url).pathname
++      if (path !== "/compaction") return Response.json({ state: "ready", current: "model" })
++      const body = (await request.json()) as { set: string }
++      posts.push(body)
++      return body.set === "5"
++        ? Response.json({ error: "5 tokens is too small" }, { status: 400 })
++        : Response.json({ message: "Chats are summarized at 120,000 tokens." })
++    },
++  })
++  const env = { url: process.env.LOCALCODE_CONTROL_URL, token: process.env.LOCALCODE_CONTROL_TOKEN }
++  process.env.LOCALCODE_CONTROL_URL = `http://127.0.0.1:${control.port}`
++  process.env.LOCALCODE_CONTROL_TOKEN = "test"
++  const setup = await createTestRenderer({ width: 120, height: 30, kittyKeyboard: true })
++  await setup.renderer.setupTerminal()
++  setup.renderer.start()
++  const ready = Promise.withResolvers<void>()
++  const mutations: string[] = []
++  const sessionID = "ses_compact_setting"
++  const location = { directory, project: { id: "project", directory, canonical: directory } }
++  const calls = createFetch(async (url, request) => {
++    if (url.pathname === `/api/session/${sessionID}`)
++      return json({
++        data: {
++          id: sessionID,
++          projectID: "project",
++          title: "Compact fixture",
++          model: { providerID: "demo", id: "model" },
++          location: { directory },
++          cost: 0,
++          tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
++          time: { created: 0, updated: 0 },
++        },
++      })
++    if (url.pathname === `/api/session/${sessionID}/message`) return json({ data: [], cursor: {} })
++    if (url.pathname === `/api/session/${sessionID}/inbox` || url.pathname === `/api/session/${sessionID}/permission`)
++      return json({ data: [] })
++    if (url.pathname === "/api/agent")
++      return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
++    if (url.pathname === "/api/provider") return json({ location, data: [{ id: "demo", name: "Demo" }] })
++    if (url.pathname === "/api/model")
++      return json({ location, data: [{ id: "model", providerID: "demo", name: "Demo Model", variants: [] }] })
++    if (/\/(compact|prompt|model)$/.test(url.pathname)) mutations.push(url.pathname)
++    // A message typed on the home screen starts a chat.
++    if (url.pathname === "/api/session" && request.method === "POST") mutations.push(url.pathname)
++    return undefined
++  }, createEventStream())
++  const server = Bun.serve({ port: 0, fetch: (request) => calls.fetch(request) })
++  const { run } = await import("../src/app")
++  const task = Effect.runPromise(
++    run({
++      app: { name: "test", version: "test", channel: "test" },
++      server: { endpoint: { url: server.url.toString() } },
++      config: { get: async () => ({ animations: false }), update: async () => ({}) },
++      packages: { prepare: async () => ({ directory: "" }) },
++      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
++      args: screen === "home" ? {} : { sessionID },
++      log: () => {},
++    }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
++  )
++  try {
++    await ready.promise
++    await setup.waitForFrame((frame) => frame.includes("Demo Model"))
++    await setup.mockInput.typeText("/compact 120k")
++    setup.mockInput.pressEnter()
++    await setup.waitForFrame((frame) => frame.includes("summarized at 120,000 tokens"))
++    await setup.mockInput.typeText("/compact 5")
++    setup.mockInput.pressEnter()
++    await setup.waitForFrame((frame) => frame.includes("5 tokens is too small"))
++    if (screen === "home") {
++      // Not in the list "/" opens, where it would push others out of view; typing its name finds it.
++      await setup.mockInput.typeText("/")
++      const list = await setup.waitForFrame((frame) => frame.includes("/cd"))
++      expect(list).not.toContain("/compact")
++      await setup.mockInput.typeText("comp")
++      await setup.waitForFrame((frame) => frame.includes("Type when: /compact off"))
++      for (let i = 0; i < 5; i++) setup.mockInput.pressBackspace()
++      await setup.mockInput.typeText("/compact ")
++      setup.mockInput.pressEnter()
++      await setup.waitForFrame((frame) => frame.includes("Nothing to summarize yet"))
++    }
++    expect(posts).toEqual([{ set: "120k" }, { set: "5" }])
++    expect(mutations).toEqual([])
++  } finally {
++    setup.renderer.destroy()
++    await task
++    await server.stop()
++    await control.stop(true)
++    if (env.url === undefined) delete process.env.LOCALCODE_CONTROL_URL
++    else process.env.LOCALCODE_CONTROL_URL = env.url
++    if (env.token === undefined) delete process.env.LOCALCODE_CONTROL_TOKEN
++    else process.env.LOCALCODE_CONTROL_TOKEN = env.token
++  }
++}, 30_000)
+diff --git a/packages/util/src/localcode-context-full.ts b/packages/util/src/localcode-context-full.ts
+new file mode 100644
+index 0000000000..ffc95e1f61
+--- /dev/null
++++ b/packages/util/src/localcode-context-full.ts
+@@ -0,0 +1,7 @@
++/** What a chat says when it no longer fits the loaded model: with `/compact off`, or when a summary did not make room. */
++export const LOCAL_CONTEXT_FULL =
++  "This chat no longer fits the model's context. Run /compact to summarize it and go on, or start a new chat with /new."
++
++/** The same for `localcode run`, where nobody can type a command. LocalCode's ui/plugin/outside-task.ts says it too. */
++export const TASK_CONTEXT_FULL =
++  "The task no longer fits the model's context. Give a smaller task or, if automatic summaries are off, turn them on with /compact auto in LocalCode."

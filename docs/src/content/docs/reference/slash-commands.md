@@ -10,7 +10,7 @@ Type `/` in the prompt to open the command palette. Text that starts with `/` is
 | `/bench` | Measure the loaded model's speed, and see past results |
 | `/cd` | Move this chat to another folder |
 | `/connect` | How other apps can use LocalCode: the model's local address and LocalCode as a command or MCP server, each with a copy action |
-| `/compact` | Summarise the chat so far to free context |
+| `/compact` | Summarise the chat so far to free context, or choose when that happens by itself: `/compact off`, `/compact auto`, `/compact 120k` or `/compact status` |
 | `/exit` | Quit LocalCode |
 | `/export` | Export the chat as Markdown or JSON |
 | `/mcps` | MCP servers: switch them on or off, import from Claude Code, Codex or Cursor |
@@ -29,6 +29,26 @@ Type `/` in the prompt to open the command palette. Text that starts with `/` is
 ## Shell commands
 
 Start a line with `!` to run a shell command yourself, for example `!git status`. The output appears in the session and the model is not involved.
+
+## When chats are summarised
+
+A long chat is summarised by itself so the model does not run out of context. `/compact` with an argument chooses when:
+
+| Command | What it does |
+| --- | --- |
+| `/compact auto` | LocalCode chooses: when the context is nearly full. This is the default |
+| `/compact 120k` | At that many tokens. From 40,000 up to the room the loaded model has |
+| `/compact off` | Never by itself. A chat that fills the context stops with a message; `/compact` still summarises it |
+| `/compact status` | Say what is set and how long this chat is |
+
+The choice is for every chat. It applies within a few seconds, without loading the model again, and stays after a restart. A model with less room than the size you chose summarises when its own context is nearly full. The size only decides when: the summary itself still reads as much of the chat as the model has room for.
+
+You can also make the choice on the home screen or in an empty chat, on the Mac and on the phone.
+
+With `/compact off`, nobody else summarises for you either:
+
+- `/goal` pauses when the chat is too long for its review. Run `/compact`, then `/goal resume`.
+- A task from `localcode run` or another app that fills the context fails and says so. Give it a smaller task, or turn summaries on again with `/compact auto` in LocalCode.
 
 ## Keys
 

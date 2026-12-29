@@ -353,7 +353,7 @@ export function setupModes(context: ModesContext): () => void {
 
   async function server() {
     if (!control) return error("Start LocalCode to manage its model server");
-    let info_: { state: string; base_url: string; model?: string; port: number; preferred_port: number | string | null; server_ready: boolean; server_running?: boolean; sleeping?: boolean; warmup?: string; detail?: string; budget?: number; ctx?: number; performance?: { decode_tps?: number; prefill_tps?: number; prompt_reuse_estimate_pct?: number }; machine?: { warnings?: string[]; swap_used_bytes?: number; on_battery?: boolean } };
+    let info_: { state: string; base_url: string; model?: string; port: number; preferred_port: number | string | null; server_ready: boolean; server_running?: boolean; sleeping?: boolean; warmup?: string; detail?: string; budget?: number; autocompact?: boolean; ctx?: number; performance?: { decode_tps?: number; prefill_tps?: number; prompt_reuse_estimate_pct?: number }; machine?: { warnings?: string[]; swap_used_bytes?: number; on_battery?: boolean } };
     try {
       const response = await fetch(control + "/server", { headers, signal: AbortSignal.timeout(12000) });
       if (!response.ok) throw new Error(`Server status: HTTP ${response.status}`);
@@ -383,7 +383,7 @@ export function setupModes(context: ModesContext): () => void {
     for (const warning of s.machine?.warnings ?? []) facts.push(["Warning", warning]);
     if (s.sleeping) facts.push(["Memory", "Freed while idle. The model loads again with the next request"]);
     if (s.ctx) facts.push(["Server context", s.ctx.toLocaleString() + " tokens"]);
-    if (s.budget) facts.push(["Compaction budget", s.budget.toLocaleString() + " tokens"]);
+    if (s.budget) facts.push(["Compaction budget", s.autocompact === false ? "off (/compact auto turns it on)" : s.budget.toLocaleString() + " tokens"]);
     if (speed) facts.push(["Speed (tok/s)", speed]);
     if (perf?.prompt_reuse_estimate_pct != null) facts.push(["Prompt reuse", `${Math.round(perf.prompt_reuse_estimate_pct)}% (estimate)`]);
     if (machine) facts.push(["Mac", machine]);

@@ -38,15 +38,20 @@ function show(context: TaskContext, sessionID: string) {
   context.ui.router.navigate({ type: "session", sessionID });
 }
 
+// The UI's own text for a chat that is full, and what fits a task instead (packages/util/src/localcode-context-full.ts).
+const CHAT_FULL = "This chat no longer fits the model's context. Run /compact to summarize it and go on, or start a new chat with /new.";
+const TASK_FULL = "The task no longer fits the model's context. Give a smaller task or, if automatic summaries are off, turn them on with /compact auto in LocalCode.";
+const reason = (message: string | undefined) => message === CHAT_FULL ? TASK_FULL : message;
+
 /** The answer of a finished chat, or an error when it was stopped or failed. Messages are newest first. */
 export function taskAnswer(messages: readonly Message[]): string {
   const idle = messages.find((m) => m.type === "idle");
   if (idle?.outcome === "interrupted") throw new Error("The task was stopped in LocalCode.");
-  if (idle?.error?.message) throw new Error(`The task failed: ${idle.error.message}`);
+  if (idle?.error?.message) throw new Error(`The task failed: ${reason(idle.error.message)}`);
   for (const m of messages) {
     if (m.type === "user") break;
     // Esc on a permission question ends the step, not the execution, which still reports success.
-    if (m.error) throw new Error(m.error.type === "aborted" ? "The task was stopped in LocalCode." : `The task failed: ${m.error.message ?? m.error.type}`);
+    if (m.error) throw new Error(m.error.type === "aborted" ? "The task was stopped in LocalCode." : `The task failed: ${reason(m.error.message) ?? m.error.type}`);
     const text = (m.content ?? []).filter((p) => p.type === "text").map((p) => p.text ?? "").join("\n").trim();
     if (text) return text;
   }
