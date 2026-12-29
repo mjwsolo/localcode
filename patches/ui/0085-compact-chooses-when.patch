@@ -502,7 +502,7 @@ index 93b0301b65..d3c1678e5a 100644
      // Know the loaded model before the first request (readStatus times out after 1.5 s), then a
      // short poll of the local supervisor keeps the model list in step with the picker.
 diff --git a/packages/core/src/session/compaction.ts b/packages/core/src/session/compaction.ts
-index 0e9657ce1d..b35a4d34a6 100644
+index 0e9657ce1d..9a03542553 100644
 --- a/packages/core/src/session/compaction.ts
 +++ b/packages/core/src/session/compaction.ts
 @@ -71,6 +71,8 @@ export type Outcome =
@@ -555,7 +555,7 @@ index 0e9657ce1d..b35a4d34a6 100644
      ): Effect.fn.Return<Result, Failure> {
        const context = trigger.context
        const messages = background?.messages ?? context.messages
-@@ -570,17 +576,25 @@ export const layer = Layer.effect(
+@@ -570,17 +576,28 @@ export const layer = Layer.effect(
        // which still reuses the cache for that shorter prefix, and as text otherwise. Dropping exchanges to make room
        // for the tail would leave them in neither the summary nor the tail. Where 15% of the window is under
        // `RESERVE_MIN`, the ceiling equals `summaryRoom`, so automatic compaction always takes this fallback.
@@ -565,13 +565,16 @@ index 0e9657ce1d..b35a4d34a6 100644
 +      // word for word. The summary itself reads as much history as the loaded window takes.
 +      const room = localSummaryRoom(context.model.limit) || budget
 +      // Shortened history is sized by its characters, which run low for code. It aims 15% below the room, or further
-+      // when the server counted this chat as larger still, so the summary always has its whole reply left.
++      // when the server counted this chat as larger still, so a summary of it has its whole reply left.
 +      const counted = local ? measuredPrompt({ ...context, messages }) : undefined
 +      const share = counted ? estimateRequest(prepared.request) / total(counted) : 1
 +      const target = local ? Math.min(Math.floor(room * Math.min(ESTIMATE_SHARE, share)), rejectedSize) : budget
++      // Unchanged, the server reuses everything it has read, so it goes out like that while half the reply's room is
++      // left. Small windows start to summarize close to the whole reply's room (10,923 of 12,288 tokens in a 16k
++      // window), and holding out for all of it read those chats again nearly every time.
 +      const fit = local
 +        ? measured
-+          ? room
++          ? localReuseRoom(context.model.limit) || budget
 +          : target
 +        : trigger.reason === "overflow"
            ? budget
@@ -588,7 +591,7 @@ index 0e9657ce1d..b35a4d34a6 100644
          send,
          {
            fit: fit - overhead,
-@@ -588,6 +602,7 @@ export const layer = Layer.effect(
+@@ -588,6 +605,7 @@ export const layer = Layer.effect(
            measured,
            // The provider just rejected this conversation, so sending it unchanged again would be rejected too.
            text: trigger.reason === "overflow",
@@ -596,16 +599,16 @@ index 0e9657ce1d..b35a4d34a6 100644
          },
          background,
        )
-@@ -671,6 +686,8 @@ export const layer = Layer.effect(
+@@ -671,6 +689,8 @@ export const layer = Layer.effect(
          readonly history: LLMRequest
          readonly measured?: Estimate
          readonly text?: boolean
-+        /** The provider's own count says the unchanged request leaves no room for a reply. */
++        /** The provider's own count says the unchanged request leaves too little room for a reply. */
 +        readonly oversized?: boolean
        } = {
          fit: target,
          history: prepared.request,
-@@ -700,7 +717,7 @@ export const layer = Layer.effect(
+@@ -700,7 +720,7 @@ export const layer = Layer.effect(
            flattenAndDropOldest(shrink.history, context, target) ??
            (rejections > 0
              ? undefined
@@ -614,7 +617,7 @@ index 0e9657ce1d..b35a4d34a6 100644
                ? flattenAndDropOldest(shrink.history, context, Number.POSITIVE_INFINITY)
                : shrink.history)
          if (!request) {
-@@ -994,6 +1011,7 @@ export const layer = Layer.effect(
+@@ -994,6 +1014,7 @@ export const layer = Layer.effect(
      return Service.of({
        transform: state.transform,
        reload: state.reload,
@@ -622,6 +625,17 @@ index 0e9657ce1d..b35a4d34a6 100644
        // A manual compaction settles through its `/compact` inbox item, which the runner owns.
        compact: (trigger) =>
          compact(trigger).pipe(
+@@ -1277,6 +1298,10 @@ const summaryRoom = (limit: SessionContext.Loaded["model"]["limit"], output = RE
+ const localSummaryRoom = (limit: SessionContext.Loaded["model"]["limit"]) =>
+   Math.max(0, limit.context - localReserve(limit))
+ 
++/** The largest local chat that goes out unchanged for a summary, which then has at least half its reply's room. */
++const localReuseRoom = (limit: SessionContext.Loaded["model"]["limit"]) =>
++  Math.max(0, limit.context - Math.floor(localReserve(limit) / 2))
++
+ /** Room the launcher keeps free for one reply (`reply_reserve` in context_budget.py), and the most a summary may take. */
+ const localReserve = (limit: SessionContext.Loaded["model"]["limit"]) =>
+   limit.context > 0 ? Math.min(8_192, Math.floor(limit.context / 4)) : 8_192
 diff --git a/packages/core/src/session/runner/step.ts b/packages/core/src/session/runner/step.ts
 index aa941a45a3..041358e5ad 100644
 --- a/packages/core/src/session/runner/step.ts
@@ -816,7 +830,7 @@ index 0000000000..a5499183c1
 +  40_000,
 +)
 diff --git a/packages/core/test/session-compaction.test.ts b/packages/core/test/session-compaction.test.ts
-index 809be66e43..084212e220 100644
+index 809be66e43..47624ff8d3 100644
 --- a/packages/core/test/session-compaction.test.ts
 +++ b/packages/core/test/session-compaction.test.ts
 @@ -1617,13 +1617,34 @@ const userMessages = (sizes: number[]) =>
@@ -856,7 +870,7 @@ index 809be66e43..084212e220 100644
      expect(yield* compaction.compact({ reason: "auto", context })).toEqual({ status: "completed" })
      expect(requests).toHaveLength(1)
      expect(requests[0].messages.slice(0, 3).map((message) => message.content)).toEqual(
-@@ -1632,6 +1653,77 @@ it.effect("a local summary past the budget is sent unchanged while the loaded wi
+@@ -1632,6 +1653,102 @@ it.effect("a local summary past the budget is sent unchanged while the loaded wi
    }),
  )
  
@@ -907,12 +921,12 @@ index 809be66e43..084212e220 100644
 +    }),
 +  )
 +
-+it.effect("a local request that would leave the summary less than its whole reply is never sent unchanged", () =>
++it.effect("a local request that would leave the summary less than half its reply is never sent unchanged", () =>
 +  Effect.gen(function* () {
 +    const compaction = yield* SessionCompaction.Service
-+    // 131,072 less 8,192 for the reply is 122,880, and the summary's instructions need part of that too.
++    // 131,072 less 4,096 for the reply is 126,976, and the summary's instructions need part of that too.
 +    for (const [name, tokens, size] of [
-+      ["just over", 122_800, 118_000],
++      ["just over", 126_900, 118_000],
 +      // Nothing in it can be shortened enough: it goes out as text rather than as it is.
 +      ["cannot shrink", 127_000, 100],
 +    ] as const) {
@@ -927,6 +941,31 @@ index 809be66e43..084212e220 100644
 +        expect(request.messages.filter((message) => message.role === "assistant"), name).toEqual([])
 +        expect(request.maxTokens, name).toBe(8_192)
 +      }
++    }
++  }),
++)
++
++it.effect("a local chat just past its summary point is sent unchanged, so the server does not read it again", () =>
++  Effect.gen(function* () {
++    const compaction = yield* SessionCompaction.Service
++    // The budgets are the launcher's own (context_budget.py). Each chat is one step past its budget.
++    for (const [window, budget, tokens, reply] of [
++      [16_384, 10_923, 12_000, 2_048],
++      [32_768, 21_846, 25_000, 4_096],
++      [131_072, 97_280, 122_800, 4_096],
++    ] as const) {
++      requests = []
++      const session = yield* insertSession(Session.ID.make(`ses_local_summary_reused_${window}`))
++      // One long exchange, so there is no newest part to leave out.
++      const messages = [...userMessages([Math.floor(tokens * 0.9)]), localReply("Done", tokens)]
++      yield* storeMessages(session.id, messages)
++      const context = localContext(session, messages, window, budget)
++      expect(yield* compaction.compact({ reason: "auto", context })).toEqual({ status: "completed" })
++      expect(requests).toHaveLength(1)
++      expect(requests[0].messages[0].content).toEqual([{ type: "text", text: messages[0].type === "user" ? messages[0].text : "" }])
++      expect(requests[0].messages[1].role).toBe("assistant")
++      expect(requests[0].maxTokens).toBeGreaterThanOrEqual(reply)
++      expect(requests[0].maxTokens! + tokens).toBeLessThan(window)
 +    }
 +  }),
 +)

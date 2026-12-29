@@ -167,7 +167,7 @@ SCENARIOS_LIST = [
         [
             Turn("Read README.md and calc.py. Constraint: do not edit calc.py.", [
                 {"tool_calls": [call("read", path=W("README.md"))], "prompt_tokens": 1200},
-                {"tool_calls": [call("read", path=W("calc.py"))], "prompt_tokens": 15500},
+                {"tool_calls": [call("read", path=W("calc.py"))], "prompt_tokens": 12500},
                 {"text": "README.md describes a calculator; calc.py defines add()."},
             ]),
             Turn("Now tell me what test_calc.py checks.", [
@@ -191,11 +191,11 @@ SCENARIOS_LIST = [
             ]),
             Turn("Read SETUP.md and remember what it says.", [
                 {"tool_calls": [call("read", path=W("SETUP.md"))], "prompt_tokens": 1400},
-                {"text": "Done.", "prompt_tokens": 15500},
+                {"text": "Done.", "prompt_tokens": 12500},
             ]),
             Turn("What does test_calc.py check?", [
                 {"tool_calls": [call("read", path=W("test_calc.py"))], "prompt_tokens": 1500},
-                {"text": "It checks that add(2, 3) == 5.", "prompt_tokens": 15600},
+                {"text": "It checks that add(2, 3) == 5.", "prompt_tokens": 12600},
             ]),
             Turn("Without opening any file: what is the staging host?", [
                 {"text": "stage-4.internal"},

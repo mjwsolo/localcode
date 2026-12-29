@@ -47,7 +47,7 @@ settings: {"max_completion_tokens": 14966, "model": "canned-model", "stream": tr
     2:
     3: A tiny calculator project used by the LocalCode snapshot scenarios.
 -- request 3 (turn 1; compaction; extends request 2 (+4)) --
-settings: {"max_completion_tokens": 1024, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
+settings: {"max_completion_tokens": 2941, "model": "canned-model", "stream": true, "stream_options": {"include_usage": true}}
 [03] assistant:
     -> read {"path": "<WORKSPACE>/calc.py"} (call_002)
 [04] tool (call_002):

@@ -47,7 +47,7 @@ def chunks(rid, model, action):
     global FORCED
     prompt_tokens = 100
     if "tool" in action and not FORCED and os.environ.get("CANNED_FORCE_COMPACTION") == "1":
-        prompt_tokens = 32700
+        prompt_tokens = 25000   # past the 21,846 at which a 32K window is summarized, with room left to write it
         FORCED = True
     base = {"id": rid, "object": "chat.completion.chunk", "created": int(time.time()), "model": model}
     if "text" in action:

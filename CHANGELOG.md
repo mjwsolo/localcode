@@ -12,7 +12,7 @@ All notable changes to LocalCode will be documented here. The format follows
 ### Changed
 
 - A chat that no longer fits the model's context says to run `/compact` or start a new chat, instead of the server's error.
-- Summary requests leave the reply its full room, also when the chat is larger than its characters suggest, so a summary is not cut short because the chat filled the context.
+- Summary requests always leave room to write the summary, also when the chat is larger than its characters suggest. While at least half a reply's room is left, the chat goes out unchanged, so the model does not read it again.
 
 ## 0.6.0 - 2026-12-19
 
